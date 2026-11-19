@@ -19,6 +19,9 @@ export interface DispatcherDeps {
   sleep?: (ms: number) => Promise<void>;
 }
 
+/** Meta key holding the pane a timed-out pointer was already retyped into, so it's retried there only once. */
+const injectRetryKey = (sessionId: string) => `inject_retry:${sessionId}`;
+
 export type DispatchResult = "delivered" | "queued" | "paused" | "empty" | "failed";
 
 export interface GoToAgentResult {
@@ -282,7 +285,7 @@ export class Dispatcher {
         await this.launchIn(mux, sessionId, paneId, launch());
       }
 
-      const ack: AwaitingAck = { paneId, wasStarted: session.started, prs };
+      const ack: AwaitingAck = { paneId, wasStarted: session.started, prs, ...(injected ? { injected: true } : {}) };
       store.updateSession(sessionId, {
         state: "busy",
         busy_since: now,
@@ -423,6 +426,7 @@ export class Dispatcher {
     const s = store.getSession(sessionId);
     if (!s) return false;
     const now = this.d.now();
+    if (store.getMeta(injectRetryKey(sessionId))) store.setMeta(injectRetryKey(sessionId), "");
     if (signal === "busy") {
       store.updateSession(sessionId, {
         state: "busy",
@@ -472,17 +476,31 @@ export class Dispatcher {
         ack = JSON.parse(s.awaiting_ack ?? "null") as AwaitingAck | null;
       } catch {}
       const pane = ack?.paneId ?? s.pane_id ?? "?";
-      const msg = `The agent didn't start within ${Math.round(timeoutMs / 1000)}s in pane ${pane}; check that pane. Sentinel will retry in a new pane.`;
-      store.updateSession(s.session_id, {
-        state: "idle",
-        busy_since: null,
-        agent_running: 0,
-        started: ack?.wasStarted ?? s.started,
-        pane_id: null,
-        tab_id: null,
-        awaiting_ack_since: null,
-        awaiting_ack: null,
-      });
+      const secs = Math.round(timeoutMs / 1000);
+      const retryKey = injectRetryKey(s.session_id);
+      // The agent was running when Sentinel typed the pointer, and probably still is (busy with the user,
+      // say): resuming it in a new pane would run the session twice. Type into the same pane once more,
+      // and fall back to a new pane only if that isn't picked up either.
+      const retryInPlace = !!ack?.injected && ack.paneId === s.pane_id && store.getMeta(retryKey) !== pane;
+      let msg: string;
+      if (retryInPlace) {
+        msg = `The agent in pane ${pane} didn't pick up the delivery within ${secs}s; Sentinel will type it there once more.`;
+        store.setMeta(retryKey, pane);
+        store.updateSession(s.session_id, { state: "idle", busy_since: null, awaiting_ack_since: null, awaiting_ack: null });
+      } else {
+        msg = `The agent didn't start within ${secs}s in pane ${pane}; check that pane. Sentinel will retry in a new pane.`;
+        if (store.getMeta(retryKey)) store.setMeta(retryKey, "");
+        store.updateSession(s.session_id, {
+          state: "idle",
+          busy_since: null,
+          agent_running: 0,
+          started: ack?.wasStarted ?? s.started,
+          pane_id: null,
+          tab_id: null,
+          awaiting_ack_since: null,
+          awaiting_ack: null,
+        });
+      }
       for (const [prId, ids] of Object.entries(ack?.prs ?? {})) {
         if (!store.getPr(prId)) continue;
         if (ids.length) store.unmarkSeen(prId, ids);

@@ -91,6 +91,8 @@ export interface AwaitingAck {
   wasStarted: number;
   /** Item ids delivered per PR; an empty list for a session start with no items. */
   prs: Record<string, string[]>;
+  /** Typed as a one-line pointer into an agent that was already running, rather than a launch. */
+  injected?: boolean;
 }
 
 /** Options for a session Sentinel creates itself rather than one handed off by an agent. */

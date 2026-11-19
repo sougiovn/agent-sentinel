@@ -868,6 +868,56 @@ describe("launch reliability", () => {
     expect(t.store.getPr(ID)!.last_status).toBe("fix_running");
   });
 
+  test("an unconfirmed pointer to a running agent is retyped in its pane once, then retried in a new pane", async () => {
+    let now = 1_000_000;
+    const t = await setup({ now: () => now });
+    t.gh.comment(ref, { id: 101, user: BOT });
+    await t.daemon.sentinel.tick();
+    const [pane] = [...t.mux.panes.keys()];
+    await t.daemon.handle("signal", { sessionId: "sess-1", signal: "idle" });
+
+    t.gh.comment(ref, { id: 102, user: BOT });
+    await t.daemon.sentinel.tick();
+    expect(t.mux.panes.get(pane!)!.lines[1]).toStartWith("Sentinel has new PR feedback");
+    now += 301_000;
+    await t.daemon.sentinel.tick(); // times out, then rolls back for the next poll
+    expect(t.store.getPr(ID)!.last_reason).toContain(`agent in pane ${pane} didn't pick up the delivery`);
+    let s = t.store.getSession("sess-1")!;
+    expect([s.pane_id, s.agent_running]).toEqual([pane!, 1]);
+
+    await t.daemon.sentinel.tick();
+    expect(t.mux.panes.size).toBe(1); // no second `claude --resume` of a session that's still running
+    expect(t.mux.panes.get(pane!)!.lines[2]).toStartWith("Sentinel has new PR feedback");
+
+    now += 301_000;
+    await t.daemon.sentinel.tick();
+    expect(t.store.getPr(ID)!.last_reason).toContain(`didn't start within 300s in pane ${pane}`);
+    s = t.store.getSession("sess-1")!;
+    expect([s.pane_id, s.agent_running]).toEqual([null, 0]);
+    await t.daemon.sentinel.tick();
+    expect(t.mux.panes.size).toBe(2);
+  });
+
+  test("a hook signal resets the in-pane retry, so a later unconfirmed pointer gets its own", async () => {
+    let now = 1_000_000;
+    const t = await setup({ now: () => now });
+    t.gh.comment(ref, { id: 101, user: BOT });
+    await t.daemon.sentinel.tick();
+    const [pane] = [...t.mux.panes.keys()];
+    const deliverAndTimeOut = async (id: number) => {
+      await t.daemon.handle("signal", { sessionId: "sess-1", signal: "idle" });
+      t.gh.comment(ref, { id, user: BOT });
+      await t.daemon.sentinel.tick();
+      now += 301_000;
+      await t.daemon.sentinel.tick();
+      expect(t.store.getPr(ID)!.last_reason).toContain(`agent in pane ${pane} didn't pick up the delivery`);
+      await t.daemon.sentinel.tick(); // retyped into the same pane
+    };
+    await deliverAndTimeOut(102);
+    await deliverAndTimeOut(103);
+    expect(t.mux.panes.size).toBe(1);
+  });
+
   test("a shell that never shows a prompt still gets the line after the wait gives up", async () => {
     const t = await setup();
     t.mux.slowShell = true;
