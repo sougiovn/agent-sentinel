@@ -43,8 +43,9 @@ export interface Multiplexer {
   createPane(opts: CreatePaneOptions): Promise<PaneRef>;
   /** The pane's current screen as plain text. */
   readScreen(paneId: string): Promise<string>;
-  /** Types a line into the pane and presses Enter. */
-  sendLine(paneId: string, text: string): Promise<void>;
+  /** Types text into the pane without pressing Enter. */
+  typeText(paneId: string, text: string): Promise<void>;
+  pressEnter(paneId: string): Promise<void>;
   /**
    * Brings the pane to the front: its session/workspace, tab and pane. Returns a warning when only part
    * of that worked (e.g. the app refused to switch sessions), so the caller can still report success.
@@ -84,6 +85,45 @@ export async function waitForShell(mux: Multiplexer, paneId: string, opts: WaitF
     await sleep(pollMs);
   }
   return false;
+}
+
+/** Types a line into the pane and presses Enter. */
+export async function sendLine(mux: Multiplexer, paneId: string, text: string): Promise<void> {
+  await mux.typeText(paneId, text);
+  await mux.pressEnter(paneId);
+}
+
+/** The pane's shell wasn't at its prompt, so a command typed there wasn't run. */
+export class ShellNotReadyError extends Error {}
+
+export interface RunInShellOptions {
+  /** Screen reads before giving up on seeing the typed line. */
+  maxReads?: number;
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** Whitespace-free form of a screen or line, so a command the terminal wrapped still matches. */
+const compact = (s: string) => s.replace(/\s+/g, "");
+
+/**
+ * Types a command into a pane's shell and presses Enter only once the screen ends with it. Anything else
+ * reading the keyboard (mise's "Trust them?" picker during shell startup, say) swallows part of the line,
+ * and Enter would then run the fragment, often stuck on an unclosed quote. Throws ShellNotReadyError and
+ * leaves the line unsubmitted when the screen never ends with it (2s by default).
+ */
+export async function runInShell(mux: Multiplexer, paneId: string, line: string, opts: RunInShellOptions = {}): Promise<void> {
+  const { maxReads = 8, pollMs = 250, sleep = Bun.sleep } = opts;
+  await mux.typeText(paneId, line);
+  const want = compact(line);
+  for (let i = 0; i < maxReads; i++) {
+    if (i) await sleep(pollMs);
+    const screen = compact(await mux.readScreen(paneId).catch(() => ""));
+    if (screen.endsWith(want)) return mux.pressEnter(paneId);
+  }
+  throw new ShellNotReadyError(
+    `Pane ${paneId} wasn't at a shell prompt: the command Sentinel typed didn't show up on its screen, so Sentinel didn't press Enter. Something may be asking a question there (mise's "Trust them?", say).`,
+  );
 }
 
 /** Recursively finds the first string value stored under `key`. */

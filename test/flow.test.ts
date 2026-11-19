@@ -838,8 +838,34 @@ describe("launch reliability", () => {
     t.gh.comment(ref, { id: 101 });
     await t.daemon.sentinel.tick();
     const [pane] = [...t.mux.panes.keys()];
-    expect(t.mux.reads.get(pane!)).toBe(7); // the screen never changes after its first text, so it must stay quiet for 6 more reads
+    // The screen never changes after its first text, so it must stay quiet for 6 more reads; one more
+    // read then finds the typed line on screen before Enter.
+    expect(t.mux.reads.get(pane!)).toBe(8);
     expect(t.mux.allLines()).toHaveLength(1);
+  });
+
+  test("a launch line swallowed by a shell startup question isn't submitted, and the retry opens a new pane", async () => {
+    const t = await setup();
+    t.mux.swallowNewPanes = true;
+    t.gh.comment(ref, { id: 101, body: "fix" });
+    await t.daemon.sentinel.tick();
+    const [first] = [...t.mux.panes.keys()];
+    expect(t.mux.allLines()).toEqual([]); // typed but Enter never pressed
+    expect(t.mux.typed.get(first!)).toContain("--resume 'sess-1'");
+    const pr = t.store.getPr(ID)!;
+    expect(pr.last_status).toBe("spawn_failed");
+    expect(pr.last_reason).toContain(`Pane ${first} wasn't at a shell prompt`);
+    expect(pr.last_reason).toContain("retry in a new pane");
+    const s = t.store.getSession("sess-1")!;
+    expect([s.pane_id, s.agent_running, s.awaiting_ack_since]).toEqual([null, 0, null]);
+
+    t.mux.swallowNewPanes = false;
+    await t.daemon.sentinel.tick();
+    expect(t.mux.panes.size).toBe(2);
+    expect(t.mux.panes.has(first!)).toBe(true); // left for the user to look at
+    const second = [...t.mux.panes.keys()].find((k) => k !== first)!;
+    expect(t.mux.panes.get(second)!.lines[0]).toContain("--resume 'sess-1'");
+    expect(t.store.getPr(ID)!.last_status).toBe("fix_running");
   });
 
   test("a shell that never shows a prompt still gets the line after the wait gives up", async () => {
@@ -848,7 +874,7 @@ describe("launch reliability", () => {
     t.gh.comment(ref, { id: 101 });
     await t.daemon.sentinel.tick();
     const [pane] = [...t.mux.panes.keys()];
-    expect(t.mux.reads.get(pane!)).toBe(40);
+    expect(t.mux.reads.get(pane!)).toBe(41); // 40 waiting, then one that finds the typed line
     expect(t.mux.allLines()).toHaveLength(1);
   });
 

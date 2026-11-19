@@ -111,8 +111,11 @@ export class HerdrMux implements Multiplexer {
     return execOk(this.run, ["herdr", "pane", "read", paneId, "--source", "visible", "--format", "text"]);
   }
 
-  async sendLine(paneId: string, text: string) {
+  async typeText(paneId: string, text: string) {
     await execOk(this.run, ["herdr", "pane", "send-text", paneId, text]);
+  }
+
+  async pressEnter(paneId: string) {
     await execOk(this.run, ["herdr", "pane", "send-keys", paneId, "enter"]);
   }
 }

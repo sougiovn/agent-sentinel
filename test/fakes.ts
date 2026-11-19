@@ -116,17 +116,31 @@ export class FakeMux implements Multiplexer {
   async createPane(opts: CreatePaneOptions): Promise<PaneRef> {
     const id = `block:${++this.n}`;
     this.panes.set(id, { tab: "window:1", lines: [], opts });
+    if (this.swallowNewPanes) this.swallowing.add(id);
     return { paneId: id, tabId: "window:1", homeId: opts.homeId ?? "session:home" };
   }
-  async sendLine(id: string, text: string) {
-    this.panes.get(id)!.lines.push(text);
+  /** Text typed into each pane since its last Enter. */
+  typed = new Map<string, string>();
+  async typeText(id: string, text: string) {
+    this.typed.set(id, (this.typed.get(id) ?? "") + text);
   }
-  /** Screen reads per pane; a new pane's shell shows a prompt unless `slowShell` is set. */
+  async pressEnter(id: string) {
+    this.panes.get(id)!.lines.push(this.typed.get(id) ?? "");
+    this.typed.delete(id);
+  }
+  /**
+   * Screen reads per pane; a new pane's shell shows a prompt unless `slowShell` is set, followed by what
+   * was typed. A pane in `swallowing` is stuck in something else reading the keyboard and shows no typing.
+   */
   reads = new Map<string, number>();
   slowShell = false;
+  swallowing = new Set<string>();
+  /** Makes every pane created from now on swallow its input, like a shell startup question. */
+  swallowNewPanes = false;
   async readScreen(id: string) {
     this.reads.set(id, (this.reads.get(id) ?? 0) + 1);
-    return this.slowShell ? "" : "$ ";
+    if (this.swallowing.has(id)) return "Trust them? All";
+    return `${this.slowShell ? "" : "$ "}${this.typed.get(id) ?? ""}`;
   }
   focused: PaneRef[] = [];
   focusWarning: string | undefined;

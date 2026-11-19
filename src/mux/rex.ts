@@ -142,8 +142,11 @@ export class RexMux implements Multiplexer {
     return this.rex(["capture", "-b", paneId]);
   }
 
-  async sendLine(paneId: string, text: string) {
+  async typeText(paneId: string, text: string) {
     await this.rex(["send", "-b", paneId, text]);
+  }
+
+  async pressEnter(paneId: string) {
     await this.rex(["send-key", "-b", paneId, "enter"]);
   }
 }

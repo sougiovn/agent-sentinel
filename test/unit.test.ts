@@ -21,7 +21,7 @@ import { claudeConfigFile, dismissTrustAlert, isDirTrusted, trustAlertDismissed 
 import type { Exec } from "../src/core/exec.ts";
 import { Store } from "../src/core/db.ts";
 import { RexMux } from "../src/mux/rex.ts";
-import { waitForShell, type CreatePaneOptions, type Multiplexer } from "../src/mux/mux.ts";
+import { runInShell, ShellNotReadyError, waitForShell, type CreatePaneOptions, type Multiplexer } from "../src/mux/mux.ts";
 import { GhCli } from "../src/github/gh.ts";
 import { normalizeRemote, RepoLocator } from "../src/core/repo-locate.ts";
 import { linkWorktrees, listRepos, namesTicket, parseWorktreeList } from "../src/core/worktrees.ts";
@@ -705,6 +705,42 @@ describe("waitForShell", () => {
   test("gives up on a blank screen, and read errors count as blank", async () => {
     const m = { readScreen: async () => Promise.reject(new Error("gone")) } as unknown as Multiplexer;
     expect(await waitForShell(m, "p", { ...noSleep, maxReads: 5 })).toBe(false);
+  });
+});
+
+describe("runInShell", () => {
+  const noSleep = { sleep: async () => {} };
+  const pane = (screen: (typed: string) => string) => {
+    const log: string[] = [];
+    let typed = "";
+    const mux = {
+      typeText: async (_: string, t: string) => void ((typed += t), log.push(`type ${t}`)),
+      pressEnter: async () => void log.push("enter"),
+      readScreen: async () => screen(typed),
+    } as unknown as Multiplexer;
+    return { mux, log };
+  };
+  const line = "cd '/repo' && 'claude' --resume 's1' -- \"$(cat '/p/s1.md')\"";
+
+  test("presses Enter once the screen ends with the line, even when the terminal wrapped it", async () => {
+    const { mux, log } = pane((typed) => `Last login: Thu\n➜  repo ${typed.slice(0, 20)}\n${typed.slice(20)}`);
+    await runInShell(mux, "p", line, noSleep);
+    expect(log).toEqual([`type ${line}`, "enter"]);
+  });
+
+  test("waits for the typed line to be drawn", async () => {
+    let reads = 0;
+    const { mux, log } = pane((typed) => (++reads < 3 ? "$ " : `$ ${typed}`));
+    await runInShell(mux, "p", line, noSleep);
+    expect(log.at(-1)).toBe("enter");
+    expect(reads).toBe(3);
+  });
+
+  test("leaves the line unsubmitted when something else ate part of it", async () => {
+    // mise's trust picker read the start of the line; only the rest reached the shell.
+    const { mux, log } = pane((typed) => `${typed}\nmise … Trust them? All\n➜  repo ${typed.slice(25)}`);
+    await expect(runInShell(mux, "p", line, noSleep)).rejects.toBeInstanceOf(ShellNotReadyError);
+    expect(log).toEqual([`type ${line}`]);
   });
 });
 

@@ -4,7 +4,7 @@ import type { Paths } from "../core/paths.ts";
 import { fromPrId } from "../core/pr-ref.ts";
 import type { AwaitingAck, Item, SessionRow } from "../core/types.ts";
 import { renderFixPrompt, rexNamingNote, type FixGroup } from "../evaluator/prompt.ts";
-import { waitForShell, type Multiplexer } from "../mux/mux.ts";
+import { runInShell, sendLine, ShellNotReadyError, waitForShell, type Multiplexer } from "../mux/mux.ts";
 import { injectionLine, launchCommand, writePromptFile, type HookSignal } from "./launcher.ts";
 
 export interface DispatcherDeps {
@@ -272,13 +272,14 @@ export class Dispatcher {
           this.d.self,
         );
 
+      const injected = !!(paneId && session.agent_running && session.started);
       if (!paneId) {
         paneId = (await this.openPane(mux, session)).paneId;
-        await mux.sendLine(paneId, launch());
-      } else if (session.agent_running && session.started) {
-        await mux.sendLine(paneId, injectionLine(promptFile, what));
+        await this.launchIn(mux, sessionId, paneId, launch());
+      } else if (injected) {
+        await sendLine(mux, paneId, injectionLine(promptFile, what));
       } else {
-        await mux.sendLine(paneId, launch());
+        await this.launchIn(mux, sessionId, paneId, launch());
       }
 
       const ack: AwaitingAck = { paneId, wasStarted: session.started, prs };
@@ -301,7 +302,21 @@ export class Dispatcher {
     }
   }
 
-  /** Creates a pane for the session in Sentinel's home session/workspace and records it on the session. */
+  /**
+   * Types the agent's launch line into the session's shell pane. When the shell isn't at its prompt, the
+   * pane is left as it is for the user to look at and dropped from the session, so the next delivery
+   * opens a new one.
+   */
+  private async launchIn(mux: Multiplexer, sessionId: string, paneId: string, line: string) {
+    try {
+      await runInShell(mux, paneId, line, { sleep: this.d.sleep });
+    } catch (e) {
+      if (!(e instanceof ShellNotReadyError)) throw e;
+      this.d.store.updateSession(sessionId, { pane_id: null, tab_id: null, agent_running: 0 });
+      throw new ShellNotReadyError(`${e.message} Check that pane; Sentinel will retry in a new pane.`);
+    }
+  }
+
   /** Creates a shell pane in Sentinel's home session/workspace and waits for its prompt. */
   private async createHomePane(mux: Multiplexer, opts: { cwd: string; label: string; ownTab?: boolean; focus?: boolean }) {
     const { store } = this.d;
@@ -332,7 +347,7 @@ export class Dispatcher {
     const mux = this.d.mux();
     await mux.ensureAvailable();
     const ref = await this.createHomePane(mux, { cwd: opts.cwd, label: opts.label, ownTab: true, focus: true });
-    await mux.sendLine(ref.paneId, opts.command);
+    await runInShell(mux, ref.paneId, opts.command, { sleep: this.d.sleep });
     const warning = await mux.focusPane(ref);
     this.d.log(`opened ${opts.label} in pane ${ref.paneId}`);
     return { paneId: ref.paneId, tabId: ref.tabId, ...(warning ? { warning } : {}) };
@@ -372,7 +387,7 @@ export class Dispatcher {
           this.d.paths,
           this.d.self,
         );
-        await mux.sendLine(ref.paneId, line);
+        await this.launchIn(mux, sessionId, ref.paneId, line);
         store.updateSession(sessionId, { state: "idle", busy_since: null, agent_running: 1, last_signal_at: this.d.now() });
       }
       const warning = await mux.focusPane(ref);
