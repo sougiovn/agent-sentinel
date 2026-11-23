@@ -239,6 +239,18 @@ describe("per-session queue", () => {
     expect(pane!.opts.label).toBe("web#1"); // named after the PR it fixes
   });
 
+  test("a session watching several PRs names its pane after the first plus a count", async () => {
+    const t = await setup();
+    for (const n of [2, 3]) {
+      t.gh.add(parsePrRef(`acme/web#${n}`));
+      await t.daemon.handle("watch", { prs: [`acme/web#${n}`], agent: "claude", sessionId: "sess-1", cwd: "/repo" });
+    }
+    t.gh.comment(ref, { id: 101 });
+    await t.daemon.sentinel.tick();
+    const [pane] = [...t.mux.panes.values()];
+    expect(pane!.opts.label).toMatch(/^web#\d\+2$/);
+  });
+
   test("paused session holds fixes until resumed", async () => {
     const t = await setup();
     await t.daemon.handle("pause", { sessionId: "sess-1", paused: true });

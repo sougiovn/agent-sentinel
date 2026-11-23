@@ -235,7 +235,9 @@ export class Dispatcher {
       const ref = fromPrId(pr.id);
       return `${ref.repo}#${ref.number}`;
     });
-    return prs.length ? prs.join(",") : `${session.agent}:${session.session_id.slice(0, 8)}`;
+    // One PR names the pane; more collapse to `<first>+<rest>` so the label stays short.
+    if (prs.length > 1) return `${prs[0]}+${prs.length - 1}`;
+    return prs[0] ?? `${session.agent}:${session.session_id.slice(0, 8)}`;
   }
 
   /** Types the prompt into the session's pane, creating the pane and launching the agent as needed. */

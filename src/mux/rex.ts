@@ -13,6 +13,14 @@ interface RexBlock {
  */
 const REX_ENV = { REX_SESSION: undefined, REX_BLOCK: undefined, REX_WINDOW: undefined };
 
+/** Rex rejects block and window labels longer than this. */
+export const REX_MAX_LABEL = 128;
+
+export function clipLabel(label: string): string {
+  // ASCII ellipsis: Rex may count bytes, and labels are ASCII PR refs / ticket keys in practice.
+  return label.length <= REX_MAX_LABEL ? label : `${label.slice(0, REX_MAX_LABEL - 3)}...`;
+}
+
 export class RexMux implements Multiplexer {
   readonly name = "rex" as const;
   private run: Exec;
@@ -56,6 +64,7 @@ export class RexMux implements Multiplexer {
   }
 
   async createPane(opts: CreatePaneOptions): Promise<PaneRef> {
+    opts = { ...opts, label: clipLabel(opts.label) };
     const sessionId = await this.findSession(opts.homeId, opts.homeName);
     if (!sessionId) {
       const out = parseJson(

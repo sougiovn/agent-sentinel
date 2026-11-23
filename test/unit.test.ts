@@ -20,7 +20,7 @@ import { fakeGit } from "./fakes.ts";
 import { claudeConfigFile, dismissTrustAlert, isDirTrusted, trustAlertDismissed } from "../src/core/claude-trust.ts";
 import type { Exec } from "../src/core/exec.ts";
 import { Store } from "../src/core/db.ts";
-import { RexMux } from "../src/mux/rex.ts";
+import { clipLabel, RexMux } from "../src/mux/rex.ts";
 import { runInShell, ShellNotReadyError, waitForShell, type CreatePaneOptions, type Multiplexer } from "../src/mux/mux.ts";
 import { GhCli } from "../src/github/gh.ts";
 import { normalizeRemote, RepoLocator } from "../src/core/repo-locate.ts";
@@ -877,6 +877,23 @@ describe("rex mux", () => {
     expect(win).toContain("--focus=true");
     await mux.createPane(opts({ homeId: first.homeId, layout: "tab-per-session" }));
     expect(rex.calls.filter((c) => c[1] === "window" && c[2] === "new").at(-1)).toContain("--focus=false");
+  });
+
+  test("clips labels to Rex's 128-character limit for panes and tabs", async () => {
+    const long = "x".repeat(200);
+    const rex = fakeRex();
+    const mux = new RexMux(rex.exec);
+    const first = await mux.createPane(opts({ label: long }));
+    await mux.createPane(opts({ homeId: first.homeId, label: long }));
+    await mux.createPane(opts({ homeId: first.homeId, label: long, ownTab: true }));
+    const rename = rex.calls.find((c) => c[1] === "block" && c[2] === "rename")!;
+    const split = rex.calls.find((c) => c[1] === "split")!;
+    const win = rex.calls.find((c) => c[1] === "window" && c[2] === "new")!;
+    for (const label of [rename[4]!, split[split.indexOf("--label") + 1]!, win[5]!]) {
+      expect(label).toHaveLength(128);
+      expect(label.endsWith("...")).toBe(true);
+    }
+    expect(clipLabel("CP-1")).toBe("CP-1");
   });
 
   test("focusPane focuses the block and asks the app to show its session", async () => {
