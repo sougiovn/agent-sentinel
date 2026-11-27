@@ -153,6 +153,7 @@ export interface SentinelConfig {
   jira: JiraConfig;
   routines: RoutinesConfig;
   notifications: NotificationsConfig;
+  remotes?: RemoteHostConfig[];
 }
 
 // ============================================================
@@ -552,3 +553,82 @@ export type TerminalServerMsg =
   | { type: "output"; data_b64: string }
   | { type: "title"; title: string }
   | { type: "exited"; exit_code: number | null };
+
+// ============================================================
+// Phase 2: Remote Hosts & Rich Git Diff Viewer
+// ============================================================
+
+export type RemoteTransport = "http" | "ssh_tunnel";
+
+export interface RemoteHostConfig {
+  id: string;
+  name: string;
+  transport: RemoteTransport;
+  url?: string | null;
+  sshTarget?: string | null;
+  remotePort: number;
+  token?: string | null;
+  tokenEnv?: string | null;
+}
+
+export interface RemoteHostStatus {
+  id: string;
+  name: string;
+  transport: RemoteTransport;
+  connected: boolean;
+  effective_url: string | null;
+  local_tunnel_port: number | null;
+  ssh_target: string | null;
+  remote_port: number;
+  has_token: boolean;
+  daemon_version: string | null;
+  sessions: number;
+  terminals: number;
+  prs: number;
+  error: string | null;
+}
+
+export type DiffScope = "working" | "staged" | "branch";
+
+export interface DiffFileSummary {
+  path: string;
+  old_path: string | null;
+  status: string; // "modified" | "added" | "deleted" | "renamed" | "untracked"
+  staged: boolean;
+  unstaged: boolean;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface DiffLine {
+  kind: string; // "context" | "add" | "delete" | "header" (also tolerates "del" | "meta")
+  old_line: number | null;
+  new_line: number | null;
+  content: string;
+}
+
+export interface DiffHunk {
+  header: string;
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  lines: DiffLine[];
+}
+
+export interface FileDiffDetail {
+  file: DiffFileSummary;
+  hunks: DiffHunk[];
+  truncated: boolean;
+}
+
+export interface SessionDiffSummary {
+  cwd: string;
+  scope: DiffScope;
+  branch: string | null;
+  base_ref: string | null;
+  files: DiffFileSummary[];
+  total_additions: number;
+  total_deletions: number;
+}

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use sentinel_protocol::RemoteHostConfig;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_FIX_TEMPLATE: &str = r#"Sentinel detected new activity on {{prUrl}} that needs your attention.
@@ -78,6 +79,9 @@ pub struct SentinelConfig {
     pub jira: JiraConfig,
     pub routines: RoutinesConfig,
     pub notifications: NotificationsConfig,
+    /// Phase 2: configured remote Sentinel hosts (Tailscale HTTP or SSH tunnel).
+    #[serde(default)]
+    pub remotes: Vec<RemoteHostConfig>,
 }
 
 impl Default for SentinelConfig {
@@ -104,6 +108,7 @@ impl Default for SentinelConfig {
             jira: JiraConfig::default(),
             routines: RoutinesConfig::default(),
             notifications: NotificationsConfig::default(),
+            remotes: Vec::new(),
         }
     }
 }

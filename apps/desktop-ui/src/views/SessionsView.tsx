@@ -18,6 +18,7 @@ import type {
   TimelineItem,
 } from "../lib/types";
 import { Badge, UiButton } from "../components/ui/primitives";
+import { DiffViewer } from "../components/DiffViewer";
 
 const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
 
@@ -51,6 +52,7 @@ export function SessionsView(props: {
   const [cleaningWorktree, setCleaningWorktree] = createSignal(false);
   const [showDoneGroup, setShowDoneGroup] = createSignal(true);
   const [searchQuery, setSearchQuery] = createSignal("");
+  const [sessionTab, setSessionTab] = createSignal<"chat" | "diff">("chat");
 
   const selectedSession = createMemo(
     () => props.sessions.find((s) => s.id === props.selectedSessionId) ?? null,
@@ -499,6 +501,42 @@ export function SessionsView(props: {
                 </div>
 
                 <div class="flex items-center gap-1.5">
+                  {/* Chat / Diff Segmented Tab Switch */}
+                  <div
+                    class="inline-flex items-center rounded-md border border-border bg-background p-0.5"
+                    role="tablist"
+                    aria-label="Session pane view"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sessionTab() === "chat" ? "true" : "false"}
+                      onClick={() => setSessionTab("chat")}
+                      class={[
+                        "rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                        sessionTab() === "chat"
+                          ? "bg-accent text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      ]}
+                    >
+                      Chat
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sessionTab() === "diff" ? "true" : "false"}
+                      onClick={() => setSessionTab("diff")}
+                      class={[
+                        "rounded px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                        sessionTab() === "diff"
+                          ? "bg-accent text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      ]}
+                    >
+                      Diff
+                    </button>
+                  </div>
+
                   <Show when={sess().worktree_path || sess().worktree_branch}>
                     <UiButton
                       variant="outline"
@@ -646,155 +684,172 @@ export function SessionsView(props: {
                 </div>
               </Show>
 
-              {/* ACP Chat Timeline */}
-              <div class="flex-1 space-y-3 overflow-y-auto px-4 py-3">
-                <For
-                  each={props.selectedTimeline}
-                  fallback={
-                    <div class="text-xs text-muted-foreground">
-                      Session ready ({sess().native_session_id ?? "initializing…"}) · updated{" "}
-                      {formatRelativeTime(sess().updated_at_ms)}. Send a prompt below.
+              {/* Main Body: Chat Timeline + Composer OR Git Diff Viewer */}
+              <Show
+                when={sessionTab() === "diff"}
+                fallback={
+                  <>
+                    {/* ACP Chat Timeline */}
+                    <div class="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+                      <For
+                        each={props.selectedTimeline}
+                        fallback={
+                          <div class="text-xs text-muted-foreground">
+                            Session ready ({sess().native_session_id ?? "initializing…"}) · updated{" "}
+                            {formatRelativeTime(sess().updated_at_ms)}. Send a prompt below.
+                          </div>
+                        }
+                      >
+                        {(item) => (
+                          <Switch>
+                            <Match when={item.type === "user_message" ? item : null}>
+                              {(msg) => (
+                                <div class="ml-auto max-w-3xl rounded-lg border border-border bg-secondary px-3.5 py-2 text-xs whitespace-pre-wrap">
+                                  <div class="mb-1 text-[10px] font-semibold uppercase text-muted-foreground">
+                                    You
+                                  </div>
+                                  {msg().text}
+                                </div>
+                              )}
+                            </Match>
+                            <Match when={item.type === "agent_thought" ? item : null}>
+                              {(thought) => (
+                                <details class="max-w-3xl rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-xs">
+                                  <summary class="cursor-pointer text-[11px] font-medium text-muted-foreground">
+                                    Thought
+                                  </summary>
+                                  <div class="mt-1.5 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">
+                                    {thought().text}
+                                  </div>
+                                </details>
+                              )}
+                            </Match>
+                            <Match when={item.type === "agent_message" ? item : null}>
+                              {(msg) => (
+                                <div class="max-w-3xl rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap">
+                                  {msg().text}
+                                </div>
+                              )}
+                            </Match>
+                            <Match when={item.type === "tool_call" ? item : null}>
+                              {(tc) => (
+                                <div class="max-w-3xl rounded-md border border-border bg-muted/60 px-3 py-2 text-xs">
+                                  <div class="flex items-center justify-between gap-2">
+                                    <span class="font-mono font-medium">
+                                      {tc().title}
+                                      <Show when={tc().kind}>
+                                        <span class="ml-1.5 text-[10px] font-normal text-muted-foreground">
+                                          ({tc().kind})
+                                        </span>
+                                      </Show>
+                                    </span>
+                                    <Badge variant={sessionStatusVariant(tc().status)}>
+                                      {tc().status}
+                                    </Badge>
+                                  </div>
+                                  <Show when={tc().raw_input}>
+                                    <pre class="mt-1.5 max-h-32 overflow-auto rounded bg-background/70 p-2 font-mono text-[11px] text-muted-foreground">
+                                      {JSON.stringify(tc().raw_input, null, 2)}
+                                    </pre>
+                                  </Show>
+                                  <Show when={tc().raw_output}>
+                                    <details class="mt-1.5">
+                                      <summary class="cursor-pointer text-[10px] text-muted-foreground">
+                                        Output
+                                      </summary>
+                                      <pre class="mt-1 max-h-40 overflow-auto rounded bg-background/70 p-2 font-mono text-[11px] text-muted-foreground">
+                                        {JSON.stringify(tc().raw_output, null, 2)}
+                                      </pre>
+                                    </details>
+                                  </Show>
+                                </div>
+                              )}
+                            </Match>
+                            <Match when={item.type === "permission_request" ? item : null}>
+                              {(perm) => (
+                                <div class="max-w-3xl rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
+                                  <div class="flex items-center justify-between gap-2">
+                                    <span class="font-medium text-amber-200">{perm().title}</span>
+                                    <Badge
+                                      variant={
+                                        perm().cancelled
+                                          ? "destructive"
+                                          : perm().resolved_option_id
+                                            ? "success"
+                                            : "warning"
+                                      }
+                                    >
+                                      {perm().cancelled
+                                        ? "denied"
+                                        : perm().resolved_option_id
+                                          ? `resolved: ${perm().resolved_option_id}`
+                                          : "pending"}
+                                    </Badge>
+                                  </div>
+                                </div>
+                              )}
+                            </Match>
+                            <Match when={item.type === "turn_finished" ? item : null}>
+                              {(done) => (
+                                <div class="text-[11px] text-muted-foreground">
+                                  — Turn finished ({done().stop_reason}) —
+                                </div>
+                              )}
+                            </Match>
+                            <Match when={item.type === "error" ? item : null}>
+                              {(err) => (
+                                <div class="max-w-3xl rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                                  Error: {err().message}
+                                </div>
+                              )}
+                            </Match>
+                          </Switch>
+                        )}
+                      </For>
                     </div>
-                  }
-                >
-                  {(item) => (
-                    <Switch>
-                      <Match when={item.type === "user_message" ? item : null}>
-                        {(msg) => (
-                          <div class="ml-auto max-w-3xl rounded-lg border border-border bg-secondary px-3.5 py-2 text-xs whitespace-pre-wrap">
-                            <div class="mb-1 text-[10px] font-semibold uppercase text-muted-foreground">
-                              You
-                            </div>
-                            {msg().text}
-                          </div>
-                        )}
-                      </Match>
-                      <Match when={item.type === "agent_thought" ? item : null}>
-                        {(thought) => (
-                          <details class="max-w-3xl rounded-md border border-border/60 bg-muted/40 px-3 py-1.5 text-xs">
-                            <summary class="cursor-pointer text-[11px] font-medium text-muted-foreground">
-                              Thought
-                            </summary>
-                            <div class="mt-1.5 whitespace-pre-wrap font-mono text-[11px] text-muted-foreground">
-                              {thought().text}
-                            </div>
-                          </details>
-                        )}
-                      </Match>
-                      <Match when={item.type === "agent_message" ? item : null}>
-                        {(msg) => (
-                          <div class="max-w-3xl rounded-lg border border-border bg-card px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap">
-                            {msg().text}
-                          </div>
-                        )}
-                      </Match>
-                      <Match when={item.type === "tool_call" ? item : null}>
-                        {(tc) => (
-                          <div class="max-w-3xl rounded-md border border-border bg-muted/60 px-3 py-2 text-xs">
-                            <div class="flex items-center justify-between gap-2">
-                              <span class="font-mono font-medium">
-                                {tc().title}
-                                <Show when={tc().kind}>
-                                  <span class="ml-1.5 text-[10px] font-normal text-muted-foreground">
-                                    ({tc().kind})
-                                  </span>
-                                </Show>
-                              </span>
-                              <Badge variant={sessionStatusVariant(tc().status)}>
-                                {tc().status}
-                              </Badge>
-                            </div>
-                            <Show when={tc().raw_input}>
-                              <pre class="mt-1.5 max-h-32 overflow-auto rounded bg-background/70 p-2 font-mono text-[11px] text-muted-foreground">
-                                {JSON.stringify(tc().raw_input, null, 2)}
-                              </pre>
-                            </Show>
-                            <Show when={tc().raw_output}>
-                              <details class="mt-1.5">
-                                <summary class="cursor-pointer text-[10px] text-muted-foreground">
-                                  Output
-                                </summary>
-                                <pre class="mt-1 max-h-40 overflow-auto rounded bg-background/70 p-2 font-mono text-[11px] text-muted-foreground">
-                                  {JSON.stringify(tc().raw_output, null, 2)}
-                                </pre>
-                              </details>
-                            </Show>
-                          </div>
-                        )}
-                      </Match>
-                      <Match when={item.type === "permission_request" ? item : null}>
-                        {(perm) => (
-                          <div class="max-w-3xl rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs">
-                            <div class="flex items-center justify-between gap-2">
-                              <span class="font-medium text-amber-200">{perm().title}</span>
-                              <Badge
-                                variant={
-                                  perm().cancelled
-                                    ? "destructive"
-                                    : perm().resolved_option_id
-                                      ? "success"
-                                      : "warning"
-                                }
-                              >
-                                {perm().cancelled
-                                  ? "denied"
-                                  : perm().resolved_option_id
-                                    ? `resolved: ${perm().resolved_option_id}`
-                                    : "pending"}
-                              </Badge>
-                            </div>
-                          </div>
-                        )}
-                      </Match>
-                      <Match when={item.type === "turn_finished" ? item : null}>
-                        {(done) => (
-                          <div class="text-[11px] text-muted-foreground">
-                            — Turn finished ({done().stop_reason}) —
-                          </div>
-                        )}
-                      </Match>
-                      <Match when={item.type === "error" ? item : null}>
-                        {(err) => (
-                          <div class="max-w-3xl rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
-                            Error: {err().message}
-                          </div>
-                        )}
-                      </Match>
-                    </Switch>
-                  )}
-                </For>
-              </div>
 
-              {/* Composer */}
-              <div class="shrink-0 border-t border-border bg-card/60 p-3">
-                <div class="flex gap-2">
-                  <textarea
-                    rows={2}
-                    value={promptInput()}
-                    onInput={(e) => setPromptInput(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-                        e.preventDefault();
-                        void handleSendPrompt();
-                      }
-                    }}
-                    placeholder="Send a prompt to this ACP session… (Ctrl+Enter to send)"
-                    class="flex-1 resize-none rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    {/* Composer */}
+                    <div class="shrink-0 border-t border-border bg-card/60 p-3">
+                      <div class="flex gap-2">
+                        <textarea
+                          rows={2}
+                          value={promptInput()}
+                          onInput={(e) => setPromptInput(e.currentTarget.value)}
+                          onKeyDown={(e) => {
+                            if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                              e.preventDefault();
+                              void handleSendPrompt();
+                            }
+                          }}
+                          placeholder="Send a prompt to this ACP session… (Ctrl+Enter to send)"
+                          class="flex-1 resize-none rounded-md border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                        />
+                        <UiButton
+                          disabled={
+                            sendingPrompt() ||
+                            !promptInput().trim() ||
+                            sess().status === "starting" ||
+                            sess().status === "exited"
+                          }
+                          onClick={handleSendPrompt}
+                          class="self-end"
+                        >
+                          Send
+                        </UiButton>
+                      </div>
+                    </div>
+                  </>
+                }
+              >
+                <div class="min-h-0 flex-1 overflow-hidden">
+                  <DiffViewer
+                    sessionId={sess().id}
+                    cwd={sess().cwd}
+                    prId={selectedSessionPrs()[0]?.id ?? null}
+                    onError={props.onError}
                   />
-                  <UiButton
-                    disabled={
-                      sendingPrompt() ||
-                      !promptInput().trim() ||
-                      sess().status === "starting" ||
-                      sess().status === "exited"
-                    }
-                    onClick={handleSendPrompt}
-                    class="self-end"
-                  >
-                    Send
-                  </UiButton>
                 </div>
-              </div>
+              </Show>
             </>
           )}
         </Show>

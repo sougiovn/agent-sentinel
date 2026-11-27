@@ -697,6 +697,127 @@ pub struct AttachMultiplexerRequest {
     pub cwd: Option<String>,
 }
 
+// ============================================================
+// Phase 2: Remote Hosts & Rich Git Diff Viewer
+// ============================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteTransport {
+    #[default]
+    Http,
+    SshTunnel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHostConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub transport: RemoteTransport,
+    /// Direct HTTP/HTTPS URL (e.g. Tailscale Serve URL or loopback URL) for `http` transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// SSH destination (e.g. `dev@my-server`) for `ssh_tunnel` transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_target: Option<String>,
+    /// Remote loopback port on the SSH host (default 47821).
+    #[serde(default = "default_remote_port")]
+    pub remote_port: u16,
+    /// Optional Bearer token (stored in local config; prefer `tokenEnv` when possible).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// Optional environment variable name holding the Bearer token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+}
+
+fn default_remote_port() -> u16 {
+    47821
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteHostStatus {
+    pub id: String,
+    pub name: String,
+    pub transport: RemoteTransport,
+    pub connected: bool,
+    pub effective_url: Option<String>,
+    pub local_tunnel_port: Option<u16>,
+    pub ssh_target: Option<String>,
+    pub remote_port: u16,
+    pub has_token: bool,
+    pub daemon_version: Option<String>,
+    pub sessions: usize,
+    pub terminals: usize,
+    pub prs: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffScope {
+    #[default]
+    Working,
+    Staged,
+    Branch,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffFileSummary {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: String,
+    pub staged: bool,
+    pub unstaged: bool,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffLine {
+    pub kind: String,
+    pub old_line: Option<u32>,
+    pub new_line: Option<u32>,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiffHunk {
+    pub header: String,
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileDiffDetail {
+    pub file: DiffFileSummary,
+    pub hunks: Vec<DiffHunk>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionDiffSummary {
+    pub cwd: String,
+    pub scope: DiffScope,
+    pub branch: Option<String>,
+    pub base_ref: Option<String>,
+    pub files: Vec<DiffFileSummary>,
+    pub total_additions: u32,
+    pub total_deletions: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageFileRequest {
+    pub cwd: String,
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalServerMsg {

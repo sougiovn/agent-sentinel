@@ -7,8 +7,8 @@ use clap::{Parser, Subcommand};
 use sentinel_core::routines::{RoutineScan, scan_routines};
 use sentinel_protocol::{
     AgentDiagnostic, AgentKind, DaemonStatus, DraftRequest, HumanCommentRow, MultiplexerInfo,
-    PrListEntry, RepoView, RoutineListEntry, RunRoutineResult, TicketRow, WatchPrRequest,
-    WatchPrResult,
+    PrListEntry, RemoteHostStatus, RepoView, RoutineListEntry, RunRoutineResult,
+    SessionDiffSummary, TicketRow, WatchPrRequest, WatchPrResult,
 };
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -21,6 +21,14 @@ const EMBEDDED_SKILL: &str = include_str!("../../../skills/sentinel/SKILL.md");
 struct Cli {
     #[arg(long, env = "SENTINEL_HOME")]
     sentinel_home: Option<PathBuf>,
+
+    /// Target a remote daemon by URL (http/https) or configured remote host ID
+    #[arg(long, env = "SENTINEL_HOST")]
+    host: Option<String>,
+
+    /// Bearer token for direct `--host <url>` remote requests
+    #[arg(long, env = "SENTINEL_TOKEN")]
+    token: Option<String>,
 
     #[command(subcommand)]
     command: Commands,
@@ -105,6 +113,19 @@ enum Commands {
     },
     /// List available multiplexer power-ups (Rex, Herdr, hc, tmux) and their live sessions
     Mux {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List configured remote Sentinel hosts and their connection status
+    Remotes {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show git diff summary for a directory (default: current directory)
+    Diff {
+        cwd: Option<String>,
+        #[arg(long, default_value = "working")]
+        scope: String,
         #[arg(long)]
         json: bool,
     },
@@ -223,6 +244,134 @@ fn decode_chunked(input: &str) -> String {
     out
 }
 
+/// Minimal HTTP/HTTPS client via `curl` for remote `--host` targeting (supports Tailscale TLS
+/// and SSH loopback tunnels without extra TLS crate dependencies).
+async fn http_request<T: DeserializeOwned>(
+    base_url: &str,
+    token: Option<&str>,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<T> {
+    let url = format!("{}{}", base_url.trim_end_matches('/'), path);
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.args([
+        "-sS",
+        "--max-time",
+        "30",
+        "-X",
+        method,
+        "-H",
+        "Content-Type: application/json",
+        "-w",
+        "\n%{http_code}",
+    ]);
+    if let Some(tok) = token.filter(|t| !t.is_empty()) {
+        cmd.arg("-H").arg(format!("Authorization: Bearer {tok}"));
+    }
+    if body.is_some() {
+        cmd.args(["--data-binary", "@-"]);
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().context("failed to invoke `curl` for remote host request")?;
+    if let Some(payload) = body
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        stdin.write_all(payload.as_bytes()).await?;
+        drop(stdin);
+    }
+
+    let output = child.wait_with_output().await?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!("remote request failed for {url}: {}", stderr.trim());
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (resp_body, status_str) = text
+        .rsplit_once('\n')
+        .unwrap_or(("", text.trim()));
+    let status_code: u16 = status_str.trim().parse().unwrap_or(500);
+    if status_code >= 400 {
+        bail!("remote daemon error (HTTP {status_code}): {}", resp_body.trim());
+    }
+    serde_json::from_str(resp_body)
+        .with_context(|| format!("failed parsing remote daemon response: {}", resp_body.trim()))
+}
+
+struct DaemonClient {
+    sock: PathBuf,
+    host_url: Option<String>,
+    token: Option<String>,
+}
+
+impl DaemonClient {
+    async fn resolve(sock: PathBuf, host: Option<String>, token: Option<String>) -> Result<Self> {
+        let Some(raw_host) = host.filter(|h| !h.trim().is_empty()) else {
+            return Ok(Self {
+                sock,
+                host_url: None,
+                token,
+            });
+        };
+        let trimmed = raw_host.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            return Ok(Self {
+                sock,
+                host_url: Some(trimmed.trim_end_matches('/').to_string()),
+                token,
+            });
+        }
+        // Resolve a named remote host via the local daemon (connects SSH tunnel if needed).
+        let connect_path = format!("/api/remotes/{}/connect", url_encode_query(trimmed));
+        let status: RemoteHostStatus = uds_request(&sock, "POST", &connect_path, None)
+            .await
+            .with_context(|| format!("failed to connect remote host `{trimmed}` via local daemon"))?;
+        let effective_url = status.effective_url.ok_or_else(|| {
+            anyhow::anyhow!(
+                "remote host `{trimmed}` is unreachable ({})",
+                status.error.unwrap_or_else(|| "offline".into())
+            )
+        })?;
+        let resolved_token = if token.is_some() {
+            token
+        } else {
+            let tok_path = format!("/api/remotes/{}/token", url_encode_query(trimmed));
+            let tok_res: serde_json::Value =
+                uds_request(&sock, "GET", &tok_path, None).await.unwrap_or_default();
+            tok_res
+                .get("token")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+        };
+        Ok(Self {
+            sock,
+            host_url: Some(effective_url.trim_end_matches('/').to_string()),
+            token: resolved_token,
+        })
+    }
+
+    fn is_remote(&self) -> bool {
+        self.host_url.is_some()
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> Result<T> {
+        match self.host_url.as_deref() {
+            None => uds_request(&self.sock, method, path, body).await,
+            Some(base) => http_request(base, self.token.as_deref(), method, path, body).await,
+        }
+    }
+}
+
 async fn ensure_daemon_started(home: &Path) -> Result<DaemonStatus> {
     let sock = socket_path(home);
     if let Ok(st) = uds_request::<DaemonStatus>(&sock, "GET", "/api/status", None).await {
@@ -319,9 +468,13 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let home = resolve_home(cli.sentinel_home);
     let sock = socket_path(&home);
+    let client = DaemonClient::resolve(sock.clone(), cli.host, cli.token).await?;
 
     match cli.command {
         Commands::Start => {
+            if client.is_remote() {
+                bail!("`start` is only supported for the local daemon (omit --host)");
+            }
             let st = ensure_daemon_started(&home).await?;
             println!(
                 "Sentinel v2 daemon running (pid {}, runtime={}, prs={}, sessions={}, terminals={})",
@@ -329,17 +482,20 @@ async fn main() -> Result<()> {
             );
         }
         Commands::Stop => {
-            let _: serde_json::Value = uds_request(&sock, "POST", "/api/stop", None).await?;
+            let _: serde_json::Value = client.request("POST", "/api/stop", None).await?;
             println!("Sentinel daemon stopped.");
         }
         Commands::Restart => {
+            if client.is_remote() {
+                bail!("`restart` is only supported for the local daemon (omit --host)");
+            }
             let _ = uds_request::<serde_json::Value>(&sock, "POST", "/api/stop", None).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             let st = ensure_daemon_started(&home).await?;
             println!("Sentinel v2 daemon restarted (pid {}).", st.pid);
         }
         Commands::Status { json } => {
-            let st: DaemonStatus = uds_request(&sock, "GET", "/api/status", None).await?;
+            let st: DaemonStatus = client.request("GET", "/api/status", None).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&st)?);
             } else {
@@ -360,7 +516,7 @@ async fn main() -> Result<()> {
             }
         }
         Commands::Reload => {
-            let res: serde_json::Value = uds_request(&sock, "POST", "/api/reload", None).await?;
+            let res: serde_json::Value = client.request("POST", "/api/reload", None).await?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::Watch {
@@ -370,7 +526,9 @@ async fn main() -> Result<()> {
             cwd,
             include_existing,
         } => {
-            let _ = ensure_daemon_started(&home).await?;
+            if !client.is_remote() {
+                let _ = ensure_daemon_started(&home).await?;
+            }
             let (agent_kind, sid) =
                 detect_agent_and_session(agent.as_deref(), session.as_deref())?;
             let dir = cwd.unwrap_or_else(|| {
@@ -390,7 +548,7 @@ async fn main() -> Result<()> {
             };
             let body = serde_json::to_string(&req)?;
             let results: Vec<WatchPrResult> =
-                uds_request(&sock, "POST", "/api/prs/watch", Some(&body)).await?;
+                client.request("POST", "/api/prs/watch", Some(&body)).await?;
             let mut failed = false;
             for r in results {
                 if r.ok {
@@ -406,11 +564,11 @@ async fn main() -> Result<()> {
         }
         Commands::Unwatch { pr } => {
             let q = format!("/api/prs?pr={}", url_encode_query(&pr));
-            let res: serde_json::Value = uds_request(&sock, "DELETE", &q, None).await?;
+            let res: serde_json::Value = client.request("DELETE", &q, None).await?;
             println!("{}", serde_json::to_string(&res)?);
         }
         Commands::List { json } => {
-            let prs: Vec<PrListEntry> = uds_request(&sock, "GET", "/api/prs", None).await?;
+            let prs: Vec<PrListEntry> = client.request("GET", "/api/prs", None).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&prs)?);
             } else if prs.is_empty() {
@@ -433,12 +591,12 @@ async fn main() -> Result<()> {
                 Some(p) => format!("/api/prs/check?pr={}", url_encode_query(&p)),
                 None => "/api/prs/check".into(),
             };
-            let res: serde_json::Value = uds_request(&sock, "POST", &path, None).await?;
+            let res: serde_json::Value = client.request("POST", &path, None).await?;
             println!("{}", serde_json::to_string_pretty(&res)?);
         }
         Commands::Comments { pr, json } => {
             let path = format!("/api/pr-comments?pr={}", url_encode_query(&pr));
-            let rows: Vec<HumanCommentRow> = uds_request(&sock, "GET", &path, None).await?;
+            let rows: Vec<HumanCommentRow> = client.request("GET", &path, None).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&rows)?);
             } else {
@@ -476,12 +634,12 @@ async fn main() -> Result<()> {
             };
             let body = serde_json::to_string(&req)?;
             let _: serde_json::Value =
-                uds_request(&sock, "POST", "/api/pr-draft", Some(&body)).await?;
+                client.request("POST", "/api/pr-draft", Some(&body)).await?;
             println!("Draft saved.");
         }
         Commands::Tickets { action, json } => match action {
             None => {
-                let rows: Vec<TicketRow> = uds_request(&sock, "GET", "/api/tickets", None).await?;
+                let rows: Vec<TicketRow> = client.request("GET", "/api/tickets", None).await?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&rows)?);
                 } else {
@@ -497,19 +655,19 @@ async fn main() -> Result<()> {
             }
             Some(TicketAction::Check) => {
                 let res: serde_json::Value =
-                    uds_request(&sock, "POST", "/api/tickets/check", None).await?;
+                    client.request("POST", "/api/tickets/check", None).await?;
                 println!("{}", serde_json::to_string_pretty(&res)?);
             }
             Some(TicketAction::Dismiss { key }) => {
                 let path = format!("/api/tickets/{}/dismiss", url_encode_query(&key));
-                let res: serde_json::Value = uds_request(&sock, "POST", &path, None).await?;
+                let res: serde_json::Value = client.request("POST", &path, None).await?;
                 println!("{}", serde_json::to_string(&res)?);
             }
         },
         Commands::Routines { action, json } => match action {
             None => {
                 let rows: Vec<RoutineListEntry> =
-                    uds_request(&sock, "GET", "/api/routines", None).await?;
+                    client.request("GET", "/api/routines", None).await?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&rows)?);
                 } else {
@@ -541,7 +699,7 @@ async fn main() -> Result<()> {
             }
             Some(RoutineAction::Run { id }) => {
                 let path = format!("/api/routines/{}/run", url_encode_query(&id));
-                let res: RunRoutineResult = uds_request(&sock, "POST", &path, None).await?;
+                let res: RunRoutineResult = client.request("POST", &path, None).await?;
                 if res.ok {
                     println!("Started routine `{id}` (session {})", res.session_id.unwrap_or_default());
                 } else {
@@ -550,7 +708,7 @@ async fn main() -> Result<()> {
             }
         },
         Commands::Repos { json } => {
-            let view: RepoView = uds_request(&sock, "GET", "/api/repos", None).await?;
+            let view: RepoView = client.request("GET", "/api/repos", None).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&view)?);
             } else {
@@ -570,7 +728,7 @@ async fn main() -> Result<()> {
         }
         Commands::Agents { json } => {
             let diags: Vec<AgentDiagnostic> =
-                uds_request(&sock, "GET", "/api/agents/diagnostics", None).await?;
+                client.request("GET", "/api/agents/diagnostics", None).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&diags)?);
             } else {
@@ -588,7 +746,7 @@ async fn main() -> Result<()> {
         }
         Commands::Mux { json } => {
             let muxes: Vec<MultiplexerInfo> =
-                uds_request(&sock, "GET", "/api/multiplexers", None).await?;
+                client.request("GET", "/api/multiplexers", None).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&muxes)?);
             } else {
@@ -601,6 +759,59 @@ async fn main() -> Result<()> {
                         m.supports_embed_attach,
                         m.sessions.len(),
                         m.detail
+                    );
+                }
+            }
+        }
+        Commands::Remotes { json } => {
+            let remotes: Vec<RemoteHostStatus> =
+                client.request("GET", "/api/remotes", None).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&remotes)?);
+            } else if remotes.is_empty() {
+                println!("No remote hosts configured.");
+            } else {
+                for r in remotes {
+                    let st = if r.connected { "connected" } else { "offline" };
+                    println!(
+                        "{:<16} {:<10} sessions={} prs={} {}",
+                        r.name,
+                        st,
+                        r.sessions,
+                        r.prs,
+                        r.effective_url
+                            .or(r.error)
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        Commands::Diff { cwd, scope, json } => {
+            let dir = cwd.unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|_| ".".into())
+            });
+            let path = format!(
+                "/api/git/diff?cwd={}&scope={}",
+                url_encode_query(&dir),
+                url_encode_query(&scope)
+            );
+            let diff: SessionDiffSummary = client.request("GET", &path, None).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&diff)?);
+            } else {
+                println!(
+                    "Branch: {} | +{} -{} ({} files)",
+                    diff.branch.as_deref().unwrap_or("HEAD"),
+                    diff.total_additions,
+                    diff.total_deletions,
+                    diff.files.len()
+                );
+                for f in diff.files {
+                    println!(
+                        "  [{:<9}] {:<40} +{} -{}",
+                        f.status, f.path, f.additions, f.deletions
                     );
                 }
             }
@@ -634,7 +845,7 @@ async fn main() -> Result<()> {
                 .or_else(|| std::env::var("CODEX_THREAD_ID").ok());
             if let Some(session_id) = sid {
                 let body = serde_json::json!({ "session_id": session_id, "signal": signal }).to_string();
-                let _ = uds_request::<serde_json::Value>(&sock, "POST", "/api/hook", Some(&body)).await;
+                let _ = client.request::<serde_json::Value>("POST", "/api/hook", Some(&body)).await;
             }
         }
     }

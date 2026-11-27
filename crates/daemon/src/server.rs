@@ -11,13 +11,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::{SinkExt, StreamExt};
 use sentinel_core::config::SentinelConfig;
+use sentinel_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_file};
 use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_core::worktrees::{create_isolated_worktree, remove_isolated_worktree};
 use sentinel_protocol::{
     AgentKind, AttachMultiplexerRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent,
-    DaemonStatus, DraftRequest, PromptRequest, ResolveApprovalRequest, ResolveCommentRequest,
-    RuntimeKind, SetPermissionModeRequest, TerminalClientMsg, TerminalServerMsg,
-    UpdateAgentConfigRequest, WatchPrRequest,
+    DaemonStatus, DiffScope, DraftRequest, PromptRequest, RemoteHostConfig, ResolveApprovalRequest,
+    ResolveCommentRequest, RuntimeKind, SetPermissionModeRequest, StageFileRequest,
+    TerminalClientMsg, TerminalServerMsg, UpdateAgentConfigRequest, WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -27,6 +28,7 @@ use crate::acp::detect_available_agents;
 use crate::diagnostics::{install_acp_adapter, run_agent_diagnostics};
 use crate::engine::SentinelEngine;
 use crate::mux::MultiplexerRegistry;
+use crate::remotes::RemoteHostManager;
 use crate::traits::{AgentRuntime, TerminalBackend, TerminalStreamEvent};
 
 #[derive(Clone)]
@@ -39,6 +41,7 @@ pub struct AppState {
     pub agents: Arc<dyn AgentRuntime>,
     pub terminals: Arc<dyn TerminalBackend>,
     pub multiplexers: Arc<MultiplexerRegistry>,
+    pub remotes: Arc<RemoteHostManager>,
     pub engine: Arc<SentinelEngine>,
     pub events: broadcast::Sender<DaemonEvent>,
     pub shutdown_tx: mpsc::UnboundedSender<()>,
@@ -59,6 +62,25 @@ pub struct PrQuery {
 pub struct OptionalPrQuery {
     token: Option<String>,
     pr: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DiffQuery {
+    token: Option<String>,
+    #[serde(default)]
+    scope: DiffScope,
+    base: Option<String>,
+    cwd: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FileDiffQuery {
+    token: Option<String>,
+    path: String,
+    #[serde(default)]
+    scope: DiffScope,
+    base: Option<String>,
+    cwd: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -153,6 +175,22 @@ pub fn build_router(state: AppState) -> Router {
         // Multiplexer Power-Ups (Rex, Herdr, hc, tmux)
         .route("/api/multiplexers", get(list_multiplexers))
         .route("/api/multiplexers/{name}/attach", post(attach_multiplexer))
+        // Phase 2: Remote Hosts (Tailscale HTTP / SSH Tunnel)
+        .route("/api/remotes", get(list_remotes).post(upsert_remote))
+        .route(
+            "/api/remotes/{id}",
+            axum::routing::delete(delete_remote),
+        )
+        .route("/api/remotes/{id}/connect", post(connect_remote))
+        .route("/api/remotes/{id}/disconnect", post(disconnect_remote))
+        .route("/api/remotes/{id}/token", get(remote_token))
+        // Phase 2: Rich Git Diff Viewer (per session or arbitrary repo/worktree cwd)
+        .route("/api/sessions/{id}/diff", get(session_diff))
+        .route("/api/sessions/{id}/diff/file", get(session_file_diff))
+        .route("/api/git/diff", get(git_diff))
+        .route("/api/git/diff/file", get(git_file_diff))
+        .route("/api/git/stage", post(git_stage))
+        .route("/api/git/unstage", post(git_unstage))
         // Terminals
         .route("/api/terminals", get(list_terminals).post(create_terminal))
         .route(
@@ -618,6 +656,275 @@ async fn attach_multiplexer(
         Ok(term) => (StatusCode::CREATED, Json(term)).into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- Phase 2: Remote Hosts ----
+
+async fn list_remotes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.remotes.list_statuses().await).into_response()
+}
+
+async fn upsert_remote(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(host): Json<RemoteHostConfig>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    if let Err(err) = RemoteHostManager::validate_host(&host) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    let mut cfg = state.engine.config.read().await.clone();
+    if let Some(existing) = cfg.remotes.iter_mut().find(|r| r.id == host.id) {
+        *existing = host.clone();
+    } else {
+        cfg.remotes.push(host.clone());
+    }
+    if let Err(err) = state.engine.update_config(cfg).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    match state.remotes.connect(&host.id).await {
+        Ok(st) => (StatusCode::CREATED, Json(st)).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_remote(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    state.remotes.disconnect(&id).await;
+    let mut cfg = state.engine.config.read().await.clone();
+    let before = cfg.remotes.len();
+    cfg.remotes.retain(|r| r.id != id);
+    let removed = cfg.remotes.len() < before;
+    if let Err(err) = state.engine.update_config(cfg).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    Json(serde_json::json!({ "removed": removed })).into_response()
+}
+
+async fn connect_remote(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.remotes.connect(&id).await {
+        Ok(st) => Json(st).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn disconnect_remote(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let disconnected = state.remotes.disconnect(&id).await;
+    Json(serde_json::json!({ "disconnected": disconnected })).into_response()
+}
+
+async fn remote_token(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.remotes.resolved_token_for(&id).await {
+        Ok(tok) => Json(serde_json::json!({ "token": tok })).into_response(),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- Phase 2: Rich Git Diff Viewer ----
+
+async fn session_diff(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<DiffQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let Some(detail) = state.agents.get_session(&id).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        )
+            .into_response();
+    };
+    match diff_summary(&detail.session.cwd, q.scope, q.base.as_deref()).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn session_file_diff(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<FileDiffQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let Some(detail) = state.agents.get_session(&id).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        )
+            .into_response();
+    };
+    match file_diff_detail(&detail.session.cwd, &q.path, q.scope, q.base.as_deref()).await {
+        Ok(diff) => Json(diff).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn git_diff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DiffQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let Some(cwd) = q.cwd.as_deref().filter(|s| !s.is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "cwd query parameter is required" })),
+        )
+            .into_response();
+    };
+    match diff_summary(cwd, q.scope, q.base.as_deref()).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn git_file_diff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<FileDiffQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let Some(cwd) = q.cwd.as_deref().filter(|s| !s.is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "cwd query parameter is required" })),
+        )
+            .into_response();
+    };
+    match file_diff_detail(cwd, &q.path, q.scope, q.base.as_deref()).await {
+        Ok(diff) => Json(diff).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn git_stage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<StageFileRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match stage_file(&body.cwd, &body.path).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn git_unstage(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<StageFileRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match unstage_file(&body.cwd, &body.path).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),

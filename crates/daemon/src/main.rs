@@ -4,6 +4,7 @@ mod engine;
 mod mux;
 mod notify;
 mod pty;
+mod remotes;
 mod server;
 mod traits;
 
@@ -25,6 +26,7 @@ use crate::acp::AcpRuntimeManager;
 use crate::engine::SentinelEngine;
 use crate::mux::MultiplexerRegistry;
 use crate::pty::EmbeddedGhosttyBackend;
+use crate::remotes::RemoteHostManager;
 use crate::server::{AppState, build_router};
 
 #[derive(Debug, Parser)]
@@ -116,6 +118,7 @@ async fn main() -> Result<()> {
     ));
     let terminals = Arc::new(EmbeddedGhosttyBackend::new(events_tx.clone()));
     let multiplexers = Arc::new(MultiplexerRegistry::default_registry());
+    let remotes = Arc::new(RemoteHostManager::new(Arc::clone(&config)));
     let engine = Arc::new(SentinelEngine::new(
         sentinel_home.clone(),
         store,
@@ -138,6 +141,7 @@ async fn main() -> Result<()> {
         agents,
         terminals,
         multiplexers,
+        remotes: Arc::clone(&remotes),
         engine,
         events: events_tx,
         shutdown_tx,
@@ -183,6 +187,7 @@ async fn main() -> Result<()> {
     }
     info!("shutting down sentinel-daemon");
 
+    remotes.shutdown_all().await;
     uds_handle.abort();
     if let Some(h) = tcp_handle {
         h.abort();

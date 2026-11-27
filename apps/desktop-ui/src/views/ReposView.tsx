@@ -1,7 +1,15 @@
 import { For, Show, createSignal } from "solid-js";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@ui-sdk/solid";
 import { folderName, repoGroupFromPrId } from "../lib/format";
 import type { RepoView } from "../lib/types";
 import { Badge, UiButton } from "../components/ui/primitives";
+import { DiffViewer } from "../components/DiffViewer";
 
 export function ReposView(props: {
   repoView: RepoView | null;
@@ -10,8 +18,14 @@ export function ReposView(props: {
   onSpawnShell: (cwd: string, title?: string) => void;
   onJumpToPr: (prId: string) => void;
   onJumpToTickets: () => void;
+  onError?: (msg: string) => void;
 }) {
   const [rescanning, setRescanning] = createSignal(false);
+  const [diffTarget, setDiffTarget] = createSignal<{
+    cwd: string;
+    title: string;
+    prId: string | null;
+  } | null>(null);
 
   async function handleRescan() {
     setRescanning(true);
@@ -141,6 +155,19 @@ export function ReposView(props: {
                         <div class="flex shrink-0 items-center gap-1.5">
                           <UiButton
                             size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setDiffTarget({
+                                cwd: wt().path,
+                                title: `${folderName(repo().path)} · ${wt().branch ?? folderName(wt().path)}`,
+                                prId: wt().prs[0] ?? null,
+                              })
+                            }
+                          >
+                            Diff
+                          </UiButton>
+                          <UiButton
+                            size="sm"
                             variant="default"
                             onClick={() => props.onStartAcpSession(wt().path)}
                           >
@@ -168,6 +195,35 @@ export function ReposView(props: {
           </For>
         </Show>
       </div>
+
+      {/* Worktree Git Diff Modal */}
+      <Dialog
+        open={diffTarget() !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiffTarget(null);
+        }}
+      >
+        <DialogBackdrop class="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs" />
+        <DialogContent class="fixed left-1/2 top-1/2 z-50 flex h-[82vh] w-[94vw] max-w-6xl -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-2xl">
+          <DialogTitle class="sr-only">
+            {diffTarget()?.title ?? "Worktree Git Diff"}
+          </DialogTitle>
+          <DialogDescription class="sr-only">
+            Inspect working tree, staged, and branch git diffs for this worktree
+          </DialogDescription>
+          <Show when={diffTarget()}>
+            {(target) => (
+              <DiffViewer
+                cwd={target().cwd}
+                prId={target().prId}
+                title={target().title}
+                onError={props.onError}
+                onClose={() => setDiffTarget(null)}
+              />
+            )}
+          </Show>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

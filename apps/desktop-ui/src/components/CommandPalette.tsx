@@ -35,6 +35,8 @@ export function CommandPalette(props: {
   onRefreshAllPrs: () => void;
   onToggleTerminalDrawer: () => void;
   onOpenApprovalsInbox: () => void;
+  onOpenRemotes: () => void;
+  activeHostName: string;
 }) {
   const [query, setQuery] = createSignal("");
   const [activeIndex, setActiveIndex] = createSignal(0);
@@ -99,6 +101,16 @@ export function CommandPalette(props: {
         badgeVariant: props.pendingApprovalsCount > 0 ? "warning" : "secondary",
         keywords: "approvals inbox permissions pending allow deny",
         run: () => props.onOpenApprovalsInbox(),
+      },
+      {
+        id: "action:switch-host",
+        group: "Actions",
+        title: "Switch Host / Manage Remote Hosts",
+        subtitle: `Currently connected to ${props.activeHostName}`,
+        badge: props.activeHostName,
+        badgeVariant: props.activeHostName === "Local" ? "secondary" : "warning",
+        keywords: "remote host ssh tailscale vps switch connect",
+        run: () => props.onOpenRemotes(),
       },
       // Views
       {
