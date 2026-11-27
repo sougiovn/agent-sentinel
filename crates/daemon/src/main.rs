@@ -1,0 +1,154 @@
+mod acp;
+mod pty;
+mod server;
+mod traits;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use sentinel_protocol::DaemonEvent;
+use tokio::net::{TcpListener, UnixListener};
+use tokio::sync::broadcast;
+use tracing::info;
+
+use crate::acp::AcpRuntimeManager;
+use crate::pty::EmbeddedGhosttyBackend;
+use crate::server::{AppState, build_router};
+
+#[derive(Debug, Parser)]
+#[command(name = "sentinel-daemon", version, about = "Agent Sentinel v2 daemon")]
+struct Args {
+    /// Directory for Sentinel state (defaults to $SENTINEL_HOME or ~/.config/sentinel)
+    #[arg(long, env = "SENTINEL_HOME")]
+    sentinel_home: Option<PathBuf>,
+
+    /// Unix socket path (defaults to <sentinel_home>/sentinel-v2.sock)
+    #[arg(long)]
+    socket: Option<PathBuf>,
+
+    /// Optional loopback HTTP/WS listen address (e.g. 127.0.0.1:47821) for web dev preview
+    #[arg(long)]
+    listen: Option<SocketAddr>,
+
+    /// Optional bearer token required for HTTP/WS requests
+    #[arg(long, env = "SENTINEL_DAEMON_TOKEN")]
+    token: Option<String>,
+}
+
+fn default_sentinel_home() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".config").join("sentinel")
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "sentinel_daemon=info,tower_http=info".into()),
+        )
+        .init();
+
+    let args = Args::parse();
+    let sentinel_home = args.sentinel_home.unwrap_or_else(default_sentinel_home);
+    std::fs::create_dir_all(&sentinel_home)
+        .with_context(|| format!("failed to create {}", sentinel_home.display()))?;
+
+    let socket_path = args
+        .socket
+        .unwrap_or_else(|| sentinel_home.join("sentinel-v2.sock"));
+    if socket_path.exists() {
+        let _ = std::fs::remove_file(&socket_path);
+    }
+
+    let started_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+
+    let (events_tx, _) = broadcast::channel::<DaemonEvent>(1024);
+    let agents = Arc::new(AcpRuntimeManager::new(events_tx.clone()));
+    let terminals = Arc::new(EmbeddedGhosttyBackend::new(events_tx.clone()));
+
+    let state = AppState {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        pid: std::process::id(),
+        started_at_ms,
+        sentinel_home: sentinel_home.display().to_string(),
+        auth_token: args.token,
+        agents,
+        terminals,
+        events: events_tx,
+    };
+
+    let uds_router = build_router(state.clone());
+    let uds_listener = UnixListener::bind(&socket_path)
+        .with_context(|| format!("failed to bind Unix socket {}", socket_path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
+    }
+    info!(socket = %socket_path.display(), "sentinel-daemon listening on Unix socket");
+
+    let uds_handle = tokio::spawn(async move {
+        if let Err(err) = axum::serve(uds_listener, uds_router).await {
+            tracing::error!(%err, "Unix socket server exited");
+        }
+    });
+
+    let tcp_handle = if let Some(addr) = args.listen {
+        if !addr.ip().is_loopback() {
+            anyhow::bail!("refusing to bind non-loopback address {addr}; bind 127.0.0.1 only");
+        }
+        let tcp_router = build_router(state);
+        let tcp_listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("failed to bind TCP {addr}"))?;
+        info!(%addr, "sentinel-daemon listening on loopback HTTP/WS");
+        Some(tokio::spawn(async move {
+            if let Err(err) = axum::serve(tcp_listener, tcp_router).await {
+                tracing::error!(%err, "TCP server exited");
+            }
+        }))
+    } else {
+        None
+    };
+
+    shutdown_signal().await;
+    info!("shutting down sentinel-daemon");
+
+    uds_handle.abort();
+    if let Some(h) = tcp_handle {
+        h.abort();
+    }
+    let _ = std::fs::remove_file(&socket_path);
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+}
