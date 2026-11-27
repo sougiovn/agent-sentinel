@@ -20,6 +20,7 @@ import {
 } from "@ui-sdk/solid";
 import { api, wsUrl } from "./lib/api";
 import type {
+  ActiveView,
   DaemonEvent,
   DaemonStatus,
   PendingApproval,
@@ -35,14 +36,25 @@ import type {
 import { Badge, UiButton } from "./components/ui/primitives";
 import { TerminalPane } from "./components/TerminalPane";
 import { NewSessionDialog } from "./components/NewSessionDialog";
+import { ApprovalsInbox } from "./components/ApprovalsInbox";
+import { CommandPalette } from "./components/CommandPalette";
 import { SessionsView } from "./views/SessionsView";
 import { PrsView } from "./views/PrsView";
 import { TicketsView } from "./views/TicketsView";
 import { RoutinesView } from "./views/RoutinesView";
 import { ReposView } from "./views/ReposView";
+import { AgentsView } from "./views/AgentsView";
 import { SettingsView } from "./views/SettingsView";
 
-type ActiveView = "sessions" | "prs" | "tickets" | "routines" | "repos" | "settings";
+interface ToastNotice {
+  id: string;
+  event: string;
+  title: string;
+  body: string;
+  session_id: string | null;
+  url: string | null;
+  ts: number;
+}
 
 export function App() {
   const [activeView, setActiveView] = createSignal<ActiveView>("sessions");
@@ -75,6 +87,15 @@ export function App() {
   const [selectedTerminalId, setSelectedTerminalId] = createSignal<string | null>(null);
   const [showTerminalDrawer, setShowTerminalDrawer] = createSignal(false);
 
+  // Global Approvals Inbox, Command Palette & Notifications state
+  const [approvalsInboxOpen, setApprovalsInboxOpen] = createSignal(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
+  const [toasts, setToasts] = createSignal<ToastNotice[]>([]);
+  const [notifPermission, setNotifPermission] = createSignal<NotificationPermission | "unsupported">(
+    typeof Notification !== "undefined" ? Notification.permission : "unsupported",
+  );
+  const toastTimers = new Map<string, number>();
+
   // Shared New Session Dialog state
   const [newSessionOpen, setNewSessionOpen] = createSignal(false);
   const [newSessionInitialCwd, setNewSessionInitialCwd] = createSignal<string | undefined>(
@@ -96,8 +117,20 @@ export function App() {
     return id ? (store.approvals[id] ?? []) : [];
   });
 
+  const allPendingApprovals = createMemo(() => {
+    const list: PendingApproval[] = [];
+    for (const arr of Object.values(store.approvals)) {
+      if (arr) list.push(...arr);
+    }
+    list.sort((a, b) => a.created_at_ms - b.created_at_ms);
+    return list;
+  });
+
   const totalPendingApprovals = createMemo(() =>
-    store.sessions.reduce((acc, s) => acc + s.pending_approvals, 0),
+    Math.max(
+      allPendingApprovals().length,
+      store.sessions.reduce((acc, s) => acc + s.pending_approvals, 0),
+    ),
   );
   const totalOpenHumanComments = createMemo(() =>
     store.prs.reduce((acc, p) => acc + p.human_open, 0),
@@ -162,20 +195,68 @@ export function App() {
     }
   }
 
+  function dismissToast(id: string) {
+    const timer = toastTimers.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimers.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }
+
+  function pushToast(ev: {
+    event: string;
+    title: string;
+    body: string;
+    session_id: string | null;
+    url: string | null;
+  }) {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const toast: ToastNotice = {
+      id,
+      event: ev.event,
+      title: ev.title,
+      body: ev.body,
+      session_id: ev.session_id,
+      url: ev.url,
+      ts: Date.now(),
+    };
+    setToasts((prev) => [...prev.slice(-4), toast]);
+    const timer = window.setTimeout(() => dismissToast(id), 6500);
+    toastTimers.set(id, timer);
+  }
+
+  async function handleRequestNotificationPermission() {
+    if (typeof Notification === "undefined") return;
+    try {
+      const result = await Notification.requestPermission();
+      setNotifPermission(result);
+    } catch {
+      // Ignore permission request errors in restricted contexts
+    }
+  }
+
   async function refreshAll() {
     try {
-      const [status, sessions, terminals, prs, tickets, routines, repoView] = await Promise.all([
-        api.status(),
-        api.listSessions(),
-        api.listTerminals(),
-        api.listPrs(),
-        api.listTickets(),
-        api.listRoutines(),
-        api.listRepos(),
-      ]);
+      const [status, sessions, approvals, terminals, prs, tickets, routines, repoView] =
+        await Promise.all([
+          api.status(),
+          api.listSessions(),
+          api.listApprovals(),
+          api.listTerminals(),
+          api.listPrs(),
+          api.listTickets(),
+          api.listRoutines(),
+          api.listRepos(),
+        ]);
       setDaemonStatus(status);
+      const approvalsBySession: Record<string, PendingApproval[]> = {};
+      for (const a of approvals) {
+        (approvalsBySession[a.session_id] ??= []).push(a);
+      }
       setStore((s) => {
         s.sessions = sessions;
+        s.approvals = approvalsBySession;
         s.terminals = terminals;
         s.prs = prs;
         s.tickets = tickets;
@@ -215,6 +296,24 @@ export function App() {
         });
     },
   );
+
+  // Global Cmd/Ctrl+K shortcut & toast timer cleanup
+  onSettled(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCommandPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      for (const timer of toastTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      toastTimers.clear();
+    };
+  });
 
   // Connect global daemon event WebSocket with auto-reconnect
   onSettled(() => {
@@ -367,6 +466,24 @@ export function App() {
         void refreshRoutines();
         void refreshStatus();
         break;
+      case "notification":
+        pushToast(ev);
+        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+          try {
+            const notif = new Notification(ev.title, { body: ev.body });
+            notif.onclick = () => {
+              window.focus();
+              if (ev.session_id) {
+                jumpToSession(ev.session_id);
+              } else if (ev.url) {
+                window.open(ev.url, "_blank", "noopener,noreferrer");
+              }
+            };
+          } catch {
+            // Ignore Web Notification failures in unsupported environments
+          }
+        }
+        break;
       case "hello":
         break;
     }
@@ -404,12 +521,33 @@ export function App() {
     setActiveView("prs");
   }
 
+  async function handleRefreshAllPrs() {
+    try {
+      const res = await api.refreshPrs();
+      await Promise.all([refreshPrs(), refreshTickets(), refreshStatus()]);
+      if (!res.accepted && res.error) {
+        setGlobalError(res.error);
+      } else {
+        pushToast({
+          event: "prs_refreshed",
+          title: "PR & Ticket Refresh Complete",
+          body: `Checked ${res.checked.length} PR(s) and ${res.tickets.length} ticket(s).`,
+          session_id: null,
+          url: null,
+        });
+      }
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   const navItems: Array<{ id: ActiveView; label: string }> = [
     { id: "sessions", label: "Sessions" },
     { id: "prs", label: "PRs" },
     { id: "tickets", label: "Tickets" },
     { id: "routines", label: "Routines" },
     { id: "repos", label: "Repos" },
+    { id: "agents", label: "Agents & Mux" },
     { id: "settings", label: "Settings" },
   ];
 
@@ -479,6 +617,40 @@ export function App() {
         </div>
 
         <div class="flex shrink-0 items-center gap-1.5">
+          <Show when={totalPendingApprovals() > 0}>
+            <button
+              type="button"
+              onClick={() => setApprovalsInboxOpen(true)}
+              title="Open Global Approvals Inbox"
+              class="inline-flex h-7 items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/25 cursor-pointer"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+              <span>
+                {totalPendingApprovals()}{" "}
+                {totalPendingApprovals() === 1 ? "Approval" : "Approvals"}
+              </span>
+            </button>
+          </Show>
+          <Show when={notifPermission() === "default"}>
+            <UiButton
+              variant="ghost"
+              size="icon"
+              title="Enable desktop notifications"
+              onClick={() => void handleRequestNotificationPermission()}
+            >
+              <span aria-hidden="true" class="text-xs">
+                🔔
+              </span>
+            </UiButton>
+          </Show>
+          <button
+            type="button"
+            title="Command Palette (Cmd/Ctrl+K)"
+            onClick={() => setCommandPaletteOpen(true)}
+            class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/70 px-2 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+          >
+            <span>⌘K</span>
+          </button>
           <UiButton variant="outline" size="sm" onClick={() => setShowTerminalDrawer((v) => !v)}>
             {showTerminalDrawer()
               ? `Hide Terminal (${store.terminals.length})`
@@ -580,6 +752,23 @@ export function App() {
                     onSpawnShell={(cwd, title) => handleSpawnTerminal(cwd, undefined, title)}
                     onJumpToPr={jumpToPr}
                     onJumpToTickets={() => setActiveView("tickets")}
+                  />
+                </Match>
+                <Match when={activeView() === "agents"}>
+                  <AgentsView
+                    onAttachedTerminal={(term) => {
+                      setStore((s) => {
+                        if (!s.terminals.some((t) => t.id === term.id)) {
+                          s.terminals.push(term);
+                        }
+                      });
+                      setSelectedTerminalId(term.id);
+                      setShowTerminalDrawer(true);
+                    }}
+                    onConfigUpdated={async () => {
+                      await refreshStatus();
+                    }}
+                    onError={(msg) => setGlobalError(msg)}
                   />
                 </Match>
                 <Match when={activeView() === "settings"}>
@@ -691,6 +880,105 @@ export function App() {
         }}
         onError={(msg) => setGlobalError(msg)}
       />
+
+      {/* Global Approvals Inbox */}
+      <ApprovalsInbox
+        open={approvalsInboxOpen()}
+        onOpenChange={(o) => setApprovalsInboxOpen(o)}
+        approvals={allPendingApprovals()}
+        sessions={store.sessions}
+        onJumpToSession={jumpToSession}
+        onError={(msg) => setGlobalError(msg)}
+      />
+
+      {/* Command Palette (Cmd/Ctrl+K) */}
+      <CommandPalette
+        open={commandPaletteOpen()}
+        onOpenChange={(o) => setCommandPaletteOpen(o)}
+        sessions={store.sessions}
+        terminals={store.terminals}
+        showTerminalDrawer={showTerminalDrawer()}
+        pendingApprovalsCount={totalPendingApprovals()}
+        onNavigate={(view) => setActiveView(view)}
+        onSelectSession={jumpToSession}
+        onSelectTerminal={(id) => {
+          setSelectedTerminalId(id);
+          setShowTerminalDrawer(true);
+        }}
+        onNewAcpSession={() => openNewSessionDialog(undefined, "acp")}
+        onNewShell={() => void handleSpawnTerminal()}
+        onRefreshAllPrs={() => void handleRefreshAllPrs()}
+        onToggleTerminalDrawer={() => setShowTerminalDrawer((v) => !v)}
+        onOpenApprovalsInbox={() => setApprovalsInboxOpen(true)}
+      />
+
+      {/* Bottom-Right Notification Toasts */}
+      <Show when={toasts().length > 0}>
+        <div
+          aria-live="polite"
+          class="pointer-events-none fixed bottom-4 right-4 z-50 flex w-84 max-w-[calc(100vw-2rem)] flex-col gap-2"
+        >
+          <For each={toasts()} keyed={(t) => t.id}>
+            {(toast) => (
+              <div class="pointer-events-auto rounded-lg border border-border bg-card/95 p-3 shadow-xl backdrop-blur-sm">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <Badge variant="info">{toast().event}</Badge>
+                      <span class="truncate text-xs font-semibold text-foreground">
+                        {toast().title}
+                      </span>
+                    </div>
+                    <Show when={toast().body}>
+                      <p class="mt-1 text-xs text-muted-foreground leading-snug">
+                        {toast().body}
+                      </p>
+                    </Show>
+                  </div>
+                  <button
+                    type="button"
+                    title="Dismiss notification"
+                    onClick={() => dismissToast(toast().id)}
+                    class="rounded px-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </div>
+                <Show when={toast().session_id || toast().url}>
+                  <div class="mt-2 flex items-center gap-2">
+                    <Show when={toast().session_id}>
+                      {(sid) => (
+                        <UiButton
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            jumpToSession(sid());
+                            dismissToast(toast().id);
+                          }}
+                        >
+                          Open Session
+                        </UiButton>
+                      )}
+                    </Show>
+                    <Show when={toast().url}>
+                      {(url) => (
+                        <a
+                          href={url()}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          class="text-[11px] font-medium text-sky-400 underline hover:text-sky-300"
+                        >
+                          Open Link
+                        </a>
+                      )}
+                    </Show>
+                  </div>
+                </Show>
+              </div>
+            )}
+          </For>
+        </div>
+      </Show>
     </div>
   );
 }

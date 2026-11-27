@@ -1,8 +1,8 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use sentinel_protocol::{
-    AgentKind, CreateTerminalRequest, PermissionMode, SessionDetail, SessionSummary,
-    TerminalSummary,
+    AgentKind, CreateTerminalRequest, MultiplexerSessionInfo, PendingApproval, PermissionMode,
+    SessionDetail, SessionSummary, TerminalSummary,
 };
 use tokio::sync::broadcast;
 
@@ -50,13 +50,17 @@ pub trait AgentRuntime: Send + Sync {
         permission_mode: PermissionMode,
         model: Option<String>,
         effort: Option<String>,
+        worktree_path: Option<String>,
+        worktree_branch: Option<String>,
         manual: bool,
     ) -> Result<SessionSummary>;
     async fn list_sessions(&self) -> Vec<SessionSummary>;
     async fn get_session(&self, id: &str) -> Option<SessionDetail>;
+    async fn list_all_approvals(&self) -> Vec<PendingApproval>;
     async fn send_prompt(&self, id: &str, text: String) -> Result<()>;
     async fn cancel_turn(&self, id: &str) -> Result<()>;
     async fn set_paused(&self, id: &str, paused: bool) -> Result<()>;
+    async fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<()>;
     async fn resolve_approval(
         &self,
         session_id: &str,
@@ -68,9 +72,9 @@ pub trait AgentRuntime: Send + Sync {
 
 /// Extensibility trait for optional external multiplexer power-ups (Rex, Herdr, `hc`, tmux).
 #[async_trait]
-#[allow(dead_code)]
 pub trait MultiplexerPowerUp: Send + Sync {
     fn name(&self) -> &'static str;
-    async fn is_available(&self) -> bool;
-    async fn attach_command(&self, target: &str) -> Result<Vec<String>>;
+    fn supports_embed_attach(&self) -> bool;
+    async fn inspect(&self) -> (bool, String, Vec<MultiplexerSessionInfo>);
+    async fn attach_command(&self, target: Option<&str>) -> Result<Vec<String>>;
 }

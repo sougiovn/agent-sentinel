@@ -10,6 +10,7 @@ import {
 } from "../lib/format";
 import type {
   PendingApproval,
+  PermissionMode,
   PrListEntry,
   SessionSummary,
   TerminalSummary,
@@ -17,6 +18,8 @@ import type {
   TimelineItem,
 } from "../lib/types";
 import { Badge, UiButton } from "../components/ui/primitives";
+
+const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
 
 interface WorkspaceGroup {
   key: string;
@@ -44,6 +47,8 @@ export function SessionsView(props: {
 }) {
   const [promptInput, setPromptInput] = createSignal("");
   const [sendingPrompt, setSendingPrompt] = createSignal(false);
+  const [updatingPermMode, setUpdatingPermMode] = createSignal(false);
+  const [cleaningWorktree, setCleaningWorktree] = createSignal(false);
   const [showDoneGroup, setShowDoneGroup] = createSignal(true);
   const [searchQuery, setSearchQuery] = createSignal("");
 
@@ -167,6 +172,28 @@ export function SessionsView(props: {
     }
   }
 
+  async function handleSetPermissionMode(id: string, mode: PermissionMode) {
+    setUpdatingPermMode(true);
+    try {
+      await api.setPermissionMode(id, mode);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpdatingPermMode(false);
+    }
+  }
+
+  async function handleCleanupWorktree(id: string) {
+    setCleaningWorktree(true);
+    try {
+      await api.cleanupWorktree(id);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCleaningWorktree(false);
+    }
+  }
+
   function renderSessionRow(session: () => SessionSummary) {
     const linkedPrs = createMemo(() => prsBySession().get(session().id) ?? []);
     const linkedTickets = createMemo(() => ticketsBySession().get(session().id) ?? []);
@@ -210,6 +237,7 @@ export function SessionsView(props: {
         <Show
           when={
             session().pending_approvals > 0 ||
+            Boolean(session().worktree_branch) ||
             linkedPrs().length > 0 ||
             linkedTickets().length > 0 ||
             session().eval_cost_usd > 0
@@ -218,6 +246,13 @@ export function SessionsView(props: {
           <div class="flex flex-wrap items-center gap-1 pt-0.5">
             <Show when={session().pending_approvals > 0}>
               <Badge variant="warning">{session().pending_approvals} approval</Badge>
+            </Show>
+            <Show when={session().worktree_branch}>
+              {(branch) => (
+                <Badge variant="info" title={session().worktree_path ?? undefined}>
+                  ⎇ {branch()}
+                </Badge>
+              )}
             </Show>
             <For each={linkedPrs()}>
               {(pr) => (
@@ -410,7 +445,46 @@ export function SessionsView(props: {
                     <Badge variant="warning">paused</Badge>
                   </Show>
                   <Badge variant="secondary">{sess().agent}</Badge>
-                  <Badge variant="secondary">{permissionModeLabel(sess().permission_mode)}</Badge>
+                  {/* Live Permission Policy Pill Switcher */}
+                  <div
+                    class="inline-flex items-center rounded-md border border-border bg-background p-0.5"
+                    role="group"
+                    aria-label="Permission mode"
+                  >
+                    <For each={PERMISSION_MODES}>
+                      {(mode) => (
+                        <button
+                          type="button"
+                          disabled={updatingPermMode() || sess().status === "exited"}
+                          title={`Switch permission policy to ${permissionModeLabel(mode)}`}
+                          onClick={() => {
+                            if (sess().permission_mode !== mode) {
+                              void handleSetPermissionMode(sess().id, mode);
+                            }
+                          }}
+                          class={[
+                            "rounded px-1.5 py-0.5 font-mono text-[10px] font-medium transition-colors cursor-pointer disabled:opacity-50",
+                            sess().permission_mode === mode
+                              ? mode === "auto_all"
+                                ? "bg-amber-500/20 text-amber-300"
+                                : mode === "auto_edit"
+                                  ? "bg-sky-500/20 text-sky-300"
+                                  : "bg-accent text-foreground"
+                              : "text-muted-foreground hover:text-foreground",
+                          ]}
+                        >
+                          {mode}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  <Show when={sess().worktree_branch}>
+                    {(branch) => (
+                      <Badge variant="info" title={sess().worktree_path ?? undefined}>
+                        ⎇ {branch()}
+                      </Badge>
+                    )}
+                  </Show>
                   <Show when={sess().model}>
                     {(m) => <Badge variant="secondary">{m()}</Badge>}
                   </Show>
@@ -425,6 +499,21 @@ export function SessionsView(props: {
                 </div>
 
                 <div class="flex items-center gap-1.5">
+                  <Show when={sess().worktree_path || sess().worktree_branch}>
+                    <UiButton
+                      variant="outline"
+                      size="sm"
+                      disabled={cleaningWorktree()}
+                      title={
+                        sess().worktree_path
+                          ? `Remove isolated worktree at ${sess().worktree_path}`
+                          : "Cleanup isolated worktree"
+                      }
+                      onClick={() => void handleCleanupWorktree(sess().id)}
+                    >
+                      {cleaningWorktree() ? "Cleaning…" : "Cleanup Worktree"}
+                    </UiButton>
+                  </Show>
                   <UiButton
                     variant="outline"
                     size="sm"

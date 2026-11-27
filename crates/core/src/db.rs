@@ -289,6 +289,8 @@ impl Store {
         permission_mode: PermissionMode,
         model: Option<&str>,
         effort: Option<&str>,
+        worktree_path: Option<&str>,
+        worktree_branch: Option<&str>,
         manual: bool,
         now_ms: i64,
     ) -> Result<()> {
@@ -297,8 +299,9 @@ impl Store {
             r#"
             INSERT INTO sessions (
               session_id, agent, cwd, state, paused, agent_running, started,
-              model, effort, runtime_kind, permission_mode, title, created_at, updated_at, manual
-            ) VALUES (?1, ?2, ?3, 'idle', 0, 0, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)
+              model, effort, runtime_kind, permission_mode, worktree_path, worktree_branch,
+              title, created_at, updated_at, manual
+            ) VALUES (?1, ?2, ?3, 'idle', 0, 0, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)
             ON CONFLICT(session_id) DO UPDATE SET
               agent = excluded.agent,
               cwd = excluded.cwd,
@@ -306,6 +309,8 @@ impl Store {
               effort = COALESCE(excluded.effort, sessions.effort),
               runtime_kind = excluded.runtime_kind,
               permission_mode = excluded.permission_mode,
+              worktree_path = COALESCE(excluded.worktree_path, sessions.worktree_path),
+              worktree_branch = COALESCE(excluded.worktree_branch, sessions.worktree_branch),
               title = COALESCE(excluded.title, sessions.title),
               updated_at = excluded.updated_at,
               manual = MAX(sessions.manual, excluded.manual)
@@ -318,10 +323,34 @@ impl Store {
                 effort,
                 runtime_kind.as_str(),
                 permission_mode.as_str(),
+                worktree_path,
+                worktree_branch,
                 title,
                 now_ms,
                 if manual { 1 } else { 0 },
             ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_session_permission_mode(
+        &self,
+        session_id: &str,
+        mode: PermissionMode,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET permission_mode = ?2 WHERE session_id = ?1",
+            params![session_id, mode.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_session_worktree(&self, session_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET worktree_path = NULL, worktree_branch = NULL WHERE session_id = ?1",
+            params![session_id],
         )?;
         Ok(())
     }
@@ -383,6 +412,7 @@ impl Store {
             SELECT
               s.session_id, s.agent, s.runtime_kind, s.cwd, s.title, s.state,
               s.paused, s.permission_mode, s.model, s.effort, s.native_session_id,
+              s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL)
             FROM sessions s
@@ -404,6 +434,7 @@ impl Store {
             SELECT
               s.session_id, s.agent, s.runtime_kind, s.cwd, s.title, s.state,
               s.paused, s.permission_mode, s.model, s.effort, s.native_session_id,
+              s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL)
             FROM sessions s
@@ -1263,12 +1294,14 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
     let model: Option<String> = r.get(8)?;
     let effort: Option<String> = r.get(9)?;
     let native_session_id: Option<String> = r.get(10)?;
-    let eval_cost_usd: f64 = r.get(11)?;
-    let eval_count: i64 = r.get(12)?;
-    let created_at: Option<i64> = r.get(13)?;
-    let updated_at: Option<i64> = r.get(14)?;
-    let last_error: Option<String> = r.get(15)?;
-    let pending_approvals: i64 = r.get(16)?;
+    let worktree_path: Option<String> = r.get(11)?;
+    let worktree_branch: Option<String> = r.get(12)?;
+    let eval_cost_usd: f64 = r.get(13)?;
+    let eval_count: i64 = r.get(14)?;
+    let created_at: Option<i64> = r.get(15)?;
+    let updated_at: Option<i64> = r.get(16)?;
+    let last_error: Option<String> = r.get(17)?;
+    let pending_approvals: i64 = r.get(18)?;
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
     let status = match state_str.as_str() {
@@ -1293,6 +1326,8 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         effort,
         native_session_id,
         terminal_id: None,
+        worktree_path,
+        worktree_branch,
         eval_cost_usd,
         eval_count,
         created_at_ms: created_at.unwrap_or(0),
@@ -1378,6 +1413,8 @@ mod tests {
                 "/tmp/repo",
                 Some("My manual chat"),
                 PermissionMode::Ask,
+                None,
+                None,
                 None,
                 None,
                 true,

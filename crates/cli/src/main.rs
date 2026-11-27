@@ -6,8 +6,9 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use sentinel_core::routines::{RoutineScan, scan_routines};
 use sentinel_protocol::{
-    AgentKind, DaemonStatus, DraftRequest, HumanCommentRow, PrListEntry, RepoView,
-    RoutineListEntry, RunRoutineResult, TicketRow, WatchPrRequest, WatchPrResult,
+    AgentDiagnostic, AgentKind, DaemonStatus, DraftRequest, HumanCommentRow, MultiplexerInfo,
+    PrListEntry, RepoView, RoutineListEntry, RunRoutineResult, TicketRow, WatchPrRequest,
+    WatchPrResult,
 };
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -94,6 +95,16 @@ enum Commands {
     },
     /// Show local repos and git worktrees with linked PRs/tickets
     Repos {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show agent CLI and ACP adapter diagnostics
+    Agents {
+        #[arg(long)]
+        json: bool,
+    },
+    /// List available multiplexer power-ups (Rex, Herdr, hc, tmux) and their live sessions
+    Mux {
         #[arg(long)]
         json: bool,
     },
@@ -554,6 +565,43 @@ async fn main() -> Result<()> {
                             w.tickets.len()
                         );
                     }
+                }
+            }
+        }
+        Commands::Agents { json } => {
+            let diags: Vec<AgentDiagnostic> =
+                uds_request(&sock, "GET", "/api/agents/diagnostics", None).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&diags)?);
+            } else {
+                for d in diags {
+                    let state = if d.acp_ready { "ready" } else { "missing" };
+                    println!(
+                        "{:<20} {:<8} cli={}  acp={}",
+                        d.display_name,
+                        state,
+                        d.cli_version.as_deref().unwrap_or(if d.cli_found { "found" } else { "not found" }),
+                        d.acp_command.join(" ")
+                    );
+                }
+            }
+        }
+        Commands::Mux { json } => {
+            let muxes: Vec<MultiplexerInfo> =
+                uds_request(&sock, "GET", "/api/multiplexers", None).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&muxes)?);
+            } else {
+                for m in muxes {
+                    let state = if m.available { "available" } else { "unavailable" };
+                    println!(
+                        "{:<8} {:<12} embed_attach={} sessions={}  ({})",
+                        m.name,
+                        state,
+                        m.supports_embed_attach,
+                        m.sessions.len(),
+                        m.detail
+                    );
                 }
             }
         }

@@ -285,6 +285,145 @@ pub async fn build_repo_view(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct CreatedWorktree {
+    pub repo_root: String,
+    pub worktree_path: String,
+    pub branch: String,
+}
+
+fn sanitize_slug(input: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in input.chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').chars().take(40).collect()
+}
+
+/// Creates an isolated git worktree + branch in 1 click for parallel agent work.
+pub async fn create_isolated_worktree(
+    repo_cwd: &str,
+    worktrees_root: &Path,
+    branch_hint: Option<&str>,
+) -> anyhow::Result<CreatedWorktree> {
+    let top_out = Command::new("git")
+        .args(["-C", repo_cwd, "rev-parse", "--show-toplevel"])
+        .output()
+        .await?;
+    if !top_out.status.success() {
+        anyhow::bail!(
+            "`{repo_cwd}` is not inside a git repository: {}",
+            String::from_utf8_lossy(&top_out.stderr).trim()
+        );
+    }
+    let repo_root = String::from_utf8_lossy(&top_out.stdout).trim().to_string();
+    let repo_name = Path::new(&repo_root)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("repo");
+
+    let short_id = &uuid::Uuid::new_v4().to_string()[..8];
+    let branch = match branch_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom.to_string(),
+        None => format!("sentinel/{short_id}"),
+    };
+    let slug = sanitize_slug(&branch);
+    let dir_name = if slug.is_empty() {
+        format!("{repo_name}-{short_id}")
+    } else {
+        format!("{repo_name}-{slug}-{short_id}")
+    };
+
+    fs::create_dir_all(worktrees_root)?;
+    let wt_path = worktrees_root.join(dir_name);
+    let wt_str = wt_path.display().to_string();
+
+    // Check if branch already exists
+    let exists = Command::new("git")
+        .args([
+            "-C",
+            &repo_root,
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .status()
+        .await
+        .is_ok_and(|s| s.success());
+
+    let out = if exists {
+        Command::new("git")
+            .args(["-C", &repo_root, "worktree", "add", &wt_str, &branch])
+            .output()
+            .await?
+    } else {
+        Command::new("git")
+            .args(["-C", &repo_root, "worktree", "add", "-b", &branch, &wt_str])
+            .output()
+            .await?
+    };
+
+    if !out.status.success() {
+        anyhow::bail!(
+            "git worktree add failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+
+    Ok(CreatedWorktree {
+        repo_root,
+        worktree_path: wt_str,
+        branch,
+    })
+}
+
+/// Cleanly removes an isolated git worktree created by Sentinel.
+pub async fn remove_isolated_worktree(worktree_path: &str) -> anyhow::Result<()> {
+    let wt = Path::new(worktree_path);
+    if !wt.exists() {
+        return Ok(());
+    }
+    let common = Command::new("git")
+        .args(["-C", worktree_path, "rev-parse", "--git-common-dir"])
+        .output()
+        .await?;
+    let repo_dir = if common.status.success() {
+        let raw = String::from_utf8_lossy(&common.stdout).trim().to_string();
+        let p = PathBuf::from(&raw);
+        let abs = if p.is_absolute() { p } else { wt.join(p) };
+        abs.parent()
+            .map(|d| d.display().to_string())
+            .unwrap_or_else(|| worktree_path.to_string())
+    } else {
+        worktree_path.to_string()
+    };
+
+    let out = Command::new("git")
+        .args(["-C", &repo_dir, "worktree", "remove", "--force", worktree_path])
+        .output()
+        .await?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "git worktree remove failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let _ = Command::new("git")
+        .args(["-C", &repo_dir, "worktree", "prune"])
+        .output()
+        .await;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +437,39 @@ mod tests {
         assert!(list[1].locked);
         assert!(names_ticket("feat/CP-123", "CP-123"));
         assert!(!names_ticket("feat/CP-1234", "CP-123"));
+    }
+
+    #[tokio::test]
+    async fn creates_and_removes_isolated_worktree() {
+        let tmp = std::env::temp_dir().join(format!("sentinel-wt-test-{}", uuid::Uuid::new_v4()));
+        let repo = tmp.join("repo");
+        let wts = tmp.join("worktrees");
+        fs::create_dir_all(&repo).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@sentinel.dev"]);
+        run_git(&["config", "user.name", "Sentinel Test"]);
+        fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "init"]);
+
+        let created = create_isolated_worktree(&repo.display().to_string(), &wts, Some("feat/isolation"))
+            .await
+            .unwrap();
+        assert_eq!(created.branch, "feat/isolation");
+        assert!(Path::new(&created.worktree_path).join("README.md").is_file());
+
+        remove_isolated_worktree(&created.worktree_path).await.unwrap();
+        assert!(!Path::new(&created.worktree_path).exists());
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

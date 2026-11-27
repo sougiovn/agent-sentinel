@@ -5,24 +5,28 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::{SinkExt, StreamExt};
 use sentinel_core::config::SentinelConfig;
 use sentinel_core::pr_ref::parse_pr_ref;
+use sentinel_core::worktrees::{create_isolated_worktree, remove_isolated_worktree};
 use sentinel_protocol::{
-    CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus, DraftRequest,
-    PromptRequest, ResolveApprovalRequest, ResolveCommentRequest, RuntimeKind, TerminalClientMsg,
-    TerminalServerMsg, WatchPrRequest,
+    AgentKind, AttachMultiplexerRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent,
+    DaemonStatus, DraftRequest, PromptRequest, ResolveApprovalRequest, ResolveCommentRequest,
+    RuntimeKind, SetPermissionModeRequest, TerminalClientMsg, TerminalServerMsg,
+    UpdateAgentConfigRequest, WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::acp::detect_available_agents;
+use crate::diagnostics::{install_acp_adapter, run_agent_diagnostics};
 use crate::engine::SentinelEngine;
+use crate::mux::MultiplexerRegistry;
 use crate::traits::{AgentRuntime, TerminalBackend, TerminalStreamEvent};
 
 #[derive(Clone)]
@@ -34,6 +38,7 @@ pub struct AppState {
     pub auth_token: Option<String>,
     pub agents: Arc<dyn AgentRuntime>,
     pub terminals: Arc<dyn TerminalBackend>,
+    pub multiplexers: Arc<MultiplexerRegistry>,
     pub engine: Arc<SentinelEngine>,
     pub events: broadcast::Sender<DaemonEvent>,
     pub shutdown_tx: mpsc::UnboundedSender<()>,
@@ -119,16 +124,35 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/reload", post(reload_config))
         .route("/api/stop", post(stop_daemon))
         .route("/api/hook", post(handle_hook))
-        // Sessions
+        // Sessions & Approvals
+        .route("/api/approvals", get(list_all_approvals))
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).delete(stop_session))
         .route("/api/sessions/{id}/prompt", post(send_prompt))
         .route("/api/sessions/{id}/cancel", post(cancel_turn))
         .route("/api/sessions/{id}/pause", post(pause_session))
         .route(
+            "/api/sessions/{id}/permission-mode",
+            post(set_permission_mode),
+        )
+        .route(
+            "/api/sessions/{id}/cleanup-worktree",
+            post(cleanup_session_worktree),
+        )
+        .route(
             "/api/sessions/{id}/approvals/{request_id}",
             post(resolve_approval),
         )
+        // Agents Diagnostics & Adapter Management
+        .route("/api/agents/diagnostics", get(agent_diagnostics))
+        .route("/api/agents/{agent}/config", put(update_agent_config))
+        .route(
+            "/api/agents/{agent}/install-adapter",
+            post(install_agent_adapter),
+        )
+        // Multiplexer Power-Ups (Rex, Herdr, hc, tmux)
+        .route("/api/multiplexers", get(list_multiplexers))
+        .route("/api/multiplexers/{name}/attach", post(attach_multiplexer))
         // Terminals
         .route("/api/terminals", get(list_terminals).post(create_terminal))
         .route(
@@ -307,6 +331,17 @@ async fn list_sessions(
     Json(state.agents.list_sessions().await).into_response()
 }
 
+async fn list_all_approvals(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.agents.list_all_approvals().await).into_response()
+}
+
 async fn create_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -316,6 +351,27 @@ async fn create_session(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
+
+    let (effective_cwd, wt_path, wt_branch) = if req.isolate_worktree {
+        let wt_root = state.engine.sentinel_home.join("worktrees");
+        match create_isolated_worktree(&req.cwd, &wt_root, req.worktree_branch.as_deref()).await {
+            Ok(created) => (
+                created.worktree_path.clone(),
+                Some(created.worktree_path),
+                Some(created.branch),
+            ),
+            Err(err) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        (req.cwd, None, None)
+    };
+
     if req.runtime_kind == RuntimeKind::PtyTui {
         // Pure TUI mode: launch the agent CLI directly inside an embedded libghostty-vt terminal!
         let cmd = vec![req.agent.as_str().to_string()];
@@ -325,7 +381,7 @@ async fn create_session(
         match state
             .terminals
             .spawn(CreateTerminalRequest {
-                cwd: req.cwd,
+                cwd: effective_cwd,
                 cols: 120,
                 rows: 34,
                 command: Some(cmd),
@@ -349,16 +405,217 @@ async fn create_session(
         .create_session(
             None,
             req.agent,
-            req.cwd,
+            effective_cwd,
             req.title,
             req.permission_mode,
             req.model,
             req.effort,
+            wt_path,
+            wt_branch,
             true,
         )
         .await
     {
         Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn set_permission_mode(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<SetPermissionModeRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state
+        .agents
+        .set_permission_mode(&id, body.permission_mode)
+        .await
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn cleanup_session_worktree(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let Some(detail) = state.agents.get_session(&id).await else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        )
+            .into_response();
+    };
+    let Some(wt_path) = detail.session.worktree_path else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "session has no isolated worktree" })),
+        )
+            .into_response();
+    };
+    if let Err(err) = remove_isolated_worktree(&wt_path).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+    let _ = state.engine.store.clear_session_worktree(&id);
+    if let Ok(Some(updated)) = state.engine.store.get_session(&id) {
+        let _ = state
+            .events
+            .send(DaemonEvent::SessionUpdated { session: updated });
+    }
+    Json(serde_json::json!({ "ok": true, "removed_path": wt_path })).into_response()
+}
+
+// ---- Agents Diagnostics & Adapter Management ----
+
+async fn agent_diagnostics(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let cfg = state.engine.config.read().await.clone();
+    Json(run_agent_diagnostics(&cfg).await).into_response()
+}
+
+async fn update_agent_config(
+    State(state): State<AppState>,
+    Path(agent_raw): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<UpdateAgentConfigRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let Some(agent) = AgentKind::from_str_loose(&agent_raw) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("unknown agent `{agent_raw}`") })),
+        )
+            .into_response();
+    };
+    let mut cfg = state.engine.config.read().await.clone();
+    let slot = match agent {
+        AgentKind::Agy => &mut cfg.agents.agy,
+        AgentKind::Opencode => &mut cfg.agents.opencode,
+        AgentKind::Codex => &mut cfg.agents.codex,
+        AgentKind::Claude => &mut cfg.agents.claude,
+    };
+    if let Some(cmd) = body.command {
+        slot.command = cmd;
+    }
+    slot.acp_command = body.acp_command.filter(|v| !v.is_empty());
+    match state.engine.update_config(cfg).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn install_agent_adapter(
+    State(state): State<AppState>,
+    Path(agent_raw): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let Some(agent) = AgentKind::from_str_loose(&agent_raw) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("unknown agent `{agent_raw}`") })),
+        )
+            .into_response();
+    };
+    Json(install_acp_adapter(agent).await).into_response()
+}
+
+// ---- Multiplexer Power-Ups ----
+
+async fn list_multiplexers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.multiplexers.list_all().await).into_response()
+}
+
+async fn attach_multiplexer(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<AttachMultiplexerRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let cmd = match state
+        .multiplexers
+        .attach_command(&name, body.target.as_deref())
+        .await
+    {
+        Ok(c) => c,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let cwd = body.cwd.unwrap_or_else(|| {
+        std::env::var("HOME").unwrap_or_else(|_| ".".into())
+    });
+    let title = match body.target.as_deref().filter(|t| !t.is_empty()) {
+        Some(t) => format!("mux:{name} · {t}"),
+        None => format!("mux:{name}"),
+    };
+    match state
+        .terminals
+        .spawn(CreateTerminalRequest {
+            cwd,
+            cols: 120,
+            rows: 34,
+            command: Some(cmd),
+            session_id: None,
+            title: Some(title),
+        })
+        .await
+    {
+        Ok(term) => (StatusCode::CREATED, Json(term)).into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),

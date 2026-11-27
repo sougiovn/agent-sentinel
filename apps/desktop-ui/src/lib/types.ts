@@ -1,3 +1,12 @@
+export type ActiveView =
+  | "sessions"
+  | "prs"
+  | "tickets"
+  | "routines"
+  | "repos"
+  | "agents"
+  | "settings";
+
 export type AgentKind = "agy" | "opencode" | "codex" | "claude";
 export type RuntimeKind = "acp" | "pty_tui" | "mux";
 export type PermissionMode = "ask" | "auto_edit" | "auto_all";
@@ -158,6 +167,8 @@ export interface CreateSessionRequest {
   permission_mode?: PermissionMode;
   model?: string;
   effort?: string;
+  isolate_worktree?: boolean;
+  worktree_branch?: string;
 }
 
 export interface SessionSummary {
@@ -173,6 +184,8 @@ export interface SessionSummary {
   effort: string | null;
   native_session_id: string | null;
   terminal_id: string | null;
+  worktree_path: string | null;
+  worktree_branch: string | null;
   eval_cost_usd: number;
   eval_count: number;
   created_at_ms: number;
@@ -467,7 +480,65 @@ export type DaemonEvent =
   | { type: "terminal_removed"; terminal_id: string }
   | { type: "prs_changed" }
   | { type: "tickets_changed" }
-  | { type: "routines_changed" };
+  | { type: "routines_changed" }
+  | {
+      type: "notification";
+      event: string;
+      title: string;
+      body: string;
+      session_id: string | null;
+      url: string | null;
+    };
+
+// ============================================================
+// Phase 1B: Agent Diagnostics & Multiplexer Power-Ups
+// ============================================================
+
+export interface AgentDiagnostic {
+  agent: AgentKind;
+  display_name: string;
+  cli_command: string;
+  cli_found: boolean;
+  cli_path: string | null;
+  cli_version: string | null;
+  acp_command: string[];
+  acp_ready: boolean;
+  adapter_bin: string | null;
+  adapter_installed: boolean;
+  can_auto_install: boolean;
+  install_hint: string | null;
+}
+
+export interface UpdateAgentConfigRequest {
+  command?: string | null;
+  acp_command?: string[] | null;
+}
+
+export interface InstallAdapterResult {
+  ok: boolean;
+  command: string;
+  output: string;
+  error: string | null;
+}
+
+export interface MultiplexerSessionInfo {
+  id: string;
+  label: string;
+  detail: string | null;
+}
+
+export interface MultiplexerInfo {
+  name: string;
+  available: boolean;
+  detail: string;
+  supports_embed_attach: boolean;
+  sessions: MultiplexerSessionInfo[];
+}
+
+export interface AttachMultiplexerRequest {
+  target?: string | null;
+  cwd?: string | null;
+}
 
 export type TerminalServerMsg =
   | {
