@@ -18,13 +18,14 @@ import {
   TabsPanel,
   TabsTab,
 } from "@ui-sdk/solid";
-import { api, wsUrl } from "./lib/api";
+import { api, setActiveHost, wsUrl, type ActiveHostTarget } from "./lib/api";
 import type {
   ActiveView,
   DaemonEvent,
   DaemonStatus,
   PendingApproval,
   PrListEntry,
+  RemoteHostStatus,
   RepoView,
   RoutineListEntry,
   RuntimeKind,
@@ -38,6 +39,7 @@ import { TerminalPane } from "./components/TerminalPane";
 import { NewSessionDialog } from "./components/NewSessionDialog";
 import { ApprovalsInbox } from "./components/ApprovalsInbox";
 import { CommandPalette } from "./components/CommandPalette";
+import { RemotesDialog } from "./components/RemotesDialog";
 import { SessionsView } from "./views/SessionsView";
 import { PrsView } from "./views/PrsView";
 import { TicketsView } from "./views/TicketsView";
@@ -87,9 +89,13 @@ export function App() {
   const [selectedTerminalId, setSelectedTerminalId] = createSignal<string | null>(null);
   const [showTerminalDrawer, setShowTerminalDrawer] = createSignal(false);
 
-  // Global Approvals Inbox, Command Palette & Notifications state
+  // Global Approvals Inbox, Command Palette, Multi-Host & Notifications state
   const [approvalsInboxOpen, setApprovalsInboxOpen] = createSignal(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
+  const [remotesOpen, setRemotesOpen] = createSignal(false);
+  const [activeHostId, setActiveHostId] = createSignal<string>("local");
+  const [activeHostName, setActiveHostName] = createSignal<string>("Local");
+  const [remotes, setRemotes] = createSignal<RemoteHostStatus[]>([]);
   const [toasts, setToasts] = createSignal<ToastNotice[]>([]);
   const [notifPermission, setNotifPermission] = createSignal<NotificationPermission | "unsupported">(
     typeof Notification !== "undefined" ? Notification.permission : "unsupported",
@@ -297,8 +303,15 @@ export function App() {
     },
   );
 
-  // Global Cmd/Ctrl+K shortcut & toast timer cleanup
+  // Global Cmd/Ctrl+K shortcut, initial remote hosts probe & toast timer cleanup
   onSettled(() => {
+    void api
+      .listRemotes()
+      .then((list) => setRemotes(list))
+      .catch(() => {
+        // Ignore if local daemon does not expose remotes yet
+      });
+
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -315,41 +328,75 @@ export function App() {
     };
   });
 
-  // Connect global daemon event WebSocket with auto-reconnect
-  onSettled(() => {
-    let closed = false;
-    let ws: WebSocket | null = null;
-    let retryTimer: number | null = null;
+  function handleSelectHost(host: ActiveHostTarget) {
+    setActiveHost(host);
+    setWsConnected(false);
+    setDaemonStatus(null);
+    setGlobalError(null);
+    setSelectedSessionId(null);
+    setSelectedPrId(null);
+    setSelectedTerminalId(null);
+    setStore((s) => {
+      s.sessions = [];
+      s.terminals = [];
+      s.timelines = {};
+      s.approvals = {};
+      s.prs = [];
+      s.tickets = [];
+      s.routines = [];
+      s.repoView = null;
+    });
+    setActiveHostName(host.name);
+    setActiveHostId(host.id);
+  }
 
-    const connect = () => {
-      if (closed) return;
-      ws = new WebSocket(wsUrl("/ws"));
-      ws.onopen = () => {
+  // Connect global daemon event WebSocket reactively whenever activeHostId changes
+  createEffect(
+    () => activeHostId(),
+    () => {
+      let closed = false;
+      let ws: WebSocket | null = null;
+      let retryTimer: number | null = null;
+
+      setWsConnected(false);
+
+      const connect = () => {
         if (closed) return;
-        setWsConnected(true);
-        void refreshAll();
+        const socket = new WebSocket(wsUrl("/ws"));
+        ws = socket;
+        socket.onopen = () => {
+          if (closed) return;
+          setWsConnected(true);
+          void refreshAll();
+        };
+        socket.onmessage = (ev) => {
+          if (closed || typeof ev.data !== "string") return;
+          const event = JSON.parse(ev.data) as DaemonEvent;
+          applyDaemonEvent(event);
+        };
+        socket.onclose = () => {
+          if (closed) return;
+          setWsConnected(false);
+          retryTimer = window.setTimeout(connect, 1500);
+        };
       };
-      ws.onmessage = (ev) => {
-        if (closed || typeof ev.data !== "string") return;
-        const event = JSON.parse(ev.data) as DaemonEvent;
-        applyDaemonEvent(event);
-      };
-      ws.onclose = () => {
-        if (closed) return;
-        setWsConnected(false);
-        retryTimer = window.setTimeout(connect, 1500);
-      };
-    };
 
-    void refreshAll();
-    connect();
+      void refreshAll();
+      connect();
 
-    return () => {
-      closed = true;
-      if (retryTimer !== null) window.clearTimeout(retryTimer);
-      if (ws) ws.close();
-    };
-  });
+      return () => {
+        closed = true;
+        if (retryTimer !== null) window.clearTimeout(retryTimer);
+        if (ws) {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onclose = null;
+          ws.onerror = null;
+          ws.close();
+        }
+      };
+    },
+  );
 
   function applyDaemonEvent(ev: DaemonEvent) {
     switch (ev.type) {
@@ -570,6 +617,31 @@ export function App() {
               />
               {wsConnected() ? `pid ${daemonStatus()?.pid ?? "..."}` : "offline"}
             </Badge>
+            <button
+              type="button"
+              onClick={() => setRemotesOpen(true)}
+              title="Switch active daemon host or manage remote hosts"
+              class={[
+                "inline-flex h-6 items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer",
+                activeHostId() === "local"
+                  ? "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  : "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
+              ]}
+            >
+              <span
+                class={[
+                  "h-1.5 w-1.5 rounded-full",
+                  activeHostId() === "local" ? "bg-sky-400" : "bg-amber-400",
+                ]}
+              />
+              <span class="max-w-28 truncate">{activeHostName()}</span>
+              <Show when={remotes().length > 0}>
+                <span class="rounded bg-background/60 px-1 font-mono text-[10px] opacity-80">
+                  +{remotes().length}
+                </span>
+              </Show>
+              <span class="text-[9px] opacity-70">▾</span>
+            </button>
           </div>
 
           <nav class="flex items-center gap-1 overflow-x-auto">
@@ -752,6 +824,7 @@ export function App() {
                     onSpawnShell={(cwd, title) => handleSpawnTerminal(cwd, undefined, title)}
                     onJumpToPr={jumpToPr}
                     onJumpToTickets={() => setActiveView("tickets")}
+                    onError={(msg) => setGlobalError(msg)}
                   />
                 </Match>
                 <Match when={activeView() === "agents"}>
@@ -910,6 +983,19 @@ export function App() {
         onRefreshAllPrs={() => void handleRefreshAllPrs()}
         onToggleTerminalDrawer={() => setShowTerminalDrawer((v) => !v)}
         onOpenApprovalsInbox={() => setApprovalsInboxOpen(true)}
+        onOpenRemotes={() => setRemotesOpen(true)}
+        activeHostName={activeHostName()}
+      />
+
+      {/* Multi-Host / Remote Daemons Dialog */}
+      <RemotesDialog
+        open={remotesOpen()}
+        onOpenChange={(o) => setRemotesOpen(o)}
+        activeHostId={activeHostId()}
+        remotes={remotes()}
+        onRemotesChanged={(list) => setRemotes(list)}
+        onSelectHost={handleSelectHost}
+        onError={(msg) => setGlobalError(msg)}
       />
 
       {/* Bottom-Right Notification Toasts */}

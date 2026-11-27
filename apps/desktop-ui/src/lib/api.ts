@@ -5,7 +5,9 @@ import type {
   CreateSessionRequest,
   CreateTerminalRequest,
   DaemonStatus,
+  DiffScope,
   DraftRequest,
+  FileDiffDetail,
   HumanCommentRow,
   InstallAdapterResult,
   MultiplexerInfo,
@@ -15,12 +17,15 @@ import type {
   PrEventRow,
   PrListEntry,
   RefreshResult,
+  RemoteHostConfig,
+  RemoteHostStatus,
   RepoView,
   ResolveCommentRequest,
   RoutineListEntry,
   RunRoutineResult,
   SentinelConfig,
   SessionDetail,
+  SessionDiffSummary,
   SessionSummary,
   TerminalSummary,
   TicketRow,
@@ -29,27 +34,58 @@ import type {
   WatchPrResult,
 } from "./types";
 
-function getToken(): string | null {
+export interface ActiveHostTarget {
+  id: string; // "local" or remote host id
+  name: string;
+  baseUrl: string; // "" for local (relative paths), or e.g. "http://127.0.0.1:47832"
+  token: string | null;
+}
+
+export const LOCAL_HOST_TARGET: ActiveHostTarget = {
+  id: "local",
+  name: "Local",
+  baseUrl: "",
+  token: null,
+};
+
+let activeHost: ActiveHostTarget = { ...LOCAL_HOST_TARGET };
+
+export function getActiveHost(): ActiveHostTarget {
+  return activeHost;
+}
+
+export function setActiveHost(host: ActiveHostTarget): void {
+  activeHost = {
+    id: host.id,
+    name: host.name,
+    baseUrl: host.baseUrl.replace(/\/+$/, ""),
+    token: host.token ?? null,
+  };
+}
+
+function getLocalToken(): string | null {
   const params = new URLSearchParams(window.location.search);
   return params.get("token") ?? localStorage.getItem("sentinel_token");
 }
 
-function appendTokenQuery(path: string): string {
-  const tok = getToken();
+function appendTokenQuery(path: string, tok: string | null): string {
   if (!tok) return path;
   const sep = path.includes("?") ? "&" : "?";
   return `${path}${sep}token=${encodeURIComponent(tok)}`;
 }
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const tok = getToken();
+async function fetchJson<T>(
+  url: string,
+  tok: string | null,
+  init?: RequestInit,
+): Promise<T> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(init?.headers as Record<string, string> | undefined),
   };
   if (tok) headers["Authorization"] = `Bearer ${tok}`;
 
-  const res = await fetch(appendTokenQuery(path), { ...init, headers });
+  const res = await fetch(appendTokenQuery(url, tok), { ...init, headers });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error((body as { error?: string }).error ?? `HTTP ${res.status}`);
@@ -57,9 +93,30 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+async function localReq<T>(path: string, init?: RequestInit): Promise<T> {
+  return fetchJson<T>(path, getLocalToken(), init);
+}
+
+async function req<T>(path: string, init?: RequestInit): Promise<T> {
+  if (!activeHost.baseUrl) {
+    return localReq<T>(path, init);
+  }
+  const base = activeHost.baseUrl.replace(/\/+$/, "");
+  const tok = activeHost.token && activeHost.token.length > 0 ? activeHost.token : null;
+  return fetchJson<T>(`${base}${path}`, tok, init);
+}
+
 export function wsUrl(path: string): string {
-  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${window.location.host}${appendTokenQuery(path)}`;
+  if (!activeHost.baseUrl) {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${window.location.host}${appendTokenQuery(path, getLocalToken())}`;
+  }
+  const base = activeHost.baseUrl.replace(/\/+$/, "");
+  const wsBase = base
+    .replace(/^https:\/\//i, "wss://")
+    .replace(/^http:\/\//i, "ws://");
+  const tok = activeHost.token && activeHost.token.length > 0 ? activeHost.token : null;
+  return `${wsBase}${appendTokenQuery(path, tok)}`;
 }
 
 export function isTerminalSummary(
@@ -214,6 +271,62 @@ export const api = {
 
   // Repos
   listRepos: () => req<RepoView>("/api/repos"),
+
+  // Remote Hosts (always routed to local control daemon via localReq)
+  listRemotes: () => localReq<RemoteHostStatus[]>("/api/remotes"),
+  upsertRemote: (host: RemoteHostConfig) =>
+    localReq<RemoteHostStatus>("/api/remotes", {
+      method: "POST",
+      body: JSON.stringify(host),
+    }),
+  deleteRemote: (id: string) =>
+    localReq<{ removed: boolean }>(`/api/remotes/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  connectRemote: (id: string) =>
+    localReq<RemoteHostStatus>(`/api/remotes/${encodeURIComponent(id)}/connect`, {
+      method: "POST",
+    }),
+  disconnectRemote: (id: string) =>
+    localReq<{ disconnected: boolean }>(`/api/remotes/${encodeURIComponent(id)}/disconnect`, {
+      method: "POST",
+    }),
+  remoteToken: (id: string) =>
+    localReq<{ token: string | null }>(`/api/remotes/${encodeURIComponent(id)}/token`),
+
+  // Git Diff (works transparently on both Local and Remote active hosts)
+  sessionDiff: (id: string, scope: DiffScope = "working", base?: string) => {
+    const qs = new URLSearchParams({ scope });
+    if (base) qs.set("base", base);
+    return req<SessionDiffSummary>(`/api/sessions/${encodeURIComponent(id)}/diff?${qs.toString()}`);
+  },
+  sessionFileDiff: (id: string, path: string, scope: DiffScope = "working", base?: string) => {
+    const qs = new URLSearchParams({ path, scope });
+    if (base) qs.set("base", base);
+    return req<FileDiffDetail>(
+      `/api/sessions/${encodeURIComponent(id)}/diff/file?${qs.toString()}`,
+    );
+  },
+  gitDiff: (cwd: string, scope: DiffScope = "working", base?: string) => {
+    const qs = new URLSearchParams({ cwd, scope });
+    if (base) qs.set("base", base);
+    return req<SessionDiffSummary>(`/api/git/diff?${qs.toString()}`);
+  },
+  gitFileDiff: (cwd: string, path: string, scope: DiffScope = "working", base?: string) => {
+    const qs = new URLSearchParams({ cwd, path, scope });
+    if (base) qs.set("base", base);
+    return req<FileDiffDetail>(`/api/git/diff/file?${qs.toString()}`);
+  },
+  stageFile: (cwd: string, path: string) =>
+    req<{ ok: boolean }>("/api/git/stage", {
+      method: "POST",
+      body: JSON.stringify({ cwd, path }),
+    }),
+  unstageFile: (cwd: string, path: string) =>
+    req<{ ok: boolean }>("/api/git/unstage", {
+      method: "POST",
+      body: JSON.stringify({ cwd, path }),
+    }),
 };
 
 export function decodeBase64Bytes(b64: string): Uint8Array {
