@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
@@ -9,15 +10,19 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::{SinkExt, StreamExt};
+use sentinel_core::config::SentinelConfig;
+use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_protocol::{
-    CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus, PromptRequest,
-    ResolveApprovalRequest, RuntimeKind, TerminalClientMsg, TerminalServerMsg,
+    CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus, DraftRequest,
+    PromptRequest, ResolveApprovalRequest, ResolveCommentRequest, RuntimeKind, TerminalClientMsg,
+    TerminalServerMsg, WatchPrRequest,
 };
 use serde::Deserialize;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tower_http::cors::{Any, CorsLayer};
 
 use crate::acp::detect_available_agents;
+use crate::engine::SentinelEngine;
 use crate::traits::{AgentRuntime, TerminalBackend, TerminalStreamEvent};
 
 #[derive(Clone)]
@@ -29,7 +34,9 @@ pub struct AppState {
     pub auth_token: Option<String>,
     pub agents: Arc<dyn AgentRuntime>,
     pub terminals: Arc<dyn TerminalBackend>,
+    pub engine: Arc<SentinelEngine>,
     pub events: broadcast::Sender<DaemonEvent>,
+    pub shutdown_tx: mpsc::UnboundedSender<()>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -38,12 +45,46 @@ pub struct TokenQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct PrQuery {
+    token: Option<String>,
+    pr: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OptionalPrQuery {
+    token: Option<String>,
+    pr: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct ResizeBody {
     cols: u16,
     rows: u16,
 }
 
-fn check_auth(state: &AppState, headers: &HeaderMap, query_token: Option<&str>) -> Result<(), Response> {
+#[derive(Debug, Deserialize)]
+struct PauseBody {
+    paused: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct HookBody {
+    session_id: String,
+    signal: String,
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn check_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), Response> {
     let Some(expected) = state.auth_token.as_deref() else {
         return Ok(());
     };
@@ -58,7 +99,11 @@ fn check_auth(state: &AppState, headers: &HeaderMap, query_token: Option<&str>) 
     {
         return Ok(());
     }
-    Err((StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "error": "unauthorized" }))).into_response())
+    Err((
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({ "error": "unauthorized" })),
+    )
+        .into_response())
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -70,14 +115,21 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/status", get(status))
+        .route("/api/config", get(get_config).put(put_config))
+        .route("/api/reload", post(reload_config))
+        .route("/api/stop", post(stop_daemon))
+        .route("/api/hook", post(handle_hook))
+        // Sessions
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).delete(stop_session))
         .route("/api/sessions/{id}/prompt", post(send_prompt))
         .route("/api/sessions/{id}/cancel", post(cancel_turn))
+        .route("/api/sessions/{id}/pause", post(pause_session))
         .route(
             "/api/sessions/{id}/approvals/{request_id}",
             post(resolve_approval),
         )
+        // Terminals
         .route("/api/terminals", get(list_terminals).post(create_terminal))
         .route(
             "/api/terminals/{id}",
@@ -85,6 +137,26 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/terminals/{id}/snapshot", get(terminal_snapshot))
         .route("/api/terminals/{id}/resize", post(resize_terminal))
+        // PR Watcher, Human Comments & Drafts
+        .route("/api/prs", get(list_prs).delete(unwatch_pr))
+        .route("/api/prs/watch", post(watch_prs))
+        .route("/api/prs/my", get(list_my_prs))
+        .route("/api/prs/check", post(check_prs))
+        .route("/api/prs/refresh", post(refresh_all))
+        .route("/api/pr-history", get(pr_history))
+        .route("/api/pr-comments", get(pr_comments))
+        .route("/api/pr-draft", post(save_draft))
+        .route("/api/pr-resolve-comment", post(resolve_comment))
+        // Jira Tickets
+        .route("/api/tickets", get(list_tickets))
+        .route("/api/tickets/check", post(check_tickets))
+        .route("/api/tickets/{key}/dismiss", post(dismiss_ticket))
+        // Routines
+        .route("/api/routines", get(list_routines))
+        .route("/api/routines/{id}/run", post(run_routine))
+        // Repos & Worktrees
+        .route("/api/repos", get(list_repos))
+        // WebSockets
         .route("/ws", get(ws_events))
         .route("/ws/terminals/{id}", get(ws_terminal))
         .layer(cors)
@@ -103,19 +175,126 @@ async fn status(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
+    let cfg = state.engine.config.read().await.clone();
+    let cfg_err = state.engine.config_error.read().await.clone();
+    let (next_poll_at, poll_in_progress, jira, routines) = state.engine.status_extras().await;
     let sessions = state.agents.list_sessions().await.len();
     let terminals = state.terminals.list().await.len();
+    let prs = state.engine.store.list_prs().map(|v| v.len()).unwrap_or(0);
+
     Json(DaemonStatus {
         version: state.version.clone(),
         pid: state.pid,
         started_at_ms: state.started_at_ms,
         sentinel_home: state.sentinel_home.clone(),
+        runtime: cfg.runtime.clone(),
+        poll_interval_sec: cfg.poll_interval_sec,
+        next_poll_at,
+        poll_in_progress,
+        config_error: cfg_err,
         sessions,
         terminals,
-        available_agents: detect_available_agents(),
+        prs,
+        jira,
+        routines,
+        available_agents: detect_available_agents(&cfg),
     })
     .into_response()
 }
+
+async fn get_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let cfg = state.engine.config.read().await.clone();
+    Json(cfg).into_response()
+}
+
+async fn put_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(cfg): Json<SentinelConfig>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.update_config(cfg).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn reload_config(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.reload_config().await {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "error": null })).into_response(),
+        Err(err) => Json(serde_json::json!({ "ok": false, "error": err })).into_response(),
+    }
+}
+
+async fn stop_daemon(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let _ = state.shutdown_tx.send(());
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn handle_hook(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<HookBody>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let known = state
+        .engine
+        .store
+        .get_session(&body.session_id)
+        .ok()
+        .flatten()
+        .is_some();
+    if known {
+        let now = now_ms();
+        let (st, running) = match body.signal.as_str() {
+            "busy" => ("busy", true),
+            "exit" => ("exited", false),
+            _ => ("idle", true),
+        };
+        let _ = state.engine.store.update_session_runtime_state(
+            &body.session_id,
+            st,
+            running,
+            None,
+            None,
+            now,
+        );
+    }
+    Json(serde_json::json!({ "known": known })).into_response()
+}
+
+// ---- Sessions ----
 
 async fn list_sessions(
     State(state): State<AppState>,
@@ -137,16 +316,46 @@ async fn create_session(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    if req.runtime_kind != RuntimeKind::Acp {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Phase 0 spike supports runtime_kind=acp for sessions (use /api/terminals for PTY/TUI)" })),
-        )
-            .into_response();
+    if req.runtime_kind == RuntimeKind::PtyTui {
+        // Pure TUI mode: launch the agent CLI directly inside an embedded libghostty-vt terminal!
+        let cmd = vec![req.agent.as_str().to_string()];
+        let title = req
+            .title
+            .unwrap_or_else(|| format!("TUI · {}", req.agent.display_name()));
+        match state
+            .terminals
+            .spawn(CreateTerminalRequest {
+                cwd: req.cwd,
+                cols: 120,
+                rows: 34,
+                command: Some(cmd),
+                session_id: None,
+                title: Some(title),
+            })
+            .await
+        {
+            Ok(term) => return (StatusCode::CREATED, Json(term)).into_response(),
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        }
     }
     match state
         .agents
-        .create_session(req.agent, req.cwd, req.title)
+        .create_session(
+            None,
+            req.agent,
+            req.cwd,
+            req.title,
+            req.permission_mode,
+            req.model,
+            req.effort,
+            true,
+        )
         .await
     {
         Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
@@ -235,6 +444,26 @@ async fn cancel_turn(
     }
 }
 
+async fn pause_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<PauseBody>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.agents.set_paused(&id, body.paused).await {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 async fn resolve_approval(
     State(state): State<AppState>,
     Path((id, request_id)): Path<(String, String)>,
@@ -258,6 +487,313 @@ async fn resolve_approval(
             .into_response(),
     }
 }
+
+// ---- PRs, Human Comments & Drafts ----
+
+async fn list_prs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.store.list_prs() {
+        Ok(prs) => Json(prs).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn watch_prs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<WatchPrRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.engine.watch_prs(req).await).into_response()
+}
+
+async fn unwatch_pr(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PrQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let pr_id = parse_pr_ref(&q.pr, "github.com")
+        .map(|r| r.id())
+        .unwrap_or(q.pr);
+    match state.engine.store.delete_pr(&pr_id) {
+        Ok(removed) => {
+            let _ = state.events.send(DaemonEvent::PrsChanged);
+            Json(serde_json::json!({ "removed": removed })).into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_my_prs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.list_my_prs().await {
+        Ok(prs) => Json(prs).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn check_prs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<OptionalPrQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.check_pr(q.pr.as_deref()).await {
+        Ok(checked) => Json(serde_json::json!({ "checked": checked })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn refresh_all(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.engine.manual_refresh().await).into_response()
+}
+
+async fn pr_history(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PrQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let pr_id = parse_pr_ref(&q.pr, "github.com")
+        .map(|r| r.id())
+        .unwrap_or(q.pr);
+    match state.engine.store.pr_events(&pr_id) {
+        Ok(ev) => Json(ev).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn pr_comments(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PrQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let pr_id = parse_pr_ref(&q.pr, "github.com")
+        .map(|r| r.id())
+        .unwrap_or(q.pr);
+    match state.engine.store.list_human_comments(&pr_id) {
+        Ok(comments) => Json(comments).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn save_draft(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<DraftRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let pr_id = parse_pr_ref(&req.pr, "github.com")
+        .map(|r| r.id())
+        .unwrap_or_else(|_| req.pr.clone());
+    match state.engine.store.save_draft(&pr_id, &req, now_ms()) {
+        Ok(true) => {
+            let _ = state.events.send(DaemonEvent::PrsChanged);
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "comment not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn resolve_comment(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<PrQuery>,
+    Json(req): Json<ResolveCommentRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let pr_id = parse_pr_ref(&q.pr, "github.com")
+        .map(|r| r.id())
+        .unwrap_or(q.pr);
+    match state
+        .engine
+        .store
+        .resolve_human_comment(&pr_id, &req.item, req.resolved, now_ms())
+    {
+        Ok(true) => {
+            let _ = state.events.send(DaemonEvent::PrsChanged);
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "comment not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- Tickets ----
+
+async fn list_tickets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.store.list_tickets(false) {
+        Ok(tickets) => Json(tickets).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn check_tickets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.poll_jira().await {
+        Ok(keys) => Json(serde_json::json!({ "tickets": keys })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn dismiss_ticket(
+    State(state): State<AppState>,
+    Path(key): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.store.dismiss_ticket(&key) {
+        Ok(removed) => {
+            let _ = state.events.send(DaemonEvent::TicketsChanged);
+            Json(serde_json::json!({ "removed": removed })).into_response()
+        }
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+// ---- Routines & Repos ----
+
+async fn list_routines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.engine.list_routines().await).into_response()
+}
+
+async fn run_routine(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.engine.run_routine(&id, true, None).await).into_response()
+}
+
+async fn list_repos(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.engine.repos_view().await).into_response()
+}
+
+// ---- Terminals & WebSockets ----
 
 async fn list_terminals(
     State(state): State<AppState>,
@@ -453,7 +989,6 @@ async fn handle_ws_terminal(socket: WebSocket, state: AppState, id: String) {
     };
     let (mut ws_tx, mut ws_rx) = socket.split();
 
-    // Hydrate client with exact VT state snapshot from libghostty-vt before streaming live output.
     if let Ok(snap) = state.terminals.snapshot(&id).await {
         let msg = TerminalServerMsg::Snapshot {
             data_b64: BASE64.encode(&snap.vt_bytes),

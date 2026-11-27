@@ -30,16 +30,17 @@ export function UiButton(props: {
   disabled?: boolean;
   title?: string;
   type?: "button" | "submit" | "reset";
-  onClick?: () => unknown;
+  onClick?: (e: MouseEvent) => unknown;
   children?: JSX.Element;
 }) {
   return (
     <SdkButton
+      type={props.type ?? "button"}
       disabled={props.disabled}
       title={props.title}
-      onClick={() => props.onClick?.()}
+      onClick={(e) => props.onClick?.(e)}
       class={[
-        "inline-flex items-center justify-center rounded-md font-medium transition-colors cursor-pointer",
+        "inline-flex items-center justify-center rounded-md font-medium transition-colors cursor-pointer shrink-0",
         "focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         "disabled:pointer-events-none disabled:opacity-50 data-[pending]:opacity-60",
         BUTTON_VARIANTS[props.variant ?? "default"],
@@ -66,12 +67,14 @@ const BADGE_VARIANTS: Record<BadgeVariant, string> = {
 export function Badge(props: {
   variant?: BadgeVariant;
   class?: string;
+  title?: string;
   children?: JSX.Element;
 }) {
   return (
     <span
+      title={props.title}
       class={[
-        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-none",
+        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-none shrink-0",
         BADGE_VARIANTS[props.variant ?? "secondary"],
         props.class ?? "",
       ].join(" ")}
@@ -80,3 +83,9 @@ export function Badge(props: {
     </span>
   );
 }
+
+export const INPUT_CLS =
+  "w-full rounded-md border border-input bg-background px-2.5 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50";
+
+export const TEXTAREA_CLS =
+  "w-full rounded-md border border-input bg-background px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring disabled:opacity-50";

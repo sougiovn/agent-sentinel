@@ -10,6 +10,25 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agy => "agy",
+            Self::Opencode => "opencode",
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "agy" | "antigravity" => Some(Self::Agy),
+            "opencode" => Some(Self::Opencode),
+            "codex" => Some(Self::Codex),
+            "claude" | "claude-code" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Agy => "Antigravity (agy)",
@@ -27,6 +46,51 @@ pub enum RuntimeKind {
     Acp,
     PtyTui,
     Mux,
+}
+
+impl RuntimeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Acp => "acp",
+            Self::PtyTui => "pty_tui",
+            Self::Mux => "mux",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s {
+            "pty_tui" => Self::PtyTui,
+            "mux" => Self::Mux,
+            _ => Self::Acp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    #[default]
+    Ask,
+    AutoEdit,
+    AutoAll,
+}
+
+impl PermissionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::AutoEdit => "auto_edit",
+            Self::AutoAll => "auto_all",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s {
+            "auto_edit" => Self::AutoEdit,
+            "auto_all" => Self::AutoAll,
+            _ => Self::Ask,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +112,12 @@ pub struct CreateSessionRequest {
     pub title: Option<String>,
     #[serde(default)]
     pub runtime_kind: RuntimeKind,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,8 +128,14 @@ pub struct SessionSummary {
     pub cwd: String,
     pub title: String,
     pub status: SessionStatus,
+    pub paused: bool,
+    pub permission_mode: PermissionMode,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub native_session_id: Option<String>,
     pub terminal_id: Option<String>,
+    pub eval_cost_usd: f64,
+    pub eval_count: i64,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub last_error: Option<String>,
@@ -155,6 +231,10 @@ pub enum TimelineItem {
     },
 }
 
+// ============================================================
+// Terminal types
+// ============================================================
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateTerminalRequest {
     pub cwd: String,
@@ -191,16 +271,262 @@ pub struct TerminalSummary {
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DaemonStatus {
-    pub version: String,
-    pub pid: u32,
-    pub started_at_ms: i64,
-    pub sentinel_home: String,
-    pub sessions: usize,
-    pub terminals: usize,
-    pub available_agents: Vec<AgentAvailability>,
+// ============================================================
+// Sentinel v1 Parity Domain Types (PRs, Tickets, Routines, Repos)
+// ============================================================
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    InlineComment,
+    ConversationComment,
+    Review,
+    Check,
+    MergeConflict,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityItem {
+    pub id: String,
+    pub kind: ItemKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conclusion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrRow {
+    pub id: String,
+    pub url: String,
+    pub agent: String,
+    pub session_id: String,
+    pub cwd: String,
+    pub registered_at: i64,
+    pub last_checked_at: Option<i64>,
+    pub last_status: String,
+    pub last_reason: Option<String>,
+    pub title: Option<String>,
+    pub mergeable: Option<String>,
+    pub base_ref: Option<String>,
+    pub eval_cost_usd: f64,
+    pub eval_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrListEntry {
+    #[serde(flatten)]
+    pub pr: PrRow,
+    pub human_open: i64,
+    pub session_status: Option<String>,
+    pub session_paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchPrRequest {
+    pub prs: Vec<String>,
+    pub agent: AgentKind,
+    pub session_id: Option<String>,
+    pub cwd: String,
+    #[serde(default)]
+    pub include_existing: bool,
+    #[serde(default)]
+    pub start_now: bool,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchPrResult {
+    pub input: String,
+    pub ok: bool,
+    pub pr_id: Option<String>,
+    pub session_id: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MyPr {
+    pub id: String,
+    pub host: String,
+    pub owner: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub is_draft: bool,
+    pub updated_at: String,
+    pub watched: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HumanCommentRow {
+    pub pr_id: String,
+    pub item_id: String,
+    pub kind: String,
+    pub author: Option<String>,
+    pub body: String,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub line: Option<i64>,
+    pub created_at: Option<String>,
+    pub first_seen_at: i64,
+    pub gh_resolved: bool,
+    pub resolved_at: Option<i64>,
+    pub delivered_at: Option<i64>,
+    pub delivered_session: Option<String>,
+    pub draft_requested_at: Option<i64>,
+    pub draft_summary: Option<String>,
+    pub draft_change: Option<String>,
+    pub draft_reply: Option<String>,
+    pub draft_at: Option<i64>,
+    pub draft_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DraftRequest {
+    pub pr: String,
+    pub item: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub change: Option<String>,
+    #[serde(default)]
+    pub reply: Option<String>,
+    #[serde(default)]
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResolveCommentRequest {
+    pub item: String,
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrEventRow {
+    pub id: i64,
+    pub pr_id: String,
+    pub ts: i64,
+    pub kind: String,
+    pub detail: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TicketRow {
+    pub key: String,
+    pub url: String,
+    pub summary: Option<String>,
+    pub session_id: String,
+    pub cwd: String,
+    pub picked_at: i64,
+    pub last_status: String,
+    pub last_reason: Option<String>,
+    pub dismissed: bool,
+    pub pr_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineRunRow {
+    pub id: i64,
+    pub routine_id: String,
+    pub slot: i64,
+    pub manual: bool,
+    pub session_id: Option<String>,
+    pub started_at: i64,
+    pub status: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineListEntry {
+    pub id: String,
+    pub dir: String,
+    pub name: String,
+    pub description: String,
+    pub schedule: Option<String>,
+    pub cwd: Option<String>,
+    pub enabled: bool,
+    pub valid: bool,
+    pub error: Option<String>,
+    pub status: String,
+    pub reason: Option<String>,
+    pub session_id: Option<String>,
+    pub last_run_at: Option<i64>,
+    pub next_run_at: Option<i64>,
+    pub recent_runs: Vec<RoutineRunRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunRoutineResult {
+    pub ok: bool,
+    pub session_id: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorktreeEntry {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub main: bool,
+    pub locked: bool,
+    pub prunable: bool,
+    pub prs: Vec<String>,
+    pub tickets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoEntry {
+    pub path: String,
+    pub root: String,
+    pub remote: Option<String>,
+    pub worktrees: Vec<WorktreeEntry>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RepoView {
+    pub roots: Vec<String>,
+    pub repos: Vec<RepoEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefreshResult {
+    pub accepted: bool,
+    pub error: Option<String>,
+    pub retry_after_sec: Option<i64>,
+    pub checked: Vec<String>,
+    pub tickets: Vec<String>,
+    pub next_poll_at: Option<i64>,
+}
+
+// ============================================================
+// Daemon Status & Events
+// ============================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentAvailability {
@@ -208,6 +534,44 @@ pub struct AgentAvailability {
     pub command: String,
     pub available: bool,
     pub acp_supported: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JiraStatusInfo {
+    pub enabled: bool,
+    pub label: String,
+    pub poll_interval_sec: u64,
+    pub next_poll_at: Option<i64>,
+    pub tickets: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutinesStatusInfo {
+    pub enabled: bool,
+    pub dir: String,
+    pub total: usize,
+    pub invalid: usize,
+    pub next_run_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub version: String,
+    pub pid: u32,
+    pub started_at_ms: i64,
+    pub sentinel_home: String,
+    pub runtime: String,
+    pub poll_interval_sec: u64,
+    pub next_poll_at: Option<i64>,
+    pub poll_in_progress: bool,
+    pub config_error: Option<String>,
+    pub sessions: usize,
+    pub terminals: usize,
+    pub prs: usize,
+    pub jira: JiraStatusInfo,
+    pub routines: RoutinesStatusInfo,
+    pub available_agents: Vec<AgentAvailability>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,6 +614,9 @@ pub enum DaemonEvent {
     TerminalRemoved {
         terminal_id: String,
     },
+    PrsChanged,
+    TicketsChanged,
+    RoutinesChanged,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -6,16 +6,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionKind,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SelectedPermissionOutcome, SessionNotification, SessionUpdate, TextContent,
 };
 use agent_client_protocol::{AcpAgent, Agent};
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use sentinel_core::config::SentinelConfig;
+use sentinel_core::db::Store;
 use sentinel_protocol::{
-    AgentAvailability, AgentKind, DaemonEvent, DeltaKind, PendingApproval, PermissionOptionDto,
-    RuntimeKind, SessionDetail, SessionStatus, SessionSummary, TimelineItem,
+    AgentAvailability, AgentKind, DaemonEvent, DeltaKind, PendingApproval, PermissionMode,
+    PermissionOptionDto, RuntimeKind, SessionDetail, SessionStatus, SessionSummary, TimelineItem,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -30,19 +32,49 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-pub fn agent_command(agent: AgentKind) -> Vec<String> {
+fn find_on_path(bin: &str) -> bool {
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
+}
+
+pub fn resolve_agent_command(agent: AgentKind, cfg: &SentinelConfig) -> Vec<String> {
+    let custom = match agent {
+        AgentKind::Agy => cfg.agents.agy.acp_command.as_ref(),
+        AgentKind::Opencode => cfg.agents.opencode.acp_command.as_ref(),
+        AgentKind::Codex => cfg.agents.codex.acp_command.as_ref(),
+        AgentKind::Claude => cfg.agents.claude.acp_command.as_ref(),
+    };
+    if let Some(cmd) = custom
+        && !cmd.is_empty()
+    {
+        return cmd.clone();
+    }
+
     match agent {
         AgentKind::Agy => vec!["agy".into(), "acp".into()],
         AgentKind::Opencode => vec!["opencode".into(), "acp".into()],
-        AgentKind::Codex => vec!["codex-acp".into()],
-        AgentKind::Claude => vec!["claude-agent-acp".into()],
+        AgentKind::Codex => {
+            if find_on_path("codex-acp") {
+                vec!["codex-acp".into()]
+            } else {
+                vec!["npx".into(), "-y".into(), "@agentclientprotocol/codex-acp".into()]
+            }
+        }
+        AgentKind::Claude => {
+            if find_on_path("claude-agent-acp") {
+                vec!["claude-agent-acp".into()]
+            } else {
+                vec![
+                    "npx".into(),
+                    "-y".into(),
+                    "@agentclientprotocol/claude-agent-acp".into(),
+                ]
+            }
+        }
     }
 }
 
-pub fn detect_available_agents() -> Vec<AgentAvailability> {
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    let paths: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-
+pub fn detect_available_agents(cfg: &SentinelConfig) -> Vec<AgentAvailability> {
     [
         AgentKind::Agy,
         AgentKind::Opencode,
@@ -51,12 +83,13 @@ pub fn detect_available_agents() -> Vec<AgentAvailability> {
     ]
     .into_iter()
     .map(|agent| {
-        let cmd = agent_command(agent);
-        let bin = &cmd[0];
-        let available = paths.iter().any(|dir| {
-            let candidate = dir.join(bin);
-            candidate.is_file()
-        });
+        let cmd = resolve_agent_command(agent, cfg);
+        let available = match agent {
+            AgentKind::Agy => find_on_path("agy"),
+            AgentKind::Opencode => find_on_path("opencode"),
+            AgentKind::Codex => find_on_path("codex-acp") || (find_on_path("codex") && find_on_path("npx")),
+            AgentKind::Claude => find_on_path("claude-agent-acp") || (find_on_path("claude") && find_on_path("npx")),
+        };
         AgentAvailability {
             agent,
             command: cmd.join(" "),
@@ -91,72 +124,66 @@ struct ManagedSession {
     cmd_tx: mpsc::UnboundedSender<SessionCommand>,
 }
 
-/// Default `AgentRuntime` implementation speaking ACP (JSON-RPC 2.0 over stdio).
+/// Default `AgentRuntime` implementation speaking ACP (JSON-RPC 2.0 over stdio),
+/// backed by SQLite (`Store`) so sessions and timelines persist across daemon restarts.
 pub struct AcpRuntimeManager {
     sessions: Arc<RwLock<HashMap<String, ManagedSession>>>,
+    store: Store,
+    config: Arc<RwLock<SentinelConfig>>,
     daemon_events: broadcast::Sender<DaemonEvent>,
 }
 
 impl AcpRuntimeManager {
-    pub fn new(daemon_events: broadcast::Sender<DaemonEvent>) -> Self {
+    pub fn new(
+        store: Store,
+        config: Arc<RwLock<SentinelConfig>>,
+        daemon_events: broadcast::Sender<DaemonEvent>,
+    ) -> Self {
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            store,
+            config,
             daemon_events,
         }
     }
-}
 
-#[async_trait]
-impl AgentRuntime for AcpRuntimeManager {
-    async fn create_session(
+    /// Ensures a persisted session is alive (spawning its ACP worker if it was restored from SQLite).
+    async fn ensure_worker(&self, id: &str) -> Result<mpsc::UnboundedSender<SessionCommand>> {
+        if let Some(tx) = self.sessions.read().await.get(id).map(|s| s.cmd_tx.clone()) {
+            return Ok(tx);
+        }
+        let persisted = self
+            .store
+            .get_session(id)?
+            .ok_or_else(|| anyhow!("session not found: {id}"))?;
+        let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
+        self.spawn_worker(persisted, timeline).await
+    }
+
+    async fn spawn_worker(
         &self,
-        agent: AgentKind,
-        cwd: String,
-        title: Option<String>,
-    ) -> Result<SessionSummary> {
-        let id = Uuid::new_v4().to_string();
-        let now = now_ms();
-        let default_title = title.unwrap_or_else(|| {
-            let dir_name = PathBuf::from(&cwd)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&cwd)
-                .to_string();
-            format!("{} · {dir_name}", agent.display_name())
-        });
-
-        let summary = SessionSummary {
-            id: id.clone(),
-            agent,
-            runtime_kind: RuntimeKind::Acp,
-            cwd: cwd.clone(),
-            title: default_title,
-            status: SessionStatus::Starting,
-            native_session_id: None,
-            terminal_id: None,
-            created_at_ms: now,
-            updated_at_ms: now,
-            last_error: None,
-            pending_approvals: 0,
-        };
+        mut summary: SessionSummary,
+        timeline: Vec<TimelineItem>,
+    ) -> Result<mpsc::UnboundedSender<SessionCommand>> {
+        summary.status = SessionStatus::Starting;
+        summary.updated_at_ms = now_ms();
 
         let state = Arc::new(Mutex::new(SessionState {
             summary: summary.clone(),
-            timeline: Vec::new(),
+            timeline,
             approvals: HashMap::new(),
             active_message_id: None,
             active_thought_id: None,
         }));
-
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
         {
             let mut map = self.sessions.write().await;
             map.insert(
-                id.clone(),
+                summary.id.clone(),
                 ManagedSession {
                     state: Arc::clone(&state),
-                    cmd_tx,
+                    cmd_tx: cmd_tx.clone(),
                 },
             );
         }
@@ -165,52 +192,133 @@ impl AgentRuntime for AcpRuntimeManager {
             session: summary.clone(),
         });
 
+        let cfg = self.config.read().await.clone();
+        let cmd_args = resolve_agent_command(summary.agent, &cfg);
         let events = self.daemon_events.clone();
-        let session_id = id.clone();
+        let store = self.store.clone();
+        let session_id = summary.id.clone();
+        let cwd = summary.cwd.clone();
+
         tokio::spawn(async move {
-            run_acp_session(session_id, agent, cwd, state, cmd_rx, events).await;
+            run_acp_session(session_id, cmd_args, cwd, state, cmd_rx, store, events).await;
         });
 
+        Ok(cmd_tx)
+    }
+}
+
+#[async_trait]
+impl AgentRuntime for AcpRuntimeManager {
+    async fn create_session(
+        &self,
+        session_id: Option<String>,
+        agent: AgentKind,
+        cwd: String,
+        title: Option<String>,
+        permission_mode: PermissionMode,
+        model: Option<String>,
+        effort: Option<String>,
+        manual: bool,
+    ) -> Result<SessionSummary> {
+        let id = session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        let now = now_ms();
+        let resolved_title = title.unwrap_or_else(|| {
+            let dir_name = PathBuf::from(&cwd)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&cwd)
+                .to_string();
+            format!("{} · {dir_name}", agent.display_name())
+        });
+
+        self.store.upsert_session(
+            &id,
+            agent,
+            RuntimeKind::Acp,
+            &cwd,
+            Some(&resolved_title),
+            permission_mode,
+            model.as_deref(),
+            effort.as_deref(),
+            manual,
+            now,
+        )?;
+
+        let summary = SessionSummary {
+            id: id.clone(),
+            agent,
+            runtime_kind: RuntimeKind::Acp,
+            cwd,
+            title: resolved_title,
+            status: SessionStatus::Starting,
+            paused: false,
+            permission_mode,
+            model,
+            effort,
+            native_session_id: None,
+            terminal_id: None,
+            eval_cost_usd: 0.0,
+            eval_count: 0,
+            created_at_ms: now,
+            updated_at_ms: now,
+            last_error: None,
+            pending_approvals: 0,
+        };
+
+        self.spawn_worker(summary.clone(), Vec::new()).await?;
         Ok(summary)
     }
 
     async fn list_sessions(&self) -> Vec<SessionSummary> {
+        let mut by_id: HashMap<String, SessionSummary> = self
+            .store
+            .list_sessions()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect();
+
         let map = self.sessions.read().await;
-        let mut out = Vec::with_capacity(map.len());
-        for s in map.values() {
-            let st = s.state.lock().await;
-            out.push(st.summary.clone());
+        for (id, managed) in map.iter() {
+            let live = managed.state.lock().await.summary.clone();
+            by_id.insert(id.clone(), live);
         }
-        out.sort_by_key(|s| s.created_at_ms);
+
+        let mut out: Vec<SessionSummary> = by_id.into_values().collect();
+        out.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
         out
     }
 
     async fn get_session(&self, id: &str) -> Option<SessionDetail> {
-        let state_arc = {
+        let live_state = {
             let map = self.sessions.read().await;
             map.get(id).map(|s| Arc::clone(&s.state))
-        }?;
-        let st = state_arc.lock().await;
-        let mut approvals: Vec<PendingApproval> = st
-            .approvals
-            .values()
-            .map(|slot| slot.approval.clone())
-            .collect();
-        approvals.sort_by_key(|a| a.created_at_ms);
+        };
+        if let Some(state_arc) = live_state {
+            let st = state_arc.lock().await;
+            let mut approvals: Vec<PendingApproval> = st
+                .approvals
+                .values()
+                .map(|slot| slot.approval.clone())
+                .collect();
+            approvals.sort_by_key(|a| a.created_at_ms);
+            return Some(SessionDetail {
+                session: st.summary.clone(),
+                timeline: st.timeline.clone(),
+                approvals,
+            });
+        }
+        let persisted = self.store.get_session(id).ok()??;
+        let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
         Some(SessionDetail {
-            session: st.summary.clone(),
-            timeline: st.timeline.clone(),
-            approvals,
+            session: persisted,
+            timeline,
+            approvals: Vec::new(),
         })
     }
 
     async fn send_prompt(&self, id: &str, text: String) -> Result<()> {
-        let tx = {
-            let map = self.sessions.read().await;
-            map.get(id)
-                .map(|s| s.cmd_tx.clone())
-                .ok_or_else(|| anyhow!("session not found: {id}"))?
-        };
+        let tx = self.ensure_worker(id).await?;
         tx.send(SessionCommand::Prompt(text))
             .map_err(|_| anyhow!("session worker is no longer running"))
     }
@@ -220,10 +328,27 @@ impl AgentRuntime for AcpRuntimeManager {
             let map = self.sessions.read().await;
             map.get(id)
                 .map(|s| s.cmd_tx.clone())
-                .ok_or_else(|| anyhow!("session not found: {id}"))?
+                .ok_or_else(|| anyhow!("session not active: {id}"))?
         };
         tx.send(SessionCommand::Cancel)
             .map_err(|_| anyhow!("session worker is no longer running"))
+    }
+
+    async fn set_paused(&self, id: &str, paused: bool) -> Result<()> {
+        self.store.set_session_paused(id, paused)?;
+        if let Some(managed) = self.sessions.read().await.get(id) {
+            let mut st = managed.state.lock().await;
+            st.summary.paused = paused;
+            st.summary.updated_at_ms = now_ms();
+            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
+                session: st.summary.clone(),
+            });
+        } else if let Some(summary) = self.store.get_session(id)? {
+            let _ = self
+                .daemon_events
+                .send(DaemonEvent::SessionUpdated { session: summary });
+        }
+        Ok(())
     }
 
     async fn resolve_approval(
@@ -239,6 +364,7 @@ impl AgentRuntime for AcpRuntimeManager {
                 .ok_or_else(|| anyhow!("session not found: {session_id}"))?
         };
 
+        let now = now_ms();
         let (tx, updated_summary) = {
             let mut st = state_arc.lock().await;
             let slot = st
@@ -265,9 +391,14 @@ impl AgentRuntime for AcpRuntimeManager {
             if st.approvals.is_empty() && st.summary.status == SessionStatus::WaitingApproval {
                 st.summary.status = SessionStatus::Running;
             }
-            st.summary.updated_at_ms = now_ms();
+            st.summary.updated_at_ms = now;
+            let _ = self.store.replace_acp_timeline(session_id, &st.timeline);
             (slot.responder_tx, st.summary.clone())
         };
+
+        let _ = self
+            .store
+            .mark_approval_resolved(request_id, option_id.as_deref(), now);
 
         if let Some(tx) = tx {
             let _ = tx.send(option_id.clone());
@@ -289,33 +420,39 @@ impl AgentRuntime for AcpRuntimeManager {
             let mut map = self.sessions.write().await;
             map.remove(id)
         };
-        if let Some(session) = removed {
+        if let Some(ref session) = removed {
             let _ = session.cmd_tx.send(SessionCommand::Stop);
-            let _ = self.daemon_events.send(DaemonEvent::SessionRemoved {
-                session_id: id.to_string(),
-            });
-            Ok(true)
-        } else {
-            Ok(false)
         }
+        let db_removed = self.store.delete_session(id)?;
+        let _ = self.daemon_events.send(DaemonEvent::SessionRemoved {
+            session_id: id.to_string(),
+        });
+        Ok(removed.is_some() || db_removed)
     }
 }
 
 async fn run_acp_session(
     session_id: String,
-    agent_kind: AgentKind,
+    cmd_args: Vec<String>,
     cwd: String,
     state: Arc<Mutex<SessionState>>,
     mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
+    store: Store,
     events: broadcast::Sender<DaemonEvent>,
 ) {
-    let args = agent_command(agent_kind);
-    info!(session = %session_id, cmd = ?args, %cwd, "starting ACP agent process");
+    info!(session = %session_id, cmd = ?cmd_args, %cwd, "starting ACP agent process");
 
-    let acp_agent = match AcpAgent::from_args(args) {
+    let acp_agent = match AcpAgent::from_args(cmd_args) {
         Ok(a) => a,
         Err(err) => {
-            mark_error(&session_id, &state, &events, format!("failed to build ACP command: {err}")).await;
+            mark_error(
+                &session_id,
+                &state,
+                &store,
+                &events,
+                format!("failed to build ACP command: {err}"),
+            )
+            .await;
             return;
         }
     };
@@ -325,10 +462,12 @@ async fn run_acp_session(
     let notif_sid = session_id.clone();
 
     let perm_state = Arc::clone(&state);
+    let perm_store = store.clone();
     let perm_events = events.clone();
     let perm_sid = session_id.clone();
 
     let conn_state = Arc::clone(&state);
+    let conn_store = store.clone();
     let conn_events = events.clone();
     let conn_sid = session_id.clone();
     let conn_cwd = cwd.clone();
@@ -346,6 +485,41 @@ async fn run_acp_session(
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _cx| {
+                let perm_mode = perm_state.lock().await.summary.permission_mode;
+
+                // Honor per-session permission policy (`AutoAll` / `AutoEdit`) automatically.
+                let auto_approve = match perm_mode {
+                    PermissionMode::AutoAll => true,
+                    PermissionMode::AutoEdit => {
+                        let kind_dbg = format!("{:?}", request.tool_call.fields.kind).to_lowercase();
+                        kind_dbg.contains("edit") || kind_dbg.contains("read")
+                    }
+                    PermissionMode::Ask => false,
+                };
+
+                if auto_approve {
+                    let chosen = [
+                        PermissionOptionKind::AllowOnce,
+                        PermissionOptionKind::AllowAlways,
+                    ]
+                    .iter()
+                    .find_map(|kind| {
+                        request
+                            .options
+                            .iter()
+                            .find(|opt| opt.kind == *kind)
+                            .map(|opt| opt.option_id.clone())
+                    });
+                    let outcome = match chosen {
+                        Some(id) => RequestPermissionOutcome::Selected(
+                            SelectedPermissionOutcome::new(id),
+                        ),
+                        None => RequestPermissionOutcome::Cancelled,
+                    };
+                    let _ = responder.respond(RequestPermissionResponse::new(outcome));
+                    return Ok(());
+                }
+
                 let req_id = Uuid::new_v4().to_string();
                 let ts = now_ms();
                 let options: Vec<PermissionOptionDto> = request
@@ -405,6 +579,17 @@ async fn run_acp_session(
                     st.summary.clone()
                 };
 
+                let _ = perm_store.save_approval(&approval);
+                let _ = perm_store.append_acp_event(&perm_sid, &timeline_item, ts);
+                let _ = perm_store.update_session_runtime_state(
+                    &perm_sid,
+                    "waiting_approval",
+                    true,
+                    None,
+                    None,
+                    ts,
+                );
+
                 let _ = perm_events.send(DaemonEvent::TimelineItem {
                     session_id: perm_sid.clone(),
                     item: timeline_item,
@@ -414,7 +599,6 @@ async fn run_acp_session(
                     session: updated_summary,
                 });
 
-                // Wait for user approval in a spawned task so we never block the ACP message loop.
                 tokio::spawn(async move {
                     let outcome = match reply_rx.await {
                         Ok(Some(chosen_id)) => {
@@ -453,19 +637,28 @@ async fn run_acp_session(
                 .block_task()
                 .await?;
             let native_sid = new_sess.session_id;
-            info!(session = %conn_sid, native = %native_sid.0, "ACP session created");
+            let native_str = native_sid.0.to_string();
+            info!(session = %conn_sid, native = %native_str, "ACP session created");
 
             {
+                let ts = now_ms();
                 let mut st = conn_state.lock().await;
-                st.summary.native_session_id = Some(native_sid.0.to_string());
+                st.summary.native_session_id = Some(native_str.clone());
                 st.summary.status = SessionStatus::Idle;
-                st.summary.updated_at_ms = now_ms();
+                st.summary.updated_at_ms = ts;
+                let _ = conn_store.update_session_runtime_state(
+                    &conn_sid,
+                    "idle",
+                    true,
+                    Some(&native_str),
+                    None,
+                    ts,
+                );
                 let _ = conn_events.send(DaemonEvent::SessionUpdated {
                     session: st.summary.clone(),
                 });
             }
 
-            // Main command loop: drive turns while still handling Cancel/Stop cleanly.
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     SessionCommand::Stop => break,
@@ -489,6 +682,10 @@ async fn run_acp_session(
                             st.summary.updated_at_ms = ts;
                             st.summary.clone()
                         };
+                        let _ = conn_store.append_acp_event(&conn_sid, &user_item, ts);
+                        let _ = conn_store.update_session_runtime_state(
+                            &conn_sid, "busy", true, None, None, ts,
+                        );
                         let _ = conn_events.send(DaemonEvent::TimelineItem {
                             session_id: conn_sid.clone(),
                             item: user_item,
@@ -546,8 +743,12 @@ async fn run_acp_session(
                                         st.timeline.push(done_item.clone());
                                         st.summary.status = SessionStatus::Idle;
                                         st.summary.updated_at_ms = ts;
+                                        let _ = conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
                                         st.summary.clone()
                                     };
+                                    let _ = conn_store.update_session_runtime_state(
+                                        &conn_sid, "idle", true, None, None, ts,
+                                    );
                                     let _ = conn_events.send(DaemonEvent::TimelineItem {
                                         session_id: conn_sid.clone(),
                                         item: done_item,
@@ -568,10 +769,19 @@ async fn run_acp_session(
                                         st.active_thought_id = None;
                                         st.timeline.push(err_item.clone());
                                         st.summary.status = SessionStatus::Error;
-                                        st.summary.last_error = Some(err_msg);
+                                        st.summary.last_error = Some(err_msg.clone());
                                         st.summary.updated_at_ms = ts;
+                                        let _ = conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
                                         st.summary.clone()
                                     };
+                                    let _ = conn_store.update_session_runtime_state(
+                                        &conn_sid,
+                                        "error",
+                                        true,
+                                        None,
+                                        Some(&err_msg),
+                                        ts,
+                                    );
                                     let _ = conn_events.send(DaemonEvent::TimelineItem {
                                         session_id: conn_sid.clone(),
                                         item: err_item,
@@ -592,16 +802,18 @@ async fn run_acp_session(
 
     match result {
         Ok(()) => {
+            let ts = now_ms();
             let mut st = state.lock().await;
             st.summary.status = SessionStatus::Exited;
-            st.summary.updated_at_ms = now_ms();
+            st.summary.updated_at_ms = ts;
+            let _ = store.update_session_runtime_state(&session_id, "exited", false, None, None, ts);
             let _ = events.send(DaemonEvent::SessionUpdated {
                 session: st.summary.clone(),
             });
         }
         Err(err) => {
             error!(session = %session_id, %err, "ACP session terminated with error");
-            mark_error(&session_id, &state, &events, err.to_string()).await;
+            mark_error(&session_id, &state, &store, &events, err.to_string()).await;
         }
     }
 }
@@ -609,6 +821,7 @@ async fn run_acp_session(
 async fn mark_error(
     session_id: &str,
     state: &Arc<Mutex<SessionState>>,
+    store: &Store,
     events: &broadcast::Sender<DaemonEvent>,
     message: String,
 ) {
@@ -621,10 +834,12 @@ async fn mark_error(
         let mut st = state.lock().await;
         st.timeline.push(err_item.clone());
         st.summary.status = SessionStatus::Error;
-        st.summary.last_error = Some(message);
+        st.summary.last_error = Some(message.clone());
         st.summary.updated_at_ms = ts;
         st.summary.clone()
     };
+    let _ = store.append_acp_event(session_id, &err_item, ts);
+    let _ = store.update_session_runtime_state(session_id, "error", false, None, Some(&message), ts);
     let _ = events.send(DaemonEvent::TimelineItem {
         session_id: session_id.to_string(),
         item: err_item,

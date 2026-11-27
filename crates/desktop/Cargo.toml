@@ -1,0 +1,21 @@
+[package]
+name = "sentinel-desktop"
+version = "0.2.0-alpha.0"
+edition = "2024"
+license = "MIT"
+description = "Tauri v2 desktop shell for Agent Sentinel v2"
+
+[lib]
+name = "sentinel_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2", features = [] }
+tauri-plugin-notification = "2"
+uuid = { version = "1.16", features = ["v4"] }
