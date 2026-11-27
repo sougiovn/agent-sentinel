@@ -118,6 +118,15 @@ pub struct CreateSessionRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    #[serde(default)]
+    pub isolate_worktree: bool,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetPermissionModeRequest {
+    pub permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,6 +143,8 @@ pub struct SessionSummary {
     pub effort: Option<String>,
     pub native_session_id: Option<String>,
     pub terminal_id: Option<String>,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
     pub eval_cost_usd: f64,
     pub eval_count: i64,
     pub created_at_ms: i64,
@@ -617,6 +628,73 @@ pub enum DaemonEvent {
     PrsChanged,
     TicketsChanged,
     RoutinesChanged,
+    Notification {
+        event: String,
+        title: String,
+        body: String,
+        session_id: Option<String>,
+        url: Option<String>,
+    },
+}
+
+// ============================================================
+// Phase 1B: Agent Diagnostics & Multiplexer Power-Ups
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentDiagnostic {
+    pub agent: AgentKind,
+    pub display_name: String,
+    pub cli_command: String,
+    pub cli_found: bool,
+    pub cli_path: Option<String>,
+    pub cli_version: Option<String>,
+    pub acp_command: Vec<String>,
+    pub acp_ready: bool,
+    pub adapter_bin: Option<String>,
+    pub adapter_installed: bool,
+    pub can_auto_install: bool,
+    pub install_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateAgentConfigRequest {
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub acp_command: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallAdapterResult {
+    pub ok: bool,
+    pub command: String,
+    pub output: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiplexerSessionInfo {
+    pub id: String,
+    pub label: String,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MultiplexerInfo {
+    pub name: String,
+    pub available: bool,
+    pub detail: String,
+    pub supports_embed_attach: bool,
+    pub sessions: Vec<MultiplexerSessionInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachMultiplexerRequest {
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

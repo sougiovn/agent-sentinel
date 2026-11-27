@@ -1,10 +1,17 @@
 import type {
+  AgentDiagnostic,
+  AgentKind,
+  AttachMultiplexerRequest,
   CreateSessionRequest,
   CreateTerminalRequest,
   DaemonStatus,
   DraftRequest,
   HumanCommentRow,
+  InstallAdapterResult,
+  MultiplexerInfo,
   MyPr,
+  PendingApproval,
+  PermissionMode,
   PrEventRow,
   PrListEntry,
   RefreshResult,
@@ -17,6 +24,7 @@ import type {
   SessionSummary,
   TerminalSummary,
   TicketRow,
+  UpdateAgentConfigRequest,
   WatchPrRequest,
   WatchPrResult,
 } from "./types";
@@ -74,7 +82,8 @@ export const api = {
       method: "POST",
     }),
 
-  // Sessions
+  // Sessions & Approvals
+  listApprovals: () => req<PendingApproval[]>("/api/approvals"),
   listSessions: () => req<SessionSummary[]>("/api/sessions"),
   createSession: (body: CreateSessionRequest) =>
     req<SessionSummary | TerminalSummary>("/api/sessions", {
@@ -100,6 +109,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ paused }),
     }),
+  setPermissionMode: (id: string, permissionMode: PermissionMode) =>
+    req<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}/permission-mode`, {
+      method: "POST",
+      body: JSON.stringify({ permission_mode: permissionMode }),
+    }),
+  cleanupWorktree: (id: string) =>
+    req<{ ok: boolean; removed_path: string }>(
+      `/api/sessions/${encodeURIComponent(id)}/cleanup-worktree`,
+      { method: "POST" },
+    ),
   resolveApproval: (sessionId: string, requestId: string, optionId: string | null) =>
     req<{ ok: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/approvals/${encodeURIComponent(requestId)}`,
@@ -108,6 +127,26 @@ export const api = {
         body: JSON.stringify({ option_id: optionId }),
       },
     ),
+
+  // Agents Diagnostics & Adapter Management
+  agentDiagnostics: () => req<AgentDiagnostic[]>("/api/agents/diagnostics"),
+  updateAgentConfig: (agent: AgentKind, body: UpdateAgentConfigRequest) =>
+    req<{ ok: boolean }>(`/api/agents/${encodeURIComponent(agent)}/config`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  installAgentAdapter: (agent: AgentKind) =>
+    req<InstallAdapterResult>(`/api/agents/${encodeURIComponent(agent)}/install-adapter`, {
+      method: "POST",
+    }),
+
+  // Multiplexer Power-Ups
+  listMultiplexers: () => req<MultiplexerInfo[]>("/api/multiplexers"),
+  attachMultiplexer: (name: string, body?: AttachMultiplexerRequest) =>
+    req<TerminalSummary>(`/api/multiplexers/${encodeURIComponent(name)}/attach`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
 
   // Terminals
   listTerminals: () => req<TerminalSummary[]>("/api/terminals"),

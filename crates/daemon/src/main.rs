@@ -1,5 +1,8 @@
 mod acp;
+mod diagnostics;
 mod engine;
+mod mux;
+mod notify;
 mod pty;
 mod server;
 mod traits;
@@ -20,6 +23,7 @@ use tracing::{info, warn};
 
 use crate::acp::AcpRuntimeManager;
 use crate::engine::SentinelEngine;
+use crate::mux::MultiplexerRegistry;
 use crate::pty::EmbeddedGhosttyBackend;
 use crate::server::{AppState, build_router};
 
@@ -111,6 +115,7 @@ async fn main() -> Result<()> {
         events_tx.clone(),
     ));
     let terminals = Arc::new(EmbeddedGhosttyBackend::new(events_tx.clone()));
+    let multiplexers = Arc::new(MultiplexerRegistry::default_registry());
     let engine = Arc::new(SentinelEngine::new(
         sentinel_home.clone(),
         store,
@@ -132,6 +137,7 @@ async fn main() -> Result<()> {
         auth_token: args.token,
         agents,
         terminals,
+        multiplexers,
         engine,
         events: events_tx,
         shutdown_tx,

@@ -49,6 +49,8 @@ export function NewSessionDialog(props: {
   const [title, setTitle] = createSignal("");
   const [model, setModel] = createSignal("");
   const [effort, setEffort] = createSignal("");
+  const [isolateWorktree, setIsolateWorktree] = createSignal(false);
+  const [worktreeBranch, setWorktreeBranch] = createSignal("");
   const [submitting, setSubmitting] = createSignal(false);
 
   const agentsList = createMemo(() =>
@@ -81,9 +83,14 @@ export function NewSessionDialog(props: {
         permission_mode: permissionMode(),
         model: model().trim() || undefined,
         effort: effort().trim() || undefined,
+        isolate_worktree: isolateWorktree() || undefined,
+        worktree_branch:
+          isolateWorktree() && worktreeBranch().trim() ? worktreeBranch().trim() : undefined,
       });
       props.onOpenChange(false);
       setTitle("");
+      setIsolateWorktree(false);
+      setWorktreeBranch("");
       if (isTerminalSummary(created)) {
         props.onCreatedTerminal(created);
       } else {
@@ -214,6 +221,39 @@ export function NewSessionDialog(props: {
               placeholder="/path/to/repo"
               class={`${INPUT_CLS} font-mono`}
             />
+          </div>
+
+          {/* 1-Click Git Worktree Isolation */}
+          <div class="rounded-md border border-border/80 bg-background/60 p-2.5 space-y-2">
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={isolateWorktree()}
+                onChange={(e) => setIsolateWorktree(e.currentTarget.checked)}
+                class="mt-0.5 rounded border-input accent-primary cursor-pointer"
+              />
+              <div class="min-w-0">
+                <div class="font-medium text-foreground">Isolate in Git Worktree (1-click)</div>
+                <div class="text-[11px] text-muted-foreground">
+                  Create a fresh branch and isolated git worktree so this agent works independently
+                  from your main checkout.
+                </div>
+              </div>
+            </label>
+            <Show when={isolateWorktree()}>
+              <div class="pl-5">
+                <label class="mb-1 block text-[11px] text-muted-foreground">
+                  Worktree Branch Name (optional)
+                </label>
+                <input
+                  type="text"
+                  value={worktreeBranch()}
+                  onInput={(e) => setWorktreeBranch(e.currentTarget.value)}
+                  placeholder="sentinel/<auto>"
+                  class={`${INPUT_CLS} font-mono`}
+                />
+              </div>
+            </Show>
           </div>
 
           {/* Title + Optional Model / Effort */}

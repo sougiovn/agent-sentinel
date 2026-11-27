@@ -364,6 +364,8 @@ impl SentinelEngine {
                         PermissionMode::Ask,
                         req.model.clone(),
                         req.effort.clone(),
+                        None,
+                        None,
                         false,
                     )
                     .await;
@@ -868,6 +870,8 @@ impl SentinelEngine {
                     PermissionMode::Ask,
                     model,
                     effort,
+                    None,
+                    None,
                     false,
                 )
                 .await
@@ -1075,6 +1079,8 @@ impl SentinelEngine {
                 PermissionMode::Ask,
                 model,
                 effort,
+                None,
+                None,
                 false,
             )
             .await;

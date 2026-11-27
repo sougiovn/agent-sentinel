@@ -23,6 +23,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::notify::emit_notification;
 use crate::traits::AgentRuntime;
 
 fn now_ms() -> i64 {
@@ -194,13 +195,24 @@ impl AcpRuntimeManager {
 
         let cfg = self.config.read().await.clone();
         let cmd_args = resolve_agent_command(summary.agent, &cfg);
+        let notif_cfg = cfg.notifications.clone();
         let events = self.daemon_events.clone();
         let store = self.store.clone();
         let session_id = summary.id.clone();
         let cwd = summary.cwd.clone();
 
         tokio::spawn(async move {
-            run_acp_session(session_id, cmd_args, cwd, state, cmd_rx, store, events).await;
+            run_acp_session(
+                session_id,
+                cmd_args,
+                cwd,
+                state,
+                cmd_rx,
+                store,
+                notif_cfg,
+                events,
+            )
+            .await;
         });
 
         Ok(cmd_tx)
@@ -218,6 +230,8 @@ impl AgentRuntime for AcpRuntimeManager {
         permission_mode: PermissionMode,
         model: Option<String>,
         effort: Option<String>,
+        worktree_path: Option<String>,
+        worktree_branch: Option<String>,
         manual: bool,
     ) -> Result<SessionSummary> {
         let id = session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -240,6 +254,8 @@ impl AgentRuntime for AcpRuntimeManager {
             permission_mode,
             model.as_deref(),
             effort.as_deref(),
+            worktree_path.as_deref(),
+            worktree_branch.as_deref(),
             manual,
             now,
         )?;
@@ -257,6 +273,8 @@ impl AgentRuntime for AcpRuntimeManager {
             effort,
             native_session_id: None,
             terminal_id: None,
+            worktree_path,
+            worktree_branch,
             eval_cost_usd: 0.0,
             eval_count: 0,
             created_at_ms: now,
@@ -267,6 +285,36 @@ impl AgentRuntime for AcpRuntimeManager {
 
         self.spawn_worker(summary.clone(), Vec::new()).await?;
         Ok(summary)
+    }
+
+    async fn list_all_approvals(&self) -> Vec<PendingApproval> {
+        let map = self.sessions.read().await;
+        let mut all = Vec::new();
+        for managed in map.values() {
+            let st = managed.state.lock().await;
+            for slot in st.approvals.values() {
+                all.push(slot.approval.clone());
+            }
+        }
+        all.sort_by_key(|a| a.created_at_ms);
+        all
+    }
+
+    async fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<()> {
+        self.store.set_session_permission_mode(id, mode)?;
+        if let Some(managed) = self.sessions.read().await.get(id) {
+            let mut st = managed.state.lock().await;
+            st.summary.permission_mode = mode;
+            st.summary.updated_at_ms = now_ms();
+            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
+                session: st.summary.clone(),
+            });
+        } else if let Some(summary) = self.store.get_session(id)? {
+            let _ = self
+                .daemon_events
+                .send(DaemonEvent::SessionUpdated { session: summary });
+        }
+        Ok(())
     }
 
     async fn list_sessions(&self) -> Vec<SessionSummary> {
@@ -431,6 +479,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_acp_session(
     session_id: String,
     cmd_args: Vec<String>,
@@ -438,6 +487,7 @@ async fn run_acp_session(
     state: Arc<Mutex<SessionState>>,
     mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
     store: Store,
+    notif_cfg: sentinel_core::config::NotificationsConfig,
     events: broadcast::Sender<DaemonEvent>,
 ) {
     info!(session = %session_id, cmd = ?cmd_args, %cwd, "starting ACP agent process");
@@ -464,11 +514,13 @@ async fn run_acp_session(
     let perm_state = Arc::clone(&state);
     let perm_store = store.clone();
     let perm_events = events.clone();
+    let perm_notif_cfg = notif_cfg.clone();
     let perm_sid = session_id.clone();
 
     let conn_state = Arc::clone(&state);
     let conn_store = store.clone();
     let conn_events = events.clone();
+    let conn_notif_cfg = notif_cfg.clone();
     let conn_sid = session_id.clone();
     let conn_cwd = cwd.clone();
 
@@ -594,10 +646,21 @@ async fn run_acp_session(
                     session_id: perm_sid.clone(),
                     item: timeline_item,
                 });
-                let _ = perm_events.send(DaemonEvent::ApprovalRequested { approval });
-                let _ = perm_events.send(DaemonEvent::SessionUpdated {
-                    session: updated_summary,
+                let _ = perm_events.send(DaemonEvent::ApprovalRequested {
+                    approval: approval.clone(),
                 });
+                let _ = perm_events.send(DaemonEvent::SessionUpdated {
+                    session: updated_summary.clone(),
+                });
+                emit_notification(
+                    &perm_notif_cfg,
+                    &perm_events,
+                    "approvalNeeded",
+                    format!("Approval needed · {}", updated_summary.title),
+                    approval.title.clone(),
+                    Some(perm_sid.clone()),
+                    None,
+                );
 
                 tokio::spawn(async move {
                     let outcome = match reply_rx.await {
@@ -754,8 +817,17 @@ async fn run_acp_session(
                                         item: done_item,
                                     });
                                     let _ = conn_events.send(DaemonEvent::SessionUpdated {
-                                        session: updated,
+                                        session: updated.clone(),
                                     });
+                                    emit_notification(
+                                        &conn_notif_cfg,
+                                        &conn_events,
+                                        "turnFinished",
+                                        format!("Agent finished · {}", updated.title),
+                                        format!("Stop reason: {:?}", resp.stop_reason),
+                                        Some(conn_sid.clone()),
+                                        None,
+                                    );
                                 }
                                 Err(err) => {
                                     let err_msg = err.to_string();
