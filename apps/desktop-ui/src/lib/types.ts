@@ -1,5 +1,7 @@
 export type AgentKind = "agy" | "opencode" | "codex" | "claude";
 export type RuntimeKind = "acp" | "pty_tui" | "mux";
+export type PermissionMode = "ask" | "auto_edit" | "auto_all";
+
 export type SessionStatus =
   | "starting"
   | "idle"
@@ -15,14 +17,147 @@ export interface AgentAvailability {
   acp_supported: boolean;
 }
 
+export interface JiraStatusInfo {
+  enabled: boolean;
+  label: string;
+  poll_interval_sec: number;
+  next_poll_at: number | null;
+  tickets: number;
+  error: string | null;
+}
+
+export interface RoutinesStatusInfo {
+  enabled: boolean;
+  dir: string;
+  total: number;
+  invalid: number;
+  next_run_at: number | null;
+}
+
 export interface DaemonStatus {
   version: string;
   pid: number;
   started_at_ms: number;
   sentinel_home: string;
+  runtime: string;
+  poll_interval_sec: number;
+  next_poll_at: number | null;
+  poll_in_progress: boolean;
+  config_error: string | null;
   sessions: number;
   terminals: number;
+  prs: number;
+  jira: JiraStatusInfo;
+  routines: RoutinesStatusInfo;
   available_agents: AgentAvailability[];
+}
+
+// ============================================================
+// Config (camelCase to match sentinel_core::config::SentinelConfig)
+// ============================================================
+
+export interface EvaluatorConfig {
+  model: string;
+  maxBudgetUsd: number;
+  failedLogLines: number;
+}
+
+export interface AgentCmdConfig {
+  command: string;
+  args: string[];
+  acpCommand?: string[] | null;
+}
+
+export interface AgentsConfig {
+  claude: AgentCmdConfig;
+  codex: AgentCmdConfig;
+  agy: AgentCmdConfig;
+  opencode: AgentCmdConfig;
+}
+
+export interface SpawnConfig {
+  layout: string;
+  maxPanesPerTab: number;
+  maxConcurrent: number;
+  busyTimeoutMin: number;
+  startTimeoutSec: number;
+  sessionName: string;
+}
+
+export interface NewWatchConfig {
+  onlyMine: boolean;
+  repoRoots: string[];
+  model: string;
+  effort: string;
+  models: string[];
+  efforts: string[];
+  startNow: boolean;
+  includeExisting: boolean;
+}
+
+export interface JiraConfig {
+  enabled: boolean;
+  command: string;
+  pollIntervalSec: number;
+  label: string;
+  statuses: string[];
+  cwd: string;
+  model: string;
+  effort: string;
+  mode: string;
+  transitionTo: string;
+  reviewStatus: string;
+  mergedStatus: string;
+  closedStatus: string;
+  finalStatuses: string[];
+  promptTemplate: string;
+}
+
+export interface RoutinesConfig {
+  enabled: boolean;
+  tickSec: number;
+  session: string;
+  overlap: string;
+  model: string;
+  effort: string;
+  promptTemplate: string;
+}
+
+export interface NotificationsConfig {
+  enabled: boolean;
+  method: string;
+  events: Record<string, boolean>;
+}
+
+export interface SentinelConfig {
+  runtime: string;
+  multiplexer: string;
+  pollIntervalSec: number;
+  evaluator: EvaluatorConfig;
+  ignoredAuthors: string[];
+  failingConclusions: string[];
+  agents: AgentsConfig;
+  spawn: SpawnConfig;
+  fixPromptTemplate: string;
+  introPromptTemplate: string;
+  newWatch: NewWatchConfig;
+  jira: JiraConfig;
+  routines: RoutinesConfig;
+  notifications: NotificationsConfig;
+}
+
+// ============================================================
+// Sessions & Approvals
+// ============================================================
+
+export interface CreateSessionRequest {
+  agent: AgentKind;
+  cwd: string;
+  title?: string;
+  runtime_kind?: RuntimeKind;
+  permission_mode?: PermissionMode;
+  model?: string;
+  effort?: string;
 }
 
 export interface SessionSummary {
@@ -32,8 +167,14 @@ export interface SessionSummary {
   cwd: string;
   title: string;
   status: SessionStatus;
+  paused: boolean;
+  permission_mode: PermissionMode;
+  model: string | null;
+  effort: string | null;
   native_session_id: string | null;
   terminal_id: string | null;
+  eval_cost_usd: number;
+  eval_count: number;
   created_at_ms: number;
   updated_at_ms: number;
   last_error: string | null;
@@ -89,6 +230,19 @@ export interface SessionDetail {
   approvals: PendingApproval[];
 }
 
+// ============================================================
+// Terminals
+// ============================================================
+
+export interface CreateTerminalRequest {
+  cwd: string;
+  cols?: number;
+  rows?: number;
+  command?: string[];
+  session_id?: string;
+  title?: string;
+}
+
 export interface TerminalSummary {
   id: string;
   session_id: string | null;
@@ -100,6 +254,199 @@ export interface TerminalSummary {
   exit_code: number | null;
   created_at_ms: number;
 }
+
+// ============================================================
+// PRs, Human Comments & Drafts
+// ============================================================
+
+export interface PrRow {
+  id: string;
+  url: string;
+  agent: string;
+  session_id: string;
+  cwd: string;
+  registered_at: number;
+  last_checked_at: number | null;
+  last_status: string;
+  last_reason: string | null;
+  title: string | null;
+  mergeable: string | null;
+  base_ref: string | null;
+  eval_cost_usd: number;
+  eval_count: number;
+}
+
+export interface PrListEntry extends PrRow {
+  human_open: number;
+  session_status: string | null;
+  session_paused: boolean;
+}
+
+export interface WatchPrRequest {
+  prs: string[];
+  agent: AgentKind;
+  session_id?: string | null;
+  cwd: string;
+  include_existing?: boolean;
+  start_now?: boolean;
+  model?: string | null;
+  effort?: string | null;
+}
+
+export interface WatchPrResult {
+  input: string;
+  ok: boolean;
+  pr_id: string | null;
+  session_id: string | null;
+  error: string | null;
+}
+
+export interface MyPr {
+  id: string;
+  host: string;
+  owner: string;
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  is_draft: boolean;
+  updated_at: string;
+  watched: boolean;
+}
+
+export interface HumanCommentRow {
+  pr_id: string;
+  item_id: string;
+  kind: string;
+  author: string | null;
+  body: string;
+  url: string | null;
+  path: string | null;
+  line: number | null;
+  created_at: string | null;
+  first_seen_at: number;
+  gh_resolved: boolean;
+  resolved_at: number | null;
+  delivered_at: number | null;
+  delivered_session: string | null;
+  draft_requested_at: number | null;
+  draft_summary: string | null;
+  draft_change: string | null;
+  draft_reply: string | null;
+  draft_at: number | null;
+  draft_by: string | null;
+}
+
+export interface DraftRequest {
+  pr: string;
+  item: string;
+  summary?: string | null;
+  change?: string | null;
+  reply?: string | null;
+  by?: string | null;
+}
+
+export interface ResolveCommentRequest {
+  item: string;
+  resolved: boolean;
+}
+
+export interface PrEventRow {
+  id: number;
+  pr_id: string;
+  ts: number;
+  kind: string;
+  detail: unknown;
+}
+
+export interface RefreshResult {
+  accepted: boolean;
+  error: string | null;
+  retry_after_sec: number | null;
+  checked: string[];
+  tickets: string[];
+  next_poll_at: number | null;
+}
+
+// ============================================================
+// Tickets, Routines, Repos
+// ============================================================
+
+export interface TicketRow {
+  key: string;
+  url: string;
+  summary: string | null;
+  session_id: string;
+  cwd: string;
+  picked_at: number;
+  last_status: string;
+  last_reason: string | null;
+  dismissed: boolean;
+  pr_id: string | null;
+}
+
+export interface RoutineRunRow {
+  id: number;
+  routine_id: string;
+  slot: number;
+  manual: boolean;
+  session_id: string | null;
+  started_at: number;
+  status: string;
+  reason: string | null;
+}
+
+export interface RoutineListEntry {
+  id: string;
+  dir: string;
+  name: string;
+  description: string;
+  schedule: string | null;
+  cwd: string | null;
+  enabled: boolean;
+  valid: boolean;
+  error: string | null;
+  status: string;
+  reason: string | null;
+  session_id: string | null;
+  last_run_at: number | null;
+  next_run_at: number | null;
+  recent_runs: RoutineRunRow[];
+}
+
+export interface RunRoutineResult {
+  ok: boolean;
+  session_id: string | null;
+  error: string | null;
+}
+
+export interface WorktreeEntry {
+  path: string;
+  branch: string | null;
+  head: string | null;
+  main: boolean;
+  locked: boolean;
+  prunable: boolean;
+  prs: string[];
+  tickets: string[];
+}
+
+export interface RepoEntry {
+  path: string;
+  root: string;
+  remote: string | null;
+  worktrees: WorktreeEntry[];
+  error: string | null;
+}
+
+export interface RepoView {
+  roots: string[];
+  repos: RepoEntry[];
+}
+
+// ============================================================
+// WebSocket Events
+// ============================================================
 
 export type DaemonEvent =
   | { type: "hello"; version: string; pid: number; started_at_ms: number; sentinel_home: string }
@@ -117,7 +464,10 @@ export type DaemonEvent =
   | { type: "approval_requested"; approval: PendingApproval }
   | { type: "approval_resolved"; session_id: string; request_id: string; option_id: string | null }
   | { type: "terminal_updated"; terminal: TerminalSummary }
-  | { type: "terminal_removed"; terminal_id: string };
+  | { type: "terminal_removed"; terminal_id: string }
+  | { type: "prs_changed" }
+  | { type: "tickets_changed" }
+  | { type: "routines_changed" };
 
 export type TerminalServerMsg =
   | {

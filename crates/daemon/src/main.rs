@@ -1,4 +1,5 @@
 mod acp;
+mod engine;
 mod pty;
 mod server;
 mod traits;
@@ -10,12 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::Parser;
+use sentinel_core::config::{SentinelConfig, load_or_create_config};
+use sentinel_core::db::Store;
 use sentinel_protocol::DaemonEvent;
 use tokio::net::{TcpListener, UnixListener};
-use tokio::sync::broadcast;
-use tracing::info;
+use tokio::sync::{RwLock, broadcast, mpsc};
+use tracing::{info, warn};
 
 use crate::acp::AcpRuntimeManager;
+use crate::engine::SentinelEngine;
 use crate::pty::EmbeddedGhosttyBackend;
 use crate::server::{AppState, build_router};
 
@@ -37,6 +41,10 @@ struct Args {
     /// Optional bearer token required for HTTP/WS requests
     #[arg(long, env = "SENTINEL_DAEMON_TOKEN")]
     token: Option<String>,
+
+    /// Disable background PR/Jira/Routines pollers (useful for isolated tests)
+    #[arg(long)]
+    no_pollers: bool,
 }
 
 fn default_sentinel_home() -> PathBuf {
@@ -60,6 +68,25 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all(&sentinel_home)
         .with_context(|| format!("failed to create {}", sentinel_home.display()))?;
 
+    let db_path = sentinel_home.join("sentinel.db");
+    let store = Store::open(&db_path)?;
+    info!(
+        db = %db_path.display(),
+        schema_version = store.schema_version().unwrap_or(0),
+        "opened Sentinel SQLite database"
+    );
+
+    let cfg_path = sentinel_home.join("config.json");
+    let (initial_cfg, initial_cfg_err) = match load_or_create_config(&cfg_path) {
+        Ok(c) => (c, None),
+        Err(e) => {
+            warn!(%e, "invalid config.json, starting with defaults");
+            (SentinelConfig::default(), Some(e.to_string()))
+        }
+    };
+    let config = Arc::new(RwLock::new(initial_cfg));
+    let config_error = Arc::new(RwLock::new(initial_cfg_err));
+
     let socket_path = args
         .socket
         .unwrap_or_else(|| sentinel_home.join("sentinel-v2.sock"));
@@ -67,14 +94,35 @@ async fn main() -> Result<()> {
         let _ = std::fs::remove_file(&socket_path);
     }
 
+    let pid_path = sentinel_home.join("sentinel-v2.pid");
+    let _ = std::fs::write(&pid_path, std::process::id().to_string());
+
     let started_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
 
     let (events_tx, _) = broadcast::channel::<DaemonEvent>(1024);
-    let agents = Arc::new(AcpRuntimeManager::new(events_tx.clone()));
+    let (shutdown_tx, mut shutdown_rx) = mpsc::unbounded_channel::<()>();
+
+    let agents = Arc::new(AcpRuntimeManager::new(
+        store.clone(),
+        Arc::clone(&config),
+        events_tx.clone(),
+    ));
     let terminals = Arc::new(EmbeddedGhosttyBackend::new(events_tx.clone()));
+    let engine = Arc::new(SentinelEngine::new(
+        sentinel_home.clone(),
+        store,
+        Arc::clone(&config),
+        Arc::clone(&config_error),
+        agents.clone(),
+        events_tx.clone(),
+    ));
+
+    if !args.no_pollers {
+        engine.spawn_background_loops();
+    }
 
     let state = AppState {
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -84,7 +132,9 @@ async fn main() -> Result<()> {
         auth_token: args.token,
         agents,
         terminals,
+        engine,
         events: events_tx,
+        shutdown_tx,
     };
 
     let uds_router = build_router(state.clone());
@@ -121,7 +171,10 @@ async fn main() -> Result<()> {
         None
     };
 
-    shutdown_signal().await;
+    tokio::select! {
+        () = shutdown_signal() => {},
+        _ = shutdown_rx.recv() => {},
+    }
     info!("shutting down sentinel-daemon");
 
     uds_handle.abort();
@@ -129,6 +182,7 @@ async fn main() -> Result<()> {
         h.abort();
     }
     let _ = std::fs::remove_file(&socket_path);
+    let _ = std::fs::remove_file(&pid_path);
     Ok(())
 }
 
