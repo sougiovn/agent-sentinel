@@ -1,0 +1,810 @@
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+} from "solid-js";
+import { api } from "../lib/api";
+import {
+  agentShortName,
+  folderName,
+  formatTimeShort,
+  permissionModeLabel,
+  sessionStatusVariant,
+  statusDotClass,
+  stringifyCompact,
+} from "../lib/format";
+import type {
+  PendingApproval,
+  PermissionMode,
+  SessionSummary,
+  TerminalSummary,
+  TimelineItem,
+} from "../lib/types";
+import { MarkdownText } from "./MarkdownText";
+import { MobileDiffViewer } from "./MobileDiffViewer";
+import { MobileTerminalPane } from "./MobileTerminalPane";
+import { Badge, BottomSheet, UiButton } from "./ui/primitives";
+
+type ChatSegment = "chat" | "diff" | "term";
+
+const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
+
+function ThoughtAccordion(props: { text: string; tsMs: number }) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <div class="rounded-xl border border-border/70 bg-card/60">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-muted-foreground active:bg-accent/50"
+      >
+        <span class="flex items-center gap-1.5 font-medium">
+          <span class="text-[10px]">{open() ? "▾" : "▸"}</span>
+          <span>Thought</span>
+          <span class="font-mono text-[10px] opacity-70">
+            ({props.text.length} chars)
+          </span>
+        </span>
+        <span class="text-[10px] opacity-70">{formatTimeShort(props.tsMs)}</span>
+      </button>
+      <Show when={open()}>
+        <div class="border-t border-border/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
+          {props.text}
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function ToolCallChip(props: {
+  title: string;
+  kind: string;
+  status: string;
+  rawInput: unknown;
+  rawOutput: unknown;
+}) {
+  const [open, setOpen] = createSignal(false);
+  const inputStr = createMemo(() => stringifyCompact(props.rawInput));
+  const outputStr = createMemo(() => stringifyCompact(props.rawOutput));
+  const hasDetails = createMemo(() => inputStr().length > 0 || outputStr().length > 0);
+
+  return (
+    <div class="rounded-xl border border-border/80 bg-card/80 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => hasDetails() && setOpen((v) => !v)}
+        class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left active:bg-accent/50"
+      >
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="font-mono text-[11px] text-emerald-400 shrink-0">⚙</span>
+          <span class="truncate font-mono text-xs font-medium text-foreground">
+            {props.title || props.kind || "tool_call"}
+          </span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <Badge variant={sessionStatusVariant(props.status)}>{props.status || "run"}</Badge>
+          <Show when={hasDetails()}>
+            <span class="text-[11px] text-muted-foreground">{open() ? "▾" : "▸"}</span>
+          </Show>
+        </div>
+      </button>
+      <Show when={open() && hasDetails()}>
+        <div class="space-y-2 border-t border-border/60 bg-[#0c0d10] px-3 py-2.5 text-[11px]">
+          <Show when={inputStr().length > 0}>
+            <div>
+              <div class="mb-1 font-semibold uppercase tracking-wide text-[10px] text-muted-foreground">
+                Input
+              </div>
+              <pre class="max-h-48 overflow-auto rounded border border-border/60 bg-background p-2 font-mono text-[11px] text-zinc-200 whitespace-pre-wrap break-all">
+                {inputStr()}
+              </pre>
+            </div>
+          </Show>
+          <Show when={outputStr().length > 0}>
+            <div>
+              <div class="mb-1 font-semibold uppercase tracking-wide text-[10px] text-muted-foreground">
+                Output
+              </div>
+              <pre class="max-h-56 overflow-auto rounded border border-border/60 bg-background p-2 font-mono text-[11px] text-zinc-200 whitespace-pre-wrap break-all">
+                {outputStr()}
+              </pre>
+            </div>
+          </Show>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+function InlineApprovalCard(props: {
+  approval: PendingApproval;
+  onResolve: (requestId: string, optionId: string | null) => Promise<void>;
+}) {
+  const [expanded, setExpanded] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const rawInputText = createMemo(() => stringifyCompact(props.approval.raw_input));
+
+  async function decide(optionId: string | null) {
+    setBusy(true);
+    try {
+      await props.onResolve(props.approval.request_id, optionId);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div class="rounded-xl border border-amber-500/45 bg-amber-950/35 p-3 shadow-lg">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5">
+            <Badge variant="warning">Approval Needed</Badge>
+          </div>
+          <div class="mt-1 text-sm font-semibold text-foreground break-words">
+            {props.approval.title}
+          </div>
+        </div>
+        <Show when={rawInputText().length > 0}>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            class="rounded-md border border-amber-500/30 bg-background/60 px-2 py-1 text-[11px] text-amber-200 shrink-0"
+          >
+            {expanded() ? "Hide" : "Input"}
+          </button>
+        </Show>
+      </div>
+
+      <Show when={expanded() && rawInputText().length > 0}>
+        <pre class="mt-2 max-h-36 overflow-auto rounded-lg border border-border bg-[#0c0d10] p-2 font-mono text-[11px] text-zinc-200 whitespace-pre-wrap break-all">
+          {rawInputText()}
+        </pre>
+      </Show>
+
+      <div class="mt-2.5 flex flex-wrap gap-2">
+        <Show
+          when={props.approval.options.length > 0}
+          fallback={
+            <>
+              <UiButton
+                variant="success"
+                size="md"
+                class="flex-1"
+                disabled={busy()}
+                onClick={() => decide("allow")}
+              >
+                Allow
+              </UiButton>
+              <UiButton
+                variant="destructive"
+                size="md"
+                class="flex-1"
+                disabled={busy()}
+                onClick={() => decide(null)}
+              >
+                Deny
+              </UiButton>
+            </>
+          }
+        >
+          <For each={props.approval.options} keyed={(o) => o.option_id}>
+            {(opt) => {
+              const kind = () => opt().kind.toLowerCase();
+              const variant = () =>
+                kind().includes("reject") || kind().includes("deny")
+                  ? "destructive"
+                  : kind().includes("allow")
+                    ? "success"
+                    : "secondary";
+              return (
+                <UiButton
+                  variant={variant()}
+                  size="md"
+                  class="flex-1 min-w-[100px]"
+                  disabled={busy()}
+                  onClick={() => decide(opt().option_id)}
+                >
+                  {opt().name}
+                </UiButton>
+              );
+            }}
+          </For>
+          <UiButton
+            variant="outline"
+            size="md"
+            disabled={busy()}
+            onClick={() => decide(null)}
+          >
+            Deny
+          </UiButton>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+export function SessionChatView(props: {
+  session: SessionSummary;
+  timeline: TimelineItem[];
+  approvals: PendingApproval[];
+  linkedPrId: string | null;
+  terminals: TerminalSummary[];
+  onBack: () => void;
+  onSessionStopped: () => void;
+  onTerminalCreated: (term: TerminalSummary) => void;
+  onError: (msg: string) => void;
+}) {
+  const [segment, setSegment] = createSignal<ChatSegment>("chat");
+  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [promptText, setPromptText] = createSignal("");
+  const [sending, setSending] = createSignal(false);
+  const [cancelling, setCancelling] = createSignal(false);
+  const [actionBusy, setActionBusy] = createSignal(false);
+  const [creatingTerm, setCreatingTerm] = createSignal(false);
+  const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
+  const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
+  const [termMounted, setTermMounted] = createSignal(false);
+
+  let scrollEl: HTMLDivElement | undefined;
+  let textareaEl: HTMLTextAreaElement | undefined;
+
+  const activeTerminalId = createMemo(() => {
+    if (localTerminalId()) return localTerminalId();
+    if (props.session.terminal_id) return props.session.terminal_id;
+    const matched = props.terminals.find((t) => t.session_id === props.session.id);
+    return matched?.id ?? null;
+  });
+
+  // Reset local state when switching session
+  createEffect(
+    () => props.session.id,
+    () => {
+      setLocalTerminalId(null);
+      setSegment("chat");
+      setTermMounted(false);
+      setPinnedToBottom(true);
+      queueMicrotask(() => scrollToBottom(false));
+    },
+  );
+
+  // Lazy mount terminal only when user taps Term tab
+  createEffect(
+    () => segment(),
+    (seg) => {
+      if (seg === "term") setTermMounted(true);
+    },
+  );
+
+  // Smart auto-scroll when timeline grows or last message streams
+  const timelineScrollSig = createMemo(() => {
+    const items = props.timeline;
+    const last = items[items.length - 1];
+    const lastLen =
+      last && (last.type === "agent_message" || last.type === "agent_thought" || last.type === "user_message")
+        ? last.text.length
+        : 0;
+    return `${items.length}:${lastLen}:${props.approvals.length}`;
+  });
+
+  createEffect(
+    () => ({ sig: timelineScrollSig(), seg: segment() }),
+    ({ seg }) => {
+      if (seg !== "chat") return;
+      if (pinnedToBottom()) {
+        queueMicrotask(() => scrollToBottom(false));
+      }
+    },
+  );
+
+  function scrollToBottom(smooth = true) {
+    if (!scrollEl) return;
+    scrollEl.scrollTo({
+      top: scrollEl.scrollHeight,
+      behavior: smooth ? "smooth" : "auto",
+    });
+    setPinnedToBottom(true);
+  }
+
+  function handleScroll() {
+    if (!scrollEl) return;
+    const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+    setPinnedToBottom(distance < 72);
+  }
+
+  function autoResizeTextarea() {
+    if (!textareaEl) return;
+    textareaEl.style.height = "auto";
+    textareaEl.style.height = `${Math.min(textareaEl.scrollHeight, 132)}px`;
+  }
+
+  async function handleSend() {
+    const text = promptText().trim();
+    if (!text || sending()) return;
+    setSending(true);
+    try {
+      setPromptText("");
+      if (textareaEl) textareaEl.style.height = "auto";
+      setPinnedToBottom(true);
+      await api.sendPrompt(props.session.id, text);
+      queueMicrotask(() => scrollToBottom(true));
+    } catch (err) {
+      setPromptText(text);
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function handleCancelTurn() {
+    setCancelling(true);
+    try {
+      await api.cancelTurn(props.session.id);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCancelling(false);
+    }
+  }
+
+  async function handleResolveApproval(requestId: string, optionId: string | null) {
+    try {
+      await api.resolveApproval(props.session.id, requestId, optionId);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handlePermissionMode(mode: PermissionMode) {
+    setActionBusy(true);
+    try {
+      await api.setPermissionMode(props.session.id, mode);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleTogglePause() {
+    setActionBusy(true);
+    try {
+      await api.pauseSession(props.session.id, !props.session.paused);
+      setMenuOpen(false);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleCleanupWorktree() {
+    setActionBusy(true);
+    try {
+      await api.cleanupWorktree(props.session.id);
+      setMenuOpen(false);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleStopSession() {
+    setActionBusy(true);
+    try {
+      await api.stopSession(props.session.id);
+      setMenuOpen(false);
+      props.onSessionStopped();
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function handleCreateShell() {
+    setCreatingTerm(true);
+    try {
+      const term = await api.createTerminal({
+        cwd: props.session.cwd,
+        session_id: props.session.id,
+        title: `${folderName(props.session.cwd)} shell`,
+      });
+      setLocalTerminalId(term.id);
+      props.onTerminalCreated(term);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingTerm(false);
+    }
+  }
+
+  return (
+    <div class="flex h-full min-h-0 flex-col bg-background">
+      {/* Sticky Compact Header */}
+      <header class="safe-top border-b border-border bg-card/95 backdrop-blur-sm shrink-0">
+        <div class="flex items-center gap-2 px-2.5 py-2">
+          <button
+            type="button"
+            onClick={() => props.onBack()}
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
+            aria-label="Back to sessions"
+          >
+            ←
+          </button>
+
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5">
+              <span
+                class={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(props.session.status)}`}
+              />
+              <h1 class="truncate text-sm font-semibold text-foreground">
+                {props.session.title || folderName(props.session.cwd)}
+              </h1>
+            </div>
+            <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span class="font-mono text-zinc-300">{agentShortName(props.session.agent)}</span>
+              <span>·</span>
+              <span class="truncate">{props.session.status}</span>
+              <Show when={props.session.paused}>
+                <Badge variant="warning">paused</Badge>
+              </Show>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMenuOpen(true)}
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-lg text-foreground active:bg-accent"
+            aria-label="Session menu"
+          >
+            ⋯
+          </button>
+        </div>
+
+        {/* Chat | Diff | Term Segmented Control */}
+        <div class="px-2.5 pb-2">
+          <div class="grid grid-cols-3 rounded-lg border border-border bg-background p-0.5">
+            {(
+              [
+                { id: "chat", label: "Chat" },
+                { id: "diff", label: "Diff" },
+                { id: "term", label: "Term" },
+              ] as Array<{ id: ChatSegment; label: string }>
+            ).map((tab) => (
+              <button
+                type="button"
+                onClick={() => setSegment(tab.id)}
+                class={[
+                  "rounded-md py-1.5 text-xs font-semibold transition-colors",
+                  segment() === tab.id
+                    ? "bg-accent text-foreground shadow-xs"
+                    : "text-muted-foreground active:text-foreground",
+                ].join(" ")}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <div class="relative flex-1 min-h-0 flex flex-col">
+        {/* CHAT TAB */}
+        <Show when={segment() === "chat"}>
+          <div class="relative flex flex-1 min-h-0 flex-col">
+            <div
+              ref={scrollEl}
+              onScroll={handleScroll}
+              class="flex-1 min-h-0 overflow-y-auto scroll-touch px-3 py-3 space-y-3"
+            >
+              <Show
+                when={props.timeline.length > 0}
+                fallback={
+                  <div class="flex flex-col items-center justify-center gap-2 py-12 text-center">
+                    <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-emerald-400">
+                      {agentShortName(props.session.agent)} · {permissionModeLabel(props.session.permission_mode)}
+                    </div>
+                    <div class="text-sm font-medium text-foreground">Ready for your prompt</div>
+                    <div class="max-w-xs font-mono text-[11px] text-muted-foreground break-all">
+                      {props.session.cwd}
+                    </div>
+                  </div>
+                }
+              >
+                <For each={props.timeline}>
+                  {(item) => (
+                    <Switch>
+                      <Match when={item.type === "user_message"}>
+                        <div class="flex justify-end">
+                          <div class="max-w-[88%] rounded-2xl rounded-br-sm bg-zinc-800 border border-zinc-700/80 px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
+                            {item.type === "user_message" ? item.text : ""}
+                          </div>
+                        </div>
+                      </Match>
+
+                      <Match when={item.type === "agent_message"}>
+                        <div class="rounded-2xl rounded-bl-sm border border-border/80 bg-card px-3.5 py-3">
+                          <MarkdownText text={item.type === "agent_message" ? item.text : ""} />
+                        </div>
+                      </Match>
+
+                      <Match when={item.type === "agent_thought"}>
+                        <ThoughtAccordion
+                          text={item.type === "agent_thought" ? item.text : ""}
+                          tsMs={item.ts_ms}
+                        />
+                      </Match>
+
+                      <Match when={item.type === "tool_call"}>
+                        <ToolCallChip
+                          title={item.type === "tool_call" ? item.title : ""}
+                          kind={item.type === "tool_call" ? item.kind : ""}
+                          status={item.type === "tool_call" ? item.status : ""}
+                          rawInput={item.type === "tool_call" ? item.raw_input : null}
+                          rawOutput={item.type === "tool_call" ? item.raw_output : null}
+                        />
+                      </Match>
+
+                      <Match when={item.type === "permission_request"}>
+                        <div class="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/50 px-3 py-1.5 text-xs">
+                          <span class="truncate text-muted-foreground">
+                            Permission: {item.type === "permission_request" ? item.title : ""}
+                          </span>
+                          <Badge
+                            variant={
+                              item.type === "permission_request" && item.resolved_option_id
+                                ? "success"
+                                : item.type === "permission_request" && item.cancelled
+                                  ? "destructive"
+                                  : "warning"
+                            }
+                          >
+                            {item.type === "permission_request"
+                              ? item.resolved_option_id
+                                ? "allowed"
+                                : item.cancelled
+                                  ? "denied"
+                                  : "pending"
+                              : ""}
+                          </Badge>
+                        </div>
+                      </Match>
+
+                      <Match when={item.type === "turn_finished"}>
+                        <div class="flex items-center justify-center gap-2 py-1 text-[11px] text-muted-foreground">
+                          <span class="h-px flex-1 bg-border/60" />
+                          <span>
+                            Turn done ({item.type === "turn_finished" ? item.stop_reason : ""}) ·{" "}
+                            {formatTimeShort(item.ts_ms)}
+                          </span>
+                          <span class="h-px flex-1 bg-border/60" />
+                        </div>
+                      </Match>
+
+                      <Match when={item.type === "error"}>
+                        <div class="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 whitespace-pre-wrap break-words">
+                          {item.type === "error" ? item.message : ""}
+                        </div>
+                      </Match>
+                    </Switch>
+                  )}
+                </For>
+              </Show>
+
+              <Show when={props.session.status === "running"}>
+                <div class="flex items-center gap-2 px-1 text-xs text-sky-400">
+                  <span class="h-2 w-2 rounded-full bg-sky-400 animate-ping" />
+                  <span>Agent is working…</span>
+                </div>
+              </Show>
+            </div>
+
+            {/* Floating "↓ Latest" button when user scrolled up */}
+            <Show when={!pinnedToBottom()}>
+              <button
+                type="button"
+                onClick={() => scrollToBottom(true)}
+                class="absolute bottom-3 right-3 z-20 rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg active:bg-accent"
+              >
+                ↓ Latest
+              </button>
+            </Show>
+          </div>
+
+          {/* Sticky Inline Approvals right above composer */}
+          <Show when={props.approvals.length > 0}>
+            <div class="max-h-60 overflow-y-auto scroll-touch space-y-2 border-t border-amber-500/30 bg-background/95 px-3 py-2 shrink-0">
+              <For each={props.approvals} keyed={(a) => a.request_id}>
+                {(approval) => (
+                  <InlineApprovalCard
+                    approval={approval()}
+                    onResolve={handleResolveApproval}
+                  />
+                )}
+              </For>
+            </div>
+          </Show>
+
+          {/* Touch-Friendly Composer */}
+          <div class="border-t border-border bg-card/95 px-2.5 pt-2 pb-2 safe-bottom shrink-0">
+            <div class="flex items-end gap-2">
+              <textarea
+                ref={textareaEl}
+                rows={1}
+                value={promptText()}
+                onInput={(e) => {
+                  setPromptText(e.currentTarget.value);
+                  autoResizeTextarea();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                    e.preventDefault();
+                    void handleSend();
+                  }
+                }}
+                placeholder={`Message ${agentShortName(props.session.agent)}…`}
+                class="flex-1 max-h-36 resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+
+              <Show
+                when={props.session.status === "running"}
+                fallback={
+                  <UiButton
+                    size="md"
+                    class="h-11 px-4 rounded-xl"
+                    disabled={sending() || promptText().trim().length === 0}
+                    onClick={handleSend}
+                  >
+                    {sending() ? "…" : "Send"}
+                  </UiButton>
+                }
+              >
+                <UiButton
+                  variant="destructive"
+                  size="md"
+                  class="h-11 px-3.5 rounded-xl"
+                  disabled={cancelling()}
+                  onClick={handleCancelTurn}
+                >
+                  {cancelling() ? "…" : "Stop"}
+                </UiButton>
+              </Show>
+            </div>
+          </div>
+        </Show>
+
+        {/* DIFF TAB */}
+        <Show when={segment() === "diff"}>
+          <MobileDiffViewer
+            sessionId={props.session.id}
+            cwd={props.session.cwd}
+            prId={props.linkedPrId}
+            onError={props.onError}
+          />
+        </Show>
+
+        {/* TERM TAB (lazy mounted on demand) */}
+        <Show when={segment() === "term" && termMounted()}>
+          <Show
+            when={activeTerminalId()}
+            fallback={
+              <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                <div class="text-sm font-semibold text-foreground">No Shell Attached</div>
+                <div class="max-w-xs text-xs text-muted-foreground">
+                  Start an interactive shell inside{" "}
+                  <span class="font-mono text-zinc-300">{folderName(props.session.cwd)}</span> to
+                  run tests, inspect logs, or use git.
+                </div>
+                <UiButton size="lg" disabled={creatingTerm()} onClick={handleCreateShell}>
+                  {creatingTerm() ? "Opening Shell…" : "+ Open Shell Here"}
+                </UiButton>
+              </div>
+            }
+          >
+            {(tid) => <MobileTerminalPane terminalId={tid()} />}
+          </Show>
+        </Show>
+      </div>
+
+      {/* Session Actions Bottom Sheet */}
+      <BottomSheet
+        open={menuOpen()}
+        onOpenChange={setMenuOpen}
+        title={props.session.title || folderName(props.session.cwd)}
+        description={props.session.cwd}
+      >
+        <div class="space-y-4 pb-2">
+          {/* Live Permission Mode Switcher */}
+          <div>
+            <div class="mb-1.5 text-xs font-medium text-muted-foreground">Permission Mode</div>
+            <div class="grid grid-cols-3 gap-1.5">
+              <For each={PERMISSION_MODES}>
+                {(mode) => (
+                  <button
+                    type="button"
+                    disabled={actionBusy()}
+                    onClick={() => handlePermissionMode(mode)}
+                    class={[
+                      "rounded-xl border py-2.5 text-xs font-semibold transition-colors",
+                      props.session.permission_mode === mode
+                        ? "border-primary bg-accent text-foreground"
+                        : "border-border bg-background text-muted-foreground",
+                    ].join(" ")}
+                  >
+                    {permissionModeLabel(mode)}
+                  </button>
+                )}
+              </For>
+            </div>
+          </div>
+
+          {/* Metadata */}
+          <div class="rounded-xl border border-border bg-background p-3 text-xs space-y-1.5">
+            <div class="flex justify-between gap-2">
+              <span class="text-muted-foreground">Agent</span>
+              <span class="font-mono text-foreground">{props.session.agent}</span>
+            </div>
+            <div class="flex justify-between gap-2">
+              <span class="text-muted-foreground">Runtime</span>
+              <span class="font-mono text-foreground">{props.session.runtime_kind}</span>
+            </div>
+            <Show when={props.session.worktree_branch}>
+              {(br) => (
+                <div class="flex justify-between gap-2">
+                  <span class="text-muted-foreground">Worktree</span>
+                  <span class="font-mono text-emerald-400 truncate">{br()}</span>
+                </div>
+              )}
+            </Show>
+            <Show when={props.session.last_error}>
+              {(err) => (
+                <div class="pt-1 text-red-400 break-words">Error: {err()}</div>
+              )}
+            </Show>
+          </div>
+
+          {/* Actions */}
+          <div class="space-y-2">
+            <UiButton
+              variant="secondary"
+              size="lg"
+              class="w-full"
+              disabled={actionBusy()}
+              onClick={handleTogglePause}
+            >
+              {props.session.paused ? "Resume Session" : "Pause Session"}
+            </UiButton>
+
+            <Show when={props.session.worktree_path}>
+              <UiButton
+                variant="outline"
+                size="lg"
+                class="w-full"
+                disabled={actionBusy()}
+                onClick={handleCleanupWorktree}
+              >
+                Cleanup Worktree
+              </UiButton>
+            </Show>
+
+            <UiButton
+              variant="destructive"
+              size="lg"
+              class="w-full"
+              disabled={actionBusy()}
+              onClick={handleStopSession}
+            >
+              Stop Session
+            </UiButton>
+          </div>
+        </div>
+      </BottomSheet>
+    </div>
+  );
+}

@@ -1,0 +1,864 @@
+import {
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+  createStore,
+  onSettled,
+} from "solid-js";
+import {
+  api,
+  isUnauthorizedError,
+  setActiveHost,
+  setLocalToken,
+  setOnUnauthorized,
+  wsUrl,
+  type ActiveHostTarget,
+} from "./lib/api";
+import { registerServiceWorker } from "./lib/push";
+import type {
+  DaemonEvent,
+  DaemonStatus,
+  MobileTab,
+  MoreSection,
+  PendingApproval,
+  PrListEntry,
+  RemoteHostStatus,
+  RepoView,
+  RoutineListEntry,
+  RuntimeKind,
+  SessionSummary,
+  TerminalSummary,
+  TicketRow,
+  TimelineItem,
+} from "./lib/types";
+import { MobileTerminalPane } from "./components/MobileTerminalPane";
+import { NewSessionSheet } from "./components/NewSessionSheet";
+import { SessionChatView } from "./components/SessionChatView";
+import { INPUT_CLS, UiButton } from "./components/ui/primitives";
+import { ApprovalsTab } from "./views/ApprovalsTab";
+import { MoreTab } from "./views/MoreTab";
+import { PrsTab } from "./views/PrsTab";
+import { SessionsTab } from "./views/SessionsTab";
+
+export function App() {
+  const [activeTab, setActiveTab] = createSignal<MobileTab>("sessions");
+  const [moreSection, setMoreSection] = createSignal<MoreSection>("menu");
+  const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
+  const [fullscreenTerminal, setFullscreenTerminal] = createSignal<TerminalSummary | null>(null);
+
+  const [daemonStatus, setDaemonStatus] = createSignal<DaemonStatus | null>(null);
+  const [wsConnected, setWsConnected] = createSignal(false);
+  const [authRequired, setAuthRequired] = createSignal(false);
+  const [authTokenDraft, setAuthTokenDraft] = createSignal("");
+  const [authSubmitting, setAuthSubmitting] = createSignal(false);
+  const [errorBanner, setErrorBanner] = createSignal<string | null>(null);
+
+  const [activeHostId, setActiveHostId] = createSignal<string>("local");
+  const [activeHostName, setActiveHostName] = createSignal<string>("Local");
+  const [remotes, setRemotes] = createSignal<RemoteHostStatus[]>([]);
+  const [connectionEpoch, setConnectionEpoch] = createSignal(0);
+
+  // New Session Sheet
+  const [newSessionOpen, setNewSessionOpen] = createSignal(false);
+  const [newSessionCwd, setNewSessionCwd] = createSignal<string | undefined>(undefined);
+  const [newSessionRuntime, setNewSessionRuntime] = createSignal<RuntimeKind | undefined>(
+    undefined,
+  );
+
+  const [store, setStore] = createStore<{
+    sessions: SessionSummary[];
+    terminals: TerminalSummary[];
+    timelines: Record<string, TimelineItem[]>;
+    approvals: Record<string, PendingApproval[]>;
+    prs: PrListEntry[];
+    tickets: TicketRow[];
+    routines: RoutineListEntry[];
+    repoView: RepoView | null;
+  }>({
+    sessions: [],
+    terminals: [],
+    timelines: {},
+    approvals: {},
+    prs: [],
+    tickets: [],
+    routines: [],
+    repoView: null,
+  });
+
+  let errorTimer: number | null = null;
+  let forceReconnectWs: (() => void) | null = null;
+
+  function showError(msg: string) {
+    setErrorBanner(msg);
+    if (errorTimer !== null) window.clearTimeout(errorTimer);
+    errorTimer = window.setTimeout(() => setErrorBanner(null), 5000);
+  }
+
+  const activeSession = createMemo(
+    () => store.sessions.find((s) => s.id === activeSessionId()) ?? null,
+  );
+
+  const activeTimeline = createMemo(() => {
+    const sid = activeSessionId();
+    return sid ? (store.timelines[sid] ?? []) : [];
+  });
+
+  const activeApprovals = createMemo(() => {
+    const sid = activeSessionId();
+    return sid ? (store.approvals[sid] ?? []) : [];
+  });
+
+  const linkedPrForActiveSession = createMemo(() => {
+    const sid = activeSessionId();
+    if (!sid) return null;
+    return store.prs.find((p) => p.session_id === sid)?.id ?? null;
+  });
+
+  const allPendingApprovals = createMemo(() => {
+    const list: PendingApproval[] = [];
+    for (const arr of Object.values(store.approvals)) {
+      if (arr) list.push(...arr);
+    }
+    list.sort((a, b) => a.created_at_ms - b.created_at_ms);
+    return list;
+  });
+
+  const approvalsCountBySession = createMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [sid, arr] of Object.entries(store.approvals)) {
+      map[sid] = arr?.length ?? 0;
+    }
+    return map;
+  });
+
+  const totalPendingApprovals = createMemo(() =>
+    Math.max(
+      allPendingApprovals().length,
+      store.sessions.reduce((acc, s) => acc + s.pending_approvals, 0),
+    ),
+  );
+
+  async function refreshStatus() {
+    try {
+      const st = await api.status();
+      setDaemonStatus(st);
+      setAuthRequired(false);
+    } catch (err) {
+      if (isUnauthorizedError(err)) {
+        setAuthRequired(true);
+        return;
+      }
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshPrs() {
+    try {
+      const prs = await api.listPrs();
+      setStore((s) => {
+        s.prs = prs;
+      });
+    } catch (err) {
+      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshTickets() {
+    try {
+      const tickets = await api.listTickets();
+      setStore((s) => {
+        s.tickets = tickets;
+      });
+    } catch (err) {
+      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshRoutines() {
+    try {
+      const routines = await api.listRoutines();
+      setStore((s) => {
+        s.routines = routines;
+      });
+    } catch (err) {
+      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshRepos() {
+    try {
+      const repoView = await api.listRepos();
+      setStore((s) => {
+        s.repoView = repoView;
+      });
+    } catch (err) {
+      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshRemotes() {
+    try {
+      const list = await api.listRemotes();
+      setRemotes(list);
+    } catch {
+      // Ignore if remotes endpoint unavailable
+    }
+  }
+
+  async function refreshActiveSessionDetail(sid: string) {
+    try {
+      const detail = await api.getSession(sid);
+      setStore((s) => {
+        const idx = s.sessions.findIndex((x) => x.id === detail.session.id);
+        if (idx >= 0) s.sessions[idx] = detail.session;
+        else s.sessions.push(detail.session);
+        s.timelines[sid] = detail.timeline;
+        s.approvals[sid] = detail.approvals;
+      });
+    } catch (err) {
+      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshAll() {
+    try {
+      const [status, sessions, approvals, terminals, prs, tickets, routines, repoView] =
+        await Promise.all([
+          api.status(),
+          api.listSessions(),
+          api.listApprovals(),
+          api.listTerminals(),
+          api.listPrs(),
+          api.listTickets(),
+          api.listRoutines(),
+          api.listRepos(),
+        ]);
+      setAuthRequired(false);
+      setDaemonStatus(status);
+      const bySession: Record<string, PendingApproval[]> = {};
+      for (const a of approvals) {
+        (bySession[a.session_id] ??= []).push(a);
+      }
+      setStore((s) => {
+        s.sessions = sessions;
+        s.approvals = bySession;
+        s.terminals = terminals;
+        s.prs = prs;
+        s.tickets = tickets;
+        s.routines = routines;
+        s.repoView = repoView;
+      });
+      const curSid = activeSessionId();
+      if (curSid) {
+        void refreshActiveSessionDetail(curSid);
+      }
+    } catch (err) {
+      if (isUnauthorizedError(err)) {
+        setAuthRequired(true);
+        return;
+      }
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function handleNavigateFromNotification(payload: { url?: string; session_id?: string | null }) {
+    if (payload.session_id) {
+      setFullscreenTerminal(null);
+      setActiveTab("sessions");
+      setActiveSessionId(payload.session_id);
+      void refreshActiveSessionDetail(payload.session_id);
+      return;
+    }
+    const url = (payload.url ?? "").toLowerCase();
+    if (url.includes("approvals")) {
+      setActiveSessionId(null);
+      setActiveTab("approvals");
+    } else if (url.includes("settings")) {
+      setActiveSessionId(null);
+      setActiveTab("more");
+      setMoreSection("settings");
+    } else if (url.includes("prs")) {
+      setActiveSessionId(null);
+      setActiveTab("prs");
+    }
+  }
+
+  function applyDaemonEvent(ev: DaemonEvent) {
+    switch (ev.type) {
+      case "session_updated":
+        setStore((s) => {
+          const idx = s.sessions.findIndex((x) => x.id === ev.session.id);
+          if (idx >= 0) s.sessions[idx] = ev.session;
+          else s.sessions.push(ev.session);
+        });
+        break;
+      case "session_removed":
+        setStore((s) => {
+          s.sessions = s.sessions.filter((x) => x.id !== ev.session_id);
+          delete s.timelines[ev.session_id];
+          delete s.approvals[ev.session_id];
+        });
+        if (activeSessionId() === ev.session_id) {
+          setActiveSessionId(null);
+        }
+        break;
+      case "timeline_item": {
+        const incoming = ev.item;
+        setStore((s) => {
+          const list = (s.timelines[ev.session_id] ??= []);
+          if (incoming.type === "tool_call") {
+            const idx = list.findIndex(
+              (x) => x.type === "tool_call" && x.tool_call_id === incoming.tool_call_id,
+            );
+            if (idx >= 0) {
+              list[idx] = incoming;
+              return;
+            }
+          }
+          list.push(incoming);
+        });
+        break;
+      }
+      case "message_delta":
+        setStore((s) => {
+          const list = (s.timelines[ev.session_id] ??= []);
+          const existing = list.find(
+            (x) =>
+              (ev.kind === "agent_message" &&
+                x.type === "agent_message" &&
+                x.id === ev.message_id) ||
+              (ev.kind === "agent_thought" &&
+                x.type === "agent_thought" &&
+                x.id === ev.message_id),
+          );
+          if (
+            existing &&
+            (existing.type === "agent_message" || existing.type === "agent_thought")
+          ) {
+            existing.text += ev.delta;
+          } else {
+            list.push({
+              type: ev.kind,
+              id: ev.message_id,
+              text: ev.delta,
+              ts_ms: ev.ts_ms,
+            });
+          }
+        });
+        break;
+      case "approval_requested":
+        setStore((s) => {
+          const list = (s.approvals[ev.approval.session_id] ??= []);
+          if (!list.some((a) => a.request_id === ev.approval.request_id)) {
+            list.push(ev.approval);
+          }
+        });
+        break;
+      case "approval_resolved":
+        setStore((s) => {
+          const list = s.approvals[ev.session_id];
+          if (list) {
+            s.approvals[ev.session_id] = list.filter((a) => a.request_id !== ev.request_id);
+          }
+          const tl = s.timelines[ev.session_id];
+          if (tl) {
+            for (const item of tl) {
+              if (item.type === "permission_request" && item.request_id === ev.request_id) {
+                item.resolved_option_id = ev.option_id;
+                item.cancelled = ev.option_id === null;
+              }
+            }
+          }
+        });
+        break;
+      case "terminal_updated":
+        setStore((s) => {
+          const idx = s.terminals.findIndex((t) => t.id === ev.terminal.id);
+          if (idx >= 0) s.terminals[idx] = ev.terminal;
+          else s.terminals.push(ev.terminal);
+        });
+        break;
+      case "terminal_removed":
+        setStore((s) => {
+          s.terminals = s.terminals.filter((t) => t.id !== ev.terminal_id);
+        });
+        break;
+      case "prs_changed":
+        void refreshPrs();
+        void refreshStatus();
+        break;
+      case "tickets_changed":
+        void refreshTickets();
+        void refreshStatus();
+        break;
+      case "routines_changed":
+        void refreshRoutines();
+        void refreshStatus();
+        break;
+      default:
+        break;
+    }
+  }
+
+  // Load session detail whenever activeSessionId changes
+  createEffect(
+    () => activeSessionId(),
+    (sid) => {
+      if (!sid) return;
+      void refreshActiveSessionDetail(sid);
+    },
+  );
+
+  // Connect daemon WebSocket reactively on host or token/reconnect change
+  createEffect(
+    () => ({ host: activeHostId(), epoch: connectionEpoch() }),
+    () => {
+      let closed = false;
+      let ws: WebSocket | null = null;
+      let retryTimer: number | null = null;
+
+      setWsConnected(false);
+
+      const connect = () => {
+        if (closed) return;
+        if (retryTimer !== null) {
+          window.clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+        const socket = new WebSocket(wsUrl("ws"));
+        ws = socket;
+        socket.onopen = () => {
+          if (closed) return;
+          setWsConnected(true);
+          void refreshAll();
+        };
+        socket.onmessage = (ev) => {
+          if (closed || typeof ev.data !== "string") return;
+          try {
+            const event = JSON.parse(ev.data) as DaemonEvent;
+            applyDaemonEvent(event);
+          } catch {
+            // Ignore malformed messages
+          }
+        };
+        socket.onclose = () => {
+          if (closed) return;
+          setWsConnected(false);
+          if (!authRequired()) {
+            retryTimer = window.setTimeout(connect, 1800);
+          }
+        };
+      };
+
+      forceReconnectWs = () => {
+        if (closed) return;
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          connect();
+        }
+      };
+
+      void refreshAll();
+      connect();
+
+      return () => {
+        closed = true;
+        forceReconnectWs = null;
+        if (retryTimer !== null) window.clearTimeout(retryTimer);
+        if (ws) {
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onclose = null;
+          ws.onerror = null;
+          ws.close();
+        }
+      };
+    },
+  );
+
+  // Lifecycle listeners: visualViewport keyboard height, foreground resume, SW messages
+  onSettled(() => {
+    setOnUnauthorized(() => setAuthRequired(true));
+    void registerServiceWorker();
+    void refreshRemotes();
+
+    // Handle initial hash route if opened from a push notification
+    if (window.location.hash) {
+      handleNavigateFromNotification({ url: window.location.hash });
+    }
+
+    const updateViewportHeight = () => {
+      const vv = window.visualViewport;
+      const height = vv ? Math.round(vv.height) : window.innerHeight;
+      document.documentElement.style.setProperty("--app-height", `${height}px`);
+    };
+    updateViewportHeight();
+
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", updateViewportHeight);
+    window.addEventListener("resize", updateViewportHeight);
+
+    const handleResume = () => {
+      if (document.visibilityState === "hidden") return;
+      forceReconnectWs?.();
+      if (!authRequired()) {
+        void refreshAll();
+        const sid = activeSessionId();
+        if (sid) void refreshActiveSessionDetail(sid);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("focus", handleResume);
+    window.addEventListener("online", handleResume);
+
+    const handleSwMessage = (ev: MessageEvent) => {
+      const data = ev.data as { type?: string; url?: string; session_id?: string | null } | null;
+      if (data && data.type === "sentinel:navigate") {
+        handleNavigateFromNotification({ url: data.url, session_id: data.session_id });
+      }
+    };
+    navigator.serviceWorker?.addEventListener("message", handleSwMessage);
+
+    return () => {
+      setOnUnauthorized(null);
+      vv?.removeEventListener("resize", updateViewportHeight);
+      window.removeEventListener("resize", updateViewportHeight);
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("focus", handleResume);
+      window.removeEventListener("online", handleResume);
+      navigator.serviceWorker?.removeEventListener("message", handleSwMessage);
+      if (errorTimer !== null) window.clearTimeout(errorTimer);
+    };
+  });
+
+  function handleSelectHost(host: ActiveHostTarget) {
+    setActiveHost(host);
+    setWsConnected(false);
+    setDaemonStatus(null);
+    setActiveSessionId(null);
+    setFullscreenTerminal(null);
+    setStore((s) => {
+      s.sessions = [];
+      s.terminals = [];
+      s.timelines = {};
+      s.approvals = {};
+      s.prs = [];
+      s.tickets = [];
+      s.routines = [];
+      s.repoView = null;
+    });
+    setActiveHostName(host.name);
+    setActiveHostId(host.id);
+  }
+
+  async function handleAuthSubmit(e: Event) {
+    e.preventDefault();
+    const tok = authTokenDraft().trim();
+    if (!tok) return;
+    setAuthSubmitting(true);
+    try {
+      setLocalToken(tok);
+      await api.status();
+      setAuthRequired(false);
+      setAuthTokenDraft("");
+      setConnectionEpoch((n) => n + 1);
+    } catch (err) {
+      showError(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      setAuthSubmitting(false);
+    }
+  }
+
+  function openNewSession(cwd?: string, runtime?: RuntimeKind) {
+    setNewSessionCwd(cwd);
+    setNewSessionRuntime(runtime);
+    setNewSessionOpen(true);
+  }
+
+  const navItems: Array<{
+    id: MobileTab;
+    label: string;
+    icon: string;
+    badge?: () => number;
+  }> = [
+    { id: "sessions", label: "Sessions", icon: "◈" },
+    {
+      id: "approvals",
+      label: "Approvals",
+      icon: "✓",
+      badge: () => totalPendingApprovals(),
+    },
+    { id: "prs", label: "PRs", icon: "⎇" },
+    { id: "more", label: "More", icon: "☰" },
+  ];
+
+  return (
+    <div class="relative flex h-full w-full flex-col bg-background text-foreground overflow-hidden">
+      {/* Error Toast */}
+      <Show when={errorBanner()}>
+        {(msg) => (
+          <div class="safe-top fixed inset-x-3 top-2 z-50 mx-auto max-w-md">
+            <div class="flex items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/95 px-3.5 py-2.5 text-xs text-red-100 shadow-xl backdrop-blur-sm">
+              <span class="break-words">{msg()}</span>
+              <button
+                type="button"
+                onClick={() => setErrorBanner(null)}
+                class="shrink-0 text-red-300 px-1"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
+      </Show>
+
+      {/* 401 Auth Required Screen */}
+      <Show
+        when={!authRequired()}
+        fallback={
+          <div class="safe-top safe-bottom flex flex-1 flex-col items-center justify-center p-5">
+            <form
+              onSubmit={handleAuthSubmit}
+              class="w-full max-w-sm rounded-2xl border border-border bg-card p-5 shadow-xl space-y-4"
+            >
+              <div class="space-y-1">
+                <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background text-lg text-emerald-400">
+                  ◈
+                </div>
+                <h1 class="pt-1 text-lg font-bold text-foreground">Agent Sentinel</h1>
+                <p class="text-xs text-muted-foreground">
+                  This daemon requires a Bearer token. Enter your access token to connect.
+                </p>
+              </div>
+              <input
+                type="password"
+                value={authTokenDraft()}
+                onInput={(e) => setAuthTokenDraft(e.currentTarget.value)}
+                placeholder="Enter bearer token"
+                autocomplete="current-password"
+                class={`${INPUT_CLS} font-mono`}
+              />
+              <UiButton
+                type="submit"
+                size="lg"
+                class="w-full"
+                disabled={authSubmitting() || authTokenDraft().trim().length === 0}
+              >
+                {authSubmitting() ? "Connecting…" : "Connect"}
+              </UiButton>
+            </form>
+          </div>
+        }
+      >
+        {/* Full-screen PTY Terminal View (when user launches a pure PTY TUI session) */}
+        <Show
+          when={!fullscreenTerminal()}
+          fallback={
+            <Show when={fullscreenTerminal()}>
+              {(term) => (
+                <div class="flex h-full min-h-0 flex-col bg-background">
+                  <header class="safe-top flex items-center justify-between gap-2 border-b border-border bg-card px-2.5 py-2 shrink-0">
+                    <div class="flex items-center gap-2 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => setFullscreenTerminal(null)}
+                        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
+                      >
+                        ←
+                      </button>
+                      <div class="truncate text-sm font-semibold text-foreground">
+                        {term().title || "PTY Terminal"}
+                      </div>
+                    </div>
+                    <UiButton
+                      variant="destructive"
+                      size="sm"
+                      onClick={async () => {
+                        try {
+                          await api.killTerminal(term().id);
+                        } catch {
+                          // Ignore if already exited
+                        }
+                        setFullscreenTerminal(null);
+                      }}
+                    >
+                      Kill
+                    </UiButton>
+                  </header>
+                  <div class="flex-1 min-h-0">
+                    <MobileTerminalPane terminalId={term().id} />
+                  </div>
+                </div>
+              )}
+            </Show>
+          }
+        >
+          {/* Full-screen Session Chat View (hides bottom nav bar!) */}
+          <Show
+            when={!activeSession()}
+            fallback={
+              <Show when={activeSession()}>
+                {(sess) => (
+                  <SessionChatView
+                    session={sess()}
+                    timeline={activeTimeline()}
+                    approvals={activeApprovals()}
+                    linkedPrId={linkedPrForActiveSession()}
+                    terminals={store.terminals}
+                    onBack={() => setActiveSessionId(null)}
+                    onSessionStopped={() => setActiveSessionId(null)}
+                    onTerminalCreated={(t) => {
+                      setStore((s) => {
+                        if (!s.terminals.some((x) => x.id === t.id)) s.terminals.push(t);
+                      });
+                    }}
+                    onError={showError}
+                  />
+                )}
+              </Show>
+            }
+          >
+            {/* Top-Level 4-Tab Views */}
+            <main class="flex-1 min-h-0 flex flex-col">
+              <Switch>
+                <Match when={activeTab() === "sessions"}>
+                  <SessionsTab
+                    sessions={store.sessions}
+                    approvalsBySession={approvalsCountBySession()}
+                    activeHostName={activeHostName()}
+                    wsConnected={wsConnected()}
+                    onSelectSession={(sid) => setActiveSessionId(sid)}
+                    onNewSession={() => openNewSession()}
+                    onRefresh={() => void refreshAll()}
+                  />
+                </Match>
+
+                <Match when={activeTab() === "approvals"}>
+                  <ApprovalsTab
+                    approvals={allPendingApprovals()}
+                    sessions={store.sessions}
+                    onOpenChat={(sid) => {
+                      setActiveTab("sessions");
+                      setActiveSessionId(sid);
+                    }}
+                    onRefresh={() => void refreshAll()}
+                    onError={showError}
+                  />
+                </Match>
+
+                <Match when={activeTab() === "prs"}>
+                  <PrsTab
+                    prs={store.prs}
+                    onOpenSession={(sid) => {
+                      setActiveTab("sessions");
+                      setActiveSessionId(sid);
+                    }}
+                    onPrsUpdated={() => void refreshPrs()}
+                    onError={showError}
+                  />
+                </Match>
+
+                <Match when={activeTab() === "more"}>
+                  <MoreTab
+                    section={moreSection()}
+                    onSectionChange={setMoreSection}
+                    daemonStatus={daemonStatus()}
+                    repoView={store.repoView}
+                    tickets={store.tickets}
+                    routines={store.routines}
+                    remotes={remotes()}
+                    activeHostId={activeHostId()}
+                    activeHostName={activeHostName()}
+                    onSelectHost={handleSelectHost}
+                    onRemotesChanged={() => void refreshRemotes()}
+                    onNewSessionForCwd={(cwd) => openNewSession(cwd, "acp")}
+                    onOpenSession={(sid) => {
+                      setActiveTab("sessions");
+                      setActiveSessionId(sid);
+                    }}
+                    onRefreshRepos={() => void refreshRepos()}
+                    onRefreshTickets={() => void refreshTickets()}
+                    onRefreshRoutines={() => void refreshRoutines()}
+                    onTokenSaved={() => setConnectionEpoch((n) => n + 1)}
+                    onError={showError}
+                  />
+                </Match>
+              </Switch>
+            </main>
+
+            {/* 4-Tab Bottom Navigation Bar */}
+            <nav class="safe-bottom border-t border-border bg-card/95 backdrop-blur-md shrink-0">
+              <div class="grid grid-cols-4">
+                {navItems.map((item) => {
+                  const isActive = () => activeTab() === item.id;
+                  const count = () => item.badge?.() ?? 0;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (item.id === "more" && activeTab() === "more") {
+                          setMoreSection("menu");
+                        }
+                        setActiveTab(item.id);
+                      }}
+                      class={[
+                        "relative flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-medium transition-colors select-none touch-manipulation",
+                        isActive() ? "text-foreground" : "text-muted-foreground",
+                      ].join(" ")}
+                    >
+                      <span
+                        class={[
+                          "relative text-base leading-none",
+                          isActive() ? "text-emerald-400" : "",
+                        ].join(" ")}
+                      >
+                        {item.icon}
+                        <Show when={count() > 0}>
+                          <span class="absolute -right-3 -top-1.5 inline-flex min-w-4 h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-zinc-950">
+                            {count() > 99 ? "99+" : count()}
+                          </span>
+                        </Show>
+                      </span>
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </nav>
+          </Show>
+        </Show>
+
+        {/* New Session Bottom Sheet */}
+        <NewSessionSheet
+          open={newSessionOpen()}
+          onOpenChange={setNewSessionOpen}
+          availableAgents={daemonStatus()?.available_agents ?? []}
+          repoView={store.repoView}
+          initialCwd={newSessionCwd()}
+          initialRuntime={newSessionRuntime()}
+          onCreatedSession={(sess) => {
+            setStore((s) => {
+              if (!s.sessions.some((x) => x.id === sess.id)) {
+                s.sessions.unshift(sess);
+              }
+            });
+            setActiveTab("sessions");
+            setActiveSessionId(sess.id);
+          }}
+          onCreatedTerminal={(term) => {
+            setStore((s) => {
+              if (!s.terminals.some((x) => x.id === term.id)) {
+                s.terminals.unshift(term);
+              }
+            });
+            setFullscreenTerminal(term);
+          }}
+          onError={showError}
+        />
+      </Show>
+    </div>
+  );
+}

@@ -1,9 +1,10 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path, Query, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -16,18 +17,21 @@ use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_core::worktrees::{create_isolated_worktree, remove_isolated_worktree};
 use sentinel_protocol::{
     AgentKind, AttachMultiplexerRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent,
-    DaemonStatus, DiffScope, DraftRequest, PromptRequest, RemoteHostConfig, ResolveApprovalRequest,
-    ResolveCommentRequest, RuntimeKind, SetPermissionModeRequest, StageFileRequest,
-    TerminalClientMsg, TerminalServerMsg, UpdateAgentConfigRequest, WatchPrRequest,
+    DaemonStatus, DiffScope, DraftRequest, PromptRequest, PushSubscribeRequest,
+    PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest, ResolveCommentRequest,
+    RuntimeKind, SetPermissionModeRequest, StageFileRequest, TerminalClientMsg, TerminalServerMsg,
+    UpdateAgentConfigRequest, WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
 use tower_http::cors::{Any, CorsLayer};
+use tower_http::services::{ServeDir, ServeFile};
 
 use crate::acp::detect_available_agents;
 use crate::diagnostics::{install_acp_adapter, run_agent_diagnostics};
 use crate::engine::SentinelEngine;
 use crate::mux::MultiplexerRegistry;
+use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
 use crate::traits::{AgentRuntime, TerminalBackend, TerminalStreamEvent};
 
@@ -38,10 +42,12 @@ pub struct AppState {
     pub started_at_ms: i64,
     pub sentinel_home: String,
     pub auth_token: Option<String>,
+    pub static_dir: Option<PathBuf>,
     pub agents: Arc<dyn AgentRuntime>,
     pub terminals: Arc<dyn TerminalBackend>,
     pub multiplexers: Arc<MultiplexerRegistry>,
     pub remotes: Arc<RemoteHostManager>,
+    pub push: WebPushService,
     pub engine: Arc<SentinelEngine>,
     pub events: broadcast::Sender<DaemonEvent>,
     pub shutdown_tx: mpsc::UnboundedSender<()>,
@@ -139,7 +145,7 @@ pub fn build_router(state: AppState) -> Router {
         .allow_methods(Any)
         .allow_headers(Any);
 
-    Router::new()
+    let router = Router::new()
         .route("/api/health", get(health))
         .route("/api/status", get(status))
         .route("/api/config", get(get_config).put(put_config))
@@ -218,11 +224,125 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/routines/{id}/run", post(run_routine))
         // Repos & Worktrees
         .route("/api/repos", get(list_repos))
+        // Web Push (W3C VAPID for PWA clients)
+        .route("/api/push/vapid-key", get(push_vapid_key))
+        .route("/api/push/subscribe", post(push_subscribe))
+        .route("/api/push/unsubscribe", post(push_unsubscribe))
+        .route("/api/push/test", post(push_test))
         // WebSockets
         .route("/ws", get(ws_events))
-        .route("/ws/terminals/{id}", get(ws_terminal))
-        .layer(cors)
-        .with_state(state)
+        .route("/ws/terminals/{id}", get(ws_terminal));
+
+    let router = if let Some(ref dir) = state.static_dir {
+        let sw_path = dir.join("sw.js");
+        let index_path = dir.join("index.html");
+        let serve = ServeDir::new(dir).fallback(ServeFile::new(index_path));
+        router
+            .route(
+                "/sw.js",
+                get(move || {
+                    let sw_path = sw_path.clone();
+                    async move { serve_sw_js(sw_path).await }
+                }),
+            )
+            .fallback_service(serve)
+    } else {
+        router
+    };
+
+    router.layer(cors).with_state(state)
+}
+
+async fn serve_sw_js(path: PathBuf) -> Response {
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/javascript; charset=utf-8"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+            );
+            resp
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn push_vapid_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.push.vapid_info()).into_response()
+}
+
+async fn push_subscribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<PushSubscribeRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.push.subscribe(body) {
+        Ok(count) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "ok": true, "subscription_count": count })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn push_unsubscribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<PushUnsubscribeRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.push.unsubscribe(&body.endpoint) {
+        Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn push_test(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let res = state
+        .push
+        .send_to_all(
+            "Agent Sentinel",
+            "Test push notification from your Sentinel daemon.",
+            "sentinel:test",
+            Some("#/settings"),
+            None,
+        )
+        .await;
+    Json(res).into_response()
 }
 
 async fn health() -> impl IntoResponse {
