@@ -206,7 +206,7 @@ export function MobileTerminalPane(props: {
       />
 
       {/* Compact mobile touch extra-keys toolbar right above keyboard */}
-      <div class="flex items-center gap-1.5 border-t border-border bg-card px-2 py-1.5 safe-bottom shrink-0">
+      <div class="flex items-center gap-1.5 border-t border-border bg-card px-2 pt-1.5 safe-bottom-composer shrink-0">
         {EXTRA_KEYS.map((k) => (
           <button
             type="button"

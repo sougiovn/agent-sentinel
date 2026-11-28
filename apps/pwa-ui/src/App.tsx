@@ -489,16 +489,78 @@ export function App() {
       handleNavigateFromNotification({ url: window.location.hash });
     }
 
-    const updateViewportHeight = () => {
-      const vv = window.visualViewport;
-      const height = vv ? Math.round(vv.height) : window.innerHeight;
-      document.documentElement.style.setProperty("--app-height", `${height}px`);
+    const isEditableElement = (el: Element | null): boolean => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable;
     };
-    updateViewportHeight();
+
+    const viewportTimers = new Set<number>();
+    const clearViewportTimers = () => {
+      for (const id of viewportTimers) window.clearTimeout(id);
+      viewportTimers.clear();
+    };
+    const scheduleViewportSync = (fn: () => void, delayMs: number) => {
+      const id = window.setTimeout(() => {
+        viewportTimers.delete(id);
+        fn();
+      }, delayMs);
+      viewportTimers.add(id);
+    };
+
+    const updateViewportMetrics = () => {
+      const vv = window.visualViewport;
+      if (vv && Math.abs(vv.scale - 1) > 0.01) return;
+
+      const layoutHeight = window.innerHeight;
+      const height = vv ? Math.round(vv.height) : layoutHeight;
+      const heightDiff = layoutHeight - height;
+      // On iOS Safari/PWA, focusing a bottom input pans visualViewport.offsetTop while
+      // shrinking visualViewport.height. Pinning #root to [offsetTop, offsetTop + height]
+      // keeps the header at screen top and the composer flush above the keyboard without
+      // double-shifting when iOS scrolls the visual viewport.
+      const offsetTop = vv && heightDiff > 2 ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      const offsetBottom = Math.max(0, layoutHeight - (height + offsetTop));
+      const keyboardOpen = heightDiff > 100;
+
+      const rootEl = document.documentElement;
+      rootEl.style.setProperty("--app-height", `${height}px`);
+      rootEl.style.setProperty("--app-offset-top", `${offsetTop}px`);
+      rootEl.style.setProperty("--app-offset-bottom", `${offsetBottom}px`);
+      if (keyboardOpen) {
+        rootEl.dataset.keyboardOpen = "true";
+      } else {
+        delete rootEl.dataset.keyboardOpen;
+      }
+    };
+    updateViewportMetrics();
+
+    const handleFocusIn = (ev: FocusEvent) => {
+      if (!isEditableElement(ev.target instanceof Element ? ev.target : null)) return;
+      scheduleViewportSync(updateViewportMetrics, 100);
+      scheduleViewportSync(updateViewportMetrics, 320);
+    };
+
+    const handleFocusOut = () => {
+      const settleAfterBlur = () => {
+        if (!isEditableElement(document.activeElement)) {
+          if (window.scrollY !== 0 || window.scrollX !== 0) {
+            window.scrollTo(0, 0);
+          }
+        }
+        updateViewportMetrics();
+      };
+      scheduleViewportSync(settleAfterBlur, 100);
+      scheduleViewportSync(settleAfterBlur, 320);
+    };
 
     const vv = window.visualViewport;
-    vv?.addEventListener("resize", updateViewportHeight);
-    window.addEventListener("resize", updateViewportHeight);
+    vv?.addEventListener("resize", updateViewportMetrics);
+    vv?.addEventListener("scroll", updateViewportMetrics);
+    window.addEventListener("resize", updateViewportMetrics);
+    window.addEventListener("orientationchange", updateViewportMetrics);
+    document.addEventListener("focusin", handleFocusIn);
+    document.addEventListener("focusout", handleFocusOut);
 
     const handleResume = () => {
       if (document.visibilityState === "hidden") return;
@@ -524,8 +586,13 @@ export function App() {
 
     return () => {
       setOnUnauthorized(null);
-      vv?.removeEventListener("resize", updateViewportHeight);
-      window.removeEventListener("resize", updateViewportHeight);
+      clearViewportTimers();
+      vv?.removeEventListener("resize", updateViewportMetrics);
+      vv?.removeEventListener("scroll", updateViewportMetrics);
+      window.removeEventListener("resize", updateViewportMetrics);
+      window.removeEventListener("orientationchange", updateViewportMetrics);
+      document.removeEventListener("focusin", handleFocusIn);
+      document.removeEventListener("focusout", handleFocusOut);
       document.removeEventListener("visibilitychange", handleResume);
       window.removeEventListener("focus", handleResume);
       window.removeEventListener("online", handleResume);
@@ -600,7 +667,7 @@ export function App() {
       {/* Error Toast */}
       <Show when={errorBanner()}>
         {(msg) => (
-          <div class="safe-top fixed inset-x-3 top-2 z-50 mx-auto max-w-md">
+          <div class="safe-top absolute inset-x-3 top-2 z-50 mx-auto max-w-md">
             <div class="flex items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/95 px-3.5 py-2.5 text-xs text-red-100 shadow-xl backdrop-blur-sm">
               <span class="break-words">{msg()}</span>
               <button

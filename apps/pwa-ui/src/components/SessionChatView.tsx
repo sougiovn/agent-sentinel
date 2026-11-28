@@ -251,6 +251,7 @@ export function SessionChatView(props: {
 
   let scrollEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
+  let lastClientHeight = 0;
 
   const activeTerminalId = createMemo(() => {
     if (localTerminalId()) return localTerminalId();
@@ -300,6 +301,31 @@ export function SessionChatView(props: {
     },
   );
 
+  // Keep chat anchored to bottom when container resizes (e.g. mobile keyboard open/close)
+  createEffect(
+    () => ({ seg: segment(), sid: props.session.id }),
+    ({ seg }) => {
+      if (seg !== "chat" || !scrollEl) return;
+      const el = scrollEl;
+      lastClientHeight = el.clientHeight;
+      if (pinnedToBottom()) {
+        el.scrollTop = el.scrollHeight;
+      }
+      if (typeof ResizeObserver === "undefined") return;
+      const ro = new ResizeObserver(() => {
+        const nextH = el.clientHeight;
+        if (nextH !== lastClientHeight) {
+          lastClientHeight = nextH;
+          if (pinnedToBottom()) {
+            el.scrollTop = el.scrollHeight;
+          }
+        }
+      });
+      ro.observe(el);
+      return () => ro.disconnect();
+    },
+  );
+
   function scrollToBottom(smooth = true) {
     if (!scrollEl) return;
     scrollEl.scrollTo({
@@ -311,6 +337,13 @@ export function SessionChatView(props: {
 
   function handleScroll() {
     if (!scrollEl) return;
+    if (lastClientHeight > 0 && scrollEl.clientHeight !== lastClientHeight) {
+      if (pinnedToBottom()) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+      lastClientHeight = scrollEl.clientHeight;
+      return;
+    }
     const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
     setPinnedToBottom(distance < 72);
   }
@@ -632,12 +665,17 @@ export function SessionChatView(props: {
           </Show>
 
           {/* Touch-Friendly Composer */}
-          <div class="border-t border-border bg-card/95 px-2.5 pt-2 pb-2 safe-bottom shrink-0">
+          <div class="border-t border-border bg-card/95 px-2.5 pt-2 safe-bottom-composer shrink-0">
             <div class="flex items-end gap-2">
               <textarea
                 ref={textareaEl}
                 rows={1}
                 value={promptText()}
+                onFocus={() => {
+                  if (pinnedToBottom()) {
+                    queueMicrotask(() => scrollToBottom(false));
+                  }
+                }}
                 onInput={(e) => {
                   setPromptText(e.currentTarget.value);
                   autoResizeTextarea();
