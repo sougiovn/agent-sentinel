@@ -1,0 +1,288 @@
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use p256::SecretKey;
+use p256::elliptic_curve::sec1::ToEncodedPoint;
+use rand_core::OsRng;
+use sad_web_push::{
+    ContentEncoding, HyperWebPushClient, SubscriptionInfo, VapidSignatureBuilder, WebPushClient,
+    WebPushError, WebPushMessageBuilder,
+};
+use sentinel_core::db::Store;
+use sentinel_protocol::{
+    DaemonEvent, PushSubscribeRequest, PushTestResult, PushVapidInfo,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+use tracing::{info, warn};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct VapidKeysFile {
+    private_key_b64: String,
+    public_key_b64: String,
+    #[serde(default = "default_subject")]
+    subject: String,
+}
+
+fn default_subject() -> String {
+    "mailto:sentinel@localhost".to_string()
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn load_or_create_vapid(path: &Path) -> Result<VapidKeysFile> {
+    if path.is_file() {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("failed reading {}", path.display()))?;
+        let parsed: VapidKeysFile = serde_json::from_str(&raw)
+            .with_context(|| format!("invalid JSON in {}", path.display()))?;
+        if !parsed.private_key_b64.is_empty() && !parsed.public_key_b64.is_empty() {
+            return Ok(parsed);
+        }
+    }
+
+    let secret = SecretKey::random(&mut OsRng);
+    let priv_bytes = secret.to_bytes();
+    let pub_point = secret.public_key().to_encoded_point(false);
+    let keys = VapidKeysFile {
+        private_key_b64: URL_SAFE_NO_PAD.encode(priv_bytes.as_slice()),
+        public_key_b64: URL_SAFE_NO_PAD.encode(pub_point.as_bytes()),
+        subject: default_subject(),
+    };
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::to_string_pretty(&keys)?;
+    std::fs::write(path, body)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    info!(path = %path.display(), "generated new VAPID keypair for Web Push");
+    Ok(keys)
+}
+
+#[derive(Clone)]
+pub struct WebPushService {
+    store: Store,
+    keys: Option<VapidKeysFile>,
+    client: Option<HyperWebPushClient>,
+}
+
+impl WebPushService {
+    pub fn new(sentinel_home: &Path, store: Store) -> Self {
+        let vapid_path: PathBuf = sentinel_home.join("vapid.json");
+        let keys = match load_or_create_vapid(&vapid_path) {
+            Ok(k) => Some(k),
+            Err(err) => {
+                warn!(%err, "Web Push disabled: failed initializing VAPID keys");
+                None
+            }
+        };
+        let client = if keys.is_some() {
+            match HyperWebPushClient::new() {
+                Ok(c) => Some(c),
+                Err(err) => {
+                    warn!(%err, "Web Push disabled: failed initializing HTTP client");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        Self {
+            store,
+            keys,
+            client,
+        }
+    }
+
+    pub fn vapid_info(&self) -> PushVapidInfo {
+        let subscription_count = self.store.count_push_subscriptions().unwrap_or(0);
+        match &self.keys {
+            Some(k) if self.client.is_some() => PushVapidInfo {
+                enabled: true,
+                public_key: k.public_key_b64.clone(),
+                subscription_count,
+            },
+            _ => PushVapidInfo {
+                enabled: false,
+                public_key: String::new(),
+                subscription_count,
+            },
+        }
+    }
+
+    pub fn subscribe(&self, req: PushSubscribeRequest) -> Result<usize> {
+        if req.endpoint.trim().is_empty()
+            || req.p256dh.trim().is_empty()
+            || req.auth.trim().is_empty()
+        {
+            anyhow::bail!("endpoint, p256dh, and auth are required");
+        }
+        self.store.upsert_push_subscription(
+            req.endpoint.trim(),
+            req.p256dh.trim(),
+            req.auth.trim(),
+            req.label.as_deref(),
+            now_ms(),
+        )?;
+        Ok(self.store.count_push_subscriptions().unwrap_or(0))
+    }
+
+    pub fn unsubscribe(&self, endpoint: &str) -> Result<bool> {
+        self.store.delete_push_subscription(endpoint.trim())
+    }
+
+    /// Spawns a background task forwarding important daemon events to subscribed PWA devices.
+    pub fn spawn_event_forwarder(&self, events: &broadcast::Sender<DaemonEvent>) {
+        if self.keys.is_none() || self.client.is_none() {
+            return;
+        }
+        let mut rx = events.subscribe();
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(DaemonEvent::Notification {
+                        event,
+                        title,
+                        body,
+                        session_id,
+                        url,
+                    }) => {
+                        let target = session_id
+                            .as_deref()
+                            .map(|id| format!("#/session/{id}"))
+                            .or(url);
+                        let tag = format!("sentinel:{event}");
+                        let _ = this
+                            .send_to_all(&title, &body, &tag, target.as_deref(), session_id.as_deref())
+                            .await;
+                    }
+                    Ok(DaemonEvent::ApprovalRequested { approval }) => {
+                        let title = format!("Approval needed: {}", approval.title);
+                        let body = format!("Tap to allow or deny in session {}", approval.session_id);
+                        let tag = format!("approval:{}", approval.request_id);
+                        let target = format!("#/session/{}", approval.session_id);
+                        let _ = this
+                            .send_to_all(&title, &body, &tag, Some(&target), Some(&approval.session_id))
+                            .await;
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    pub async fn send_to_all(
+        &self,
+        title: &str,
+        body: &str,
+        tag: &str,
+        url: Option<&str>,
+        session_id: Option<&str>,
+    ) -> PushTestResult {
+        let (Some(keys), Some(client)) = (&self.keys, &self.client) else {
+            return PushTestResult {
+                sent: 0,
+                failed: 0,
+                pruned: 0,
+            };
+        };
+
+        let subs = match self.store.list_push_subscriptions() {
+            Ok(s) => s,
+            Err(err) => {
+                warn!(%err, "failed listing push subscriptions");
+                return PushTestResult {
+                    sent: 0,
+                    failed: 0,
+                    pruned: 0,
+                };
+            }
+        };
+        if subs.is_empty() {
+            return PushTestResult {
+                sent: 0,
+                failed: 0,
+                pruned: 0,
+            };
+        }
+
+        let payload_json = serde_json::json!({
+            "title": title,
+            "body": body,
+            "tag": tag,
+            "url": url,
+            "session_id": session_id,
+            "ts": now_ms(),
+        })
+        .to_string();
+
+        let mut sent = 0usize;
+        let mut failed = 0usize;
+        let mut pruned = 0usize;
+
+        for sub in subs {
+            let sub_info = SubscriptionInfo::new(&sub.endpoint, &sub.p256dh, &sub.auth);
+            let sig = match VapidSignatureBuilder::from_base64(&keys.private_key_b64, &sub_info)
+                .and_then(|mut b| {
+                    b.add_claim("sub", keys.subject.as_str());
+                    b.build()
+                }) {
+                Ok(s) => s,
+                Err(err) => {
+                    warn!(%err, endpoint = %sub.endpoint, "failed building VAPID signature");
+                    failed += 1;
+                    continue;
+                }
+            };
+
+            let mut msg_builder = WebPushMessageBuilder::new(&sub_info);
+            msg_builder.set_payload(ContentEncoding::Aes128Gcm, payload_json.as_bytes());
+            msg_builder.set_vapid_signature(sig);
+            msg_builder.set_ttl(3600);
+
+            let message = match msg_builder.build() {
+                Ok(m) => m,
+                Err(err) => {
+                    warn!(%err, endpoint = %sub.endpoint, "failed encrypting Web Push payload");
+                    failed += 1;
+                    continue;
+                }
+            };
+
+            match client.send(message).await {
+                Ok(()) => sent += 1,
+                Err(WebPushError::EndpointNotValid(_))
+                | Err(WebPushError::EndpointNotFound(_)) => {
+                    let _ = self.store.delete_push_subscription(&sub.endpoint);
+                    pruned += 1;
+                }
+                Err(err) => {
+                    warn!(%err, endpoint = %sub.endpoint, "Web Push delivery failed");
+                    failed += 1;
+                }
+            }
+        }
+
+        PushTestResult {
+            sent,
+            failed,
+            pruned,
+        }
+    }
+}

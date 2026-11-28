@@ -818,6 +818,38 @@ pub struct StageFileRequest {
     pub path: String,
 }
 
+// ============================================================
+// Web Push (W3C VAPID — PWA / iOS 16.4+ / Desktop)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushVapidInfo {
+    pub enabled: bool,
+    pub public_key: String,
+    pub subscription_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushSubscribeRequest {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushUnsubscribeRequest {
+    pub endpoint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushTestResult {
+    pub sent: usize,
+    pub failed: usize,
+    pub pruned: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalServerMsg {

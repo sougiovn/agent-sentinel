@@ -11,13 +11,14 @@ Agent Sentinel v2 evolves `/home/user/repos/agent-sentinel` in-place while keepi
   - `TerminalBackend` trait → `EmbeddedGhosttyBackend` (`portable-pty` + headless `libghostty-vt 1.0.1` actor thread with VT snapshot rehydration).
   - `MultiplexerPowerUp` trait → `RexPowerUp`, `HerdrPowerUp`, `HcPowerUp`, `TmuxPowerUp` (including attaching external multiplexers directly inside the embedded `libghostty-vt` terminal!).
   - `RemoteHostManager` → manages **Remote Hosts** over **Tailscale / HTTPS (`http`)** or **SSH loopback tunnels (`ssh -N -L 127.0.0.1:<local>:127.0.0.1:<remote>`)**, resolves `tokenEnv`/`token` safely, probes `/api/status`, and cleans up tunnels on disconnect/shutdown.
+  - `WebPushService` (`sad-web-push` pure-Rust `rustls`, SQLite v12 `push_subscriptions`, auto-generated `$SENTINEL_HOME/vapid.json` `0600`) → W3C VAPID Web Push notifications (iOS 16.4+ Safari PWA, Android, Desktop) for pending approvals, turn completions, and alerts.
+  - Optional `--static-dir <path>` (`SENTINEL_STATIC_DIR`) to serve a built SPA bundle (e.g. `apps/pwa-ui/dist`) alongside `/api/*`, `/ws`, and `/sw.js` (`Cache-Control: no-cache`) from a single loopback listener.
 - `crates/cli` (`sentinel-v2`) — Rust CLI with parity + v2 commands (`start`, `stop`, `restart`, `status`, `reload`, `watch`, `unwatch`, `list`, `check`, `comments`, `draft`, `tickets`, `routines`, `repos`, `agents`, `mux`, **`remotes`**, **`diff`**, `skill show/install`, `completion bash`, `hook`) plus **`--host <url|remote-id>`** (`SENTINEL_HOST`) and **`--token`** (`SENTINEL_TOKEN`) to target any remote daemon.
 - `crates/desktop` — Tauri v2 desktop shell (auto-spawns detached `sentinel-daemon` via `setsid` + `tauri-plugin-notification`).
-- `apps/desktop-ui` — Isolated **SolidJS 2.0** (`solid-js@^2.0.4`, `@solidjs/web@^2.0.4`, `@solidjs/vite-plugin@^3.0.1`) + **`@ui-sdk/solid`** (Tailwind v4 shadcn/ui styling) + **`@wterm/dom` + `@wterm/ghostty`** (WASM):
-  - 7 views: **Sessions** (session-first grouped by workspace + `Done` group, ACP chat, live permission switcher, 1-click git worktree isolation & cleanup, Pure TUI mode, and **inline Diff tab**), **PRs** (Watch PR picker + Human Comments & Drafts), **Tickets**, **Routines**, **Repos** (with per-worktree **Diff Viewer** modal), **Agents & Mux** (diagnostics, assisted adapter install, multiplexer power-up attach), and **Settings** (tabbed).
-  - **Multi-Host Switcher & Remote Hosts Manager** in the header (seamless HTTP + WebSocket + `libghostty-vt` terminal switching across Local and Remote daemons).
-  - **Rich Git Diff Viewer** (Unified & Side-by-Side Split modes, Working Tree / Staged / Branch vs Base scopes, per-file Stage/Unstage, and inline PR Human Comment & Draft cards).
-  - Global **Approvals Inbox**, **Notification toasts + OS notifications**, **`Cmd/Ctrl+K` Command Palette**, and resizable **`libghostty-vt` Terminal Drawer**.
+- `apps/desktop-ui` — Isolated **SolidJS 2.0** desktop UI (`@ui-sdk/solid` + Tailwind v4 + `@wterm/ghostty`) with 7 views, Multi-Host Switcher, Rich Git Diff Viewer, Global Approvals Inbox, `Cmd/Ctrl+K` Command Palette, and resizable `libghostty-vt` terminal drawer.
+- `apps/pwa-ui` — Dedicated, standalone **Mobile-First SolidJS 2.0 PWA** (`@ui-sdk/solid` + Tailwind v4 + `@wterm/ghostty`) built specifically for phones (iOS Safari standalone & Android):
+  - Generic base-path support (`VITE_BASE_PATH`, defaults to `/`, works behind any subpath reverse proxy such as `/apps/agent-sentinel/`).
+  - 4-tab mobile bottom nav (**Sessions**, **Approvals**, **PRs**, **More**), full-screen ACP Chat (`MarkdownText` with 1-tap code copy, collapsible Thoughts & Tool Calls, sticky 1-tap Allow/Deny approvals, `Chat | Diff | Term` switcher, iOS keyboard `visualViewport` + `16px` no-zoom composer, `visibilitychange` instant reconnect), scoped Service Worker (`sw.js`), PNG/SVG icons, and W3C Web Push settings.
 
 ## How to Test Locally
 
@@ -52,7 +53,21 @@ SENTINEL_HOME=/tmp/sentinel-v2-dev ./target/debug/sentinel-v2 --host my-server s
 ./target/debug/sentinel-v2 --host https://my-server.my-tailnet.ts.net/apps/sentinel --token "$SENTINEL_TOKEN" status
 ```
 
-### 4. Run Tauri v2 Desktop (on macOS / Linux desktop)
+### 4. Run the Dedicated Mobile-First PWA (`apps/pwa-ui`)
+```bash
+# Build PWA for root (`/`) or any subpath reverse proxy (e.g. `/apps/agent-sentinel/`)
+cd apps/pwa-ui
+VITE_BASE_PATH=/apps/agent-sentinel/ mise exec -- bun run build
+
+# Serve PWA + API + WebSockets + Web Push from a single loopback sentinel-daemon
+cd /home/user/repos/agent-sentinel
+./target/debug/sentinel-daemon \
+  --listen 127.0.0.1:47821 \
+  --static-dir /home/user/repos/agent-sentinel/apps/pwa-ui/dist
+```
+On iPhone Safari, open the HTTPS URL, tap **Share → Add to Home Screen**, open from the Home Screen icon, and tap **Enable Push Notifications** in **More → PWA & Push**.
+
+### 5. Run Tauri v2 Desktop (on macOS / Linux desktop)
 ```bash
 cd crates/desktop
 cargo tauri dev

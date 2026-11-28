@@ -210,7 +210,26 @@ const MIGRATIONS: &[&str] = &[
       created_at INTEGER NOT NULL
     );
     "#,
+    // 12 — Web Push (VAPID) subscriptions for PWA clients
+    r#"
+    CREATE TABLE push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      label TEXT,
+      created_at INTEGER NOT NULL
+    );
+    "#,
 ];
+
+#[derive(Debug, Clone)]
+pub struct PushSubscriptionRow {
+    pub endpoint: String,
+    pub p256dh: String,
+    pub auth: String,
+    pub label: Option<String>,
+    pub created_at: i64,
+}
 
 #[derive(Debug, Clone)]
 pub struct PendingItem {
@@ -1368,12 +1387,71 @@ fn map_routine(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineDbRow> {
     })
 }
 
+impl Store {
+    pub fn upsert_push_subscription(
+        &self,
+        endpoint: &str,
+        p256dh: &str,
+        auth: &str,
+        label: Option<&str>,
+        created_at: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO push_subscriptions (endpoint, p256dh, auth, label, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(endpoint) DO UPDATE SET
+               p256dh = excluded.p256dh,
+               auth = excluded.auth,
+               label = COALESCE(excluded.label, push_subscriptions.label),
+               created_at = excluded.created_at",
+            params![endpoint, p256dh, auth, label, created_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_push_subscription(&self, endpoint: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM push_subscriptions WHERE endpoint = ?1",
+            params![endpoint],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn list_push_subscriptions(&self) -> Result<Vec<PushSubscriptionRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT endpoint, p256dh, auth, label, created_at
+             FROM push_subscriptions ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(PushSubscriptionRow {
+                    endpoint: r.get(0)?,
+                    p256dh: r.get(1)?,
+                    auth: r.get(2)?,
+                    label: r.get(3)?,
+                    created_at: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn count_push_subscriptions(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM push_subscriptions", [], |r| r.get(0))?;
+        Ok(n.max(0) as usize)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn upgrades_v10_schema_additively_to_v11() {
+    fn upgrades_v10_schema_additively_to_v12() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])
@@ -1399,7 +1477,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 11);
+        assert_eq!(store.schema_version().unwrap(), 12);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -1424,5 +1502,13 @@ mod tests {
         store.delete_pr("github.com/a/b#1").unwrap();
         assert!(store.get_session("manual-1").unwrap().is_some());
         assert!(store.get_session("s1").unwrap().is_none());
+
+        // Web Push subscription persistence
+        store
+            .upsert_push_subscription("https://push.example/1", "p256dh-val", "auth-val", Some("iPhone"), 3000)
+            .unwrap();
+        assert_eq!(store.count_push_subscriptions().unwrap(), 1);
+        assert!(store.delete_push_subscription("https://push.example/1").unwrap());
+        assert_eq!(store.count_push_subscriptions().unwrap(), 0);
     }
 }

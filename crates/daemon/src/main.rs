@@ -4,6 +4,7 @@ mod engine;
 mod mux;
 mod notify;
 mod pty;
+mod push;
 mod remotes;
 mod server;
 mod traits;
@@ -26,6 +27,7 @@ use crate::acp::AcpRuntimeManager;
 use crate::engine::SentinelEngine;
 use crate::mux::MultiplexerRegistry;
 use crate::pty::EmbeddedGhosttyBackend;
+use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
 use crate::server::{AppState, build_router};
 
@@ -40,13 +42,17 @@ struct Args {
     #[arg(long)]
     socket: Option<PathBuf>,
 
-    /// Optional loopback HTTP/WS listen address (e.g. 127.0.0.1:47821) for web dev preview
+    /// Optional loopback HTTP/WS listen address (e.g. 127.0.0.1:47821) for web/PWA/remote access
     #[arg(long)]
     listen: Option<SocketAddr>,
 
     /// Optional bearer token required for HTTP/WS requests
     #[arg(long, env = "SENTINEL_DAEMON_TOKEN")]
     token: Option<String>,
+
+    /// Optional static directory (e.g. built `apps/pwa-ui/dist`) served as an SPA alongside `/api/*` and `/ws`
+    #[arg(long, env = "SENTINEL_STATIC_DIR")]
+    static_dir: Option<PathBuf>,
 
     /// Disable background PR/Jira/Routines pollers (useful for isolated tests)
     #[arg(long)]
@@ -119,6 +125,8 @@ async fn main() -> Result<()> {
     let terminals = Arc::new(EmbeddedGhosttyBackend::new(events_tx.clone()));
     let multiplexers = Arc::new(MultiplexerRegistry::default_registry());
     let remotes = Arc::new(RemoteHostManager::new(Arc::clone(&config)));
+    let push = WebPushService::new(&sentinel_home, store.clone());
+    push.spawn_event_forwarder(&events_tx);
     let engine = Arc::new(SentinelEngine::new(
         sentinel_home.clone(),
         store,
@@ -132,16 +140,22 @@ async fn main() -> Result<()> {
         engine.spawn_background_loops();
     }
 
+    if let Some(ref dir) = args.static_dir {
+        info!(static_dir = %dir.display(), "serving static SPA bundle alongside API/WS");
+    }
+
     let state = AppState {
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
         started_at_ms,
         sentinel_home: sentinel_home.display().to_string(),
         auth_token: args.token,
+        static_dir: args.static_dir,
         agents,
         terminals,
         multiplexers,
         remotes: Arc::clone(&remotes),
+        push,
         engine,
         events: events_tx,
         shutdown_tx,
