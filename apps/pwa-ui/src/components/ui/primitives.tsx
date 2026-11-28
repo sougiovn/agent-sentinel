@@ -122,11 +122,13 @@ export function BottomSheet(props: {
     <Dialog open={props.open} onOpenChange={(o) => props.onOpenChange(o)}>
       <DialogBackdrop class="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs" />
       <DialogContent
-        class={[
-          "fixed inset-x-0 bottom-0 z-50 flex flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl",
-          "safe-bottom max-w-2xl mx-auto",
-          props.tall ? "max-h-[92dvh]" : "max-h-[85dvh]",
-        ].join(" ")}
+        style={{
+          bottom: "var(--app-offset-bottom, 0px)",
+          "max-height": props.tall
+            ? "calc(var(--app-height, 100dvh) * 0.92)"
+            : "calc(var(--app-height, 100dvh) * 0.85)",
+        }}
+        class="fixed inset-x-0 z-50 flex flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl safe-bottom max-w-2xl mx-auto"
       >
         <div class="flex flex-col items-center pt-2.5 pb-1 shrink-0">
           <div class="h-1 w-10 rounded-full bg-zinc-700" />
