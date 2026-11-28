@@ -14,6 +14,7 @@ import type {
   PendingApproval,
   PermissionMode,
   PrListEntry,
+  PromptImage,
   PushSubscribeRequest,
   PushTestResult,
   PushVapidInfo,
@@ -217,10 +218,12 @@ export const api = {
   getSession: (id: string) => req<SessionDetail>(`api/sessions/${encodeURIComponent(id)}`),
   stopSession: (id: string) =>
     req<{ removed: boolean }>(`api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  sendPrompt: (id: string, text: string) =>
+  sendPrompt: (id: string, text: string, images?: PromptImage[]) =>
     req<{ ok: boolean }>(`api/sessions/${encodeURIComponent(id)}/prompt`, {
       method: "POST",
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(
+        images && images.length > 0 ? { text, images } : { text },
+      ),
     }),
   cancelTurn: (id: string) =>
     req<{ ok: boolean }>(`api/sessions/${encodeURIComponent(id)}/cancel`, { method: "POST" }),

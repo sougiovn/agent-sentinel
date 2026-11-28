@@ -369,7 +369,7 @@ impl SentinelEngine {
                         false,
                     )
                     .await;
-                let _ = self.agents.send_prompt(&sid, intro).await;
+                let _ = self.agents.send_prompt(&sid, intro, Vec::new()).await;
                 let _ = self
                     .store
                     .add_pr_event(&pr_id, "session_started", None, now_ms());
@@ -759,7 +759,7 @@ impl SentinelEngine {
             }
 
             let prompt = render_fix_prompt(&cfg.fix_prompt_template, &groups);
-            match self.agents.send_prompt(&sid, prompt).await {
+            match self.agents.send_prompt(&sid, prompt, Vec::new()).await {
                 Ok(()) => {
                     let _ = self.store.clear_pending(&sid);
                     let now = now_ms();
@@ -877,7 +877,7 @@ impl SentinelEngine {
                 .await
             {
                 Ok(_) => {
-                    let _ = self.agents.send_prompt(&sid, prompt).await;
+                    let _ = self.agents.send_prompt(&sid, prompt, Vec::new()).await;
                     if !cfg.jira.transition_to.is_empty()
                         && !t.status.eq_ignore_ascii_case(&cfg.jira.transition_to)
                     {
@@ -1087,7 +1087,7 @@ impl SentinelEngine {
 
         match created {
             Ok(_) => {
-                let _ = self.agents.send_prompt(&sid, prompt).await;
+                let _ = self.agents.send_prompt(&sid, prompt, Vec::new()).await;
                 let _ = self.store.update_routine_run_state(
                     &def.id,
                     "started",

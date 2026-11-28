@@ -160,9 +160,22 @@ pub struct SessionDetail {
     pub approvals: Vec<PendingApproval>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PromptImage {
+    /// Raw base64-encoded image bytes (without a `data:` URI prefix).
+    pub data_b64: String,
+    /// Image MIME type (e.g. `image/png`, `image/jpeg`, `image/webp`, `image/gif`).
+    pub mime_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PromptRequest {
+    #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PromptImage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +215,8 @@ pub enum TimelineItem {
     UserMessage {
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<PromptImage>,
         ts_ms: i64,
     },
     AgentMessage {
@@ -876,4 +891,38 @@ pub enum TerminalServerMsg {
 pub enum TerminalClientMsg {
     Input { data_b64: String },
     Resize { cols: u16, rows: u16 },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_request_and_user_message_remain_backwards_compatible() {
+        let req: PromptRequest = serde_json::from_str(r#"{"text":"hello"}"#).unwrap();
+        assert_eq!(req.text, "hello");
+        assert!(req.images.is_empty());
+
+        let img_only: PromptRequest = serde_json::from_str(
+            r#"{"images":[{"data_b64":"AQID","mime_type":"image/png","name":"shot.png"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(img_only.text, "");
+        assert_eq!(img_only.images.len(), 1);
+        assert_eq!(img_only.images[0].mime_type, "image/png");
+
+        let legacy_item: TimelineItem = serde_json::from_str(
+            r#"{"type":"user_message","id":"u1","text":"legacy","ts_ms":123}"#,
+        )
+        .unwrap();
+        match legacy_item {
+            TimelineItem::UserMessage { id, text, images, ts_ms } => {
+                assert_eq!(id, "u1");
+                assert_eq!(text, "legacy");
+                assert!(images.is_empty());
+                assert_eq!(ts_ms, 123);
+            }
+            _ => panic!("expected UserMessage"),
+        }
+    }
 }

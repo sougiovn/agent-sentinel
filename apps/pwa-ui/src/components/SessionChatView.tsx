@@ -9,6 +9,11 @@ import {
 } from "solid-js";
 import { api } from "../lib/api";
 import {
+  prepareImageForPrompt,
+  promptImageDataUrl,
+  type PreparedPromptImage,
+} from "../lib/image";
+import {
   agentShortName,
   folderName,
   formatTimeShort,
@@ -241,6 +246,9 @@ export function SessionChatView(props: {
   const [segment, setSegment] = createSignal<ChatSegment>("chat");
   const [menuOpen, setMenuOpen] = createSignal(false);
   const [promptText, setPromptText] = createSignal("");
+  const [pendingImages, setPendingImages] = createSignal<PreparedPromptImage[]>([]);
+  const [attachingImages, setAttachingImages] = createSignal(false);
+  const [lightboxUrl, setLightboxUrl] = createSignal<string | null>(null);
   const [sending, setSending] = createSignal(false);
   const [cancelling, setCancelling] = createSignal(false);
   const [actionBusy, setActionBusy] = createSignal(false);
@@ -251,6 +259,7 @@ export function SessionChatView(props: {
 
   let scrollEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
+  let fileInputEl: HTMLInputElement | undefined;
   let lastClientHeight = 0;
 
   const activeTerminalId = createMemo(() => {
@@ -268,6 +277,8 @@ export function SessionChatView(props: {
       setSegment("chat");
       setTermMounted(false);
       setPinnedToBottom(true);
+      setPendingImages([]);
+      setLightboxUrl(null);
       queueMicrotask(() => scrollToBottom(false));
     },
   );
@@ -354,18 +365,78 @@ export function SessionChatView(props: {
     textareaEl.style.height = `${Math.min(textareaEl.scrollHeight, 132)}px`;
   }
 
+  const MAX_PENDING_IMAGES = 8;
+
+  async function addImageFiles(files: File[]) {
+    if (files.length === 0) return;
+    const currentCount = pendingImages().length;
+    const available = MAX_PENDING_IMAGES - currentCount;
+    if (available <= 0) {
+      props.onError(`Maximum ${MAX_PENDING_IMAGES} images per message.`);
+      return;
+    }
+    const batch = files.slice(0, available);
+    setAttachingImages(true);
+    try {
+      const prepared: PreparedPromptImage[] = [];
+      for (const file of batch) {
+        prepared.push(await prepareImageForPrompt(file));
+      }
+      setPendingImages((prev) => [...prev, ...prepared]);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : "Failed to attach image");
+    } finally {
+      setAttachingImages(false);
+    }
+  }
+
+  async function handleFilesSelected(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const files = input.files ? Array.from(input.files) : [];
+    input.value = "";
+    await addImageFiles(files);
+  }
+
+  function handlePaste(e: ClipboardEvent) {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imageFiles: File[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) imageFiles.push(file);
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void addImageFiles(imageFiles);
+    }
+  }
+
+  function removePendingImage(id: string) {
+    setPendingImages((prev) => prev.filter((img) => img.id !== id));
+  }
+
   async function handleSend() {
     const text = promptText().trim();
-    if (!text || sending()) return;
+    const images = pendingImages();
+    if ((!text && images.length === 0) || sending() || attachingImages()) return;
     setSending(true);
     try {
       setPromptText("");
+      setPendingImages([]);
       if (textareaEl) textareaEl.style.height = "auto";
       setPinnedToBottom(true);
-      await api.sendPrompt(props.session.id, text);
+      await api.sendPrompt(
+        props.session.id,
+        text,
+        images.map(({ data_b64, mime_type, name }) => ({ data_b64, mime_type, name })),
+      );
       queueMicrotask(() => scrollToBottom(true));
     } catch (err) {
       setPromptText(text);
+      setPendingImages(images);
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
       setSending(false);
@@ -555,8 +626,41 @@ export function SessionChatView(props: {
                     <Switch>
                       <Match when={item.type === "user_message"}>
                         <div class="flex justify-end">
-                          <div class="max-w-[88%] rounded-2xl rounded-br-sm bg-zinc-800 border border-zinc-700/80 px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
-                            {item.type === "user_message" ? item.text : ""}
+                          <div class="max-w-[88%] rounded-2xl rounded-br-sm bg-zinc-800 border border-zinc-700/80 px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground space-y-2">
+                            <Show
+                              when={
+                                item.type === "user_message" &&
+                                item.images &&
+                                item.images.length > 0
+                              }
+                            >
+                              <div class="flex flex-wrap gap-1.5">
+                                <For each={item.type === "user_message" ? (item.images ?? []) : []}>
+                                  {(img) => {
+                                    const src = () => promptImageDataUrl(img);
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => setLightboxUrl(src())}
+                                        class="overflow-hidden rounded-lg border border-zinc-600/80 bg-background active:opacity-80"
+                                        aria-label="View attached image"
+                                      >
+                                        <img
+                                          src={src()}
+                                          alt={img.name ?? "Attached screenshot"}
+                                          class="max-h-48 max-w-[220px] object-cover block"
+                                        />
+                                      </button>
+                                    );
+                                  }}
+                                </For>
+                              </div>
+                            </Show>
+                            <Show when={item.type === "user_message" && item.text.trim().length > 0}>
+                              <div class="whitespace-pre-wrap break-words">
+                                {item.type === "user_message" ? item.text : ""}
+                              </div>
+                            </Show>
                           </div>
                         </div>
                       </Match>
@@ -665,8 +769,77 @@ export function SessionChatView(props: {
           </Show>
 
           {/* Touch-Friendly Composer */}
-          <div class="border-t border-border bg-card/95 px-2.5 pt-2 safe-bottom-composer shrink-0">
+          <div class="border-t border-border bg-card/95 px-2.5 pt-2 safe-bottom-composer shrink-0 space-y-2">
+            <Show when={pendingImages().length > 0}>
+              <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                <For each={pendingImages()} keyed={(img) => img.id}>
+                  {(img) => (
+                    <div class="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setLightboxUrl(img().previewUrl)}
+                        class="block h-16 w-16 overflow-hidden rounded-lg border border-border bg-background"
+                        aria-label="Preview image"
+                      >
+                        <img
+                          src={img().previewUrl}
+                          alt={img().name ?? "Attachment preview"}
+                          class="h-full w-full object-cover"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removePendingImage(img().id)}
+                        class="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100 shadow-sm active:bg-zinc-700"
+                        aria-label="Remove image"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
+
+            <input
+              ref={fileInputEl}
+              type="file"
+              accept="image/*"
+              multiple
+              onChange={handleFilesSelected}
+              class="hidden"
+            />
+
             <div class="flex items-end gap-2">
+              <button
+                type="button"
+                disabled={sending() || attachingImages() || pendingImages().length >= MAX_PENDING_IMAGES}
+                onClick={() => fileInputEl?.click()}
+                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-input bg-background text-muted-foreground active:bg-accent active:text-foreground disabled:opacity-45"
+                aria-label="Attach image"
+                title="Attach image or screenshot"
+              >
+                <Show
+                  when={!attachingImages()}
+                  fallback={<span class="text-xs font-mono">…</span>}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    class="h-5 w-5"
+                    aria-hidden="true"
+                  >
+                    <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+                    <circle cx="8.5" cy="8.5" r="1.5" />
+                    <polyline points="21 15 16 10 5 21" />
+                  </svg>
+                </Show>
+              </button>
+
               <textarea
                 ref={textareaEl}
                 rows={1}
@@ -676,6 +849,7 @@ export function SessionChatView(props: {
                     queueMicrotask(() => scrollToBottom(false));
                   }
                 }}
+                onPaste={handlePaste}
                 onInput={(e) => {
                   setPromptText(e.currentTarget.value);
                   autoResizeTextarea();
@@ -696,7 +870,11 @@ export function SessionChatView(props: {
                   <UiButton
                     size="md"
                     class="h-11 px-4 rounded-xl"
-                    disabled={sending() || promptText().trim().length === 0}
+                    disabled={
+                      sending() ||
+                      attachingImages() ||
+                      (promptText().trim().length === 0 && pendingImages().length === 0)
+                    }
                     onClick={handleSend}
                   >
                     {sending() ? "…" : "Send"}
@@ -749,6 +927,31 @@ export function SessionChatView(props: {
           </Show>
         </Show>
       </div>
+
+      {/* Fullscreen Image Lightbox */}
+      <Show when={lightboxUrl()}>
+        {(url) => (
+          <div
+            onClick={() => setLightboxUrl(null)}
+            class="fixed inset-0 z-50 flex items-center justify-center bg-black/92 p-4 safe-top safe-bottom"
+          >
+            <button
+              type="button"
+              onClick={() => setLightboxUrl(null)}
+              class="absolute right-4 top-4 safe-top flex h-10 w-10 items-center justify-center rounded-full bg-zinc-900/90 border border-border text-base text-foreground active:bg-accent"
+              aria-label="Close image preview"
+            >
+              ✕
+            </button>
+            <img
+              src={url()}
+              alt="Full size attachment"
+              onClick={(e) => e.stopPropagation()}
+              class="max-h-full max-w-full rounded-xl object-contain"
+            />
+          </div>
+        )}
+      </Show>
 
       {/* Session Actions Bottom Sheet */}
       <BottomSheet

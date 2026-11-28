@@ -2,7 +2,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use sentinel_protocol::{
     AgentKind, CreateTerminalRequest, MultiplexerSessionInfo, PendingApproval, PermissionMode,
-    SessionDetail, SessionSummary, TerminalSummary,
+    PromptImage, SessionDetail, SessionSummary, TerminalSummary,
 };
 use tokio::sync::broadcast;
 
@@ -57,7 +57,7 @@ pub trait AgentRuntime: Send + Sync {
     async fn list_sessions(&self) -> Vec<SessionSummary>;
     async fn get_session(&self, id: &str) -> Option<SessionDetail>;
     async fn list_all_approvals(&self) -> Vec<PendingApproval>;
-    async fn send_prompt(&self, id: &str, text: String) -> Result<()>;
+    async fn send_prompt(&self, id: &str, text: String, images: Vec<PromptImage>) -> Result<()>;
     async fn cancel_turn(&self, id: &str) -> Result<()>;
     async fn set_paused(&self, id: &str, paused: bool) -> Result<()>;
     async fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<()>;
