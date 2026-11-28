@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionKind,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, SessionUpdate, TextContent,
+    CancelNotification, ContentBlock, ImageContent, InitializeRequest, NewSessionRequest,
+    PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate,
+    TextContent,
 };
 use agent_client_protocol::{AcpAgent, Agent};
 use anyhow::{Result, anyhow};
@@ -17,7 +18,8 @@ use sentinel_core::config::SentinelConfig;
 use sentinel_core::db::Store;
 use sentinel_protocol::{
     AgentAvailability, AgentKind, DaemonEvent, DeltaKind, PendingApproval, PermissionMode,
-    PermissionOptionDto, RuntimeKind, SessionDetail, SessionStatus, SessionSummary, TimelineItem,
+    PermissionOptionDto, PromptImage, RuntimeKind, SessionDetail, SessionStatus, SessionSummary,
+    TimelineItem,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -102,7 +104,10 @@ pub fn detect_available_agents(cfg: &SentinelConfig) -> Vec<AgentAvailability> {
 }
 
 enum SessionCommand {
-    Prompt(String),
+    Prompt {
+        text: String,
+        images: Vec<PromptImage>,
+    },
     Cancel,
     Stop,
 }
@@ -365,9 +370,9 @@ impl AgentRuntime for AcpRuntimeManager {
         })
     }
 
-    async fn send_prompt(&self, id: &str, text: String) -> Result<()> {
+    async fn send_prompt(&self, id: &str, text: String, images: Vec<PromptImage>) -> Result<()> {
         let tx = self.ensure_worker(id).await?;
-        tx.send(SessionCommand::Prompt(text))
+        tx.send(SessionCommand::Prompt { text, images })
             .map_err(|_| anyhow!("session worker is no longer running"))
     }
 
@@ -693,7 +698,13 @@ async fn run_acp_session(
                 .send_request(InitializeRequest::new(ProtocolVersion::V1))
                 .block_task()
                 .await?;
-            info!(session = %conn_sid, agent_info = ?init.agent_info, "ACP initialized");
+            let supports_images = init.agent_capabilities.prompt_capabilities.image;
+            info!(
+                session = %conn_sid,
+                agent_info = ?init.agent_info,
+                supports_images,
+                "ACP initialized"
+            );
 
             let new_sess = cx
                 .send_request(NewSessionRequest::new(PathBuf::from(&conn_cwd)))
@@ -728,11 +739,12 @@ async fn run_acp_session(
                     SessionCommand::Cancel => {
                         let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
                     }
-                    SessionCommand::Prompt(text) => {
+                    SessionCommand::Prompt { text, images } => {
                         let ts = now_ms();
                         let user_item = TimelineItem::UserMessage {
                             id: Uuid::new_v4().to_string(),
                             text: text.clone(),
+                            images: images.clone(),
                             ts_ms: ts,
                         };
                         let updated_summary = {
@@ -757,11 +769,48 @@ async fn run_acp_session(
                             session: updated_summary,
                         });
 
+                        if !images.is_empty() && !supports_images {
+                            let err_ts = now_ms();
+                            let msg = "This agent does not advertise ACP image input support.".to_string();
+                            let err_item = TimelineItem::Error {
+                                message: msg.clone(),
+                                ts_ms: err_ts,
+                            };
+                            let updated = {
+                                let mut st = conn_state.lock().await;
+                                st.timeline.push(err_item.clone());
+                                st.summary.status = SessionStatus::Idle;
+                                st.summary.last_error = Some(msg);
+                                st.summary.updated_at_ms = err_ts;
+                                let _ = conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
+                                st.summary.clone()
+                            };
+                            let _ = conn_store.update_session_runtime_state(
+                                &conn_sid, "idle", true, None, None, err_ts,
+                            );
+                            let _ = conn_events.send(DaemonEvent::TimelineItem {
+                                session_id: conn_sid.clone(),
+                                item: err_item,
+                            });
+                            let _ = conn_events.send(DaemonEvent::SessionUpdated {
+                                session: updated,
+                            });
+                            continue;
+                        }
+
+                        let mut blocks: Vec<ContentBlock> = Vec::with_capacity(images.len() + 1);
+                        if !text.trim().is_empty() || images.is_empty() {
+                            blocks.push(ContentBlock::Text(TextContent::new(text)));
+                        }
+                        for img in images {
+                            blocks.push(ContentBlock::Image(ImageContent::new(
+                                img.data_b64,
+                                img.mime_type,
+                            )));
+                        }
+
                         let prompt_fut = cx
-                            .send_request(PromptRequest::new(
-                                native_sid.clone(),
-                                vec![ContentBlock::Text(TextContent::new(text))],
-                            ))
+                            .send_request(PromptRequest::new(native_sid.clone(), blocks))
                             .block_task();
                         tokio::pin!(prompt_fut);
 
@@ -779,7 +828,7 @@ async fn run_acp_session(
                                             should_stop = true;
                                             break None;
                                         }
-                                        Some(SessionCommand::Prompt(_)) => {
+                                        Some(SessionCommand::Prompt { .. }) => {
                                             warn!(session = %conn_sid, "ignored concurrent prompt while turn is active");
                                         }
                                     }

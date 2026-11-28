@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message, WebSocket};
-use axum::extract::{Path, Query, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Path, Query, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -17,7 +17,7 @@ use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_core::worktrees::{create_isolated_worktree, remove_isolated_worktree};
 use sentinel_protocol::{
     AgentKind, AttachMultiplexerRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent,
-    DaemonStatus, DiffScope, DraftRequest, PromptRequest, PushSubscribeRequest,
+    DaemonStatus, DiffScope, DraftRequest, PromptImage, PromptRequest, PushSubscribeRequest,
     PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest, ResolveCommentRequest,
     RuntimeKind, SetPermissionModeRequest, StageFileRequest, TerminalClientMsg, TerminalServerMsg,
     UpdateAgentConfigRequest, WatchPrRequest,
@@ -156,7 +156,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/approvals", get(list_all_approvals))
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).delete(stop_session))
-        .route("/api/sessions/{id}/prompt", post(send_prompt))
+        .route(
+            "/api/sessions/{id}/prompt",
+            post(send_prompt).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+        )
         .route("/api/sessions/{id}/cancel", post(cancel_turn))
         .route("/api/sessions/{id}/pause", post(pause_session))
         .route(
@@ -236,8 +239,24 @@ pub fn build_router(state: AppState) -> Router {
     let router = if let Some(ref dir) = state.static_dir {
         let sw_path = dir.join("sw.js");
         let index_path = dir.join("index.html");
+        let index_root = index_path.clone();
+        let index_explicit = index_path.clone();
         let serve = ServeDir::new(dir).fallback(ServeFile::new(index_path));
         router
+            .route(
+                "/",
+                get(move || {
+                    let p = index_root.clone();
+                    async move { serve_index_html(p).await }
+                }),
+            )
+            .route(
+                "/index.html",
+                get(move || {
+                    let p = index_explicit.clone();
+                    async move { serve_index_html(p).await }
+                }),
+            )
             .route(
                 "/sw.js",
                 get(move || {
@@ -251,6 +270,24 @@ pub fn build_router(state: AppState) -> Router {
     };
 
     router.layer(cors).with_state(state)
+}
+
+async fn serve_index_html(path: PathBuf) -> Response {
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            resp.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/html; charset=utf-8"),
+            );
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-cache, no-store, must-revalidate"),
+            );
+            resp
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn serve_sw_js(path: PathBuf) -> Response {
@@ -1089,6 +1126,41 @@ async fn stop_session(
     }
 }
 
+const MAX_PROMPT_IMAGES: usize = 8;
+const MAX_PROMPT_IMAGE_BYTES: usize = 15 * 1024 * 1024;
+
+fn validate_prompt_images(images: Vec<PromptImage>) -> Result<Vec<PromptImage>, String> {
+    if images.len() > MAX_PROMPT_IMAGES {
+        return Err(format!("too many images (max {MAX_PROMPT_IMAGES})"));
+    }
+    let mut normalized = Vec::with_capacity(images.len());
+    for mut img in images {
+        let mime = img.mime_type.trim().to_ascii_lowercase();
+        let normalized_mime = match mime.as_str() {
+            "image/png" => "image/png",
+            "image/jpeg" | "image/jpg" => "image/jpeg",
+            "image/webp" => "image/webp",
+            "image/gif" => "image/gif",
+            _ => return Err(format!("unsupported image mime type: {}", img.mime_type)),
+        };
+        img.mime_type = normalized_mime.to_string();
+
+        let b64 = img.data_b64.trim();
+        if b64.is_empty() {
+            return Err("empty image payload".to_string());
+        }
+        let decoded = BASE64
+            .decode(b64)
+            .map_err(|e| format!("invalid base64 image data: {e}"))?;
+        if decoded.len() > MAX_PROMPT_IMAGE_BYTES {
+            return Err("image exceeds maximum allowed size (15 MiB)".to_string());
+        }
+        img.data_b64 = b64.to_string();
+        normalized.push(img);
+    }
+    Ok(normalized)
+}
+
 async fn send_prompt(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -1099,7 +1171,24 @@ async fn send_prompt(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    match state.agents.send_prompt(&id, req.text).await {
+    if req.text.trim().is_empty() && req.images.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "prompt must contain text or at least one image" })),
+        )
+            .into_response();
+    }
+    let images = match validate_prompt_images(req.images) {
+        Ok(imgs) => imgs,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
+    match state.agents.send_prompt(&id, req.text, images).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
@@ -1749,4 +1838,44 @@ async fn handle_ws_terminal(socket: WebSocket, state: AppState, id: String) {
     }
 
     send_task.abort();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_and_normalizes_prompt_images() {
+        let valid = validate_prompt_images(vec![PromptImage {
+            data_b64: BASE64.encode(b"\x89PNG\r\n\x1a\n"),
+            mime_type: "IMAGE/JPG".to_string(),
+            name: Some("screen.jpg".to_string()),
+        }])
+        .unwrap();
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].mime_type, "image/jpeg");
+
+        assert!(validate_prompt_images(vec![PromptImage {
+            data_b64: BASE64.encode(b"hi"),
+            mime_type: "image/svg+xml".to_string(),
+            name: None,
+        }])
+        .is_err());
+
+        assert!(validate_prompt_images(vec![PromptImage {
+            data_b64: "not-valid-base64!!!".to_string(),
+            mime_type: "image/png".to_string(),
+            name: None,
+        }])
+        .is_err());
+
+        let too_many = (0..=MAX_PROMPT_IMAGES)
+            .map(|_| PromptImage {
+                data_b64: BASE64.encode(b"x"),
+                mime_type: "image/png".to_string(),
+                name: None,
+            })
+            .collect();
+        assert!(validate_prompt_images(too_many).is_err());
+    }
 }

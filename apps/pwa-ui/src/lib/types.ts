@@ -114,8 +114,20 @@ export interface PendingApproval {
   created_at_ms: number;
 }
 
+export interface PromptImage {
+  data_b64: string;
+  mime_type: string;
+  name?: string | null;
+}
+
 export type TimelineItem =
-  | { type: "user_message"; id: string; text: string; ts_ms: number }
+  | {
+      type: "user_message";
+      id: string;
+      text: string;
+      images?: PromptImage[];
+      ts_ms: number;
+    }
   | { type: "agent_message"; id: string; text: string; ts_ms: number }
   | { type: "agent_thought"; id: string; text: string; ts_ms: number }
   | {
