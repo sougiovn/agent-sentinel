@@ -25,6 +25,7 @@ import {
 import type {
   PendingApproval,
   PermissionMode,
+  QueuedPrompt,
   SessionSummary,
   TerminalSummary,
   TimelineItem,
@@ -236,6 +237,7 @@ export function SessionChatView(props: {
   session: SessionSummary;
   timeline: TimelineItem[];
   approvals: PendingApproval[];
+  queuedPrompts: QueuedPrompt[];
   linkedPrId: string | null;
   terminals: TerminalSummary[];
   onBack: () => void;
@@ -251,6 +253,7 @@ export function SessionChatView(props: {
   const [lightboxUrl, setLightboxUrl] = createSignal<string | null>(null);
   const [sending, setSending] = createSignal(false);
   const [cancelling, setCancelling] = createSignal(false);
+  const [queueBusy, setQueueBusy] = createSignal(false);
   const [actionBusy, setActionBusy] = createSignal(false);
   const [creatingTerm, setCreatingTerm] = createSignal(false);
   const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
@@ -264,6 +267,18 @@ export function SessionChatView(props: {
 
   const sessionId = createMemo(() => props.session.id);
   const sessionCwd = createMemo(() => props.session.cwd);
+  const isTurnActive = createMemo(
+    () =>
+      props.session.status === "running" ||
+      props.session.status === "waiting_approval" ||
+      props.session.status === "starting",
+  );
+  const canStop = createMemo(
+    () => props.session.status === "running" || props.session.status === "waiting_approval",
+  );
+  const hasDraft = createMemo(
+    () => promptText().trim().length > 0 || pendingImages().length > 0,
+  );
 
   const activeTerminalId = createMemo(() => {
     if (localTerminalId()) return localTerminalId();
@@ -459,6 +474,68 @@ export function SessionChatView(props: {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
       setCancelling(false);
+    }
+  }
+
+  async function handleRemoveQueued(queueId: string) {
+    setQueueBusy(true);
+    try {
+      await api.removeQueuedPrompt(props.session.id, queueId);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  async function handleEditQueued(item: QueuedPrompt) {
+    setQueueBusy(true);
+    try {
+      await api.removeQueuedPrompt(props.session.id, item.id);
+      setPromptText((prev) => {
+        const existing = prev.trim();
+        if (!existing) return item.text;
+        if (!item.text.trim()) return prev;
+        return `${item.text}\n${prev}`;
+      });
+      if (item.images && item.images.length > 0) {
+        const restored: PreparedPromptImage[] = item.images.map((img, idx) => ({
+          ...img,
+          id: `restored-${item.id}-${idx}-${Date.now()}`,
+          previewUrl: promptImageDataUrl(img),
+        }));
+        setPendingImages((prev) => [...restored, ...prev].slice(0, MAX_PENDING_IMAGES));
+      }
+      queueMicrotask(() => {
+        autoResizeTextarea();
+        textareaEl?.focus();
+      });
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  async function handleClearQueue() {
+    setQueueBusy(true);
+    try {
+      await api.clearPromptQueue(props.session.id);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  async function handleDrainQueue() {
+    setQueueBusy(true);
+    try {
+      await api.drainPromptQueue(props.session.id);
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setQueueBusy(false);
     }
   }
 
@@ -776,6 +853,86 @@ export function SessionChatView(props: {
             </div>
           </Show>
 
+          {/* Queued Follow-Up Prompts Tray */}
+          <Show when={props.queuedPrompts.length > 0}>
+            <div class="max-h-40 overflow-y-auto scroll-touch border-t border-sky-500/25 bg-background/95 px-2.5 py-2 space-y-1.5 shrink-0">
+              <div class="flex items-center justify-between gap-2 px-0.5">
+                <div class="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
+                  <span class="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                  <span>
+                    {isTurnActive()
+                      ? `Queued (${props.queuedPrompts.length})`
+                      : `Queue paused (${props.queuedPrompts.length})`}
+                  </span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <Show when={!isTurnActive()}>
+                    <button
+                      type="button"
+                      disabled={queueBusy()}
+                      onClick={() => void handleDrainQueue()}
+                      class="rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-200 active:bg-sky-500/25 disabled:opacity-45"
+                    >
+                      ▶ Run next
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    disabled={queueBusy()}
+                    onClick={() => void handleClearQueue()}
+                    class="rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground active:bg-accent active:text-foreground disabled:opacity-45"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div class="space-y-1">
+                <For each={props.queuedPrompts} keyed={(q) => q.id}>
+                  {(item, idx) => (
+                    <div class="flex items-center gap-2 rounded-xl border border-border/80 bg-card px-2.5 py-1.5">
+                      <span class="font-mono text-[10px] font-semibold text-sky-400/90 shrink-0">
+                        #{idx() + 1}
+                      </span>
+                      <div class="min-w-0 flex-1">
+                        <div class="line-clamp-2 text-xs leading-snug text-zinc-200 break-words">
+                          {item().text.trim() || "(image attachment)"}
+                        </div>
+                        <Show when={(item().images?.length ?? 0) > 0}>
+                          <div class="mt-0.5 text-[10px] text-muted-foreground">
+                            🖼 {item().images!.length} image{item().images!.length === 1 ? "" : "s"}
+                          </div>
+                        </Show>
+                      </div>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={queueBusy()}
+                          onClick={() => void handleEditQueued(item())}
+                          class="flex h-7 w-7 items-center justify-center rounded-lg border border-border/80 bg-background text-xs text-muted-foreground active:bg-accent active:text-foreground disabled:opacity-45"
+                          aria-label="Edit queued prompt"
+                          title="Move back to input to edit"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={queueBusy()}
+                          onClick={() => void handleRemoveQueued(item().id)}
+                          class="flex h-7 w-7 items-center justify-center rounded-lg border border-border/80 bg-background text-xs text-muted-foreground active:bg-red-950/70 active:text-red-300 disabled:opacity-45"
+                          aria-label="Remove queued prompt"
+                          title="Remove from queue"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+
           {/* Touch-Friendly Composer */}
           <div class="border-t border-border bg-card px-2.5 pt-2 safe-bottom-composer shrink-0 space-y-2">
             <Show when={pendingImages().length > 0}>
@@ -868,36 +1025,52 @@ export function SessionChatView(props: {
                     void handleSend();
                   }
                 }}
-                placeholder={`Message ${agentShortName(props.session.agent)}…`}
+                placeholder={
+                  isTurnActive()
+                    ? `Queue follow-up for ${agentShortName(props.session.agent)}…`
+                    : `Message ${agentShortName(props.session.agent)}…`
+                }
                 class="flex-1 max-h-36 resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
 
               <Show
-                when={props.session.status === "running"}
+                when={canStop()}
                 fallback={
                   <UiButton
                     size="md"
                     class="h-11 px-4 rounded-xl"
-                    disabled={
-                      sending() ||
-                      attachingImages() ||
-                      (promptText().trim().length === 0 && pendingImages().length === 0)
-                    }
+                    disabled={sending() || attachingImages() || !hasDraft()}
                     onClick={handleSend}
                   >
-                    {sending() ? "…" : "Send"}
+                    {sending() ? "…" : isTurnActive() ? "Queue" : "Send"}
                   </UiButton>
                 }
               >
-                <UiButton
-                  variant="destructive"
-                  size="md"
-                  class="h-11 px-3.5 rounded-xl"
-                  disabled={cancelling()}
-                  onClick={handleCancelTurn}
-                >
-                  {cancelling() ? "…" : "Stop"}
-                </UiButton>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <UiButton
+                    size="md"
+                    class="h-11 px-3 rounded-xl"
+                    disabled={sending() || attachingImages() || !hasDraft()}
+                    onClick={handleSend}
+                  >
+                    {sending() ? "…" : "Queue"}
+                  </UiButton>
+                  <button
+                    type="button"
+                    disabled={cancelling()}
+                    onClick={handleCancelTurn}
+                    class="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-destructive text-destructive-foreground active:bg-red-600 disabled:opacity-45"
+                    aria-label="Stop current turn"
+                    title="Stop current turn"
+                  >
+                    <Show
+                      when={!cancelling()}
+                      fallback={<span class="text-xs font-mono">…</span>}
+                    >
+                      <span class="block h-3.5 w-3.5 rounded-[3px] bg-current" aria-hidden="true" />
+                    </Show>
+                  </button>
+                </div>
               </Show>
             </div>
           </div>

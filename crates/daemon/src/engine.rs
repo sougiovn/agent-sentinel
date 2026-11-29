@@ -760,7 +760,7 @@ impl SentinelEngine {
 
             let prompt = render_fix_prompt(&cfg.fix_prompt_template, &groups);
             match self.agents.send_prompt(&sid, prompt, Vec::new()).await {
-                Ok(()) => {
+                Ok(_) => {
                     let _ = self.store.clear_pending(&sid);
                     let now = now_ms();
                     for pr_id in &pr_ids {

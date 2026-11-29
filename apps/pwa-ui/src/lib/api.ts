@@ -25,6 +25,7 @@ import type {
   ResolveCommentRequest,
   RoutineListEntry,
   RunRoutineResult,
+  SendPromptResult,
   SessionDetail,
   SessionDiffSummary,
   SessionSummary,
@@ -219,12 +220,27 @@ export const api = {
   stopSession: (id: string) =>
     req<{ removed: boolean }>(`api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
   sendPrompt: (id: string, text: string, images?: PromptImage[]) =>
-    req<{ ok: boolean }>(`api/sessions/${encodeURIComponent(id)}/prompt`, {
+    req<SendPromptResult>(`api/sessions/${encodeURIComponent(id)}/prompt`, {
       method: "POST",
       body: JSON.stringify(
         images && images.length > 0 ? { text, images } : { text },
       ),
     }),
+  removeQueuedPrompt: (sessionId: string, queueId: string) =>
+    req<{ ok: boolean; removed: boolean }>(
+      `api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+      { method: "DELETE" },
+    ),
+  clearPromptQueue: (sessionId: string) =>
+    req<{ ok: boolean; cleared: number }>(
+      `api/sessions/${encodeURIComponent(sessionId)}/queue`,
+      { method: "DELETE" },
+    ),
+  drainPromptQueue: (sessionId: string) =>
+    req<{ ok: boolean; started: boolean }>(
+      `api/sessions/${encodeURIComponent(sessionId)}/queue/drain`,
+      { method: "POST" },
+    ),
   cancelTurn: (id: string) =>
     req<{ ok: boolean }>(`api/sessions/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
   pauseSession: (id: string, paused: boolean) =>

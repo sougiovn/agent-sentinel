@@ -151,6 +151,25 @@ pub struct SessionSummary {
     pub updated_at_ms: i64,
     pub last_error: Option<String>,
     pub pending_approvals: usize,
+    #[serde(default)]
+    pub queued_prompts: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct QueuedPrompt {
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PromptImage>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendPromptResult {
+    pub ok: bool,
+    pub queued: bool,
+    pub queue_id: String,
+    pub queued_prompts: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +177,8 @@ pub struct SessionDetail {
     pub session: SessionSummary,
     pub timeline: Vec<TimelineItem>,
     pub approvals: Vec<PendingApproval>,
+    #[serde(default)]
+    pub queued_prompts: Vec<QueuedPrompt>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -634,6 +655,10 @@ pub enum DaemonEvent {
         request_id: String,
         option_id: Option<String>,
     },
+    QueueUpdated {
+        session_id: String,
+        queue: Vec<QueuedPrompt>,
+    },
     TerminalUpdated {
         terminal: TerminalSummary,
     },
@@ -923,6 +948,31 @@ mod tests {
                 assert_eq!(ts_ms, 123);
             }
             _ => panic!("expected UserMessage"),
+        }
+    }
+
+    #[test]
+    fn queued_prompt_and_queue_updated_event_round_trip() {
+        let ev = DaemonEvent::QueueUpdated {
+            session_id: "sess-1".into(),
+            queue: vec![QueuedPrompt {
+                id: "q-1".into(),
+                text: "follow up".into(),
+                images: vec![],
+                created_at_ms: 42,
+            }],
+        };
+        let raw = serde_json::to_string(&ev).unwrap();
+        assert!(raw.contains(r#""type":"queue_updated""#));
+        let parsed: DaemonEvent = serde_json::from_str(&raw).unwrap();
+        match parsed {
+            DaemonEvent::QueueUpdated { session_id, queue } => {
+                assert_eq!(session_id, "sess-1");
+                assert_eq!(queue.len(), 1);
+                assert_eq!(queue[0].id, "q-1");
+                assert_eq!(queue[0].text, "follow up");
+            }
+            _ => panic!("expected QueueUpdated"),
         }
     }
 }

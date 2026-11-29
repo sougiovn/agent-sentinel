@@ -25,6 +25,7 @@ import type {
   MoreSection,
   PendingApproval,
   PrListEntry,
+  QueuedPrompt,
   RemoteHostStatus,
   RepoView,
   RoutineListEntry,
@@ -73,6 +74,7 @@ export function App() {
     terminals: TerminalSummary[];
     timelines: Record<string, TimelineItem[]>;
     approvals: Record<string, PendingApproval[]>;
+    queues: Record<string, QueuedPrompt[]>;
     prs: PrListEntry[];
     tickets: TicketRow[];
     routines: RoutineListEntry[];
@@ -82,6 +84,7 @@ export function App() {
     terminals: [],
     timelines: {},
     approvals: {},
+    queues: {},
     prs: [],
     tickets: [],
     routines: [],
@@ -109,6 +112,11 @@ export function App() {
   const activeApprovals = createMemo(() => {
     const sid = activeSessionId();
     return sid ? (store.approvals[sid] ?? []) : [];
+  });
+
+  const activeQueue = createMemo(() => {
+    const sid = activeSessionId();
+    return sid ? (store.queues[sid] ?? []) : [];
   });
 
   const linkedPrForActiveSession = createMemo(() => {
@@ -217,6 +225,7 @@ export function App() {
         else s.sessions.push(detail.session);
         s.timelines[sid] = detail.timeline;
         s.approvals[sid] = detail.approvals;
+        s.queues[sid] = detail.queued_prompts ?? [];
       });
     } catch (err) {
       if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
@@ -300,6 +309,7 @@ export function App() {
           s.sessions = s.sessions.filter((x) => x.id !== ev.session_id);
           delete s.timelines[ev.session_id];
           delete s.approvals[ev.session_id];
+          delete s.queues[ev.session_id];
         });
         if (activeSessionId() === ev.session_id) {
           setActiveSessionId(null);
@@ -372,6 +382,11 @@ export function App() {
               }
             }
           }
+        });
+        break;
+      case "queue_updated":
+        setStore((s) => {
+          s.queues[ev.session_id] = ev.queue;
         });
         break;
       case "terminal_updated":
@@ -696,6 +711,7 @@ export function App() {
       s.terminals = [];
       s.timelines = {};
       s.approvals = {};
+      s.queues = {};
       s.prs = [];
       s.tickets = [];
       s.routines = [];
@@ -857,6 +873,7 @@ export function App() {
                     session={sess()}
                     timeline={activeTimeline()}
                     approvals={activeApprovals()}
+                    queuedPrompts={activeQueue()}
                     linkedPrId={linkedPrForActiveSession()}
                     terminals={store.terminals}
                     onBack={() => setActiveSessionId(null)}
