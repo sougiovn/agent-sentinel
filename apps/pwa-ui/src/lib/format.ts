@@ -1,5 +1,5 @@
 import type { BadgeVariant } from "../components/ui/primitives";
-import type { AgentKind, PermissionMode, SessionStatus } from "./types";
+import type { AgentKind, PermissionMode, SessionStatus, SessionUsage } from "./types";
 
 export function sessionStatusVariant(status: SessionStatus | string | null | undefined): BadgeVariant {
   switch (status) {
@@ -139,4 +139,44 @@ export function stringifyCompact(val: unknown): string {
   } catch {
     return String(val);
   }
+}
+
+export function formatTokenCount(count: number | null | undefined): string {
+  if (count === null || count === undefined || !Number.isFinite(count)) return "—";
+  const abs = Math.abs(count);
+  if (abs >= 1_000_000) {
+    const m = count / 1_000_000;
+    return `${m >= 10 ? m.toFixed(1) : m.toFixed(2)}M`;
+  }
+  if (abs >= 1_000) {
+    const k = count / 1_000;
+    return `${k >= 100 ? Math.round(k) : k.toFixed(1)}k`;
+  }
+  return String(Math.round(count));
+}
+
+export function formatCost(amount: number | null | undefined, currency?: string | null): string {
+  if (amount === null || amount === undefined || !Number.isFinite(amount)) return "—";
+  const cur = (currency ?? "USD").trim().toUpperCase();
+  const formatted = amount >= 1 ? amount.toFixed(2) : amount >= 0.01 ? amount.toFixed(3) : amount.toFixed(4);
+  if (cur === "USD" || cur === "$") return `$${formatted}`;
+  return `${formatted} ${cur}`;
+}
+
+export function contextUsagePercent(usage: SessionUsage | null | undefined): number | null {
+  if (!usage) return null;
+  const used = usage.context_used;
+  const size = usage.context_size;
+  if (
+    used === null ||
+    used === undefined ||
+    size === null ||
+    size === undefined ||
+    !Number.isFinite(used) ||
+    !Number.isFinite(size) ||
+    size <= 0
+  ) {
+    return null;
+  }
+  return Math.max(0, Math.min(100, (used / size) * 100));
 }

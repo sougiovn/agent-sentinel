@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
     ActivityItem, AgentKind, DraftRequest, HumanCommentRow, PendingApproval, PermissionMode,
     PrEventRow, PrListEntry, PrRow, RoutineRunRow, RuntimeKind, SessionStatus, SessionSummary,
-    TicketRow, TimelineItem,
+    SessionUsage, TicketRow, TimelineItem,
 };
 
 pub const EVENTS_PER_PR: usize = 50;
@@ -220,6 +220,10 @@ const MIGRATIONS: &[&str] = &[
       created_at INTEGER NOT NULL
     );
     "#,
+    // 13 — ACP session context & token usage metadata
+    r#"
+    ALTER TABLE sessions ADD COLUMN usage_json TEXT;
+    "#,
 ];
 
 #[derive(Debug, Clone)]
@@ -416,6 +420,21 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_session_usage(
+        &self,
+        session_id: &str,
+        usage: &SessionUsage,
+        now_ms: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let payload = serde_json::to_string(usage)?;
+        conn.execute(
+            "UPDATE sessions SET usage_json = ?2, updated_at = ?3 WHERE session_id = ?1",
+            params![session_id, payload, now_ms],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM acp_events WHERE session_id = ?1", params![session_id])?;
@@ -433,7 +452,8 @@ impl Store {
               s.paused, s.permission_mode, s.model, s.effort, s.native_session_id,
               s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
-              (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL)
+              (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
+              s.usage_json
             FROM sessions s
             ORDER BY COALESCE(s.updated_at, s.created_at, 0) DESC, s.session_id ASC
             "#,
@@ -455,7 +475,8 @@ impl Store {
               s.paused, s.permission_mode, s.model, s.effort, s.native_session_id,
               s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
-              (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL)
+              (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
+              s.usage_json
             FROM sessions s
             WHERE s.session_id = ?1
             "#,
@@ -1321,6 +1342,11 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
     let updated_at: Option<i64> = r.get(16)?;
     let last_error: Option<String> = r.get(17)?;
     let pending_approvals: i64 = r.get(18)?;
+    let usage_json: Option<String> = r.get(19)?;
+    let usage = usage_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<SessionUsage>(raw).ok())
+        .filter(|u| !u.is_empty());
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
     let status = match state_str.as_str() {
@@ -1354,6 +1380,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         last_error,
         pending_approvals: pending_approvals.max(0) as usize,
         queued_prompts: 0,
+        usage,
     })
 }
 
@@ -1452,7 +1479,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn upgrades_v10_schema_additively_to_v12() {
+    fn upgrades_v10_schema_additively_to_latest() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
         conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])
@@ -1478,7 +1505,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 13);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -1500,6 +1527,22 @@ mod tests {
                 2000,
             )
             .unwrap();
+        let usage = SessionUsage {
+            context_used: Some(42_000),
+            context_size: Some(200_000),
+            cost_amount: Some(0.03),
+            cost_currency: Some("USD".into()),
+            total_tokens: Some(60_000),
+            input_tokens: Some(45_000),
+            output_tokens: Some(15_000),
+            thought_tokens: Some(1_000),
+            cached_read_tokens: Some(12_000),
+            cached_write_tokens: Some(2_000),
+        };
+        store.update_session_usage("manual-1", &usage, 2500).unwrap();
+        let loaded = store.get_session("manual-1").unwrap().unwrap();
+        assert_eq!(loaded.usage.as_ref(), Some(&usage));
+
         store.delete_pr("github.com/a/b#1").unwrap();
         assert!(store.get_session("manual-1").unwrap().is_some());
         assert!(store.get_session("s1").unwrap().is_none());
