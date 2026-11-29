@@ -6,10 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, ImageContent, InitializeRequest, NewSessionRequest,
+    CancelNotification, ContentBlock, ImageContent, InitializeRequest, Meta, NewSessionRequest,
     PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate,
-    TextContent,
+    TextContent, Usage as AcpUsage, UsageUpdate,
 };
 use agent_client_protocol::{AcpAgent, Agent};
 use anyhow::{Result, anyhow};
@@ -19,7 +19,7 @@ use sentinel_core::db::Store;
 use sentinel_protocol::{
     AgentAvailability, AgentKind, DaemonEvent, DeltaKind, PendingApproval, PermissionMode,
     PermissionOptionDto, PromptImage, QueuedPrompt, RuntimeKind, SendPromptResult, SessionDetail,
-    SessionStatus, SessionSummary, TimelineItem,
+    SessionStatus, SessionSummary, SessionUsage, TimelineItem,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -299,6 +299,7 @@ impl AgentRuntime for AcpRuntimeManager {
             last_error: None,
             pending_approvals: 0,
             queued_prompts: 0,
+            usage: None,
         };
 
         self.spawn_worker(summary.clone(), Vec::new()).await?;
@@ -657,6 +658,7 @@ async fn run_acp_session(
     };
 
     let notif_state = Arc::clone(&state);
+    let notif_store = store.clone();
     let notif_events = events.clone();
     let notif_sid = session_id.clone();
 
@@ -678,8 +680,14 @@ async fn run_acp_session(
         .name("agent-sentinel")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
-                handle_session_update(&notif_sid, notification.update, &notif_state, &notif_events)
-                    .await;
+                handle_session_update(
+                    &notif_sid,
+                    notification.update,
+                    &notif_state,
+                    &notif_store,
+                    &notif_events,
+                )
+                .await;
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -1042,6 +1050,15 @@ async fn run_acp_session(
                                             st.active_message_id = None;
                                             st.active_thought_id = None;
                                             st.timeline.push(done_item.clone());
+                                            if merge_turn_usage(
+                                                &mut st.summary.usage,
+                                                resp.usage.as_ref(),
+                                                resp.meta.as_ref(),
+                                            ) && let Some(ref usage) = st.summary.usage
+                                            {
+                                                let _ = conn_store
+                                                    .update_session_usage(&conn_sid, usage, ts);
+                                            }
                                             let has_more = !st.prompt_queue.is_empty();
                                             st.summary.status = if !was_cancelled && has_more {
                                                 SessionStatus::Running
@@ -1202,10 +1219,147 @@ fn extract_text(block: &ContentBlock) -> Option<String> {
     }
 }
 
+fn add_opt_u64(slot: &mut Option<u64>, delta: Option<u64>) {
+    if let Some(d) = delta {
+        *slot = Some(slot.unwrap_or(0).saturating_add(d));
+    }
+}
+
+fn read_u64_keys(map: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|k| map.get(*k).and_then(|v| v.as_u64()))
+}
+
+fn apply_meta_usage(
+    target: &mut SessionUsage,
+    meta: Option<&Meta>,
+    accumulate_tokens: bool,
+) -> bool {
+    let Some(meta_map) = meta else {
+        return false;
+    };
+    let obj = meta_map
+        .get("usage")
+        .and_then(|v| v.as_object())
+        .unwrap_or(meta_map);
+
+    let mut changed = false;
+
+    if let Some(v) = read_u64_keys(obj, &["contextUsed", "context_used"]) {
+        target.context_used = Some(v);
+        changed = true;
+    }
+    if let Some(v) = read_u64_keys(obj, &["contextSize", "context_size", "contextWindow", "context_window"]) {
+        target.context_size = Some(v);
+        changed = true;
+    }
+
+    let apply_tok = |slot: &mut Option<u64>, val: Option<u64>, changed: &mut bool| {
+        if let Some(v) = val {
+            if accumulate_tokens {
+                *slot = Some(slot.unwrap_or(0).saturating_add(v));
+            } else {
+                *slot = Some(v);
+            }
+            *changed = true;
+        }
+    };
+
+    apply_tok(
+        &mut target.total_tokens,
+        read_u64_keys(obj, &["totalTokens", "total_tokens"]),
+        &mut changed,
+    );
+    apply_tok(
+        &mut target.input_tokens,
+        read_u64_keys(obj, &["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]),
+        &mut changed,
+    );
+    apply_tok(
+        &mut target.output_tokens,
+        read_u64_keys(obj, &["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]),
+        &mut changed,
+    );
+    apply_tok(
+        &mut target.thought_tokens,
+        read_u64_keys(obj, &["thoughtTokens", "thought_tokens", "reasoningTokens", "reasoning_tokens"]),
+        &mut changed,
+    );
+    apply_tok(
+        &mut target.cached_read_tokens,
+        read_u64_keys(
+            obj,
+            &[
+                "cachedReadTokens",
+                "cached_read_tokens",
+                "cacheReadTokens",
+                "cache_read_tokens",
+                "cacheReadInputTokens",
+                "cache_read_input_tokens",
+            ],
+        ),
+        &mut changed,
+    );
+    apply_tok(
+        &mut target.cached_write_tokens,
+        read_u64_keys(
+            obj,
+            &[
+                "cachedWriteTokens",
+                "cached_write_tokens",
+                "cacheWriteTokens",
+                "cache_write_tokens",
+                "cacheCreationInputTokens",
+                "cache_creation_input_tokens",
+            ],
+        ),
+        &mut changed,
+    );
+
+    changed
+}
+
+fn merge_usage_update(slot: &mut Option<SessionUsage>, upd: &UsageUpdate) {
+    let target = slot.get_or_insert_with(SessionUsage::default);
+    target.context_used = Some(upd.used);
+    target.context_size = Some(upd.size);
+    if let Some(ref cost) = upd.cost {
+        target.cost_amount = Some(cost.amount);
+        target.cost_currency = Some(cost.currency.clone());
+    }
+    apply_meta_usage(target, upd.meta.as_ref(), false);
+}
+
+fn merge_turn_usage(
+    slot: &mut Option<SessionUsage>,
+    usage: Option<&AcpUsage>,
+    meta: Option<&Meta>,
+) -> bool {
+    let mut changed = false;
+    if let Some(u) = usage {
+        let target = slot.get_or_insert_with(SessionUsage::default);
+        add_opt_u64(&mut target.total_tokens, Some(u.total_tokens));
+        add_opt_u64(&mut target.input_tokens, Some(u.input_tokens));
+        add_opt_u64(&mut target.output_tokens, Some(u.output_tokens));
+        add_opt_u64(&mut target.thought_tokens, u.thought_tokens);
+        add_opt_u64(&mut target.cached_read_tokens, u.cached_read_tokens);
+        add_opt_u64(&mut target.cached_write_tokens, u.cached_write_tokens);
+        apply_meta_usage(target, u.meta.as_ref(), false);
+        changed = true;
+    } else if let Some(m) = meta {
+        let mut candidate = slot.clone().unwrap_or_default();
+        if apply_meta_usage(&mut candidate, Some(m), true) {
+            *slot = Some(candidate);
+            changed = true;
+        }
+    }
+    changed
+}
+
 async fn handle_session_update(
     session_id: &str,
     update: SessionUpdate,
     state: &Arc<Mutex<SessionState>>,
+    store: &Store,
     events: &broadcast::Sender<DaemonEvent>,
 ) {
     let ts = now_ms();
@@ -1361,6 +1515,60 @@ async fn handle_session_update(
                 item: updated_item,
             });
         }
+        SessionUpdate::UsageUpdate(upd) => {
+            let (updated, usage_snapshot) = {
+                let mut st = state.lock().await;
+                merge_usage_update(&mut st.summary.usage, &upd);
+                st.summary.updated_at_ms = ts;
+                (st.summary.clone(), st.summary.usage.clone())
+            };
+            if let Some(ref usage) = usage_snapshot {
+                let _ = store.update_session_usage(session_id, usage, ts);
+            }
+            let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
+        }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agent_client_protocol::v1::schema::Cost;
+
+    #[test]
+    fn merges_acp_usage_update_and_turn_tokens() {
+        let mut slot: Option<SessionUsage> = None;
+
+        let upd = UsageUpdate::new(48_000, 200_000).cost(Cost::new(0.042, "USD"));
+        merge_usage_update(&mut slot, &upd);
+        let u = slot.as_ref().unwrap();
+        assert_eq!(u.context_used, Some(48_000));
+        assert_eq!(u.context_size, Some(200_000));
+        assert_eq!(u.cost_amount, Some(0.042));
+        assert_eq!(u.cost_currency.as_deref(), Some("USD"));
+
+        let turn1 = AcpUsage::new(15_000, 12_000, 3_000)
+            .cached_read_tokens(8_000)
+            .cached_write_tokens(1_500)
+            .thought_tokens(500);
+        assert!(merge_turn_usage(&mut slot, Some(&turn1), None));
+
+        let turn2 = AcpUsage::new(10_000, 8_000, 2_000)
+            .cached_read_tokens(6_000)
+            .thought_tokens(300);
+        assert!(merge_turn_usage(&mut slot, Some(&turn2), None));
+
+        let u = slot.as_ref().unwrap();
+        assert_eq!(u.total_tokens, Some(25_000));
+        assert_eq!(u.input_tokens, Some(20_000));
+        assert_eq!(u.output_tokens, Some(5_000));
+        assert_eq!(u.cached_read_tokens, Some(14_000));
+        assert_eq!(u.cached_write_tokens, Some(1_500));
+        assert_eq!(u.thought_tokens, Some(800));
+        // Context update replaces rather than accumulates
+        let upd2 = UsageUpdate::new(62_000, 200_000);
+        merge_usage_update(&mut slot, &upd2);
+        assert_eq!(slot.as_ref().unwrap().context_used, Some(62_000));
     }
 }

@@ -75,6 +75,19 @@ export interface CreateSessionRequest {
   worktree_branch?: string;
 }
 
+export interface SessionUsage {
+  context_used?: number | null;
+  context_size?: number | null;
+  cost_amount?: number | null;
+  cost_currency?: string | null;
+  total_tokens?: number | null;
+  input_tokens?: number | null;
+  output_tokens?: number | null;
+  thought_tokens?: number | null;
+  cached_read_tokens?: number | null;
+  cached_write_tokens?: number | null;
+}
+
 export interface SessionSummary {
   id: string;
   agent: AgentKind;
@@ -97,6 +110,7 @@ export interface SessionSummary {
   last_error: string | null;
   pending_approvals: number;
   queued_prompts?: number;
+  usage?: SessionUsage | null;
 }
 
 export interface QueuedPrompt {

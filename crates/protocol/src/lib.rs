@@ -129,6 +129,48 @@ pub struct SetPermissionModeRequest {
     pub permission_mode: PermissionMode,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct SessionUsage {
+    /// Tokens currently occupying the active context window (from ACP `UsageUpdate.used`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_used: Option<u64>,
+    /// Maximum context window size in tokens (from ACP `UsageUpdate.size`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_size: Option<u64>,
+    /// Cumulative session cost reported by ACP `UsageUpdate.cost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_currency: Option<String>,
+    /// Cumulative token counts reported by ACP `PromptResponse.usage` (or `_meta`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_read_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_write_tokens: Option<u64>,
+}
+
+impl SessionUsage {
+    pub fn is_empty(&self) -> bool {
+        self.context_used.is_none()
+            && self.context_size.is_none()
+            && self.cost_amount.is_none()
+            && self.total_tokens.is_none()
+            && self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.thought_tokens.is_none()
+            && self.cached_read_tokens.is_none()
+            && self.cached_write_tokens.is_none()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionSummary {
     pub id: String,
@@ -153,6 +195,8 @@ pub struct SessionSummary {
     pub pending_approvals: usize,
     #[serde(default)]
     pub queued_prompts: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SessionUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

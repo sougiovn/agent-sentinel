@@ -15,8 +15,11 @@ import {
 } from "../lib/image";
 import {
   agentShortName,
+  contextUsagePercent,
   folderName,
+  formatCost,
   formatTimeShort,
+  formatTokenCount,
   permissionModeLabel,
   sessionStatusVariant,
   statusDotClass,
@@ -349,6 +352,75 @@ function InlineApprovalCard(props: {
   );
 }
 
+function contextStrokeColor(percent: number | null): string {
+  if (percent === null) return "transparent";
+  if (percent >= 90) return "#ef4444";
+  if (percent >= 70) return "#f59e0b";
+  return "#fafafa";
+}
+
+function ContextMenuButton(props: {
+  percent: number | null;
+  onClick: () => void;
+}) {
+  const radius = 16.75;
+  const circumference = 2 * Math.PI * radius;
+  const ratio = createMemo(() => {
+    const p = props.percent;
+    if (p === null) return 0;
+    return Math.max(0, Math.min(1, p / 100));
+  });
+  const dashOffset = createMemo(() => circumference * (1 - ratio()));
+  const ariaLabel = createMemo(() =>
+    props.percent !== null
+      ? `Session details (${Math.round(props.percent)}% context used)`
+      : "Session details",
+  );
+
+  return (
+    <button
+      type="button"
+      onClick={() => props.onClick()}
+      aria-label={ariaLabel()}
+      title={ariaLabel()}
+      class="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-800/90 text-foreground transition-colors active:bg-zinc-700 cursor-pointer touch-manipulation"
+    >
+      <svg
+        viewBox="0 0 36 36"
+        class="pointer-events-none absolute inset-0 h-full w-full"
+        aria-hidden="true"
+      >
+        <circle
+          cx="18"
+          cy="18"
+          r={radius}
+          fill="none"
+          stroke="rgba(255, 255, 255, 0.16)"
+          stroke-width="1.8"
+        />
+        <Show when={ratio() > 0}>
+          <circle
+            cx="18"
+            cy="18"
+            r={radius}
+            fill="none"
+            stroke={contextStrokeColor(props.percent)}
+            stroke-width="2.1"
+            stroke-linecap="butt"
+            stroke-dasharray={`${circumference}`}
+            stroke-dashoffset={`${dashOffset()}`}
+            transform="rotate(-90 18 18)"
+            class="transition-[stroke-dashoffset,stroke] duration-300 ease-out"
+          />
+        </Show>
+        <circle cx="12.5" cy="18" r="1.55" fill="#fafafa" />
+        <circle cx="18" cy="18" r="1.55" fill="#fafafa" />
+        <circle cx="23.5" cy="18" r="1.55" fill="#fafafa" />
+      </svg>
+    </button>
+  );
+}
+
 function ChatTimelineSkeleton() {
   return (
     <div
@@ -436,6 +508,7 @@ export function SessionChatView(props: {
   const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
   const [termMounted, setTermMounted] = createSignal(false);
+  const [copiedPath, setCopiedPath] = createSignal(false);
 
   let scrollEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
@@ -444,6 +517,30 @@ export function SessionChatView(props: {
 
   const sessionId = createMemo(() => props.session.id);
   const sessionCwd = createMemo(() => props.session.cwd);
+  const sessionUsage = createMemo(() => props.session.usage ?? null);
+  const contextPercent = createMemo(() => contextUsagePercent(sessionUsage()));
+  const hasTokenBreakdown = createMemo(() => {
+    const u = sessionUsage();
+    if (!u) return false;
+    return (
+      u.input_tokens != null ||
+      u.output_tokens != null ||
+      u.cached_read_tokens != null ||
+      u.cached_write_tokens != null ||
+      u.thought_tokens != null ||
+      u.total_tokens != null
+    );
+  });
+
+  async function handleCopyCwd() {
+    try {
+      await navigator.clipboard.writeText(props.session.cwd);
+      setCopiedPath(true);
+      window.setTimeout(() => setCopiedPath(false), 1600);
+    } catch {
+      // Clipboard API may be unavailable on restricted origins
+    }
+  }
   const displayEntries = createMemo(() => groupTimelineItems(props.timeline));
   const openStepsGroup = createMemo<ActivityGroupEntry | null>(() => {
     const gid = openStepsGroupId();
@@ -843,14 +940,10 @@ export function SessionChatView(props: {
             </div>
           </div>
 
-          <button
-            type="button"
+          <ContextMenuButton
+            percent={contextPercent()}
             onClick={() => setMenuOpen(true)}
-            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-lg text-foreground active:bg-accent"
-            aria-label="Session menu"
-          >
-            ⋯
-          </button>
+          />
         </div>
 
         {/* Chat | Diff | Term Segmented Control */}
@@ -1413,14 +1506,139 @@ export function SessionChatView(props: {
         )}
       </Show>
 
-      {/* Session Actions Bottom Sheet */}
+      {/* Session Details & Actions Bottom Sheet */}
       <BottomSheet
         open={menuOpen()}
         onOpenChange={setMenuOpen}
         title={props.session.title || folderName(props.session.cwd)}
-        description={props.session.cwd}
+        description={`${agentShortName(props.session.agent)} · ${props.session.status}`}
+        tall
       >
         <div class="space-y-4 pb-2">
+          {/* Context Window & Token Usage */}
+          <div class="rounded-xl border border-border bg-background p-3 space-y-3">
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between gap-2 text-xs">
+                <span class="font-medium text-muted-foreground">Context Window</span>
+                <Show
+                  when={contextPercent() !== null}
+                  fallback={<span class="font-mono text-muted-foreground">—</span>}
+                >
+                  <span
+                    class={[
+                      "font-mono font-semibold",
+                      (contextPercent() ?? 0) >= 90
+                        ? "text-red-400"
+                        : (contextPercent() ?? 0) >= 70
+                          ? "text-amber-400"
+                          : "text-foreground",
+                    ].join(" ")}
+                  >
+                    {(contextPercent() ?? 0) >= 10
+                      ? `${Math.round(contextPercent() ?? 0)}%`
+                      : `${(contextPercent() ?? 0).toFixed(1)}%`}
+                  </span>
+                </Show>
+              </div>
+
+              <div class="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  class={[
+                    "h-full rounded-full transition-[width,background-color] duration-300 ease-out",
+                    (contextPercent() ?? 0) >= 90
+                      ? "bg-red-500"
+                      : (contextPercent() ?? 0) >= 70
+                        ? "bg-amber-500"
+                        : "bg-zinc-100",
+                  ].join(" ")}
+                  style={{ width: `${contextPercent() ?? 0}%` }}
+                />
+              </div>
+
+              <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <Show
+                  when={
+                    sessionUsage()?.context_used != null &&
+                    sessionUsage()?.context_size != null &&
+                    (sessionUsage()?.context_size ?? 0) > 0
+                  }
+                  fallback={<span>Waiting for agent context metrics</span>}
+                >
+                  <span class="font-mono">
+                    {formatTokenCount(sessionUsage()?.context_used)} /{" "}
+                    {formatTokenCount(sessionUsage()?.context_size)} tokens
+                  </span>
+                </Show>
+                <Show when={sessionUsage()?.cost_amount != null || props.session.eval_cost_usd > 0}>
+                  <span class="font-mono text-emerald-400">
+                    {sessionUsage()?.cost_amount != null
+                      ? formatCost(sessionUsage()?.cost_amount, sessionUsage()?.cost_currency)
+                      : formatCost(props.session.eval_cost_usd, "USD")}
+                  </span>
+                </Show>
+              </div>
+            </div>
+
+            <Show when={hasTokenBreakdown()}>
+              <div class="grid grid-cols-3 gap-1.5 border-t border-border/70 pt-2.5">
+                <div class="rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5">
+                  <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Input</div>
+                  <div
+                    class="mt-0.5 font-mono text-xs font-semibold text-foreground"
+                    title={String(sessionUsage()?.input_tokens ?? "")}
+                  >
+                    {formatTokenCount(sessionUsage()?.input_tokens)}
+                  </div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5">
+                  <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Output</div>
+                  <div
+                    class="mt-0.5 font-mono text-xs font-semibold text-foreground"
+                    title={String(sessionUsage()?.output_tokens ?? "")}
+                  >
+                    {formatTokenCount(sessionUsage()?.output_tokens)}
+                  </div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5">
+                  <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Total</div>
+                  <div
+                    class="mt-0.5 font-mono text-xs font-semibold text-foreground"
+                    title={String(sessionUsage()?.total_tokens ?? "")}
+                  >
+                    {formatTokenCount(sessionUsage()?.total_tokens)}
+                  </div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5">
+                  <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Cache Read</div>
+                  <div
+                    class="mt-0.5 font-mono text-xs font-semibold text-sky-300"
+                    title={String(sessionUsage()?.cached_read_tokens ?? "")}
+                  >
+                    {formatTokenCount(sessionUsage()?.cached_read_tokens)}
+                  </div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5">
+                  <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Cache Write</div>
+                  <div
+                    class="mt-0.5 font-mono text-xs font-semibold text-amber-300"
+                    title={String(sessionUsage()?.cached_write_tokens ?? "")}
+                  >
+                    {formatTokenCount(sessionUsage()?.cached_write_tokens)}
+                  </div>
+                </div>
+                <div class="rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5">
+                  <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Reasoning</div>
+                  <div
+                    class="mt-0.5 font-mono text-xs font-semibold text-zinc-300"
+                    title={String(sessionUsage()?.thought_tokens ?? "")}
+                  >
+                    {formatTokenCount(sessionUsage()?.thought_tokens)}
+                  </div>
+                </div>
+              </div>
+            </Show>
+          </div>
+
           {/* Live Permission Mode Switcher */}
           <div>
             <div class="mb-1.5 text-xs font-medium text-muted-foreground">Permission Mode</div>
@@ -1445,29 +1663,86 @@ export function SessionChatView(props: {
             </div>
           </div>
 
-          {/* Metadata */}
-          <div class="rounded-xl border border-border bg-background p-3 text-xs space-y-1.5">
-            <div class="flex justify-between gap-2">
-              <span class="text-muted-foreground">Agent</span>
-              <span class="font-mono text-foreground">{props.session.agent}</span>
+          {/* Filesystem & Session Metadata */}
+          <div class="rounded-xl border border-border bg-background p-3 text-xs space-y-2">
+            <div>
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-muted-foreground">Working Directory</span>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCwd()}
+                  class="rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium text-foreground active:bg-accent cursor-pointer"
+                >
+                  {copiedPath() ? "Copied ✓" : "Copy"}
+                </button>
+              </div>
+              <div class="mt-1 rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-zinc-200 break-all">
+                {props.session.cwd}
+              </div>
             </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-muted-foreground">Runtime</span>
-              <span class="font-mono text-foreground">{props.session.runtime_kind}</span>
-            </div>
-            <Show when={props.session.worktree_branch}>
-              {(br) => (
-                <div class="flex justify-between gap-2">
-                  <span class="text-muted-foreground">Worktree</span>
-                  <span class="font-mono text-emerald-400 truncate">{br()}</span>
+
+            <div class="space-y-1.5 border-t border-border/70 pt-2">
+              <div class="flex justify-between gap-2">
+                <span class="text-muted-foreground">Agent</span>
+                <span class="font-mono text-foreground">{props.session.agent}</span>
+              </div>
+              <Show when={props.session.model}>
+                {(model) => (
+                  <div class="flex justify-between gap-2">
+                    <span class="text-muted-foreground">Model</span>
+                    <span class="font-mono text-foreground truncate">{model()}</span>
+                  </div>
+                )}
+              </Show>
+              <Show when={props.session.effort}>
+                {(effort) => (
+                  <div class="flex justify-between gap-2">
+                    <span class="text-muted-foreground">Effort</span>
+                    <span class="font-mono text-foreground">{effort()}</span>
+                  </div>
+                )}
+              </Show>
+              <div class="flex justify-between gap-2">
+                <span class="text-muted-foreground">Runtime</span>
+                <span class="font-mono text-foreground">{props.session.runtime_kind}</span>
+              </div>
+              <Show when={props.session.worktree_branch}>
+                {(br) => (
+                  <div class="flex justify-between gap-2">
+                    <span class="text-muted-foreground">Worktree Branch</span>
+                    <span class="font-mono text-emerald-400 truncate">{br()}</span>
+                  </div>
+                )}
+              </Show>
+              <Show
+                when={
+                  props.session.worktree_path &&
+                  props.session.worktree_path !== props.session.cwd
+                }
+              >
+                <div class="space-y-0.5">
+                  <div class="text-muted-foreground">Worktree Path</div>
+                  <div class="font-mono text-[11px] text-zinc-300 break-all">
+                    {props.session.worktree_path}
+                  </div>
                 </div>
-              )}
-            </Show>
-            <Show when={props.session.last_error}>
-              {(err) => (
-                <div class="pt-1 text-red-400 break-words">Error: {err()}</div>
-              )}
-            </Show>
+              </Show>
+              <Show when={props.session.native_session_id}>
+                {(nsid) => (
+                  <div class="flex justify-between gap-2">
+                    <span class="text-muted-foreground shrink-0">Native ID</span>
+                    <span class="font-mono text-[11px] text-muted-foreground truncate">
+                      {nsid()}
+                    </span>
+                  </div>
+                )}
+              </Show>
+              <Show when={props.session.last_error}>
+                {(err) => (
+                  <div class="pt-1 text-red-400 break-words">Error: {err()}</div>
+                )}
+              </Show>
+            </div>
           </div>
 
           {/* Actions */}
