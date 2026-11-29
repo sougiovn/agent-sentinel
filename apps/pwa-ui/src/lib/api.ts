@@ -255,6 +255,11 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ permission_mode: permissionMode }),
     }),
+  setSessionConfigOption: (id: string, configId: string, value: string) =>
+    req<SessionSummary>(`api/sessions/${encodeURIComponent(id)}/config`, {
+      method: "POST",
+      body: JSON.stringify({ config_id: configId, value }),
+    }),
   cleanupWorktree: (id: string) =>
     req<{ ok: boolean; removed_path: string }>(
       `api/sessions/${encodeURIComponent(id)}/cleanup-worktree`,

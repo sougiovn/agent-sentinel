@@ -435,6 +435,21 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_session_model_and_effort(
+        &self,
+        session_id: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        now_ms: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET model = COALESCE(?2, model), effort = COALESCE(?3, effort), updated_at = ?4 WHERE session_id = ?1",
+            params![session_id, model, effort, now_ms],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM acp_events WHERE session_id = ?1", params![session_id])?;
@@ -1381,6 +1396,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         pending_approvals: pending_approvals.max(0) as usize,
         queued_prompts: 0,
         usage,
+        config_options: Vec::new(),
     })
 }
 

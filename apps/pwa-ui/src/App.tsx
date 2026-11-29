@@ -1163,6 +1163,13 @@ export function App() {
                     onRetryLoad={() => void refreshActiveSessionDetail(sess().id)}
                     onBack={closeActiveSession}
                     onSegmentChange={setActiveSessionSegment}
+                    onSessionUpdated={(updated) => {
+                      setStore((s) => {
+                        const idx = s.sessions.findIndex((x) => x.id === updated.id);
+                        if (idx >= 0) s.sessions[idx] = updated;
+                        else s.sessions.push(updated);
+                      });
+                    }}
                     onDeleteSession={(opts) => handleDeleteSession(sess().id, opts)}
                     onTerminalCreated={(t) => {
                       setStore((s) => {

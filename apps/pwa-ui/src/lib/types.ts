@@ -88,6 +88,22 @@ export interface SessionUsage {
   cached_write_tokens?: number | null;
 }
 
+export interface SessionConfigChoice {
+  value: string;
+  name: string;
+  description?: string | null;
+  group?: string | null;
+}
+
+export interface SessionConfigOptionInfo {
+  id: string;
+  name: string;
+  description?: string | null;
+  category?: string | null;
+  current_value: string;
+  options: SessionConfigChoice[];
+}
+
 export interface SessionSummary {
   id: string;
   agent: AgentKind;
@@ -111,6 +127,7 @@ export interface SessionSummary {
   pending_approvals: number;
   queued_prompts?: number;
   usage?: SessionUsage | null;
+  config_options?: SessionConfigOptionInfo[];
 }
 
 export interface QueuedPrompt {

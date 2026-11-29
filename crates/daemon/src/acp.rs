@@ -8,8 +8,11 @@ use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, ImageContent, InitializeRequest, Meta, NewSessionRequest,
     PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, SessionUpdate,
-    TextContent, Usage as AcpUsage, UsageUpdate,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
+    SessionConfigOption as AcpConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOptions, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest as AcpSetConfigOptionRequest, TextContent, Usage as AcpUsage,
+    UsageUpdate,
 };
 use agent_client_protocol::{AcpAgent, Agent};
 use anyhow::{Result, anyhow};
@@ -18,8 +21,9 @@ use sentinel_core::config::SentinelConfig;
 use sentinel_core::db::Store;
 use sentinel_protocol::{
     AgentAvailability, AgentKind, DaemonEvent, DeltaKind, PendingApproval, PermissionMode,
-    PermissionOptionDto, PromptImage, QueuedPrompt, RuntimeKind, SendPromptResult, SessionDetail,
-    SessionStatus, SessionSummary, SessionUsage, TimelineItem,
+    PermissionOptionDto, PromptImage, QueuedPrompt, RuntimeKind, SendPromptResult,
+    SessionConfigChoice, SessionConfigOptionInfo, SessionDetail, SessionStatus, SessionSummary,
+    SessionUsage, TimelineItem,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -105,6 +109,11 @@ pub fn detect_available_agents(cfg: &SentinelConfig) -> Vec<AgentAvailability> {
 
 enum SessionCommand {
     DrainQueue,
+    SetConfigOption {
+        config_id: String,
+        value: String,
+        reply: oneshot::Sender<Result<SessionSummary>>,
+    },
     Cancel,
     Stop,
 }
@@ -300,6 +309,7 @@ impl AgentRuntime for AcpRuntimeManager {
             pending_approvals: 0,
             queued_prompts: 0,
             usage: None,
+            config_options: Vec::new(),
         };
 
         self.spawn_worker(summary.clone(), Vec::new()).await?;
@@ -334,6 +344,25 @@ impl AgentRuntime for AcpRuntimeManager {
                 .send(DaemonEvent::SessionUpdated { session: summary });
         }
         Ok(())
+    }
+
+    async fn set_config_option(
+        &self,
+        id: &str,
+        config_id: String,
+        value: String,
+    ) -> Result<SessionSummary> {
+        let (_state_arc, tx) = self.ensure_worker(id).await?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        tx.send(SessionCommand::SetConfigOption {
+            config_id,
+            value,
+            reply: reply_tx,
+        })
+        .map_err(|_| anyhow!("session worker is no longer running"))?;
+        reply_rx
+            .await
+            .map_err(|_| anyhow!("session worker dropped config option response"))?
     }
 
     async fn list_sessions(&self) -> Vec<SessionSummary> {
@@ -866,18 +895,67 @@ async fn run_acp_session(
             let native_str = native_sid.0.to_string();
             info!(session = %conn_sid, native = %native_str, "ACP session created");
 
+            let mut resolved_config_opts =
+                convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
+
+            // If the session was created with an explicit model/effort preference that differs
+            // from the agent's default, apply it via ACP session/set_config_option right away.
+            let (requested_model, requested_effort) = {
+                let st = conn_state.lock().await;
+                (st.summary.model.clone(), st.summary.effort.clone())
+            };
+            if let Some(req_model) = requested_model
+                && let Some((cfg_id, target_val)) =
+                    find_matching_config_value(&resolved_config_opts, "model", &req_model)
+                && let Ok(resp) = cx
+                    .send_request(AcpSetConfigOptionRequest::new(
+                        native_sid.clone(),
+                        cfg_id,
+                        target_val.as_str(),
+                    ))
+                    .block_task()
+                    .await
+            {
+                resolved_config_opts = convert_acp_config_options(&resp.config_options);
+            }
+            if let Some(req_effort) = requested_effort
+                && let Some((cfg_id, target_val)) =
+                    find_matching_config_value(&resolved_config_opts, "thought_level", &req_effort)
+                && let Ok(resp) = cx
+                    .send_request(AcpSetConfigOptionRequest::new(
+                        native_sid.clone(),
+                        cfg_id,
+                        target_val.as_str(),
+                    ))
+                    .block_task()
+                    .await
+            {
+                resolved_config_opts = convert_acp_config_options(&resp.config_options);
+            }
+
             {
                 let ts = now_ms();
                 let mut st = conn_state.lock().await;
                 st.summary.native_session_id = Some(native_str.clone());
                 st.summary.status = SessionStatus::Idle;
                 st.summary.updated_at_ms = ts;
+                if !resolved_config_opts.is_empty() {
+                    apply_config_options_to_summary(&mut st.summary, resolved_config_opts);
+                }
+                let model_snap = st.summary.model.clone();
+                let effort_snap = st.summary.effort.clone();
                 let _ = conn_store.update_session_runtime_state(
                     &conn_sid,
                     "idle",
                     true,
                     Some(&native_str),
                     None,
+                    ts,
+                );
+                let _ = conn_store.update_session_model_and_effort(
+                    &conn_sid,
+                    model_snap.as_deref(),
+                    effort_snap.as_deref(),
                     ts,
                 );
                 let _ = conn_events.send(DaemonEvent::SessionUpdated {
@@ -890,6 +968,24 @@ async fn run_acp_session(
                     SessionCommand::Stop => break,
                     SessionCommand::Cancel => {
                         let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
+                    }
+                    SessionCommand::SetConfigOption {
+                        config_id,
+                        value,
+                        reply,
+                    } => {
+                        let res = execute_set_config_option(
+                            &cx,
+                            &native_sid,
+                            &conn_sid,
+                            config_id,
+                            value,
+                            &conn_state,
+                            &conn_store,
+                            &conn_events,
+                        )
+                        .await;
+                        let _ = reply.send(res);
                     }
                     SessionCommand::DrainQueue => {
                         loop {
@@ -1017,6 +1113,32 @@ async fn run_acp_session(
                                                 let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
                                                 should_stop = true;
                                                 break None;
+                                            }
+                                            Some(SessionCommand::SetConfigOption {
+                                                config_id,
+                                                value,
+                                                reply,
+                                            }) => {
+                                                let cx_clone = cx.clone();
+                                                let nsid = native_sid.clone();
+                                                let sid = conn_sid.clone();
+                                                let st_arc = Arc::clone(&conn_state);
+                                                let st_store = conn_store.clone();
+                                                let ev_tx = conn_events.clone();
+                                                tokio::spawn(async move {
+                                                    let res = execute_set_config_option(
+                                                        &cx_clone,
+                                                        &nsid,
+                                                        &sid,
+                                                        config_id,
+                                                        value,
+                                                        &st_arc,
+                                                        &st_store,
+                                                        &ev_tx,
+                                                    )
+                                                    .await;
+                                                    let _ = reply.send(res);
+                                                });
                                             }
                                             Some(SessionCommand::DrainQueue) => {
                                                 // Already actively draining; newly queued prompts
@@ -1527,8 +1649,175 @@ async fn handle_session_update(
             }
             let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
         }
+        SessionUpdate::ConfigOptionUpdate(upd) => {
+            let opts = convert_acp_config_options(&upd.config_options);
+            let (updated, model_snap, effort_snap) = {
+                let mut st = state.lock().await;
+                apply_config_options_to_summary(&mut st.summary, opts);
+                st.summary.updated_at_ms = ts;
+                (
+                    st.summary.clone(),
+                    st.summary.model.clone(),
+                    st.summary.effort.clone(),
+                )
+            };
+            let _ = store.update_session_model_and_effort(
+                session_id,
+                model_snap.as_deref(),
+                effort_snap.as_deref(),
+                ts,
+            );
+            let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
+        }
         _ => {}
     }
+}
+
+fn config_category_str(cat: &SessionConfigOptionCategory) -> String {
+    match cat {
+        SessionConfigOptionCategory::Mode => "mode".into(),
+        SessionConfigOptionCategory::Model => "model".into(),
+        SessionConfigOptionCategory::ModelConfig => "model_config".into(),
+        SessionConfigOptionCategory::ThoughtLevel => "thought_level".into(),
+        SessionConfigOptionCategory::Other(s) => s.clone(),
+        other => format!("{other:?}").to_lowercase(),
+    }
+}
+
+fn convert_acp_config_options(opts: &[AcpConfigOption]) -> Vec<SessionConfigOptionInfo> {
+    let mut out = Vec::new();
+    for opt in opts {
+        let SessionConfigKind::Select(sel) = &opt.kind else {
+            continue;
+        };
+        let mut choices = Vec::new();
+        match &sel.options {
+            SessionConfigSelectOptions::Ungrouped(items) => {
+                for item in items {
+                    choices.push(SessionConfigChoice {
+                        value: item.value.0.to_string(),
+                        name: item.name.clone(),
+                        description: item.description.clone(),
+                        group: None,
+                    });
+                }
+            }
+            SessionConfigSelectOptions::Grouped(groups) => {
+                for grp in groups {
+                    for item in &grp.options {
+                        choices.push(SessionConfigChoice {
+                            value: item.value.0.to_string(),
+                            name: item.name.clone(),
+                            description: item.description.clone(),
+                            group: Some(grp.name.clone()),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push(SessionConfigOptionInfo {
+            id: opt.id.0.to_string(),
+            name: opt.name.clone(),
+            description: opt.description.clone(),
+            category: opt.category.as_ref().map(config_category_str),
+            current_value: sel.current_value.0.to_string(),
+            options: choices,
+        });
+    }
+    out
+}
+
+fn is_config_category(opt: &SessionConfigOptionInfo, target: &str) -> bool {
+    opt.category
+        .as_deref()
+        .is_some_and(|c| c.eq_ignore_ascii_case(target))
+        || opt.id.eq_ignore_ascii_case(target)
+}
+
+fn selected_choice_label(opt: &SessionConfigOptionInfo) -> String {
+    opt.options
+        .iter()
+        .find(|c| c.value == opt.current_value)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| opt.current_value.clone())
+}
+
+fn find_matching_config_value(
+    opts: &[SessionConfigOptionInfo],
+    category: &str,
+    requested: &str,
+) -> Option<(String, String)> {
+    let req_trimmed = requested.trim();
+    if req_trimmed.is_empty() {
+        return None;
+    }
+    let opt = opts.iter().find(|o| is_config_category(o, category))?;
+    let matched = opt.options.iter().find(|c| {
+        c.value.eq_ignore_ascii_case(req_trimmed) || c.name.eq_ignore_ascii_case(req_trimmed)
+    })?;
+    if matched.value == opt.current_value {
+        return None;
+    }
+    Some((opt.id.clone(), matched.value.clone()))
+}
+
+fn apply_config_options_to_summary(
+    summary: &mut SessionSummary,
+    opts: Vec<SessionConfigOptionInfo>,
+) {
+    if let Some(model_opt) = opts.iter().find(|o| is_config_category(o, "model")) {
+        summary.model = Some(selected_choice_label(model_opt));
+    }
+    if let Some(effort_opt) = opts.iter().find(|o| is_config_category(o, "thought_level")) {
+        summary.effort = Some(selected_choice_label(effort_opt));
+    }
+    summary.config_options = opts;
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_set_config_option(
+    cx: &ConnectionTo<Agent>,
+    native_sid: &agent_client_protocol::v1::schema::SessionId,
+    session_id: &str,
+    config_id: String,
+    value: String,
+    state: &Arc<Mutex<SessionState>>,
+    store: &Store,
+    events: &broadcast::Sender<DaemonEvent>,
+) -> Result<SessionSummary> {
+    let resp = cx
+        .send_request(AcpSetConfigOptionRequest::new(
+            native_sid.clone(),
+            config_id,
+            value.as_str(),
+        ))
+        .block_task()
+        .await
+        .map_err(|err| anyhow!("failed to set session config option: {err}"))?;
+
+    let opts = convert_acp_config_options(&resp.config_options);
+    let ts = now_ms();
+    let (updated, model_snap, effort_snap) = {
+        let mut st = state.lock().await;
+        apply_config_options_to_summary(&mut st.summary, opts);
+        st.summary.updated_at_ms = ts;
+        (
+            st.summary.clone(),
+            st.summary.model.clone(),
+            st.summary.effort.clone(),
+        )
+    };
+    let _ = store.update_session_model_and_effort(
+        session_id,
+        model_snap.as_deref(),
+        effort_snap.as_deref(),
+        ts,
+    );
+    let _ = events.send(DaemonEvent::SessionUpdated {
+        session: updated.clone(),
+    });
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -1570,5 +1859,87 @@ mod tests {
         let upd2 = UsageUpdate::new(62_000, 200_000);
         merge_usage_update(&mut slot, &upd2);
         assert_eq!(slot.as_ref().unwrap().context_used, Some(62_000));
+    }
+
+    #[test]
+    fn converts_and_applies_acp_config_options() {
+        use agent_client_protocol::v1::schema::{
+            SessionConfigSelect, SessionConfigSelectGroup, SessionConfigSelectOption,
+        };
+
+        let model_opt = AcpConfigOption::new(
+            "model",
+            "Model",
+            SessionConfigKind::Select(SessionConfigSelect::new(
+                "gemini-4-neon",
+                vec![
+                    SessionConfigSelectOption::new("gemini-4-neon", "Gemini 4 Neon"),
+                    SessionConfigSelectOption::new("claude-opus-5-5", "Claude Opus 5.5"),
+                ],
+            )),
+        )
+        .category(SessionConfigOptionCategory::Model);
+
+        let grouped_effort = AcpConfigOption::new(
+            "thought_level",
+            "Thinking Level",
+            SessionConfigKind::Select(SessionConfigSelect::new(
+                "high",
+                vec![SessionConfigSelectGroup::new(
+                    "reasoning",
+                    "Reasoning",
+                    vec![
+                        SessionConfigSelectOption::new("low", "Low"),
+                        SessionConfigSelectOption::new("high", "High"),
+                    ],
+                )],
+            )),
+        )
+        .category(SessionConfigOptionCategory::ThoughtLevel);
+
+        let converted = convert_acp_config_options(&[model_opt, grouped_effort]);
+        assert_eq!(converted.len(), 2);
+        assert_eq!(converted[0].category.as_deref(), Some("model"));
+        assert_eq!(converted[0].options.len(), 2);
+        assert_eq!(converted[1].options[1].group.as_deref(), Some("Reasoning"));
+
+        assert_eq!(
+            find_matching_config_value(&converted, "model", "Claude Opus 5.5"),
+            Some(("model".to_string(), "claude-opus-5-5".to_string()))
+        );
+        assert_eq!(
+            find_matching_config_value(&converted, "model", "gemini-4-neon"),
+            None
+        );
+
+        let mut summary = SessionSummary {
+            id: "s1".into(),
+            agent: AgentKind::Agy,
+            runtime_kind: RuntimeKind::Acp,
+            cwd: "/tmp".into(),
+            title: "Test".into(),
+            status: SessionStatus::Idle,
+            paused: false,
+            permission_mode: PermissionMode::Ask,
+            model: None,
+            effort: None,
+            native_session_id: None,
+            terminal_id: None,
+            worktree_path: None,
+            worktree_branch: None,
+            eval_cost_usd: 0.0,
+            eval_count: 0,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+            last_error: None,
+            pending_approvals: 0,
+            queued_prompts: 0,
+            usage: None,
+            config_options: Vec::new(),
+        };
+        apply_config_options_to_summary(&mut summary, converted);
+        assert_eq!(summary.model.as_deref(), Some("Gemini 4 Neon"));
+        assert_eq!(summary.effort.as_deref(), Some("High"));
+        assert_eq!(summary.config_options.len(), 2);
     }
 }
