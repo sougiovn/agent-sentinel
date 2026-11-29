@@ -113,7 +113,7 @@ export function SessionsTab(props: {
   return (
     <div class="flex h-full min-h-0 flex-col">
       {/* Header */}
-      <header class="safe-top border-b border-border bg-card/90 backdrop-blur-sm px-3.5 pb-3 pt-2.5 shrink-0">
+      <header class="safe-top-header border-b border-border bg-card px-3.5 pb-3 shrink-0">
         <div class="flex items-center justify-between gap-2">
           <div class="min-w-0">
             <div class="flex items-center gap-2">
