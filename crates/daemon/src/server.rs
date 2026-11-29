@@ -19,8 +19,8 @@ use sentinel_protocol::{
     AgentKind, AttachMultiplexerRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent,
     DaemonStatus, DiffScope, DraftRequest, PromptImage, PromptRequest, PushSubscribeRequest,
     PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest, ResolveCommentRequest,
-    RuntimeKind, SetPermissionModeRequest, StageFileRequest, TerminalClientMsg, TerminalServerMsg,
-    UpdateAgentConfigRequest, WatchPrRequest,
+    RuntimeKind, SetPermissionModeRequest, SetSessionConfigOptionRequest, StageFileRequest,
+    TerminalClientMsg, TerminalServerMsg, UpdateAgentConfigRequest, WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -177,6 +177,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/permission-mode",
             post(set_permission_mode),
+        )
+        .route(
+            "/api/sessions/{id}/config",
+            post(set_session_config_option),
         )
         .route(
             "/api/sessions/{id}/cleanup-worktree",
@@ -648,6 +652,37 @@ async fn set_permission_mode(
         .await
     {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn set_session_config_option(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<SetSessionConfigOptionRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    if body.config_id.trim().is_empty() || body.value.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "config_id and value are required" })),
+        )
+            .into_response();
+    }
+    match state
+        .agents
+        .set_config_option(&id, body.config_id, body.value)
+        .await
+    {
+        Ok(summary) => Json(summary).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": err.to_string() })),

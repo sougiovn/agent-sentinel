@@ -376,8 +376,8 @@ function ContextMenuButton(props: {
   const dashOffset = createMemo(() => circumference * (1 - ratio()));
   const ariaLabel = createMemo(() =>
     props.percent !== null
-      ? `Session details (${Math.round(props.percent)}% context used)`
-      : "Session details",
+      ? `Session actions (${Math.round(props.percent)}% context used)`
+      : "Session actions",
   );
 
   return (
@@ -487,12 +487,16 @@ export function SessionChatView(props: {
   onRetryLoad: () => void;
   onBack: () => void;
   onSegmentChange?: (segment: ChatSegment) => void;
+  onSessionUpdated?: (session: SessionSummary) => void;
   onDeleteSession: (opts?: { cleanupWorktree?: boolean }) => Promise<void>;
   onTerminalCreated: (term: TerminalSummary) => void;
   onError: (msg: string) => void;
 }) {
   const [segment, setSegment] = createSignal<ChatSegment>("chat");
-  const [menuOpen, setMenuOpen] = createSignal(false);
+  const [metadataOpen, setMetadataOpen] = createSignal(false);
+  const [actionsOpen, setActionsOpen] = createSignal(false);
+  const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
+  const [configBusyId, setConfigBusyId] = createSignal<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = createSignal(false);
   const [deleteWorktreeToo, setDeleteWorktreeToo] = createSignal(false);
   const [openStepsGroupId, setOpenStepsGroupId] = createSignal<string | null>(null);
@@ -549,6 +553,42 @@ export function SessionChatView(props: {
   const sessionCwd = createMemo(() => props.session.cwd);
   const sessionUsage = createMemo(() => props.session.usage ?? null);
   const contextPercent = createMemo(() => contextUsagePercent(sessionUsage()));
+  const configOptions = createMemo(() => props.session.config_options ?? []);
+  const modelConfigOption = createMemo(
+    () =>
+      configOptions().find(
+        (o) =>
+          o.category?.toLowerCase() === "model" || o.id.toLowerCase() === "model",
+      ) ?? null,
+  );
+  const thoughtLevelOption = createMemo(
+    () =>
+      configOptions().find(
+        (o) =>
+          o.category?.toLowerCase() === "thought_level" ||
+          o.id.toLowerCase() === "thought_level",
+      ) ?? null,
+  );
+  const activeModelName = createMemo(() => {
+    const opt = modelConfigOption();
+    if (opt) {
+      const choice = opt.options.find((c) => c.value === opt.current_value);
+      return choice?.name || opt.current_value;
+    }
+    return props.session.model ?? null;
+  });
+  const activeModelId = createMemo(() => {
+    const opt = modelConfigOption();
+    return opt ? opt.current_value : props.session.model ?? null;
+  });
+  const activeEffortName = createMemo(() => {
+    const opt = thoughtLevelOption();
+    if (opt) {
+      const choice = opt.options.find((c) => c.value === opt.current_value);
+      return choice?.name || opt.current_value;
+    }
+    return props.session.effort ?? null;
+  });
   const hasTokenBreakdown = createMemo(() => {
     const u = sessionUsage();
     if (!u) return false;
@@ -620,6 +660,10 @@ export function SessionChatView(props: {
       setPendingImages([]);
       setLightboxUrl(null);
       setOpenStepsGroupId(null);
+      setMetadataOpen(false);
+      setActionsOpen(false);
+      setModelPickerOpen(false);
+      setConfigBusyId(null);
       setDeleteConfirmOpen(false);
       setDeleteWorktreeToo(false);
       queueMicrotask(() => scrollToBottom(false));
@@ -869,6 +913,26 @@ export function SessionChatView(props: {
     }
   }
 
+  async function handleSelectConfigOption(
+    configId: string,
+    value: string,
+    opts?: { closeModelPicker?: boolean },
+  ) {
+    if (configBusyId()) return;
+    setConfigBusyId(configId);
+    try {
+      const updated = await api.setSessionConfigOption(props.session.id, configId, value);
+      props.onSessionUpdated?.(updated);
+      if (opts?.closeModelPicker) {
+        setModelPickerOpen(false);
+      }
+    } catch (err) {
+      props.onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setConfigBusyId(null);
+    }
+  }
+
   async function handlePermissionMode(mode: PermissionMode) {
     setActionBusy(true);
     try {
@@ -884,7 +948,7 @@ export function SessionChatView(props: {
     setActionBusy(true);
     try {
       await api.pauseSession(props.session.id, !props.session.paused);
-      setMenuOpen(false);
+      setActionsOpen(false);
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -896,7 +960,7 @@ export function SessionChatView(props: {
     setActionBusy(true);
     try {
       await api.cleanupWorktree(props.session.id);
-      setMenuOpen(false);
+      setActionsOpen(false);
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -905,7 +969,8 @@ export function SessionChatView(props: {
   }
 
   function openDeleteConfirm() {
-    setMenuOpen(false);
+    setActionsOpen(false);
+    setMetadataOpen(false);
     setDeleteWorktreeToo(false);
     setDeleteConfirmOpen(true);
   }
@@ -955,28 +1020,55 @@ export function SessionChatView(props: {
             ←
           </button>
 
-          <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMetadataOpen(true)}
+            aria-label="Open session metadata and model settings"
+            data-session-title-trigger="true"
+            class="group min-w-0 flex-1 rounded-lg px-1.5 py-0.5 text-left transition-colors active:bg-accent/70 cursor-pointer touch-manipulation"
+          >
+            <div class="flex items-center gap-1.5 min-w-0">
               <span
                 class={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(props.session.status)}`}
               />
               <h1 class="truncate text-sm font-semibold text-foreground">
                 {props.session.title || folderName(props.session.cwd)}
               </h1>
+              <span
+                class="shrink-0 text-[10px] text-muted-foreground transition-colors group-active:text-foreground"
+                aria-hidden="true"
+              >
+                ▾
+              </span>
             </div>
-            <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span class="font-mono text-zinc-300">{agentShortName(props.session.agent)}</span>
-              <span>·</span>
-              <span class="truncate">{props.session.status}</span>
+            <div class="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground min-w-0">
+              <span class="font-mono text-zinc-300 shrink-0">
+                {agentShortName(props.session.agent)}
+              </span>
+              <span class="shrink-0">·</span>
+              <span class="shrink-0">{props.session.status}</span>
+              <Show when={activeModelName()}>
+                {(model) => (
+                  <>
+                    <span class="shrink-0">·</span>
+                    <span class="truncate text-zinc-300" data-header-model="true">
+                      {model()}
+                      <Show when={activeEffortName()}>
+                        {(eff) => <> ({eff()})</>}
+                      </Show>
+                    </span>
+                  </>
+                )}
+              </Show>
               <Show when={props.session.paused}>
                 <Badge variant="warning">paused</Badge>
               </Show>
             </div>
-          </div>
+          </button>
 
           <ContextMenuButton
             percent={contextPercent()}
-            onClick={() => setMenuOpen(true)}
+            onClick={() => setActionsOpen(true)}
           />
         </div>
 
@@ -1575,15 +1667,173 @@ export function SessionChatView(props: {
         )}
       </Show>
 
-      {/* Session Details & Actions Bottom Sheet */}
+      {/* Session Metadata & Model Sheet (opened by tapping the header title) */}
       <BottomSheet
-        open={menuOpen()}
-        onOpenChange={setMenuOpen}
+        open={metadataOpen()}
+        onOpenChange={(open) => {
+          setMetadataOpen(open);
+          if (!open) setModelPickerOpen(false);
+        }}
         title={props.session.title || folderName(props.session.cwd)}
         description={`${agentShortName(props.session.agent)} · ${props.session.status}`}
         tall
       >
-        <div class="space-y-4 pb-2">
+        <div class="space-y-4 pb-2" data-session-metadata-sheet="true">
+          {/* AI Model & Thinking Level */}
+          <div class="rounded-xl border border-border bg-background p-3 space-y-3">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+                  AI Model
+                </div>
+                <div
+                  class="mt-0.5 text-sm font-semibold text-foreground break-words"
+                  data-active-model-name="true"
+                >
+                  {activeModelName() ?? "Default (agent-managed)"}
+                </div>
+                <Show
+                  when={
+                    activeModelId() &&
+                    activeModelId() !== activeModelName()
+                  }
+                >
+                  {(mid) => (
+                    <div class="mt-0.5 font-mono text-[11px] text-muted-foreground truncate">
+                      {mid()}
+                    </div>
+                  )}
+                </Show>
+              </div>
+              <Show when={(modelConfigOption()?.options.length ?? 0) > 1}>
+                <button
+                  type="button"
+                  disabled={configBusyId() !== null}
+                  onClick={() => setModelPickerOpen((v) => !v)}
+                  data-toggle-model-picker="true"
+                  class="shrink-0 rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors active:bg-accent disabled:opacity-45 cursor-pointer touch-manipulation"
+                >
+                  {configBusyId() === modelConfigOption()?.id
+                    ? "Switching…"
+                    : modelPickerOpen()
+                      ? "Done"
+                      : "Change"}
+                </button>
+              </Show>
+            </div>
+
+            <Show when={modelPickerOpen() && modelConfigOption()}>
+              {(opt) => (
+                <div
+                  class="max-h-60 overflow-y-auto scroll-touch space-y-1.5 border-t border-border/70 pt-2.5"
+                  data-model-picker-list="true"
+                >
+                  <For each={opt().options} keyed={(c) => c.value}>
+                    {(choice) => {
+                      const isSelected = () => opt().current_value === choice().value;
+                      return (
+                        <button
+                          type="button"
+                          disabled={configBusyId() !== null}
+                          data-model-option={choice().value}
+                          onClick={() => {
+                            if (isSelected()) {
+                              setModelPickerOpen(false);
+                              return;
+                            }
+                            void handleSelectConfigOption(opt().id, choice().value, {
+                              closeModelPicker: true,
+                            });
+                          }}
+                          class={[
+                            "flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer touch-manipulation disabled:opacity-50",
+                            isSelected()
+                              ? "border-emerald-500/50 bg-emerald-500/10 text-foreground"
+                              : "border-border/70 bg-card/60 text-foreground active:bg-accent",
+                          ].join(" ")}
+                        >
+                          <div class="min-w-0">
+                            <div class="truncate text-xs font-semibold">
+                              {choice().name}
+                            </div>
+                            <Show when={choice().value !== choice().name}>
+                              <div class="truncate font-mono text-[10px] text-muted-foreground">
+                                {choice().value}
+                              </div>
+                            </Show>
+                            <Show when={choice().description}>
+                              {(desc) => (
+                                <div class="mt-0.5 text-[11px] text-muted-foreground line-clamp-2">
+                                  {desc()}
+                                </div>
+                              )}
+                            </Show>
+                          </div>
+                          <Show when={isSelected()}>
+                            <span class="shrink-0 text-xs font-bold text-emerald-400">✓</span>
+                          </Show>
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              )}
+            </Show>
+
+            <Show
+              when={
+                thoughtLevelOption() && (thoughtLevelOption()?.options.length ?? 0) > 0
+                  ? thoughtLevelOption()
+                  : null
+              }
+            >
+              {(opt) => (
+                <div class="space-y-1.5 border-t border-border/70 pt-2.5">
+                  <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <span class="font-medium">{opt().name || "Thinking Level"}</span>
+                    <Show when={configBusyId() === opt().id}>
+                      <span class="font-mono text-[10px] text-sky-400">Updating…</span>
+                    </Show>
+                  </div>
+                  <div class="flex flex-wrap gap-1.5">
+                    <For each={opt().options} keyed={(c) => c.value}>
+                      {(choice) => {
+                        const isSelected = () => opt().current_value === choice().value;
+                        return (
+                          <button
+                            type="button"
+                            disabled={configBusyId() !== null}
+                            data-effort-option={choice().value}
+                            onClick={() => {
+                              if (!isSelected()) {
+                                void handleSelectConfigOption(opt().id, choice().value);
+                              }
+                            }}
+                            class={[
+                              "flex-1 min-w-[64px] rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer touch-manipulation disabled:opacity-50",
+                              isSelected()
+                                ? "border-primary bg-accent text-foreground"
+                                : "border-border/70 bg-card/60 text-muted-foreground active:text-foreground",
+                            ].join(" ")}
+                          >
+                            {choice().name}
+                          </button>
+                        );
+                      }}
+                    </For>
+                  </div>
+                </div>
+              )}
+            </Show>
+
+            <Show when={!modelConfigOption()}>
+              <div class="text-[11px] text-muted-foreground">
+                Live model switching appears automatically when the agent session exposes ACP model
+                options.
+              </div>
+            </Show>
+          </div>
+
           {/* Context Window & Token Usage */}
           <div class="rounded-xl border border-border bg-background p-3 space-y-3">
             <div class="space-y-1.5">
@@ -1708,30 +1958,6 @@ export function SessionChatView(props: {
             </Show>
           </div>
 
-          {/* Live Permission Mode Switcher */}
-          <div>
-            <div class="mb-1.5 text-xs font-medium text-muted-foreground">Permission Mode</div>
-            <div class="grid grid-cols-3 gap-1.5">
-              <For each={PERMISSION_MODES}>
-                {(mode) => (
-                  <button
-                    type="button"
-                    disabled={actionBusy()}
-                    onClick={() => handlePermissionMode(mode)}
-                    class={[
-                      "rounded-xl border py-2.5 text-xs font-semibold transition-colors",
-                      props.session.permission_mode === mode
-                        ? "border-primary bg-accent text-foreground"
-                        : "border-border bg-background text-muted-foreground",
-                    ].join(" ")}
-                  >
-                    {permissionModeLabel(mode)}
-                  </button>
-                )}
-              </For>
-            </div>
-          </div>
-
           {/* Filesystem & Session Metadata */}
           <div class="rounded-xl border border-border bg-background p-3 text-xs space-y-2">
             <div>
@@ -1755,22 +1981,6 @@ export function SessionChatView(props: {
                 <span class="text-muted-foreground">Agent</span>
                 <span class="font-mono text-foreground">{props.session.agent}</span>
               </div>
-              <Show when={props.session.model}>
-                {(model) => (
-                  <div class="flex justify-between gap-2">
-                    <span class="text-muted-foreground">Model</span>
-                    <span class="font-mono text-foreground truncate">{model()}</span>
-                  </div>
-                )}
-              </Show>
-              <Show when={props.session.effort}>
-                {(effort) => (
-                  <div class="flex justify-between gap-2">
-                    <span class="text-muted-foreground">Effort</span>
-                    <span class="font-mono text-foreground">{effort()}</span>
-                  </div>
-                )}
-              </Show>
               <div class="flex justify-between gap-2">
                 <span class="text-muted-foreground">Runtime</span>
                 <span class="font-mono text-foreground">{props.session.runtime_kind}</span>
@@ -1811,6 +2021,40 @@ export function SessionChatView(props: {
                   <div class="pt-1 text-red-400 break-words">Error: {err()}</div>
                 )}
               </Show>
+            </div>
+          </div>
+        </div>
+      </BottomSheet>
+
+      {/* Session Actions Sheet (opened by tapping the circular ••• button) */}
+      <BottomSheet
+        open={actionsOpen()}
+        onOpenChange={setActionsOpen}
+        title="Session Actions"
+        description={props.session.title || folderName(props.session.cwd)}
+      >
+        <div class="space-y-4 pb-2" data-session-actions-sheet="true">
+          {/* Live Permission Mode Switcher */}
+          <div>
+            <div class="mb-1.5 text-xs font-medium text-muted-foreground">Permission Mode</div>
+            <div class="grid grid-cols-3 gap-1.5">
+              <For each={PERMISSION_MODES}>
+                {(mode) => (
+                  <button
+                    type="button"
+                    disabled={actionBusy()}
+                    onClick={() => handlePermissionMode(mode)}
+                    class={[
+                      "rounded-xl border py-2.5 text-xs font-semibold transition-colors",
+                      props.session.permission_mode === mode
+                        ? "border-primary bg-accent text-foreground"
+                        : "border-border bg-background text-muted-foreground",
+                    ].join(" ")}
+                  >
+                    {permissionModeLabel(mode)}
+                  </button>
+                )}
+              </For>
             </div>
           </div>
 
