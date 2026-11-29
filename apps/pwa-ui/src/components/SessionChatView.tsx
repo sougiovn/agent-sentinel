@@ -22,6 +22,11 @@ import {
   statusDotClass,
   stringifyCompact,
 } from "../lib/format";
+import {
+  formatActivityGroupSummary,
+  groupTimelineItems,
+  type ActivityGroupEntry,
+} from "../lib/timeline";
 import type {
   PendingApproval,
   PermissionMode,
@@ -39,26 +44,52 @@ type ChatSegment = "chat" | "diff" | "term";
 
 const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
 
-function ThoughtAccordion(props: { text: string; tsMs: number }) {
+function ThoughtAccordion(props: {
+  text: string;
+  tsMs: number;
+  expandAllSignal?: { expanded: boolean; epoch: number };
+}) {
   const [open, setOpen] = createSignal(false);
+
+  createEffect(
+    () => props.expandAllSignal?.epoch,
+    (epoch) => {
+      if (epoch && epoch > 0 && props.expandAllSignal) {
+        setOpen(props.expandAllSignal.expanded);
+      }
+    },
+  );
+
+  const preview = createMemo(() => {
+    const cleaned = props.text.replace(/\s+/g, " ").trim();
+    return cleaned.length > 90 ? `${cleaned.slice(0, 90)}…` : cleaned;
+  });
+
   return (
-    <div class="rounded-xl border border-border/70 bg-card/60">
+    <div class="rounded-xl border border-border/70 bg-background/80 overflow-hidden">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-muted-foreground active:bg-accent/50"
+        class="flex w-full items-start justify-between gap-2 px-3 py-2 text-left text-xs text-muted-foreground active:bg-accent/50"
       >
-        <span class="flex items-center gap-1.5 font-medium">
-          <span class="text-[10px]">{open() ? "▾" : "▸"}</span>
-          <span>Thought</span>
-          <span class="font-mono text-[10px] opacity-70">
-            ({props.text.length} chars)
-          </span>
-        </span>
-        <span class="text-[10px] opacity-70">{formatTimeShort(props.tsMs)}</span>
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-1.5 font-medium text-zinc-300">
+            <span class="text-[10px]">{open() ? "▾" : "▸"}</span>
+            <span>Thought</span>
+            <span class="font-mono text-[10px] text-muted-foreground opacity-80">
+              ({props.text.length} chars)
+            </span>
+          </div>
+          <Show when={!open() && preview().length > 0}>
+            <div class="mt-0.5 truncate text-[11px] text-muted-foreground/80">
+              {preview()}
+            </div>
+          </Show>
+        </div>
+        <span class="text-[10px] opacity-70 shrink-0">{formatTimeShort(props.tsMs)}</span>
       </button>
       <Show when={open()}>
-        <div class="border-t border-border/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
+        <div class="border-t border-border/60 px-3 py-2 text-xs leading-relaxed text-zinc-300 whitespace-pre-wrap break-words">
           {props.text}
         </div>
       </Show>
@@ -72,14 +103,25 @@ function ToolCallChip(props: {
   status: string;
   rawInput: unknown;
   rawOutput: unknown;
+  tsMs?: number;
+  expandAllSignal?: { expanded: boolean; epoch: number };
 }) {
   const [open, setOpen] = createSignal(false);
   const inputStr = createMemo(() => stringifyCompact(props.rawInput));
   const outputStr = createMemo(() => stringifyCompact(props.rawOutput));
   const hasDetails = createMemo(() => inputStr().length > 0 || outputStr().length > 0);
 
+  createEffect(
+    () => props.expandAllSignal?.epoch,
+    (epoch) => {
+      if (epoch && epoch > 0 && props.expandAllSignal && hasDetails()) {
+        setOpen(props.expandAllSignal.expanded);
+      }
+    },
+  );
+
   return (
-    <div class="rounded-xl border border-border/80 bg-card/80 overflow-hidden">
+    <div class="rounded-xl border border-border/80 bg-background/80 overflow-hidden">
       <button
         type="button"
         onClick={() => hasDetails() && setOpen((v) => !v)}
@@ -92,6 +134,13 @@ function ToolCallChip(props: {
           </span>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
+          <Show when={props.tsMs}>
+            {(ts) => (
+              <span class="text-[10px] text-muted-foreground opacity-75">
+                {formatTimeShort(ts())}
+              </span>
+            )}
+          </Show>
           <Badge variant={sessionStatusVariant(props.status)}>{props.status || "run"}</Badge>
           <Show when={hasDetails()}>
             <span class="text-[11px] text-muted-foreground">{open() ? "▾" : "▸"}</span>
@@ -123,6 +172,73 @@ function ToolCallChip(props: {
         </div>
       </Show>
     </div>
+  );
+}
+
+function ActivityGroupPill(props: {
+  group: ActivityGroupEntry;
+  isLiveRunning: boolean;
+  onOpen: () => void;
+}) {
+  const isRunning = createMemo(
+    () => props.group.runningToolCount > 0 || props.isLiveRunning,
+  );
+  const summary = createMemo(() => formatActivityGroupSummary(props.group));
+
+  return (
+    <button
+      type="button"
+      onClick={() => props.onOpen()}
+      class="flex w-full items-center justify-between gap-2 rounded-xl border border-border/70 bg-card/65 px-3 py-2 text-left transition-colors hover:bg-accent/50 active:bg-accent cursor-pointer touch-manipulation"
+    >
+      <div class="flex items-center gap-2 min-w-0">
+        <Show
+          when={isRunning()}
+          fallback={
+            <span
+              class={[
+                "flex h-4 w-4 shrink-0 items-center justify-center rounded-full font-mono text-[10px]",
+                props.group.failedToolCount > 0
+                  ? "bg-red-500/15 text-red-400"
+                  : "bg-secondary text-muted-foreground",
+              ].join(" ")}
+            >
+              ⚙
+            </span>
+          }
+        >
+          <span class="relative flex h-2.5 w-2.5 shrink-0">
+            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
+            <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-sky-400" />
+          </span>
+        </Show>
+
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="truncate text-xs font-medium text-zinc-300">
+              {summary()}
+            </span>
+            <Show when={props.group.failedToolCount > 0}>
+              <Badge variant="destructive">
+                {props.group.failedToolCount} failed
+              </Badge>
+            </Show>
+          </div>
+          <Show when={isRunning() && props.group.latestActiveTitle}>
+            {(title) => (
+              <div class="truncate font-mono text-[11px] text-sky-400/90">
+                {title()}
+              </div>
+            )}
+          </Show>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-1.5 shrink-0 text-[11px] text-muted-foreground">
+        <span>{formatTimeShort(props.group.lastTsMs)}</span>
+        <span class="text-sm leading-none opacity-75">›</span>
+      </div>
+    </button>
   );
 }
 
@@ -240,13 +356,22 @@ export function SessionChatView(props: {
   queuedPrompts: QueuedPrompt[];
   linkedPrId: string | null;
   terminals: TerminalSummary[];
+  loadError: string | null;
+  onRetryLoad: () => void;
   onBack: () => void;
-  onSessionStopped: () => void;
+  onDeleteSession: (opts?: { cleanupWorktree?: boolean }) => Promise<void>;
   onTerminalCreated: (term: TerminalSummary) => void;
   onError: (msg: string) => void;
 }) {
   const [segment, setSegment] = createSignal<ChatSegment>("chat");
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = createSignal(false);
+  const [deleteWorktreeToo, setDeleteWorktreeToo] = createSignal(false);
+  const [openStepsGroupId, setOpenStepsGroupId] = createSignal<string | null>(null);
+  const [stepsExpandAll, setStepsExpandAll] = createSignal<{
+    expanded: boolean;
+    epoch: number;
+  }>({ expanded: false, epoch: 0 });
   const [promptText, setPromptText] = createSignal("");
   const [pendingImages, setPendingImages] = createSignal<PreparedPromptImage[]>([]);
   const [attachingImages, setAttachingImages] = createSignal(false);
@@ -267,6 +392,17 @@ export function SessionChatView(props: {
 
   const sessionId = createMemo(() => props.session.id);
   const sessionCwd = createMemo(() => props.session.cwd);
+  const displayEntries = createMemo(() => groupTimelineItems(props.timeline));
+  const openStepsGroup = createMemo<ActivityGroupEntry | null>(() => {
+    const gid = openStepsGroupId();
+    if (!gid) return null;
+    for (const entry of displayEntries()) {
+      if (entry.type === "activity_group" && entry.id === gid) {
+        return entry;
+      }
+    }
+    return null;
+  });
   const isTurnActive = createMemo(
     () =>
       props.session.status === "running" ||
@@ -302,6 +438,9 @@ export function SessionChatView(props: {
       setPinnedToBottom(true);
       setPendingImages([]);
       setLightboxUrl(null);
+      setOpenStepsGroupId(null);
+      setDeleteConfirmOpen(false);
+      setDeleteWorktreeToo(false);
       queueMicrotask(() => scrollToBottom(false));
     },
   );
@@ -582,14 +721,21 @@ export function SessionChatView(props: {
     }
   }
 
-  async function handleStopSession() {
+  function openDeleteConfirm() {
+    setMenuOpen(false);
+    setDeleteWorktreeToo(false);
+    setDeleteConfirmOpen(true);
+  }
+
+  async function handleConfirmDeleteSession() {
     setActionBusy(true);
     try {
-      await api.stopSession(props.session.id);
-      setMenuOpen(false);
-      props.onSessionStopped();
-    } catch (err) {
-      props.onError(err instanceof Error ? err.message : String(err));
+      await props.onDeleteSession({
+        cleanupWorktree: Boolean(props.session.worktree_path && deleteWorktreeToo()),
+      });
+      setDeleteConfirmOpen(false);
+    } catch {
+      // Error banner is handled by parent
     } finally {
       setActionBusy(false);
     }
@@ -692,127 +838,202 @@ export function SessionChatView(props: {
               onScroll={handleScroll}
               class="flex-1 min-h-0 overflow-y-auto scroll-touch px-3 py-3 space-y-3"
             >
-              <Show
-                when={props.timeline.length > 0}
-                fallback={
-                  <div class="flex flex-col items-center justify-center gap-2 py-12 text-center">
-                    <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-emerald-400">
-                      {agentShortName(props.session.agent)} · {permissionModeLabel(props.session.permission_mode)}
-                    </div>
-                    <div class="text-sm font-medium text-foreground">Ready for your prompt</div>
-                    <div class="max-w-xs font-mono text-[11px] text-muted-foreground break-all">
-                      {props.session.cwd}
+              <Show when={props.loadError || props.session.status === "error"}>
+                <div class="rounded-xl border border-red-500/40 bg-red-950/35 p-3 space-y-2">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-semibold text-red-300">
+                        {props.loadError ? "Failed to load session" : "Session is in an error state"}
+                      </div>
+                      <div class="mt-0.5 text-xs text-red-200/90 whitespace-pre-wrap break-words">
+                        {props.loadError ||
+                          props.session.last_error ||
+                          "This session encountered an error and may no longer be usable."}
+                      </div>
                     </div>
                   </div>
+                  <div class="flex flex-wrap gap-2">
+                    <Show when={props.loadError}>
+                      <UiButton
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => props.onRetryLoad()}
+                      >
+                        Retry
+                      </UiButton>
+                    </Show>
+                    <UiButton
+                      variant="destructive"
+                      size="sm"
+                      disabled={actionBusy()}
+                      onClick={openDeleteConfirm}
+                    >
+                      Delete Session
+                    </UiButton>
+                  </div>
+                </div>
+              </Show>
+
+              <Show
+                when={displayEntries().length > 0}
+                fallback={
+                  <Show when={!props.loadError}>
+                    <div class="flex flex-col items-center justify-center gap-2 py-12 text-center">
+                      <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-emerald-400">
+                        {agentShortName(props.session.agent)} · {permissionModeLabel(props.session.permission_mode)}
+                      </div>
+                      <div class="text-sm font-medium text-foreground">Ready for your prompt</div>
+                      <div class="max-w-xs font-mono text-[11px] text-muted-foreground break-all">
+                        {props.session.cwd}
+                      </div>
+                    </div>
+                  </Show>
                 }
               >
-                <For each={props.timeline}>
-                  {(item) => (
+                <For each={displayEntries()} keyed={(entry) => entry.id}>
+                  {(entry, idx) => (
                     <Switch>
-                      <Match when={item.type === "user_message"}>
-                        <div class="flex justify-end">
-                          <div class="max-w-[88%] rounded-2xl rounded-br-sm bg-zinc-800 border border-zinc-700/80 px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground space-y-2">
-                            <Show
-                              when={
-                                item.type === "user_message" &&
-                                item.images &&
-                                item.images.length > 0
+                      <Match when={entry().type === "activity_group"}>
+                        {(() => {
+                          const group = () => entry() as ActivityGroupEntry;
+                          const isLastEntry = () => idx() === displayEntries().length - 1;
+                          return (
+                            <ActivityGroupPill
+                              group={group()}
+                              isLiveRunning={
+                                isLastEntry() && props.session.status === "running"
                               }
-                            >
-                              <div class="flex flex-wrap gap-1.5">
-                                <For each={item.type === "user_message" ? (item.images ?? []) : []}>
-                                  {(img) => {
-                                    const src = () => promptImageDataUrl(img);
-                                    return (
-                                      <button
-                                        type="button"
-                                        onClick={() => setLightboxUrl(src())}
-                                        class="overflow-hidden rounded-lg border border-zinc-600/80 bg-background active:opacity-80"
-                                        aria-label="View attached image"
+                              onOpen={() => {
+                                setStepsExpandAll({ expanded: false, epoch: 0 });
+                                setOpenStepsGroupId(group().id);
+                              }}
+                            />
+                          );
+                        })()}
+                      </Match>
+
+                      <Match when={entry().type === "item"}>
+                        {(() => {
+                          const item = () =>
+                            (entry() as Extract<typeof entry extends () => infer T ? T : never, { type: "item" }>).item;
+                          return (
+                            <Switch>
+                              <Match when={item().type === "user_message"}>
+                                {(() => {
+                                  const msg = () =>
+                                    item() as Extract<TimelineItem, { type: "user_message" }>;
+                                  return (
+                                    <div class="flex justify-end">
+                                      <div class="max-w-[88%] rounded-2xl rounded-br-sm bg-zinc-800 border border-zinc-700/80 px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground space-y-2">
+                                        <Show when={msg().images && msg().images!.length > 0}>
+                                          <div class="flex flex-wrap gap-1.5">
+                                            <For each={msg().images ?? []}>
+                                              {(img) => {
+                                                const src = () => promptImageDataUrl(img);
+                                                return (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setLightboxUrl(src())}
+                                                    class="overflow-hidden rounded-lg border border-zinc-600/80 bg-background active:opacity-80"
+                                                    aria-label="View attached image"
+                                                  >
+                                                    <img
+                                                      src={src()}
+                                                      alt={img.name ?? "Attached screenshot"}
+                                                      class="max-h-48 max-w-[220px] object-cover block"
+                                                    />
+                                                  </button>
+                                                );
+                                              }}
+                                            </For>
+                                          </div>
+                                        </Show>
+                                        <Show when={msg().text.trim().length > 0}>
+                                          <div class="whitespace-pre-wrap break-words">
+                                            {msg().text}
+                                          </div>
+                                        </Show>
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+                              </Match>
+
+                              <Match when={item().type === "agent_message"}>
+                                <div class="rounded-2xl rounded-bl-sm border border-border/80 bg-card px-3.5 py-3">
+                                  <MarkdownText
+                                    text={
+                                      (
+                                        item() as Extract<
+                                          TimelineItem,
+                                          { type: "agent_message" }
+                                        >
+                                      ).text
+                                    }
+                                  />
+                                </div>
+                              </Match>
+
+                              <Match when={item().type === "permission_request"}>
+                                {(() => {
+                                  const perm = () =>
+                                    item() as Extract<
+                                      TimelineItem,
+                                      { type: "permission_request" }
+                                    >;
+                                  return (
+                                    <div class="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/50 px-3 py-1.5 text-xs">
+                                      <span class="truncate text-muted-foreground">
+                                        Permission: {perm().title}
+                                      </span>
+                                      <Badge
+                                        variant={
+                                          perm().resolved_option_id
+                                            ? "success"
+                                            : perm().cancelled
+                                              ? "destructive"
+                                              : "warning"
+                                        }
                                       >
-                                        <img
-                                          src={src()}
-                                          alt={img.name ?? "Attached screenshot"}
-                                          class="max-h-48 max-w-[220px] object-cover block"
-                                        />
-                                      </button>
-                                    );
-                                  }}
-                                </For>
-                              </div>
-                            </Show>
-                            <Show when={item.type === "user_message" && item.text.trim().length > 0}>
-                              <div class="whitespace-pre-wrap break-words">
-                                {item.type === "user_message" ? item.text : ""}
-                              </div>
-                            </Show>
-                          </div>
-                        </div>
-                      </Match>
+                                        {perm().resolved_option_id
+                                          ? "allowed"
+                                          : perm().cancelled
+                                            ? "denied"
+                                            : "pending"}
+                                      </Badge>
+                                    </div>
+                                  );
+                                })()}
+                              </Match>
 
-                      <Match when={item.type === "agent_message"}>
-                        <div class="rounded-2xl rounded-bl-sm border border-border/80 bg-card px-3.5 py-3">
-                          <MarkdownText text={item.type === "agent_message" ? item.text : ""} />
-                        </div>
-                      </Match>
+                              <Match when={item().type === "turn_finished"}>
+                                {(() => {
+                                  const done = () =>
+                                    item() as Extract<
+                                      TimelineItem,
+                                      { type: "turn_finished" }
+                                    >;
+                                  return (
+                                    <div class="flex items-center justify-center gap-2 py-1 text-[11px] text-muted-foreground">
+                                      <span class="h-px flex-1 bg-border/60" />
+                                      <span>
+                                        Turn done ({done().stop_reason}) ·{" "}
+                                        {formatTimeShort(done().ts_ms)}
+                                      </span>
+                                      <span class="h-px flex-1 bg-border/60" />
+                                    </div>
+                                  );
+                                })()}
+                              </Match>
 
-                      <Match when={item.type === "agent_thought"}>
-                        <ThoughtAccordion
-                          text={item.type === "agent_thought" ? item.text : ""}
-                          tsMs={item.ts_ms}
-                        />
-                      </Match>
-
-                      <Match when={item.type === "tool_call"}>
-                        <ToolCallChip
-                          title={item.type === "tool_call" ? item.title : ""}
-                          kind={item.type === "tool_call" ? item.kind : ""}
-                          status={item.type === "tool_call" ? item.status : ""}
-                          rawInput={item.type === "tool_call" ? item.raw_input : null}
-                          rawOutput={item.type === "tool_call" ? item.raw_output : null}
-                        />
-                      </Match>
-
-                      <Match when={item.type === "permission_request"}>
-                        <div class="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/50 px-3 py-1.5 text-xs">
-                          <span class="truncate text-muted-foreground">
-                            Permission: {item.type === "permission_request" ? item.title : ""}
-                          </span>
-                          <Badge
-                            variant={
-                              item.type === "permission_request" && item.resolved_option_id
-                                ? "success"
-                                : item.type === "permission_request" && item.cancelled
-                                  ? "destructive"
-                                  : "warning"
-                            }
-                          >
-                            {item.type === "permission_request"
-                              ? item.resolved_option_id
-                                ? "allowed"
-                                : item.cancelled
-                                  ? "denied"
-                                  : "pending"
-                              : ""}
-                          </Badge>
-                        </div>
-                      </Match>
-
-                      <Match when={item.type === "turn_finished"}>
-                        <div class="flex items-center justify-center gap-2 py-1 text-[11px] text-muted-foreground">
-                          <span class="h-px flex-1 bg-border/60" />
-                          <span>
-                            Turn done ({item.type === "turn_finished" ? item.stop_reason : ""}) ·{" "}
-                            {formatTimeShort(item.ts_ms)}
-                          </span>
-                          <span class="h-px flex-1 bg-border/60" />
-                        </div>
-                      </Match>
-
-                      <Match when={item.type === "error"}>
-                        <div class="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 whitespace-pre-wrap break-words">
-                          {item.type === "error" ? item.message : ""}
-                        </div>
+                              <Match when={item().type === "error"}>
+                                <div class="rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300 whitespace-pre-wrap break-words">
+                                  {(item() as Extract<TimelineItem, { type: "error" }>).message}
+                                </div>
+                              </Match>
+                            </Switch>
+                          );
+                        })()}
                       </Match>
                     </Switch>
                   )}
@@ -1220,12 +1441,206 @@ export function SessionChatView(props: {
               size="lg"
               class="w-full"
               disabled={actionBusy()}
-              onClick={handleStopSession}
+              onClick={openDeleteConfirm}
             >
-              Stop Session
+              Delete Session
             </UiButton>
           </div>
         </div>
+      </BottomSheet>
+
+      {/* Delete Session Confirmation Sheet */}
+      <BottomSheet
+        open={deleteConfirmOpen()}
+        onOpenChange={(open) => {
+          if (!open && !actionBusy()) setDeleteConfirmOpen(false);
+        }}
+        title="Delete Session"
+        description={`${agentShortName(props.session.agent)} · ${props.session.status}`}
+      >
+        <div class="space-y-4 pb-2">
+          <div class="rounded-xl border border-border bg-background p-3 space-y-1.5">
+            <div class="text-sm font-semibold text-foreground break-words">
+              {props.session.title || folderName(props.session.cwd)}
+            </div>
+            <div class="font-mono text-[11px] text-muted-foreground break-all">
+              {props.session.cwd}
+            </div>
+            <Show when={props.session.last_error}>
+              {(err) => (
+                <div class="pt-1 text-xs text-red-400 break-words">Error: {err()}</div>
+              )}
+            </Show>
+          </div>
+
+          <p class="text-xs leading-relaxed text-muted-foreground">
+            This stops the agent process (if running) and permanently deletes this session and its
+            chat history from Sentinel.
+          </p>
+
+          <Show when={props.session.worktree_path}>
+            <label class="flex items-start gap-2.5 rounded-xl border border-border bg-background p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteWorktreeToo()}
+                onChange={(e) => setDeleteWorktreeToo(e.currentTarget.checked)}
+                class="mt-0.5 h-4 w-4 rounded border-border accent-red-500"
+              />
+              <div class="min-w-0 text-xs">
+                <div class="font-medium text-foreground">Also remove isolated git worktree</div>
+                <div class="mt-0.5 font-mono text-[11px] text-muted-foreground break-all">
+                  {props.session.worktree_branch || props.session.worktree_path}
+                </div>
+              </div>
+            </label>
+          </Show>
+
+          <div class="flex gap-2">
+            <UiButton
+              variant="secondary"
+              size="lg"
+              class="flex-1"
+              disabled={actionBusy()}
+              onClick={() => setDeleteConfirmOpen(false)}
+            >
+              Cancel
+            </UiButton>
+            <UiButton
+              variant="destructive"
+              size="lg"
+              class="flex-1"
+              disabled={actionBusy()}
+              onClick={() => void handleConfirmDeleteSession()}
+            >
+              {actionBusy() ? "Deleting…" : "Delete Session"}
+            </UiButton>
+          </div>
+        </div>
+      </BottomSheet>
+
+      {/* Agent Steps Modal (Expanded Tool Calls & Thinking Steps) */}
+      <BottomSheet
+        open={openStepsGroup() !== null}
+        onOpenChange={(open) => {
+          if (!open) setOpenStepsGroupId(null);
+        }}
+        title="Agent Steps"
+        description={
+          openStepsGroup()
+            ? `${formatActivityGroupSummary(openStepsGroup()!)} · ${formatTimeShort(openStepsGroup()!.lastTsMs)}`
+            : undefined
+        }
+        tall
+      >
+        <Show when={openStepsGroup()}>
+          {(group) => (
+            <div class="space-y-2.5 pb-3">
+              <div class="flex items-center justify-between gap-2 pb-1">
+                <span class="text-xs text-muted-foreground">
+                  {group().items.length} {group().items.length === 1 ? "step" : "steps"}
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <UiButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      setStepsExpandAll((prev) => ({
+                        expanded: true,
+                        epoch: prev.epoch + 1,
+                      }))
+                    }
+                  >
+                    Expand all
+                  </UiButton>
+                  <UiButton
+                    variant="secondary"
+                    size="sm"
+                    onClick={() =>
+                      setStepsExpandAll((prev) => ({
+                        expanded: false,
+                        epoch: prev.epoch + 1,
+                      }))
+                    }
+                  >
+                    Collapse all
+                  </UiButton>
+                </div>
+              </div>
+
+              <For
+                each={group().items}
+                keyed={(s) =>
+                  s.type === "tool_call"
+                    ? `tool:${s.tool_call_id}`
+                    : s.type === "agent_thought"
+                      ? `thought:${s.id}`
+                      : `perm:${s.request_id}`
+                }
+              >
+                {(step) => (
+                  <Switch>
+                    <Match when={step().type === "agent_thought"}>
+                      <ThoughtAccordion
+                        text={
+                          step().type === "agent_thought"
+                            ? (step() as Extract<TimelineItem, { type: "agent_thought" }>).text
+                            : ""
+                        }
+                        tsMs={step().ts_ms}
+                        expandAllSignal={stepsExpandAll()}
+                      />
+                    </Match>
+                    <Match when={step().type === "tool_call"}>
+                      {(() => {
+                        const tc = () =>
+                          step() as Extract<TimelineItem, { type: "tool_call" }>;
+                        return (
+                          <ToolCallChip
+                            title={tc().title}
+                            kind={tc().kind}
+                            status={tc().status}
+                            rawInput={tc().raw_input}
+                            rawOutput={tc().raw_output}
+                            tsMs={tc().ts_ms}
+                            expandAllSignal={stepsExpandAll()}
+                          />
+                        );
+                      })()}
+                    </Match>
+                    <Match when={step().type === "permission_request"}>
+                      {(() => {
+                        const perm = () =>
+                          step() as Extract<TimelineItem, { type: "permission_request" }>;
+                        return (
+                          <div class="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-background/80 px-3 py-2 text-xs">
+                            <span class="truncate text-muted-foreground">
+                              Permission: {perm().title}
+                            </span>
+                            <Badge
+                              variant={
+                                perm().resolved_option_id
+                                  ? "success"
+                                  : perm().cancelled
+                                    ? "destructive"
+                                    : "warning"
+                              }
+                            >
+                              {perm().resolved_option_id
+                                ? "allowed"
+                                : perm().cancelled
+                                  ? "denied"
+                                  : "pending"}
+                            </Badge>
+                          </div>
+                        );
+                      })()}
+                    </Match>
+                  </Switch>
+                )}
+              </For>
+            </div>
+          )}
+        </Show>
       </BottomSheet>
     </div>
   );
