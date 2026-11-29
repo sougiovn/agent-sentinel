@@ -28,16 +28,26 @@
 }
 
 :root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
   --app-height: 100dvh;
+  --app-full-height: 100vh;
   --app-offset-top: 0px;
   --app-offset-bottom: 0px;
+  --safe-top-extra: 0px;
+}
+
+html[data-ios-translucent-status="true"] {
+  --safe-top-extra: 14px;
 }
 
 html,
 body {
   position: fixed;
-  inset: 0;
-  height: 100%;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--app-full-height, 100vh);
   width: 100%;
   margin: 0;
   padding: 0;
@@ -62,7 +72,11 @@ body {
 }
 
 .safe-top {
-  padding-top: env(safe-area-inset-top, 0px);
+  padding-top: calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px));
+}
+
+.safe-top-header {
+  padding-top: calc(0.625rem + env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px));
 }
 
 .safe-bottom {

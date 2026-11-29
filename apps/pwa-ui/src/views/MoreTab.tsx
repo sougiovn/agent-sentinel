@@ -331,7 +331,7 @@ export function MoreTab(props: {
 
   function SubHeader(p: { title: string; right?: JSX.Element }) {
     return (
-      <header class="safe-top border-b border-border bg-card/95 px-2.5 pb-2.5 pt-2 shrink-0">
+      <header class="safe-top-header border-b border-border bg-card px-2.5 pb-2.5 shrink-0">
         <div class="flex items-center justify-between gap-2">
           <div class="flex items-center gap-2 min-w-0">
             <button
@@ -400,7 +400,7 @@ export function MoreTab(props: {
       <Switch>
         {/* TOP-LEVEL MORE MENU */}
         <Match when={props.section === "menu"}>
-          <header class="safe-top border-b border-border bg-card/90 backdrop-blur-sm px-3.5 pb-3 pt-2.5 shrink-0">
+          <header class="safe-top-header border-b border-border bg-card px-3.5 pb-3 shrink-0">
             <div class="flex items-center justify-between">
               <h1 class="text-lg font-bold tracking-tight text-foreground">More</h1>
               <Badge variant="secondary" class="font-mono">

@@ -538,7 +538,7 @@ export function SessionChatView(props: {
   return (
     <div class="flex h-full min-h-0 flex-col bg-background">
       {/* Sticky Compact Header */}
-      <header class="safe-top border-b border-border bg-card/95 backdrop-blur-sm shrink-0">
+      <header class="safe-top border-b border-border bg-card shrink-0">
         <div class="flex items-center gap-2 px-2.5 py-2">
           <button
             type="button"
@@ -777,7 +777,7 @@ export function SessionChatView(props: {
           </Show>
 
           {/* Touch-Friendly Composer */}
-          <div class="border-t border-border bg-card/95 px-2.5 pt-2 safe-bottom-composer shrink-0 space-y-2">
+          <div class="border-t border-border bg-card px-2.5 pt-2 safe-bottom-composer shrink-0 space-y-2">
             <Show when={pendingImages().length > 0}>
               <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
                 <For each={pendingImages()} keyed={(img) => img.id}>

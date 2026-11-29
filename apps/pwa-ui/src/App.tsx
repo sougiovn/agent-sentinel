@@ -17,7 +17,7 @@ import {
   wsUrl,
   type ActiveHostTarget,
 } from "./lib/api";
-import { registerServiceWorker } from "./lib/push";
+import { isIosDevice, isStandalonePwa, registerServiceWorker } from "./lib/push";
 import type {
   DaemonEvent,
   DaemonStatus,
@@ -517,23 +517,58 @@ export function App() {
       const vv = window.visualViewport;
       if (vv && Math.abs(vv.scale - 1) > 0.01) return;
 
+      const rootEl = document.documentElement;
       const curWidth = vv ? Math.round(vv.width) : window.innerWidth;
       const layoutHeight = window.innerHeight;
-      const height = vv ? Math.round(vv.height) : layoutHeight;
+      const rawHeight = vv ? Math.round(vv.height) : layoutHeight;
 
       if (Math.abs(curWidth - lastViewportWidth) > 20) {
         lastViewportWidth = curWidth;
-        maxViewportHeight = Math.max(layoutHeight, height);
+        maxViewportHeight = Math.max(layoutHeight, rawHeight);
       } else if (layoutHeight > maxViewportHeight) {
         maxViewportHeight = layoutHeight;
-      } else if (height > maxViewportHeight) {
-        maxViewportHeight = height;
+      } else if (rawHeight > maxViewportHeight) {
+        maxViewportHeight = rawHeight;
       }
 
-      const heightDiff = Math.max(layoutHeight - height, maxViewportHeight - height);
+      // On iOS standalone PWAs with black-translucent + viewport-fit=cover, WebKit
+      // renders y=0 behind the Dynamic Island (safe-area-inset-top > 0) while
+      // reporting visualViewport.height / innerHeight short by ~safe-area-inset-top,
+      // leaving a black chin gap at the bottom when the keyboard is closed.
+      const sat = parseFloat(window.getComputedStyle(rootEl).getPropertyValue("--sat")) || 0;
+      const isIosStandaloneTranslucent = isIosDevice() && isStandalonePwa() && sat > 0;
+      let fullHeight = Math.max(layoutHeight, maxViewportHeight);
+
+      if (isIosStandaloneTranslucent) {
+        rootEl.dataset.iosTranslucentStatus = "true";
+        const isPortrait = curWidth <= Math.max(layoutHeight, rawHeight);
+        const expectedW = isPortrait
+          ? Math.min(window.screen.width, window.screen.height)
+          : Math.max(window.screen.width, window.screen.height);
+        const expectedH = isPortrait
+          ? Math.max(window.screen.width, window.screen.height)
+          : Math.min(window.screen.width, window.screen.height);
+        if (Math.abs(curWidth - expectedW) <= 2 && expectedH > fullHeight) {
+          fullHeight = expectedH;
+        }
+      } else {
+        delete rootEl.dataset.iosTranslucentStatus;
+      }
+
+      const heightDiff = Math.max(layoutHeight - rawHeight, fullHeight - rawHeight);
       const keyboardOpen = heightDiff > 100;
 
-      const rootEl = document.documentElement;
+      // Expand to full physical screen height when keyboard is closed on iOS
+      // translucent standalone PWA; keep exact visualViewport.height while keyboard is open.
+      const height =
+        !keyboardOpen &&
+        isIosStandaloneTranslucent &&
+        fullHeight - rawHeight > 0 &&
+        fullHeight - rawHeight <= sat + 24
+          ? fullHeight
+          : rawHeight;
+
+      rootEl.style.setProperty("--app-full-height", `${fullHeight}px`);
       rootEl.style.setProperty("--app-height", `${height}px`);
       if (keyboardOpen) {
         rootEl.dataset.keyboardOpen = "true";
@@ -564,14 +599,14 @@ export function App() {
       if (offsetTop === 0) {
         attemptedScrollReset = false;
         rootEl.style.setProperty("--app-offset-top", "0px");
-        rootEl.style.setProperty("--app-offset-bottom", `${Math.max(0, layoutHeight - height)}px`);
+        rootEl.style.setProperty("--app-offset-bottom", `${Math.max(0, fullHeight - height)}px`);
         return;
       }
 
       if (!attemptedScrollReset) {
         attemptedScrollReset = true;
         rootEl.style.setProperty("--app-offset-top", "0px");
-        rootEl.style.setProperty("--app-offset-bottom", `${Math.max(0, layoutHeight - height)}px`);
+        rootEl.style.setProperty("--app-offset-bottom", `${Math.max(0, fullHeight - height)}px`);
         window.scrollTo(0, 0);
         const settledOffset = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
         if (settledOffset === 0) {
@@ -580,7 +615,7 @@ export function App() {
         return;
       }
 
-      const offsetBottom = Math.max(0, layoutHeight - (height + offsetTop));
+      const offsetBottom = Math.max(0, fullHeight - (height + offsetTop));
       rootEl.style.setProperty("--app-offset-top", `${offsetTop}px`);
       rootEl.style.setProperty("--app-offset-bottom", `${offsetBottom}px`);
     };
@@ -599,6 +634,7 @@ export function App() {
     };
 
     updateViewportMetrics();
+    startViewportLoop(300);
 
     const handleViewportResize = () => {
       attemptedScrollReset = false;
@@ -799,7 +835,7 @@ export function App() {
             <Show when={fullscreenTerminal()}>
               {(term) => (
                 <div class="flex h-full min-h-0 flex-col bg-background">
-                  <header class="safe-top flex items-center justify-between gap-2 border-b border-border bg-card px-2.5 py-2 shrink-0">
+                  <header class="safe-top-header flex items-center justify-between gap-2 border-b border-border bg-card px-2.5 pb-2 shrink-0">
                     <div class="flex items-center gap-2 min-w-0">
                       <button
                         type="button"
@@ -929,7 +965,7 @@ export function App() {
             </main>
 
             {/* 4-Tab Bottom Navigation Bar */}
-            <nav class="safe-bottom border-t border-border bg-card/95 backdrop-blur-md shrink-0">
+            <nav class="safe-bottom border-t border-border bg-card shrink-0">
               <div class="grid grid-cols-4">
                 {navItems.map((item) => {
                   const isActive = () => activeTab() === item.id;
