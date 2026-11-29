@@ -39,6 +39,7 @@ import type {
 import { MobileTerminalPane } from "./components/MobileTerminalPane";
 import { NewSessionSheet } from "./components/NewSessionSheet";
 import { SessionChatView } from "./components/SessionChatView";
+import { SwipeBackView } from "./components/ui/SwipeBackView";
 import { INPUT_CLS, UiButton } from "./components/ui/primitives";
 import { ApprovalsTab } from "./views/ApprovalsTab";
 import { MoreTab } from "./views/MoreTab";
@@ -48,6 +49,7 @@ import { SessionsTab } from "./views/SessionsTab";
 export function App() {
   const [activeTab, setActiveTab] = createSignal<MobileTab>("sessions");
   const [moreSection, setMoreSection] = createSignal<MoreSection>("menu");
+  const [selectedPrId, setSelectedPrId] = createSignal<string | null>(null);
   const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
   const [activeSessionLoading, setActiveSessionLoading] = createSignal(false);
   const [activeSessionLoadError, setActiveSessionLoadError] = createSignal<string | null>(null);
@@ -99,6 +101,98 @@ export function App() {
   let errorTimer: number | null = null;
   let forceReconnectWs: (() => void) | null = null;
   let sessionLoadSeq = 0;
+  let ignoreNextPopstate = false;
+  let baseLayerEl: HTMLDivElement | undefined;
+  let scrimEl: HTMLDivElement | undefined;
+
+  type HistoryViewKind = "session" | "terminal" | "more_section" | "pr_detail";
+
+  function pushHistoryView(kind: HistoryViewKind) {
+    try {
+      const current = window.history.state as { sentinelNav?: HistoryViewKind } | null;
+      if (current?.sentinelNav === kind) return;
+      window.history.pushState({ sentinelNav: kind }, "");
+    } catch {
+      // Ignore history API errors in restricted contexts
+    }
+  }
+
+  function popHistoryIfMatches(kind: HistoryViewKind) {
+    try {
+      const current = window.history.state as { sentinelNav?: HistoryViewKind } | null;
+      if (current?.sentinelNav === kind) {
+        ignoreNextPopstate = true;
+        window.history.back();
+      }
+    } catch {
+      // Ignore history API errors
+    }
+  }
+
+  function openSession(sid: string, targetTab?: MobileTab) {
+    if (targetTab) setActiveTab(targetTab);
+    if (activeSessionId() !== sid) {
+      pushHistoryView("session");
+    }
+    setActiveSessionId(sid);
+  }
+
+  function closeActiveSession() {
+    setActiveSessionId(null);
+    popHistoryIfMatches("session");
+  }
+
+  function openFullscreenTerminal(term: TerminalSummary) {
+    pushHistoryView("terminal");
+    setFullscreenTerminal(term);
+  }
+
+  function closeFullscreenTerminal() {
+    setFullscreenTerminal(null);
+    popHistoryIfMatches("terminal");
+  }
+
+  function navigateMoreSection(section: MoreSection) {
+    const prev = moreSection();
+    if (section !== "menu" && prev === "menu") {
+      pushHistoryView("more_section");
+    } else if (section === "menu" && prev !== "menu") {
+      popHistoryIfMatches("more_section");
+    }
+    setMoreSection(section);
+  }
+
+  function navigatePrDetail(prId: string | null) {
+    const prev = selectedPrId();
+    if (prId && !prev) {
+      pushHistoryView("pr_detail");
+    } else if (!prId && prev) {
+      popHistoryIfMatches("pr_detail");
+    }
+    setSelectedPrId(prId);
+  }
+
+  function updateBackdropDrag(progress: number | null) {
+    if (!baseLayerEl || !scrimEl) return;
+    if (progress === null) {
+      baseLayerEl.style.transition = "";
+      baseLayerEl.style.transform = "";
+      scrimEl.style.transition = "";
+      scrimEl.style.opacity = "";
+      return;
+    }
+    const clamped = Math.max(0, Math.min(1, progress));
+    const isSnapping = clamped === 0 || clamped === 1;
+    const parallaxX = -20 * (1 - clamped);
+    baseLayerEl.style.transition = isSnapping
+      ? "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)"
+      : "none";
+    baseLayerEl.style.transform = `translate3d(${parallaxX}%, 0, 0)`;
+    scrimEl.style.transition = isSnapping
+      ? "opacity 200ms cubic-bezier(0.22, 1, 0.36, 1)"
+      : "none";
+    scrimEl.style.opacity = String(1 - clamped);
+  }
 
   function showError(msg: string) {
     setErrorBanner(msg);
@@ -108,6 +202,10 @@ export function App() {
 
   const activeSession = createMemo(
     () => store.sessions.find((s) => s.id === activeSessionId()) ?? null,
+  );
+
+  const hasFullscreenOverlay = createMemo(
+    () => Boolean(fullscreenTerminal() || activeSession()),
   );
 
   const activeTimeline = createMemo(() => {
@@ -294,7 +392,7 @@ export function App() {
     if (activeSessionId() === sessionId) {
       setActiveSessionLoading(false);
       setActiveSessionLoadError(null);
-      setActiveSessionId(null);
+      closeActiveSession();
     }
   }
 
@@ -342,8 +440,7 @@ export function App() {
   function handleNavigateFromNotification(payload: { url?: string; session_id?: string | null }) {
     if (payload.session_id) {
       setFullscreenTerminal(null);
-      setActiveTab("sessions");
-      setActiveSessionId(payload.session_id);
+      openSession(payload.session_id, "sessions");
       void refreshActiveSessionDetail(payload.session_id);
       return;
     }
@@ -354,7 +451,7 @@ export function App() {
     } else if (url.includes("settings")) {
       setActiveSessionId(null);
       setActiveTab("more");
-      setMoreSection("settings");
+      navigateMoreSection("settings");
     } else if (url.includes("prs")) {
       setActiveSessionId(null);
       setActiveTab("prs");
@@ -755,6 +852,30 @@ export function App() {
     };
     navigator.serviceWorker?.addEventListener("message", handleSwMessage);
 
+    const handlePopState = () => {
+      if (ignoreNextPopstate) {
+        ignoreNextPopstate = false;
+        return;
+      }
+      if (fullscreenTerminal()) {
+        setFullscreenTerminal(null);
+        return;
+      }
+      if (activeSessionId()) {
+        setActiveSessionId(null);
+        return;
+      }
+      if (activeTab() === "more" && moreSection() !== "menu") {
+        setMoreSection("menu");
+        return;
+      }
+      if (activeTab() === "prs" && selectedPrId()) {
+        setSelectedPrId(null);
+        return;
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+
     return () => {
       setOnUnauthorized(null);
       stopViewportLoop();
@@ -769,6 +890,7 @@ export function App() {
       window.removeEventListener("focus", handleResume);
       window.removeEventListener("online", handleResume);
       navigator.serviceWorker?.removeEventListener("message", handleSwMessage);
+      window.removeEventListener("popstate", handlePopState);
       if (errorTimer !== null) window.clearTimeout(errorTimer);
     };
   });
@@ -778,6 +900,7 @@ export function App() {
     setWsConnected(false);
     setDaemonStatus(null);
     setActiveSessionId(null);
+    setSelectedPrId(null);
     setFullscreenTerminal(null);
     setStore((s) => {
       s.sessions = [];
@@ -894,79 +1017,16 @@ export function App() {
           </div>
         }
       >
-        {/* Full-screen PTY Terminal View (when user launches a pure PTY TUI session) */}
-        <Show
-          when={!fullscreenTerminal()}
-          fallback={
-            <Show when={fullscreenTerminal()}>
-              {(term) => (
-                <div class="flex h-full min-h-0 flex-col bg-background">
-                  <header class="safe-top-header flex items-center justify-between gap-2 border-b border-border bg-card px-2.5 pb-2 shrink-0">
-                    <div class="flex items-center gap-2 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => setFullscreenTerminal(null)}
-                        class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
-                      >
-                        ←
-                      </button>
-                      <div class="truncate text-sm font-semibold text-foreground">
-                        {term().title || "PTY Terminal"}
-                      </div>
-                    </div>
-                    <UiButton
-                      variant="destructive"
-                      size="sm"
-                      onClick={async () => {
-                        try {
-                          await api.killTerminal(term().id);
-                        } catch {
-                          // Ignore if already exited
-                        }
-                        setFullscreenTerminal(null);
-                      }}
-                    >
-                      Kill
-                    </UiButton>
-                  </header>
-                  <div class="flex-1 min-h-0">
-                    <MobileTerminalPane terminalId={term().id} />
-                  </div>
-                </div>
-              )}
-            </Show>
-          }
-        >
-          {/* Full-screen Session Chat View (hides bottom nav bar!) */}
-          <Show
-            when={!activeSession()}
-            fallback={
-              <Show when={activeSession()}>
-                {(sess) => (
-                  <SessionChatView
-                    session={sess()}
-                    timeline={activeTimeline()}
-                    approvals={activeApprovals()}
-                    queuedPrompts={activeQueue()}
-                    linkedPrId={linkedPrForActiveSession()}
-                    terminals={store.terminals}
-                    loading={isActiveSessionLoading()}
-                    loadError={activeSessionLoadError()}
-                    onRetryLoad={() => void refreshActiveSessionDetail(sess().id)}
-                    onBack={() => setActiveSessionId(null)}
-                    onDeleteSession={(opts) => handleDeleteSession(sess().id, opts)}
-                    onTerminalCreated={(t) => {
-                      setStore((s) => {
-                        if (!s.terminals.some((x) => x.id === t.id)) s.terminals.push(t);
-                      });
-                    }}
-                    onError={showError}
-                  />
-                )}
-              </Show>
-            }
+        <div class="relative flex flex-1 min-h-0 flex-col overflow-hidden">
+          {/* Base Layer: Top-Level 4-Tab Views (kept mounted so swipe-back reveals it seamlessly & keeps scroll state) */}
+          <div
+            ref={baseLayerEl}
+            aria-hidden={hasFullscreenOverlay() ? "true" : undefined}
+            class={[
+              "flex flex-1 min-h-0 flex-col",
+              hasFullscreenOverlay() ? "pointer-events-none select-none" : "",
+            ].join(" ")}
           >
-            {/* Top-Level 4-Tab Views */}
             <main class="flex-1 min-h-0 flex flex-col">
               <Switch>
                 <Match when={activeTab() === "sessions"}>
@@ -975,7 +1035,7 @@ export function App() {
                     approvalsBySession={approvalsCountBySession()}
                     activeHostName={activeHostName()}
                     wsConnected={wsConnected()}
-                    onSelectSession={(sid) => setActiveSessionId(sid)}
+                    onSelectSession={(sid) => openSession(sid)}
                     onDeleteSession={(sid, opts) => handleDeleteSession(sid, opts)}
                     onNewSession={() => openNewSession()}
                     onRefresh={() => void refreshAll()}
@@ -986,10 +1046,7 @@ export function App() {
                   <ApprovalsTab
                     approvals={allPendingApprovals()}
                     sessions={store.sessions}
-                    onOpenChat={(sid) => {
-                      setActiveTab("sessions");
-                      setActiveSessionId(sid);
-                    }}
+                    onOpenChat={(sid) => openSession(sid, "sessions")}
                     onRefresh={() => void refreshAll()}
                     onError={showError}
                   />
@@ -998,10 +1055,9 @@ export function App() {
                 <Match when={activeTab() === "prs"}>
                   <PrsTab
                     prs={store.prs}
-                    onOpenSession={(sid) => {
-                      setActiveTab("sessions");
-                      setActiveSessionId(sid);
-                    }}
+                    selectedPrId={selectedPrId()}
+                    onSelectPr={navigatePrDetail}
+                    onOpenSession={(sid) => openSession(sid, "sessions")}
                     onPrsUpdated={() => void refreshPrs()}
                     onError={showError}
                   />
@@ -1010,7 +1066,7 @@ export function App() {
                 <Match when={activeTab() === "more"}>
                   <MoreTab
                     section={moreSection()}
-                    onSectionChange={setMoreSection}
+                    onSectionChange={navigateMoreSection}
                     daemonStatus={daemonStatus()}
                     repoView={store.repoView}
                     tickets={store.tickets}
@@ -1021,10 +1077,7 @@ export function App() {
                     onSelectHost={handleSelectHost}
                     onRemotesChanged={() => void refreshRemotes()}
                     onNewSessionForCwd={(cwd) => openNewSession(cwd, "acp")}
-                    onOpenSession={(sid) => {
-                      setActiveTab("sessions");
-                      setActiveSessionId(sid);
-                    }}
+                    onOpenSession={(sid) => openSession(sid, "sessions")}
                     onRefreshRepos={() => void refreshRepos()}
                     onRefreshTickets={() => void refreshTickets()}
                     onRefreshRoutines={() => void refreshRoutines()}
@@ -1046,7 +1099,10 @@ export function App() {
                       type="button"
                       onClick={() => {
                         if (item.id === "more" && activeTab() === "more") {
-                          setMoreSection("menu");
+                          navigateMoreSection("menu");
+                        }
+                        if (item.id === "prs" && activeTab() === "prs") {
+                          navigatePrDetail(null);
                         }
                         setActiveTab(item.id);
                       }}
@@ -1074,8 +1130,95 @@ export function App() {
                 })}
               </div>
             </nav>
+          </div>
+
+          {/* Dimming Scrim between base layer and foreground view */}
+          <Show when={hasFullscreenOverlay()}>
+            <div
+              ref={scrimEl}
+              class="pointer-events-none absolute inset-0 z-20 bg-black/45"
+            />
           </Show>
-        </Show>
+
+          {/* Overlay Layer: Full-screen Session Chat View (supports swipe-back!) */}
+          <Show when={!fullscreenTerminal() && activeSession()}>
+            {(sess) => (
+              <div class="absolute inset-0 z-30 flex flex-col">
+                <SwipeBackView
+                  onBack={closeActiveSession}
+                  onDragProgress={updateBackdropDrag}
+                >
+                  <SessionChatView
+                    session={sess()}
+                    timeline={activeTimeline()}
+                    approvals={activeApprovals()}
+                    queuedPrompts={activeQueue()}
+                    linkedPrId={linkedPrForActiveSession()}
+                    terminals={store.terminals}
+                    loading={isActiveSessionLoading()}
+                    loadError={activeSessionLoadError()}
+                    onRetryLoad={() => void refreshActiveSessionDetail(sess().id)}
+                    onBack={closeActiveSession}
+                    onDeleteSession={(opts) => handleDeleteSession(sess().id, opts)}
+                    onTerminalCreated={(t) => {
+                      setStore((s) => {
+                        if (!s.terminals.some((x) => x.id === t.id)) s.terminals.push(t);
+                      });
+                    }}
+                    onError={showError}
+                  />
+                </SwipeBackView>
+              </div>
+            )}
+          </Show>
+
+          {/* Overlay Layer: Full-screen PTY Terminal View (edge swipe-back!) */}
+          <Show when={fullscreenTerminal()}>
+            {(term) => (
+              <div class="absolute inset-0 z-30 flex flex-col">
+                <SwipeBackView
+                  edgeOnly
+                  onBack={closeFullscreenTerminal}
+                  onDragProgress={updateBackdropDrag}
+                >
+                  <div class="flex h-full min-h-0 flex-col bg-background">
+                    <header class="safe-top-header flex items-center justify-between gap-2 border-b border-border bg-card px-2.5 pb-2 shrink-0">
+                      <div class="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={closeFullscreenTerminal}
+                          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
+                        >
+                          ←
+                        </button>
+                        <div class="truncate text-sm font-semibold text-foreground">
+                          {term().title || "PTY Terminal"}
+                        </div>
+                      </div>
+                      <UiButton
+                        variant="destructive"
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            await api.killTerminal(term().id);
+                          } catch {
+                            // Ignore if already exited
+                          }
+                          closeFullscreenTerminal();
+                        }}
+                      >
+                        Kill
+                      </UiButton>
+                    </header>
+                    <div class="flex-1 min-h-0">
+                      <MobileTerminalPane terminalId={term().id} />
+                    </div>
+                  </div>
+                </SwipeBackView>
+              </div>
+            )}
+          </Show>
+        </div>
 
         {/* New Session Bottom Sheet */}
         <NewSessionSheet
@@ -1093,8 +1236,7 @@ export function App() {
               s.timelines[sess.id] = [];
               s.loadedSessions[sess.id] = true;
             });
-            setActiveTab("sessions");
-            setActiveSessionId(sess.id);
+            openSession(sess.id, "sessions");
           }}
           onCreatedTerminal={(term) => {
             setStore((s) => {
@@ -1102,7 +1244,7 @@ export function App() {
                 s.terminals.unshift(term);
               }
             });
-            setFullscreenTerminal(term);
+            openFullscreenTerminal(term);
           }}
           onError={showError}
         />

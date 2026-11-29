@@ -1391,6 +1391,7 @@ export function SessionChatView(props: {
       <Show when={lightboxUrl()}>
         {(url) => (
           <div
+            data-swipe-block="true"
             onClick={() => setLightboxUrl(null)}
             class="fixed inset-0 z-50 flex items-center justify-center bg-black/92 p-4 safe-top safe-bottom"
           >

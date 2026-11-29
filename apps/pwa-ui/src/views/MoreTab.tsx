@@ -37,6 +37,7 @@ import type {
 import { MobileDiffViewer } from "../components/MobileDiffViewer";
 import { MobileTerminalPane } from "../components/MobileTerminalPane";
 import { Badge, BottomSheet, INPUT_CLS, UiButton } from "../components/ui/primitives";
+import { SwipeBackView } from "../components/ui/SwipeBackView";
 
 export function MoreTab(props: {
   section: MoreSection;
@@ -396,52 +397,63 @@ export function MoreTab(props: {
   ];
 
   return (
-    <div class="flex h-full min-h-0 flex-col">
-      <Switch>
-        {/* TOP-LEVEL MORE MENU */}
-        <Match when={props.section === "menu"}>
-          <header class="safe-top-header border-b border-border bg-card px-3.5 pb-3 shrink-0">
-            <div class="flex items-center justify-between">
-              <h1 class="text-lg font-bold tracking-tight text-foreground">More</h1>
-              <Badge variant="secondary" class="font-mono">
-                {props.activeHostName}
-              </Badge>
-            </div>
-          </header>
-
-          <div class="flex-1 min-h-0 overflow-y-auto scroll-touch px-3.5 py-3 space-y-2">
-            <For each={menuItems}>
-              {(item) => (
-                <button
-                  type="button"
-                  onClick={() => props.onSectionChange(item.id)}
-                  class="flex w-full items-center gap-3 rounded-xl border border-border/80 bg-card p-3.5 text-left active:bg-accent"
-                >
-                  <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-background text-base text-emerald-400">
-                    {item.icon}
-                  </span>
-                  <div class="min-w-0 flex-1">
-                    <div class="text-sm font-semibold text-foreground">{item.title}</div>
-                    <div class="truncate text-xs text-muted-foreground">{item.subtitle()}</div>
-                  </div>
-                  <Show when={item.badge?.()}>
-                    {(b) => <Badge variant="info">{b()}</Badge>}
-                  </Show>
-                  <span class="text-muted-foreground">›</span>
-                </button>
-              )}
-            </For>
-
-            <Show when={props.daemonStatus}>
-              {(st) => (
-                <div class="mt-4 rounded-xl border border-border/60 bg-card/50 p-3 text-xs text-muted-foreground flex items-center justify-between">
-                  <span>sentinel-daemon v{st().version}</span>
-                  <span class="font-mono">PID {st().pid}</span>
-                </div>
-              )}
-            </Show>
+    <div class="relative flex h-full min-h-0 flex-col overflow-hidden">
+      {/* TOP-LEVEL MORE MENU (kept underneath so swipe-back reveals it cleanly) */}
+      <div
+        aria-hidden={props.section !== "menu" ? "true" : undefined}
+        class={[
+          "flex h-full min-h-0 flex-col",
+          props.section !== "menu" ? "pointer-events-none select-none" : "",
+        ].join(" ")}
+      >
+        <header class="safe-top-header border-b border-border bg-card px-3.5 pb-3 shrink-0">
+          <div class="flex items-center justify-between">
+            <h1 class="text-lg font-bold tracking-tight text-foreground">More</h1>
+            <Badge variant="secondary" class="font-mono">
+              {props.activeHostName}
+            </Badge>
           </div>
-        </Match>
+        </header>
+
+        <div class="flex-1 min-h-0 overflow-y-auto scroll-touch px-3.5 py-3 space-y-2">
+          <For each={menuItems}>
+            {(item) => (
+              <button
+                type="button"
+                onClick={() => props.onSectionChange(item.id)}
+                class="flex w-full items-center gap-3 rounded-xl border border-border/80 bg-card p-3.5 text-left active:bg-accent"
+              >
+                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-background text-base text-emerald-400">
+                  {item.icon}
+                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="text-sm font-semibold text-foreground">{item.title}</div>
+                  <div class="truncate text-xs text-muted-foreground">{item.subtitle()}</div>
+                </div>
+                <Show when={item.badge?.()}>
+                  {(b) => <Badge variant="info">{b()}</Badge>}
+                </Show>
+                <span class="text-muted-foreground">›</span>
+              </button>
+            )}
+          </For>
+
+          <Show when={props.daemonStatus}>
+            {(st) => (
+              <div class="mt-4 rounded-xl border border-border/60 bg-card/50 p-3 text-xs text-muted-foreground flex items-center justify-between">
+                <span>sentinel-daemon v{st().version}</span>
+                <span class="font-mono">PID {st().pid}</span>
+              </div>
+            )}
+          </Show>
+        </div>
+      </div>
+
+      {/* SUB-SECTIONS OVERLAY WITH SWIPE-BACK */}
+      <Show when={props.section !== "menu"}>
+        <div class="absolute inset-0 z-10 flex flex-col">
+          <SwipeBackView onBack={() => props.onSectionChange("menu")}>
+            <Switch>
 
         {/* REPOS & WORKTREES */}
         <Match when={props.section === "repos"}>
@@ -1053,7 +1065,10 @@ export function MoreTab(props: {
             </div>
           </div>
         </Match>
-      </Switch>
+            </Switch>
+          </SwipeBackView>
+        </div>
+      </Show>
 
       {/* Repo Diff Bottom Sheet */}
       <BottomSheet
