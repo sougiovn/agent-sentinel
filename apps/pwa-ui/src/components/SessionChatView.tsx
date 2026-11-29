@@ -262,17 +262,25 @@ export function SessionChatView(props: {
   let fileInputEl: HTMLInputElement | undefined;
   let lastClientHeight = 0;
 
+  const sessionId = createMemo(() => props.session.id);
+  const sessionCwd = createMemo(() => props.session.cwd);
+
   const activeTerminalId = createMemo(() => {
     if (localTerminalId()) return localTerminalId();
     if (props.session.terminal_id) return props.session.terminal_id;
-    const matched = props.terminals.find((t) => t.session_id === props.session.id);
+    const matched = props.terminals.find((t) => t.session_id === sessionId());
     return matched?.id ?? null;
   });
 
-  // Reset local state when switching session
+  // Reset local state only when switching to a different session ID
+  // (Solid 2.0 createEffect re-runs whenever props.session is replaced on refresh/WS update
+  // unless derived through a deduplicating memo).
+  let lastResetSessionId: string | undefined;
   createEffect(
-    () => props.session.id,
-    () => {
+    () => sessionId(),
+    (sid) => {
+      if (sid === lastResetSessionId) return;
+      lastResetSessionId = sid;
       setLocalTerminalId(null);
       setSegment("chat");
       setTermMounted(false);
@@ -314,7 +322,7 @@ export function SessionChatView(props: {
 
   // Keep chat anchored to bottom when container resizes (e.g. mobile keyboard open/close)
   createEffect(
-    () => ({ seg: segment(), sid: props.session.id }),
+    () => ({ seg: segment(), sid: sessionId() }),
     ({ seg }) => {
       if (seg !== "chat" || !scrollEl) return;
       const el = scrollEl;
@@ -898,8 +906,8 @@ export function SessionChatView(props: {
         {/* DIFF TAB */}
         <Show when={segment() === "diff"}>
           <MobileDiffViewer
-            sessionId={props.session.id}
-            cwd={props.session.cwd}
+            sessionId={sessionId()}
+            cwd={sessionCwd()}
             prId={props.linkedPrId}
             onError={props.onError}
           />
