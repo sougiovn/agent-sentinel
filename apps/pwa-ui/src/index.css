@@ -31,7 +31,6 @@
   --sat: env(safe-area-inset-top, 0px);
   --sab: env(safe-area-inset-bottom, 0px);
   --app-height: 100dvh;
-  --app-full-height: 100vh;
   --app-offset-top: 0px;
   --app-offset-bottom: 0px;
   --safe-top-extra: 0px;
@@ -44,10 +43,8 @@ html[data-ios-translucent-status="true"] {
 html,
 body {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: var(--app-full-height, 100vh);
+  inset: 0;
+  height: 100%;
   width: 100%;
   margin: 0;
   padding: 0;

@@ -21,9 +21,9 @@ function buildManifestJson(base: string): string {
     start_url: base,
     scope: base,
     display: "standalone",
-    orientation: "portrait-primary",
+    orientation: "any",
     background_color: "#09090b",
-    theme_color: "#09090b",
+    theme_color: "#111114",
     icons: [
       {
         src: `${base}icons/icon-192.png`,
