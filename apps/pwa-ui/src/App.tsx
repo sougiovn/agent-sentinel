@@ -495,70 +495,141 @@ export function App() {
       return tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable;
     };
 
-    const viewportTimers = new Set<number>();
-    const clearViewportTimers = () => {
-      for (const id of viewportTimers) window.clearTimeout(id);
-      viewportTimers.clear();
-    };
-    const scheduleViewportSync = (fn: () => void, delayMs: number) => {
-      const id = window.setTimeout(() => {
-        viewportTimers.delete(id);
-        fn();
-      }, delayMs);
-      viewportTimers.add(id);
+    let rafId: number | null = null;
+    let rafUntil = 0;
+    let maxViewportHeight = Math.max(
+      window.innerHeight,
+      window.visualViewport ? Math.round(window.visualViewport.height) : 0,
+    );
+    let lastViewportWidth = window.visualViewport
+      ? Math.round(window.visualViewport.width)
+      : window.innerWidth;
+    let attemptedScrollReset = false;
+
+    const stopViewportLoop = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
     };
 
     const updateViewportMetrics = () => {
       const vv = window.visualViewport;
       if (vv && Math.abs(vv.scale - 1) > 0.01) return;
 
+      const curWidth = vv ? Math.round(vv.width) : window.innerWidth;
       const layoutHeight = window.innerHeight;
       const height = vv ? Math.round(vv.height) : layoutHeight;
-      const heightDiff = layoutHeight - height;
-      // On iOS Safari/PWA, focusing a bottom input pans visualViewport.offsetTop while
-      // shrinking visualViewport.height. Pinning #root to [offsetTop, offsetTop + height]
-      // keeps the header at screen top and the composer flush above the keyboard without
-      // double-shifting when iOS scrolls the visual viewport.
-      const offsetTop = vv && heightDiff > 2 ? Math.max(0, Math.round(vv.offsetTop)) : 0;
-      const offsetBottom = Math.max(0, layoutHeight - (height + offsetTop));
+
+      if (Math.abs(curWidth - lastViewportWidth) > 20) {
+        lastViewportWidth = curWidth;
+        maxViewportHeight = Math.max(layoutHeight, height);
+      } else if (layoutHeight > maxViewportHeight) {
+        maxViewportHeight = layoutHeight;
+      } else if (height > maxViewportHeight) {
+        maxViewportHeight = height;
+      }
+
+      const heightDiff = Math.max(layoutHeight - height, maxViewportHeight - height);
       const keyboardOpen = heightDiff > 100;
 
       const rootEl = document.documentElement;
       rootEl.style.setProperty("--app-height", `${height}px`);
-      rootEl.style.setProperty("--app-offset-top", `${offsetTop}px`);
-      rootEl.style.setProperty("--app-offset-bottom", `${offsetBottom}px`);
       if (keyboardOpen) {
         rootEl.dataset.keyboardOpen = "true";
       } else {
         delete rootEl.dataset.keyboardOpen;
       }
+
+      // On iOS Safari / standalone PWA, focusing a bottom textarea triggers WebKit's
+      // automatic scroll-into-view based on the pre-keyboard position, shifting the
+      // root viewport upward while #root simultaneously shrinks to visualViewport.height.
+      // First clear any document scroll and attempt a single scrollTo(0, 0) with #root
+      // at top: 0 (so the focused input is already inside [0, height]). If WebKit still
+      // holds visualViewport.offsetTop > 0 on the next frame, pin #root to offsetTop so
+      // the composer never floats at the top above an empty gap.
+      const hasDocScroll =
+        window.scrollY !== 0 ||
+        window.scrollX !== 0 ||
+        rootEl.scrollTop !== 0 ||
+        document.body.scrollTop !== 0;
+
+      if (hasDocScroll) {
+        rootEl.scrollTop = 0;
+        document.body.scrollTop = 0;
+        window.scrollTo(0, 0);
+      }
+
+      const offsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      if (offsetTop === 0) {
+        attemptedScrollReset = false;
+        rootEl.style.setProperty("--app-offset-top", "0px");
+        rootEl.style.setProperty("--app-offset-bottom", `${Math.max(0, layoutHeight - height)}px`);
+        return;
+      }
+
+      if (!attemptedScrollReset) {
+        attemptedScrollReset = true;
+        rootEl.style.setProperty("--app-offset-top", "0px");
+        rootEl.style.setProperty("--app-offset-bottom", `${Math.max(0, layoutHeight - height)}px`);
+        window.scrollTo(0, 0);
+        const settledOffset = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+        if (settledOffset === 0) {
+          attemptedScrollReset = false;
+        }
+        return;
+      }
+
+      const offsetBottom = Math.max(0, layoutHeight - (height + offsetTop));
+      rootEl.style.setProperty("--app-offset-top", `${offsetTop}px`);
+      rootEl.style.setProperty("--app-offset-bottom", `${offsetBottom}px`);
     };
+
+    const startViewportLoop = (durationMs = 750) => {
+      rafUntil = Math.max(rafUntil, performance.now() + durationMs);
+      if (rafId !== null) return;
+      const tick = () => {
+        rafId = null;
+        updateViewportMetrics();
+        if (performance.now() < rafUntil) {
+          rafId = window.requestAnimationFrame(tick);
+        }
+      };
+      rafId = window.requestAnimationFrame(tick);
+    };
+
     updateViewportMetrics();
+
+    const handleViewportResize = () => {
+      attemptedScrollReset = false;
+      updateViewportMetrics();
+      startViewportLoop(750);
+    };
+
+    const handleViewportScroll = () => {
+      updateViewportMetrics();
+      startViewportLoop(250);
+    };
 
     const handleFocusIn = (ev: FocusEvent) => {
       if (!isEditableElement(ev.target instanceof Element ? ev.target : null)) return;
-      scheduleViewportSync(updateViewportMetrics, 100);
-      scheduleViewportSync(updateViewportMetrics, 320);
+      attemptedScrollReset = false;
+      updateViewportMetrics();
+      startViewportLoop(800);
     };
 
     const handleFocusOut = () => {
-      const settleAfterBlur = () => {
-        if (!isEditableElement(document.activeElement)) {
-          if (window.scrollY !== 0 || window.scrollX !== 0) {
-            window.scrollTo(0, 0);
-          }
-        }
-        updateViewportMetrics();
-      };
-      scheduleViewportSync(settleAfterBlur, 100);
-      scheduleViewportSync(settleAfterBlur, 320);
+      attemptedScrollReset = false;
+      updateViewportMetrics();
+      startViewportLoop(750);
     };
 
     const vv = window.visualViewport;
-    vv?.addEventListener("resize", updateViewportMetrics);
-    vv?.addEventListener("scroll", updateViewportMetrics);
-    window.addEventListener("resize", updateViewportMetrics);
-    window.addEventListener("orientationchange", updateViewportMetrics);
+    vv?.addEventListener("resize", handleViewportResize);
+    vv?.addEventListener("scroll", handleViewportScroll);
+    window.addEventListener("resize", handleViewportResize);
+    window.addEventListener("scroll", handleViewportScroll, { passive: true });
+    window.addEventListener("orientationchange", handleViewportResize);
     document.addEventListener("focusin", handleFocusIn);
     document.addEventListener("focusout", handleFocusOut);
 
@@ -586,11 +657,12 @@ export function App() {
 
     return () => {
       setOnUnauthorized(null);
-      clearViewportTimers();
-      vv?.removeEventListener("resize", updateViewportMetrics);
-      vv?.removeEventListener("scroll", updateViewportMetrics);
-      window.removeEventListener("resize", updateViewportMetrics);
-      window.removeEventListener("orientationchange", updateViewportMetrics);
+      stopViewportLoop();
+      vv?.removeEventListener("resize", handleViewportResize);
+      vv?.removeEventListener("scroll", handleViewportScroll);
+      window.removeEventListener("resize", handleViewportResize);
+      window.removeEventListener("scroll", handleViewportScroll);
+      window.removeEventListener("orientationchange", handleViewportResize);
       document.removeEventListener("focusin", handleFocusIn);
       document.removeEventListener("focusout", handleFocusOut);
       document.removeEventListener("visibilitychange", handleResume);
