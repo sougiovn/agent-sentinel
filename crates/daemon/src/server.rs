@@ -160,6 +160,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/prompt",
             post(send_prompt).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
         )
+        .route(
+            "/api/sessions/{id}/queue",
+            axum::routing::delete(clear_prompt_queue),
+        )
+        .route(
+            "/api/sessions/{id}/queue/drain",
+            post(drain_prompt_queue),
+        )
+        .route(
+            "/api/sessions/{id}/queue/{queue_id}",
+            axum::routing::delete(remove_queued_prompt),
+        )
         .route("/api/sessions/{id}/cancel", post(cancel_turn))
         .route("/api/sessions/{id}/pause", post(pause_session))
         .route(
@@ -1189,7 +1201,64 @@ async fn send_prompt(
         }
     };
     match state.agents.send_prompt(&id, req.text, images).await {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(result) => Json(result).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn remove_queued_prompt(
+    State(state): State<AppState>,
+    Path((id, queue_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.agents.remove_queued_prompt(&id, &queue_id).await {
+        Ok(removed) => Json(serde_json::json!({ "ok": true, "removed": removed })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn clear_prompt_queue(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.agents.clear_prompt_queue(&id).await {
+        Ok(cleared) => Json(serde_json::json!({ "ok": true, "cleared": cleared })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn drain_prompt_queue(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.agents.drain_prompt_queue(&id).await {
+        Ok(started) => Json(serde_json::json!({ "ok": true, "started": started })).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": err.to_string() })),

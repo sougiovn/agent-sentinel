@@ -1353,6 +1353,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         updated_at_ms: updated_at.unwrap_or(0),
         last_error,
         pending_approvals: pending_approvals.max(0) as usize,
+        queued_prompts: 0,
     })
 }
 

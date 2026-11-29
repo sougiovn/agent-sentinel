@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,8 +18,8 @@ use sentinel_core::config::SentinelConfig;
 use sentinel_core::db::Store;
 use sentinel_protocol::{
     AgentAvailability, AgentKind, DaemonEvent, DeltaKind, PendingApproval, PermissionMode,
-    PermissionOptionDto, PromptImage, RuntimeKind, SessionDetail, SessionStatus, SessionSummary,
-    TimelineItem,
+    PermissionOptionDto, PromptImage, QueuedPrompt, RuntimeKind, SendPromptResult, SessionDetail,
+    SessionStatus, SessionSummary, TimelineItem,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -104,10 +104,7 @@ pub fn detect_available_agents(cfg: &SentinelConfig) -> Vec<AgentAvailability> {
 }
 
 enum SessionCommand {
-    Prompt {
-        text: String,
-        images: Vec<PromptImage>,
-    },
+    DrainQueue,
     Cancel,
     Stop,
 }
@@ -121,6 +118,8 @@ struct SessionState {
     summary: SessionSummary,
     timeline: Vec<TimelineItem>,
     approvals: HashMap<String, ApprovalSlot>,
+    prompt_queue: VecDeque<QueuedPrompt>,
+    turn_active: bool,
     active_message_id: Option<String>,
     active_thought_id: Option<String>,
 }
@@ -154,9 +153,18 @@ impl AcpRuntimeManager {
     }
 
     /// Ensures a persisted session is alive (spawning its ACP worker if it was restored from SQLite).
-    async fn ensure_worker(&self, id: &str) -> Result<mpsc::UnboundedSender<SessionCommand>> {
-        if let Some(tx) = self.sessions.read().await.get(id).map(|s| s.cmd_tx.clone()) {
-            return Ok(tx);
+    async fn ensure_worker(
+        &self,
+        id: &str,
+    ) -> Result<(Arc<Mutex<SessionState>>, mpsc::UnboundedSender<SessionCommand>)> {
+        if let Some(handle) = self
+            .sessions
+            .read()
+            .await
+            .get(id)
+            .map(|s| (Arc::clone(&s.state), s.cmd_tx.clone()))
+        {
+            return Ok(handle);
         }
         let persisted = self
             .store
@@ -170,14 +178,17 @@ impl AcpRuntimeManager {
         &self,
         mut summary: SessionSummary,
         timeline: Vec<TimelineItem>,
-    ) -> Result<mpsc::UnboundedSender<SessionCommand>> {
+    ) -> Result<(Arc<Mutex<SessionState>>, mpsc::UnboundedSender<SessionCommand>)> {
         summary.status = SessionStatus::Starting;
+        summary.queued_prompts = 0;
         summary.updated_at_ms = now_ms();
 
         let state = Arc::new(Mutex::new(SessionState {
             summary: summary.clone(),
             timeline,
             approvals: HashMap::new(),
+            prompt_queue: VecDeque::new(),
+            turn_active: false,
             active_message_id: None,
             active_thought_id: None,
         }));
@@ -205,13 +216,14 @@ impl AcpRuntimeManager {
         let store = self.store.clone();
         let session_id = summary.id.clone();
         let cwd = summary.cwd.clone();
+        let worker_state = Arc::clone(&state);
 
         tokio::spawn(async move {
             run_acp_session(
                 session_id,
                 cmd_args,
                 cwd,
-                state,
+                worker_state,
                 cmd_rx,
                 store,
                 notif_cfg,
@@ -220,7 +232,7 @@ impl AcpRuntimeManager {
             .await;
         });
 
-        Ok(cmd_tx)
+        Ok((state, cmd_tx))
     }
 }
 
@@ -286,6 +298,7 @@ impl AgentRuntime for AcpRuntimeManager {
             updated_at_ms: now,
             last_error: None,
             pending_approvals: 0,
+            queued_prompts: 0,
         };
 
         self.spawn_worker(summary.clone(), Vec::new()).await?;
@@ -359,6 +372,7 @@ impl AgentRuntime for AcpRuntimeManager {
                 session: st.summary.clone(),
                 timeline: st.timeline.clone(),
                 approvals,
+                queued_prompts: st.prompt_queue.iter().cloned().collect(),
             });
         }
         let persisted = self.store.get_session(id).ok()??;
@@ -367,13 +381,143 @@ impl AgentRuntime for AcpRuntimeManager {
             session: persisted,
             timeline,
             approvals: Vec::new(),
+            queued_prompts: Vec::new(),
         })
     }
 
-    async fn send_prompt(&self, id: &str, text: String, images: Vec<PromptImage>) -> Result<()> {
-        let tx = self.ensure_worker(id).await?;
-        tx.send(SessionCommand::Prompt { text, images })
-            .map_err(|_| anyhow!("session worker is no longer running"))
+    async fn send_prompt(
+        &self,
+        id: &str,
+        text: String,
+        images: Vec<PromptImage>,
+    ) -> Result<SendPromptResult> {
+        let (state_arc, tx) = self.ensure_worker(id).await?;
+        let queue_id = Uuid::new_v4().to_string();
+        let created_at_ms = now_ms();
+
+        let (queued, queue_snapshot, summary_snapshot) = {
+            let mut st = state_arc.lock().await;
+            let queued = st.turn_active
+                || !st.prompt_queue.is_empty()
+                || st.summary.status == SessionStatus::Starting;
+            st.prompt_queue.push_back(QueuedPrompt {
+                id: queue_id.clone(),
+                text,
+                images,
+                created_at_ms,
+            });
+            st.summary.queued_prompts = st.prompt_queue.len();
+            st.summary.updated_at_ms = created_at_ms;
+            let q: Vec<QueuedPrompt> = st.prompt_queue.iter().cloned().collect();
+            (queued, q, st.summary.clone())
+        };
+
+        if let Err(_) = tx.send(SessionCommand::DrainQueue) {
+            let mut st = state_arc.lock().await;
+            st.prompt_queue.retain(|p| p.id != queue_id);
+            st.summary.queued_prompts = st.prompt_queue.len();
+            return Err(anyhow!("session worker is no longer running"));
+        }
+
+        let queued_prompts = queue_snapshot.len();
+        if queued {
+            let _ = self.daemon_events.send(DaemonEvent::QueueUpdated {
+                session_id: id.to_string(),
+                queue: queue_snapshot,
+            });
+            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
+                session: summary_snapshot,
+            });
+        }
+
+        Ok(SendPromptResult {
+            ok: true,
+            queued,
+            queue_id,
+            queued_prompts,
+        })
+    }
+
+    async fn remove_queued_prompt(&self, session_id: &str, queue_id: &str) -> Result<bool> {
+        let state_arc = {
+            let map = self.sessions.read().await;
+            map.get(session_id).map(|s| Arc::clone(&s.state))
+        };
+        let Some(state_arc) = state_arc else {
+            return Ok(false);
+        };
+
+        let (removed, queue_snapshot, summary_snapshot) = {
+            let mut st = state_arc.lock().await;
+            let before = st.prompt_queue.len();
+            st.prompt_queue.retain(|p| p.id != queue_id);
+            let removed = st.prompt_queue.len() < before;
+            if removed {
+                st.summary.queued_prompts = st.prompt_queue.len();
+                st.summary.updated_at_ms = now_ms();
+            }
+            let q: Vec<QueuedPrompt> = st.prompt_queue.iter().cloned().collect();
+            (removed, q, st.summary.clone())
+        };
+
+        if removed {
+            let _ = self.daemon_events.send(DaemonEvent::QueueUpdated {
+                session_id: session_id.to_string(),
+                queue: queue_snapshot,
+            });
+            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
+                session: summary_snapshot,
+            });
+        }
+
+        Ok(removed)
+    }
+
+    async fn clear_prompt_queue(&self, session_id: &str) -> Result<usize> {
+        let state_arc = {
+            let map = self.sessions.read().await;
+            map.get(session_id).map(|s| Arc::clone(&s.state))
+        };
+        let Some(state_arc) = state_arc else {
+            return Ok(0);
+        };
+
+        let (cleared, summary_snapshot) = {
+            let mut st = state_arc.lock().await;
+            let count = st.prompt_queue.len();
+            if count > 0 {
+                st.prompt_queue.clear();
+                st.summary.queued_prompts = 0;
+                st.summary.updated_at_ms = now_ms();
+            }
+            (count, st.summary.clone())
+        };
+
+        if cleared > 0 {
+            let _ = self.daemon_events.send(DaemonEvent::QueueUpdated {
+                session_id: session_id.to_string(),
+                queue: Vec::new(),
+            });
+            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
+                session: summary_snapshot,
+            });
+        }
+
+        Ok(cleared)
+    }
+
+    async fn drain_prompt_queue(&self, session_id: &str) -> Result<bool> {
+        let (state_arc, tx) = self.ensure_worker(session_id).await?;
+        let should_drain = {
+            let st = state_arc.lock().await;
+            !st.turn_active && !st.prompt_queue.is_empty()
+        };
+        if !should_drain {
+            return Ok(false);
+        }
+        tx.send(SessionCommand::DrainQueue)
+            .map_err(|_| anyhow!("session worker is no longer running"))?;
+        Ok(true)
     }
 
     async fn cancel_turn(&self, id: &str) -> Result<()> {
@@ -733,183 +877,266 @@ async fn run_acp_session(
                 });
             }
 
-            while let Some(cmd) = cmd_rx.recv().await {
+            'cmd_loop: while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     SessionCommand::Stop => break,
                     SessionCommand::Cancel => {
                         let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
                     }
-                    SessionCommand::Prompt { text, images } => {
-                        let ts = now_ms();
-                        let user_item = TimelineItem::UserMessage {
-                            id: Uuid::new_v4().to_string(),
-                            text: text.clone(),
-                            images: images.clone(),
-                            ts_ms: ts,
-                        };
-                        let updated_summary = {
-                            let mut st = conn_state.lock().await;
-                            st.active_message_id = None;
-                            st.active_thought_id = None;
-                            st.timeline.push(user_item.clone());
-                            st.summary.status = SessionStatus::Running;
-                            st.summary.last_error = None;
-                            st.summary.updated_at_ms = ts;
-                            st.summary.clone()
-                        };
-                        let _ = conn_store.append_acp_event(&conn_sid, &user_item, ts);
-                        let _ = conn_store.update_session_runtime_state(
-                            &conn_sid, "busy", true, None, None, ts,
-                        );
-                        let _ = conn_events.send(DaemonEvent::TimelineItem {
-                            session_id: conn_sid.clone(),
-                            item: user_item,
-                        });
-                        let _ = conn_events.send(DaemonEvent::SessionUpdated {
-                            session: updated_summary,
-                        });
-
-                        if !images.is_empty() && !supports_images {
-                            let err_ts = now_ms();
-                            let msg = "This agent does not advertise ACP image input support.".to_string();
-                            let err_item = TimelineItem::Error {
-                                message: msg.clone(),
-                                ts_ms: err_ts,
-                            };
-                            let updated = {
+                    SessionCommand::DrainQueue => {
+                        loop {
+                            let next_prompt = {
                                 let mut st = conn_state.lock().await;
-                                st.timeline.push(err_item.clone());
-                                st.summary.status = SessionStatus::Idle;
-                                st.summary.last_error = Some(msg);
-                                st.summary.updated_at_ms = err_ts;
-                                let _ = conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
+                                if let Some(item) = st.prompt_queue.pop_front() {
+                                    st.turn_active = true;
+                                    st.summary.queued_prompts = st.prompt_queue.len();
+                                    let q: Vec<QueuedPrompt> =
+                                        st.prompt_queue.iter().cloned().collect();
+                                    Some((item, q))
+                                } else {
+                                    None
+                                }
+                            };
+
+                            let Some((queued_item, remaining_queue)) = next_prompt else {
+                                break;
+                            };
+
+                            let _ = conn_events.send(DaemonEvent::QueueUpdated {
+                                session_id: conn_sid.clone(),
+                                queue: remaining_queue,
+                            });
+
+                            let text = queued_item.text;
+                            let images = queued_item.images;
+                            let ts = now_ms();
+                            let user_item = TimelineItem::UserMessage {
+                                id: Uuid::new_v4().to_string(),
+                                text: text.clone(),
+                                images: images.clone(),
+                                ts_ms: ts,
+                            };
+                            let updated_summary = {
+                                let mut st = conn_state.lock().await;
+                                st.active_message_id = None;
+                                st.active_thought_id = None;
+                                st.timeline.push(user_item.clone());
+                                st.summary.status = SessionStatus::Running;
+                                st.summary.last_error = None;
+                                st.summary.updated_at_ms = ts;
                                 st.summary.clone()
                             };
+                            let _ = conn_store.append_acp_event(&conn_sid, &user_item, ts);
                             let _ = conn_store.update_session_runtime_state(
-                                &conn_sid, "idle", true, None, None, err_ts,
+                                &conn_sid, "busy", true, None, None, ts,
                             );
                             let _ = conn_events.send(DaemonEvent::TimelineItem {
                                 session_id: conn_sid.clone(),
-                                item: err_item,
+                                item: user_item,
                             });
                             let _ = conn_events.send(DaemonEvent::SessionUpdated {
-                                session: updated,
+                                session: updated_summary,
                             });
-                            continue;
-                        }
 
-                        let mut blocks: Vec<ContentBlock> = Vec::with_capacity(images.len() + 1);
-                        if !text.trim().is_empty() || images.is_empty() {
-                            blocks.push(ContentBlock::Text(TextContent::new(text)));
-                        }
-                        for img in images {
-                            blocks.push(ContentBlock::Image(ImageContent::new(
-                                img.data_b64,
-                                img.mime_type,
-                            )));
-                        }
+                            if !images.is_empty() && !supports_images {
+                                let err_ts = now_ms();
+                                let msg =
+                                    "This agent does not advertise ACP image input support."
+                                        .to_string();
+                                let err_item = TimelineItem::Error {
+                                    message: msg.clone(),
+                                    ts_ms: err_ts,
+                                };
+                                let updated = {
+                                    let mut st = conn_state.lock().await;
+                                    st.turn_active = false;
+                                    st.timeline.push(err_item.clone());
+                                    st.summary.status = SessionStatus::Idle;
+                                    st.summary.last_error = Some(msg);
+                                    st.summary.updated_at_ms = err_ts;
+                                    let _ =
+                                        conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
+                                    st.summary.clone()
+                                };
+                                let _ = conn_store.update_session_runtime_state(
+                                    &conn_sid, "idle", true, None, None, err_ts,
+                                );
+                                let _ = conn_events.send(DaemonEvent::TimelineItem {
+                                    session_id: conn_sid.clone(),
+                                    item: err_item,
+                                });
+                                let _ = conn_events.send(DaemonEvent::SessionUpdated {
+                                    session: updated,
+                                });
+                                // Pause queue drain after error so user can review remaining items
+                                while let Ok(pending) = cmd_rx.try_recv() {
+                                    if matches!(pending, SessionCommand::Stop) {
+                                        break 'cmd_loop;
+                                    }
+                                }
+                                break;
+                            }
 
-                        let prompt_fut = cx
-                            .send_request(PromptRequest::new(native_sid.clone(), blocks))
-                            .block_task();
-                        tokio::pin!(prompt_fut);
+                            let mut blocks: Vec<ContentBlock> =
+                                Vec::with_capacity(images.len() + 1);
+                            if !text.trim().is_empty() || images.is_empty() {
+                                blocks.push(ContentBlock::Text(TextContent::new(text)));
+                            }
+                            for img in images {
+                                blocks.push(ContentBlock::Image(ImageContent::new(
+                                    img.data_b64,
+                                    img.mime_type,
+                                )));
+                            }
 
-                        let mut should_stop = false;
-                        let prompt_res = loop {
-                            tokio::select! {
-                                res = &mut prompt_fut => break Some(res),
-                                maybe_cmd = cmd_rx.recv() => {
-                                    match maybe_cmd {
-                                        Some(SessionCommand::Cancel) => {
-                                            let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
-                                        }
-                                        Some(SessionCommand::Stop) | None => {
-                                            let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
-                                            should_stop = true;
-                                            break None;
-                                        }
-                                        Some(SessionCommand::Prompt { .. }) => {
-                                            warn!(session = %conn_sid, "ignored concurrent prompt while turn is active");
+                            let prompt_fut = cx
+                                .send_request(PromptRequest::new(native_sid.clone(), blocks))
+                                .block_task();
+                            tokio::pin!(prompt_fut);
+
+                            let mut should_stop = false;
+                            let mut turn_cancelled = false;
+                            let prompt_res = loop {
+                                tokio::select! {
+                                    res = &mut prompt_fut => break Some(res),
+                                    maybe_cmd = cmd_rx.recv() => {
+                                        match maybe_cmd {
+                                            Some(SessionCommand::Cancel) => {
+                                                turn_cancelled = true;
+                                                let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
+                                            }
+                                            Some(SessionCommand::Stop) | None => {
+                                                let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
+                                                should_stop = true;
+                                                break None;
+                                            }
+                                            Some(SessionCommand::DrainQueue) => {
+                                                // Already actively draining; newly queued prompts
+                                                // remain in SessionState::prompt_queue and will
+                                                // run right after this turn finishes.
+                                            }
                                         }
                                     }
                                 }
+                            };
+
+                            if should_stop {
+                                conn_state.lock().await.turn_active = false;
+                                break 'cmd_loop;
                             }
-                        };
 
-                        if should_stop {
-                            break;
-                        }
+                            if let Some(res) = prompt_res {
+                                let ts = now_ms();
+                                match res {
+                                    Ok(resp) => {
+                                        let stop_reason_str = format!("{:?}", resp.stop_reason);
+                                        let was_cancelled = turn_cancelled
+                                            || stop_reason_str.to_lowercase().contains("cancel");
+                                        let done_item = TimelineItem::TurnFinished {
+                                            stop_reason: stop_reason_str,
+                                            ts_ms: ts,
+                                        };
+                                        let (updated, has_more_queued) = {
+                                            let mut st = conn_state.lock().await;
+                                            st.turn_active = false;
+                                            st.active_message_id = None;
+                                            st.active_thought_id = None;
+                                            st.timeline.push(done_item.clone());
+                                            let has_more = !st.prompt_queue.is_empty();
+                                            st.summary.status = if !was_cancelled && has_more {
+                                                SessionStatus::Running
+                                            } else {
+                                                SessionStatus::Idle
+                                            };
+                                            st.summary.queued_prompts = st.prompt_queue.len();
+                                            st.summary.updated_at_ms = ts;
+                                            let _ = conn_store
+                                                .replace_acp_timeline(&conn_sid, &st.timeline);
+                                            (st.summary.clone(), has_more)
+                                        };
 
-                        if let Some(res) = prompt_res {
-                            let ts = now_ms();
-                            match res {
-                                Ok(resp) => {
-                                    let done_item = TimelineItem::TurnFinished {
-                                        stop_reason: format!("{:?}", resp.stop_reason),
-                                        ts_ms: ts,
-                                    };
-                                    let updated = {
-                                        let mut st = conn_state.lock().await;
-                                        st.active_message_id = None;
-                                        st.active_thought_id = None;
-                                        st.timeline.push(done_item.clone());
-                                        st.summary.status = SessionStatus::Idle;
-                                        st.summary.updated_at_ms = ts;
-                                        let _ = conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
-                                        st.summary.clone()
-                                    };
-                                    let _ = conn_store.update_session_runtime_state(
-                                        &conn_sid, "idle", true, None, None, ts,
-                                    );
-                                    let _ = conn_events.send(DaemonEvent::TimelineItem {
-                                        session_id: conn_sid.clone(),
-                                        item: done_item,
-                                    });
-                                    let _ = conn_events.send(DaemonEvent::SessionUpdated {
-                                        session: updated.clone(),
-                                    });
-                                    emit_notification(
-                                        &conn_notif_cfg,
-                                        &conn_events,
-                                        "turnFinished",
-                                        format!("Agent finished · {}", updated.title),
-                                        format!("Stop reason: {:?}", resp.stop_reason),
-                                        Some(conn_sid.clone()),
-                                        None,
-                                    );
-                                }
-                                Err(err) => {
-                                    let err_msg = err.to_string();
-                                    let err_item = TimelineItem::Error {
-                                        message: err_msg.clone(),
-                                        ts_ms: ts,
-                                    };
-                                    let updated = {
-                                        let mut st = conn_state.lock().await;
-                                        st.active_message_id = None;
-                                        st.active_thought_id = None;
-                                        st.timeline.push(err_item.clone());
-                                        st.summary.status = SessionStatus::Error;
-                                        st.summary.last_error = Some(err_msg.clone());
-                                        st.summary.updated_at_ms = ts;
-                                        let _ = conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
-                                        st.summary.clone()
-                                    };
-                                    let _ = conn_store.update_session_runtime_state(
-                                        &conn_sid,
-                                        "error",
-                                        true,
-                                        None,
-                                        Some(&err_msg),
-                                        ts,
-                                    );
-                                    let _ = conn_events.send(DaemonEvent::TimelineItem {
-                                        session_id: conn_sid.clone(),
-                                        item: err_item,
-                                    });
-                                    let _ = conn_events.send(DaemonEvent::SessionUpdated {
-                                        session: updated,
-                                    });
+                                        let _ = conn_events.send(DaemonEvent::TimelineItem {
+                                            session_id: conn_sid.clone(),
+                                            item: done_item,
+                                        });
+
+                                        if !was_cancelled && has_more_queued {
+                                            let _ =
+                                                conn_events.send(DaemonEvent::SessionUpdated {
+                                                    session: updated,
+                                                });
+                                            continue;
+                                        }
+
+                                        let _ = conn_store.update_session_runtime_state(
+                                            &conn_sid, "idle", true, None, None, ts,
+                                        );
+                                        let _ = conn_events.send(DaemonEvent::SessionUpdated {
+                                            session: updated.clone(),
+                                        });
+                                        if !was_cancelled {
+                                            emit_notification(
+                                                &conn_notif_cfg,
+                                                &conn_events,
+                                                "turnFinished",
+                                                format!("Agent finished · {}", updated.title),
+                                                format!("Stop reason: {:?}", resp.stop_reason),
+                                                Some(conn_sid.clone()),
+                                                None,
+                                            );
+                                        } else {
+                                            // Drop any stale DrainQueue wakeups queued prior to cancel
+                                            while let Ok(pending) = cmd_rx.try_recv() {
+                                                if matches!(pending, SessionCommand::Stop) {
+                                                    break 'cmd_loop;
+                                                }
+                                            }
+                                        }
+                                        break;
+                                    }
+                                    Err(err) => {
+                                        let err_msg = err.to_string();
+                                        let err_item = TimelineItem::Error {
+                                            message: err_msg.clone(),
+                                            ts_ms: ts,
+                                        };
+                                        let updated = {
+                                            let mut st = conn_state.lock().await;
+                                            st.turn_active = false;
+                                            st.active_message_id = None;
+                                            st.active_thought_id = None;
+                                            st.timeline.push(err_item.clone());
+                                            st.summary.status = SessionStatus::Error;
+                                            st.summary.last_error = Some(err_msg.clone());
+                                            st.summary.queued_prompts = st.prompt_queue.len();
+                                            st.summary.updated_at_ms = ts;
+                                            let _ = conn_store
+                                                .replace_acp_timeline(&conn_sid, &st.timeline);
+                                            st.summary.clone()
+                                        };
+                                        let _ = conn_store.update_session_runtime_state(
+                                            &conn_sid,
+                                            "error",
+                                            true,
+                                            None,
+                                            Some(&err_msg),
+                                            ts,
+                                        );
+                                        let _ = conn_events.send(DaemonEvent::TimelineItem {
+                                            session_id: conn_sid.clone(),
+                                            item: err_item,
+                                        });
+                                        let _ = conn_events.send(DaemonEvent::SessionUpdated {
+                                            session: updated,
+                                        });
+                                        // Keep remaining queued prompts paused until user resumes
+                                        while let Ok(pending) = cmd_rx.try_recv() {
+                                            if matches!(pending, SessionCommand::Stop) {
+                                                break 'cmd_loop;
+                                            }
+                                        }
+                                        break;
+                                    }
                                 }
                             }
                         }

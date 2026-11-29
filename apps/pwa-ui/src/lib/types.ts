@@ -96,6 +96,21 @@ export interface SessionSummary {
   updated_at_ms: number;
   last_error: string | null;
   pending_approvals: number;
+  queued_prompts?: number;
+}
+
+export interface QueuedPrompt {
+  id: string;
+  text: string;
+  images?: PromptImage[];
+  created_at_ms: number;
+}
+
+export interface SendPromptResult {
+  ok: boolean;
+  queued?: boolean;
+  queue_id?: string;
+  queued_prompts?: number;
 }
 
 export interface PermissionOptionDto {
@@ -157,6 +172,7 @@ export interface SessionDetail {
   session: SessionSummary;
   timeline: TimelineItem[];
   approvals: PendingApproval[];
+  queued_prompts?: QueuedPrompt[];
 }
 
 export interface CreateTerminalRequest {
@@ -336,6 +352,7 @@ export type DaemonEvent =
     }
   | { type: "approval_requested"; approval: PendingApproval }
   | { type: "approval_resolved"; session_id: string; request_id: string; option_id: string | null }
+  | { type: "queue_updated"; session_id: string; queue: QueuedPrompt[] }
   | { type: "terminal_updated"; terminal: TerminalSummary }
   | { type: "terminal_removed"; terminal_id: string }
   | { type: "prs_changed" }

@@ -96,6 +96,11 @@ export function SessionsTab(props: {
               {pendingCount()} approval{pendingCount() === 1 ? "" : "s"}
             </Badge>
           </Show>
+          <Show when={(s.queued_prompts ?? 0) > 0}>
+            <Badge variant="info">
+              {s.queued_prompts} queued
+            </Badge>
+          </Show>
           <Show when={s.status === "error"}>
             <Badge variant="destructive">error</Badge>
           </Show>
