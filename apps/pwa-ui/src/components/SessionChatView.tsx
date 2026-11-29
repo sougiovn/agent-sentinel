@@ -349,6 +349,57 @@ function InlineApprovalCard(props: {
   );
 }
 
+function ChatTimelineSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="Loading session messages"
+      class="space-y-3 py-1 animate-pulse"
+    >
+      <span class="sr-only">Loading session messages…</span>
+
+      {/* User message bubble skeleton */}
+      <div class="flex justify-end">
+        <div class="w-[72%] max-w-xs rounded-2xl rounded-br-sm border border-zinc-700/50 bg-zinc-800/70 px-3.5 py-3 space-y-2">
+          <div class="h-3 w-11/12 rounded bg-zinc-700/80" />
+          <div class="h-3 w-3/5 rounded bg-zinc-700/60" />
+        </div>
+      </div>
+
+      {/* Grouped steps pill skeleton */}
+      <div class="flex items-center justify-between gap-2 rounded-xl border border-border/60 bg-card/60 px-3 py-2.5">
+        <div class="flex items-center gap-2">
+          <div class="h-4 w-4 rounded-full bg-zinc-800" />
+          <div class="h-3 w-36 rounded bg-zinc-800" />
+        </div>
+        <div class="h-2.5 w-12 rounded bg-zinc-800/80" />
+      </div>
+
+      {/* Agent response bubble skeleton */}
+      <div class="rounded-2xl rounded-bl-sm border border-border/70 bg-card/85 px-3.5 py-3.5 space-y-2.5">
+        <div class="h-3 w-10/12 rounded bg-zinc-800" />
+        <div class="h-3 w-full rounded bg-zinc-800/90" />
+        <div class="h-3 w-4/5 rounded bg-zinc-800/80" />
+        <div class="h-3 w-2/5 rounded bg-zinc-800/70" />
+      </div>
+
+      {/* Second user bubble skeleton */}
+      <div class="flex justify-end">
+        <div class="w-[56%] max-w-[240px] rounded-2xl rounded-br-sm border border-zinc-700/50 bg-zinc-800/70 px-3.5 py-3">
+          <div class="h-3 w-5/6 rounded bg-zinc-700/80" />
+        </div>
+      </div>
+
+      {/* Second agent response bubble skeleton */}
+      <div class="rounded-2xl rounded-bl-sm border border-border/70 bg-card/85 px-3.5 py-3.5 space-y-2.5">
+        <div class="h-3 w-11/12 rounded bg-zinc-800" />
+        <div class="h-3 w-3/4 rounded bg-zinc-800/80" />
+        <div class="h-3 w-1/2 rounded bg-zinc-800/70" />
+      </div>
+    </div>
+  );
+}
+
 export function SessionChatView(props: {
   session: SessionSummary;
   timeline: TimelineItem[];
@@ -356,6 +407,7 @@ export function SessionChatView(props: {
   queuedPrompts: QueuedPrompt[];
   linkedPrId: string | null;
   terminals: TerminalSummary[];
+  loading: boolean;
   loadError: string | null;
   onRetryLoad: () => void;
   onBack: () => void;
@@ -877,16 +929,21 @@ export function SessionChatView(props: {
               <Show
                 when={displayEntries().length > 0}
                 fallback={
-                  <Show when={!props.loadError}>
-                    <div class="flex flex-col items-center justify-center gap-2 py-12 text-center">
-                      <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-emerald-400">
-                        {agentShortName(props.session.agent)} · {permissionModeLabel(props.session.permission_mode)}
+                  <Show
+                    when={!props.loading}
+                    fallback={<ChatTimelineSkeleton />}
+                  >
+                    <Show when={!props.loadError}>
+                      <div class="flex flex-col items-center justify-center gap-2 py-12 text-center">
+                        <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-emerald-400">
+                          {agentShortName(props.session.agent)} · {permissionModeLabel(props.session.permission_mode)}
+                        </div>
+                        <div class="text-sm font-medium text-foreground">Ready for your prompt</div>
+                        <div class="max-w-xs font-mono text-[11px] text-muted-foreground break-all">
+                          {props.session.cwd}
+                        </div>
                       </div>
-                      <div class="text-sm font-medium text-foreground">Ready for your prompt</div>
-                      <div class="max-w-xs font-mono text-[11px] text-muted-foreground break-all">
-                        {props.session.cwd}
-                      </div>
-                    </div>
+                    </Show>
                   </Show>
                 }
               >

@@ -49,6 +49,7 @@ export function App() {
   const [activeTab, setActiveTab] = createSignal<MobileTab>("sessions");
   const [moreSection, setMoreSection] = createSignal<MoreSection>("menu");
   const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
+  const [activeSessionLoading, setActiveSessionLoading] = createSignal(false);
   const [activeSessionLoadError, setActiveSessionLoadError] = createSignal<string | null>(null);
   const [fullscreenTerminal, setFullscreenTerminal] = createSignal<TerminalSummary | null>(null);
 
@@ -75,6 +76,7 @@ export function App() {
     sessions: SessionSummary[];
     terminals: TerminalSummary[];
     timelines: Record<string, TimelineItem[]>;
+    loadedSessions: Record<string, boolean>;
     approvals: Record<string, PendingApproval[]>;
     queues: Record<string, QueuedPrompt[]>;
     prs: PrListEntry[];
@@ -85,6 +87,7 @@ export function App() {
     sessions: [],
     terminals: [],
     timelines: {},
+    loadedSessions: {},
     approvals: {},
     queues: {},
     prs: [],
@@ -95,6 +98,7 @@ export function App() {
 
   let errorTimer: number | null = null;
   let forceReconnectWs: (() => void) | null = null;
+  let sessionLoadSeq = 0;
 
   function showError(msg: string) {
     setErrorBanner(msg);
@@ -109,6 +113,13 @@ export function App() {
   const activeTimeline = createMemo(() => {
     const sid = activeSessionId();
     return sid ? (store.timelines[sid] ?? []) : [];
+  });
+
+  const isActiveSessionLoading = createMemo(() => {
+    const sid = activeSessionId();
+    if (!sid) return false;
+    if (activeSessionLoadError()) return false;
+    return activeSessionLoading() || !store.loadedSessions[sid];
   });
 
   const activeApprovals = createMemo(() => {
@@ -219,23 +230,33 @@ export function App() {
   }
 
   async function refreshActiveSessionDetail(sid: string) {
+    const seq = ++sessionLoadSeq;
+    if (activeSessionId() === sid) {
+      setActiveSessionLoading(true);
+      setActiveSessionLoadError(null);
+    }
     try {
       const detail = await api.getSession(sid);
-      if (activeSessionId() === sid) {
-        setActiveSessionLoadError(null);
-      }
       setStore((s) => {
         const idx = s.sessions.findIndex((x) => x.id === detail.session.id);
         if (idx >= 0) s.sessions[idx] = detail.session;
         else s.sessions.push(detail.session);
         s.timelines[sid] = detail.timeline;
+        s.loadedSessions[sid] = true;
         s.approvals[sid] = detail.approvals;
         s.queues[sid] = detail.queued_prompts ?? [];
       });
+      if (seq === sessionLoadSeq && activeSessionId() === sid) {
+        setActiveSessionLoadError(null);
+        setActiveSessionLoading(false);
+      }
     } catch (err) {
+      if (seq === sessionLoadSeq && activeSessionId() === sid) {
+        setActiveSessionLoading(false);
+      }
       if (isUnauthorizedError(err)) return;
       const msg = err instanceof Error ? err.message : String(err);
-      if (activeSessionId() === sid) {
+      if (seq === sessionLoadSeq && activeSessionId() === sid) {
         setActiveSessionLoadError(msg);
       }
       showError(msg);
@@ -266,10 +287,12 @@ export function App() {
     setStore((s) => {
       s.sessions = s.sessions.filter((x) => x.id !== sessionId);
       delete s.timelines[sessionId];
+      delete s.loadedSessions[sessionId];
       delete s.approvals[sessionId];
       delete s.queues[sessionId];
     });
     if (activeSessionId() === sessionId) {
+      setActiveSessionLoading(false);
       setActiveSessionLoadError(null);
       setActiveSessionId(null);
     }
@@ -351,10 +374,13 @@ export function App() {
         setStore((s) => {
           s.sessions = s.sessions.filter((x) => x.id !== ev.session_id);
           delete s.timelines[ev.session_id];
+          delete s.loadedSessions[ev.session_id];
           delete s.approvals[ev.session_id];
           delete s.queues[ev.session_id];
         });
         if (activeSessionId() === ev.session_id) {
+          setActiveSessionLoading(false);
+          setActiveSessionLoadError(null);
           setActiveSessionId(null);
         }
         break;
@@ -466,7 +492,10 @@ export function App() {
     () => activeSessionId(),
     (sid) => {
       setActiveSessionLoadError(null);
-      if (!sid) return;
+      if (!sid) {
+        setActiveSessionLoading(false);
+        return;
+      }
       void refreshActiveSessionDetail(sid);
     },
   );
@@ -754,6 +783,7 @@ export function App() {
       s.sessions = [];
       s.terminals = [];
       s.timelines = {};
+      s.loadedSessions = {};
       s.approvals = {};
       s.queues = {};
       s.prs = [];
@@ -920,6 +950,7 @@ export function App() {
                     queuedPrompts={activeQueue()}
                     linkedPrId={linkedPrForActiveSession()}
                     terminals={store.terminals}
+                    loading={isActiveSessionLoading()}
                     loadError={activeSessionLoadError()}
                     onRetryLoad={() => void refreshActiveSessionDetail(sess().id)}
                     onBack={() => setActiveSessionId(null)}
@@ -1059,6 +1090,8 @@ export function App() {
               if (!s.sessions.some((x) => x.id === sess.id)) {
                 s.sessions.unshift(sess);
               }
+              s.timelines[sess.id] = [];
+              s.loadedSessions[sess.id] = true;
             });
             setActiveTab("sessions");
             setActiveSessionId(sess.id);
