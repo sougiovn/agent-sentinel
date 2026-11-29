@@ -195,7 +195,7 @@ export function MobileDiffViewer(props: {
   }
 
   return (
-    <div class="flex h-full min-h-0 flex-col bg-background">
+    <div class="flex h-full w-full min-h-0 min-w-0 flex-col overflow-hidden bg-background">
       {/* Scope pills + refresh */}
       <div class="flex items-center justify-between gap-2 border-b border-border bg-card/60 px-3 py-2 shrink-0">
         <div class="inline-flex rounded-lg border border-border bg-background p-0.5">

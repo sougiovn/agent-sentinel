@@ -273,12 +273,19 @@ export function SwipeTabPager(props: {
     <div
       ref={viewportEl}
       data-swipe-tab-pager="true"
-      class={["relative flex-1 min-h-0 overflow-hidden", props.class ?? ""].join(" ")}
+      class={[
+        "relative flex-1 min-h-0 min-w-0 w-full overflow-hidden",
+        props.class ?? "",
+      ].join(" ")}
     >
       <div
         ref={trackEl}
         data-swipe-tab-track="true"
-        class="flex h-full w-full min-h-0 will-change-transform"
+        style={{
+          "grid-template-columns": `repeat(${props.tabCount}, 100%)`,
+          "grid-template-rows": "minmax(0, 1fr)",
+        }}
+        class="grid h-full w-full min-h-0 will-change-transform"
       >
         {props.children}
       </div>
