@@ -7,6 +7,7 @@ import {
 } from "../lib/format";
 import type { HumanCommentRow, PrListEntry } from "../lib/types";
 import { Badge, TEXTAREA_CLS, UiButton } from "../components/ui/primitives";
+import { SwipeBackView } from "../components/ui/SwipeBackView";
 
 function PrCommentCard(props: {
   prId: string;
@@ -160,22 +161,23 @@ function PrCommentCard(props: {
 
 export function PrsTab(props: {
   prs: PrListEntry[];
+  selectedPrId: string | null;
+  onSelectPr: (prId: string | null) => void;
   onOpenSession: (sessionId: string) => void;
   onPrsUpdated: () => void;
   onError: (msg: string) => void;
 }) {
-  const [selectedPrId, setSelectedPrId] = createSignal<string | null>(null);
   const [comments, setComments] = createSignal<HumanCommentRow[]>([]);
   const [loadingComments, setLoadingComments] = createSignal(false);
   const [refreshing, setRefreshing] = createSignal(false);
   const [commentsTick, setCommentsTick] = createSignal(0);
 
   const selectedPr = createMemo(
-    () => props.prs.find((p) => p.id === selectedPrId()) ?? null,
+    () => props.prs.find((p) => p.id === props.selectedPrId) ?? null,
   );
 
   createEffect(
-    () => ({ id: selectedPrId(), tick: commentsTick() }),
+    () => ({ id: props.selectedPrId, tick: commentsTick() }),
     ({ id }) => {
       if (!id) {
         setComments([]);
@@ -205,7 +207,7 @@ export function PrsTab(props: {
     try {
       await api.refreshPrs();
       props.onPrsUpdated();
-      if (selectedPrId()) setCommentsTick((t) => t + 1);
+      if (props.selectedPrId) setCommentsTick((t) => t + 1);
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -214,15 +216,19 @@ export function PrsTab(props: {
   }
 
   return (
-    <Show
-      when={selectedPr()}
-      fallback={
-        <div class="flex h-full min-h-0 flex-col">
-          <header class="safe-top-header border-b border-border bg-card px-3.5 pb-3 shrink-0">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2">
-                <h1 class="text-lg font-bold tracking-tight text-foreground">PRs</h1>
-                <Badge variant="secondary">{props.prs.length}</Badge>
+    <div class="relative flex h-full min-h-0 flex-col overflow-hidden">
+      <div
+        aria-hidden={selectedPr() !== null ? "true" : undefined}
+        class={[
+          "flex h-full min-h-0 flex-col",
+          selectedPr() !== null ? "pointer-events-none select-none" : "",
+        ].join(" ")}
+      >
+        <header class="safe-top-header border-b border-border bg-card px-3.5 pb-3 shrink-0">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h1 class="text-lg font-bold tracking-tight text-foreground">PRs</h1>
+              <Badge variant="secondary">{props.prs.length}</Badge>
               </div>
               <UiButton
                 variant="secondary"
@@ -254,7 +260,7 @@ export function PrsTab(props: {
                   return (
                     <button
                       type="button"
-                      onClick={() => setSelectedPrId(pr().id)}
+                      onClick={() => props.onSelectPr(pr().id)}
                       class="w-full rounded-xl border border-border/80 bg-card p-3.5 text-left active:bg-accent"
                     >
                       <div class="flex items-start justify-between gap-2">
@@ -290,22 +296,23 @@ export function PrsTab(props: {
               </For>
             </Show>
           </div>
-        </div>
-      }
-    >
-      {(pr) => {
-        const parts = () => repoGroupFromPrId(pr().id);
-        return (
-          <div class="flex h-full min-h-0 flex-col">
-            <header class="safe-top-header border-b border-border bg-card px-2.5 pb-2.5 shrink-0">
-              <div class="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedPrId(null)}
-                  class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
-                >
-                  ←
-                </button>
+      </div>
+
+      <Show when={selectedPr()}>
+        {(pr) => {
+          const parts = () => repoGroupFromPrId(pr().id);
+          return (
+            <div class="absolute inset-0 z-10 flex flex-col">
+              <SwipeBackView onBack={() => props.onSelectPr(null)}>
+                <header class="safe-top-header border-b border-border bg-card px-2.5 pb-2.5 shrink-0">
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => props.onSelectPr(null)}
+                      class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
+                    >
+                      ←
+                    </button>
                 <div class="min-w-0 flex-1">
                   <div class="truncate font-mono text-[11px] text-muted-foreground">
                     {parts().repo} {parts().number}
@@ -399,9 +406,11 @@ export function PrsTab(props: {
                 </Show>
               </Show>
             </div>
-          </div>
-        );
-      }}
-    </Show>
+              </SwipeBackView>
+            </div>
+          );
+        }}
+      </Show>
+    </div>
   );
 }
