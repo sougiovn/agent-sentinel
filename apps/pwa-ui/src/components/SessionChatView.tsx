@@ -41,9 +41,12 @@ import type {
 import { MarkdownText } from "./MarkdownText";
 import { MobileDiffViewer } from "./MobileDiffViewer";
 import { MobileTerminalPane } from "./MobileTerminalPane";
+import { SwipeTabPager } from "./ui/SwipeTabPager";
 import { Badge, BottomSheet, UiButton } from "./ui/primitives";
 
-type ChatSegment = "chat" | "diff" | "term";
+export type ChatSegment = "chat" | "diff" | "term";
+
+const CHAT_SEGMENTS: readonly ChatSegment[] = ["chat", "diff", "term"];
 
 const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
 
@@ -483,6 +486,7 @@ export function SessionChatView(props: {
   loadError: string | null;
   onRetryLoad: () => void;
   onBack: () => void;
+  onSegmentChange?: (segment: ChatSegment) => void;
   onDeleteSession: (opts?: { cleanupWorktree?: boolean }) => Promise<void>;
   onTerminalCreated: (term: TerminalSummary) => void;
   onError: (msg: string) => void;
@@ -507,8 +511,34 @@ export function SessionChatView(props: {
   const [creatingTerm, setCreatingTerm] = createSignal(false);
   const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
   const [pinnedToBottom, setPinnedToBottom] = createSignal(true);
+  const [diffMounted, setDiffMounted] = createSignal(false);
+  const [diffRefreshTick, setDiffRefreshTick] = createSignal(0);
   const [termMounted, setTermMounted] = createSignal(false);
   const [copiedPath, setCopiedPath] = createSignal(false);
+
+  const segmentIndex = createMemo(() => {
+    const idx = CHAT_SEGMENTS.indexOf(segment());
+    return idx >= 0 ? idx : 0;
+  });
+
+  function selectSegment(next: ChatSegment) {
+    if (next === "diff") {
+      if (diffMounted()) {
+        setDiffRefreshTick((n) => n + 1);
+      } else {
+        setDiffMounted(true);
+      }
+    } else if (next === "term") {
+      setTermMounted(true);
+    }
+    setSegment(next);
+  }
+
+  function revealSegmentIndex(idx: number) {
+    const target = CHAT_SEGMENTS[idx];
+    if (target === "diff" && !diffMounted()) setDiffMounted(true);
+    if (target === "term" && !termMounted()) setTermMounted(true);
+  }
 
   let scrollEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
@@ -583,6 +613,8 @@ export function SessionChatView(props: {
       lastResetSessionId = sid;
       setLocalTerminalId(null);
       setSegment("chat");
+      setDiffMounted(false);
+      setDiffRefreshTick(0);
       setTermMounted(false);
       setPinnedToBottom(true);
       setPendingImages([]);
@@ -594,11 +626,13 @@ export function SessionChatView(props: {
     },
   );
 
-  // Lazy mount terminal only when user taps Term tab
+  // Sync active segment to parent (for coordinating outer SwipeBackView) and lazy-mount tabs
   createEffect(
     () => segment(),
     (seg) => {
+      if (seg === "diff") setDiffMounted(true);
       if (seg === "term") setTermMounted(true);
+      props.onSegmentChange?.(seg);
     },
   );
 
@@ -948,7 +982,11 @@ export function SessionChatView(props: {
 
         {/* Chat | Diff | Term Segmented Control */}
         <div class="px-2.5 pb-2">
-          <div class="grid grid-cols-3 rounded-lg border border-border bg-background p-0.5">
+          <div
+            role="tablist"
+            aria-label="Session view"
+            class="grid grid-cols-3 rounded-lg border border-border bg-background p-0.5"
+          >
             {(
               [
                 { id: "chat", label: "Chat" },
@@ -958,7 +996,10 @@ export function SessionChatView(props: {
             ).map((tab) => (
               <button
                 type="button"
-                onClick={() => setSegment(tab.id)}
+                role="tab"
+                aria-selected={segment() === tab.id ? "true" : "false"}
+                data-segment-tab={tab.id}
+                onClick={() => selectSegment(tab.id)}
                 class={[
                   "rounded-md py-1.5 text-xs font-semibold transition-colors",
                   segment() === tab.id
@@ -973,11 +1014,23 @@ export function SessionChatView(props: {
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <div class="relative flex-1 min-h-0 flex flex-col">
+      {/* Main Content Area (Swipeable Chat | Diff | Term Pager) */}
+      <SwipeTabPager
+        activeIndex={segmentIndex()}
+        tabCount={CHAT_SEGMENTS.length}
+        onIndexChange={(idx) => {
+          const next = CHAT_SEGMENTS[idx];
+          if (next) selectSegment(next);
+        }}
+        onRevealIndex={revealSegmentIndex}
+      >
         {/* CHAT TAB */}
-        <Show when={segment() === "chat"}>
-          <div class="relative flex flex-1 min-h-0 flex-col">
+        <div
+          role="tabpanel"
+          data-segment-panel="chat"
+          aria-hidden={segment() !== "chat" ? "true" : undefined}
+          class="relative flex h-full w-full min-h-0 shrink-0 flex-col"
+        >
             <div
               ref={scrollEl}
               onScroll={handleScroll}
@@ -1444,41 +1497,55 @@ export function SessionChatView(props: {
                 </div>
               </Show>
             </div>
-          </div>
-        </Show>
+        </div>
 
-        {/* DIFF TAB */}
-        <Show when={segment() === "diff"}>
-          <MobileDiffViewer
-            sessionId={sessionId()}
-            cwd={sessionCwd()}
-            prId={props.linkedPrId}
-            onError={props.onError}
-          />
-        </Show>
-
-        {/* TERM TAB (lazy mounted on demand) */}
-        <Show when={segment() === "term" && termMounted()}>
-          <Show
-            when={activeTerminalId()}
-            fallback={
-              <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-                <div class="text-sm font-semibold text-foreground">No Shell Attached</div>
-                <div class="max-w-xs text-xs text-muted-foreground">
-                  Start an interactive shell inside{" "}
-                  <span class="font-mono text-zinc-300">{folderName(props.session.cwd)}</span> to
-                  run tests, inspect logs, or use git.
-                </div>
-                <UiButton size="lg" disabled={creatingTerm()} onClick={handleCreateShell}>
-                  {creatingTerm() ? "Opening Shell…" : "+ Open Shell Here"}
-                </UiButton>
-              </div>
-            }
-          >
-            {(tid) => <MobileTerminalPane terminalId={tid()} />}
+        {/* DIFF TAB (lazy mounted on first visit/drag reveal, kept mounted for smooth swipe) */}
+        <div
+          role="tabpanel"
+          data-segment-panel="diff"
+          aria-hidden={segment() !== "diff" ? "true" : undefined}
+          class="relative flex h-full w-full min-h-0 shrink-0 flex-col"
+        >
+          <Show when={diffMounted()}>
+            <MobileDiffViewer
+              sessionId={sessionId()}
+              cwd={sessionCwd()}
+              prId={props.linkedPrId}
+              refreshTrigger={diffRefreshTick()}
+              onError={props.onError}
+            />
           </Show>
-        </Show>
-      </div>
+        </div>
+
+        {/* TERM TAB (lazy mounted on first visit/drag reveal, kept mounted so PTY stays alive) */}
+        <div
+          role="tabpanel"
+          data-segment-panel="term"
+          aria-hidden={segment() !== "term" ? "true" : undefined}
+          class="relative flex h-full w-full min-h-0 shrink-0 flex-col"
+        >
+          <Show when={termMounted()}>
+            <Show
+              when={activeTerminalId()}
+              fallback={
+                <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                  <div class="text-sm font-semibold text-foreground">No Shell Attached</div>
+                  <div class="max-w-xs text-xs text-muted-foreground">
+                    Start an interactive shell inside{" "}
+                    <span class="font-mono text-zinc-300">{folderName(props.session.cwd)}</span> to
+                    run tests, inspect logs, or use git.
+                  </div>
+                  <UiButton size="lg" disabled={creatingTerm()} onClick={handleCreateShell}>
+                    {creatingTerm() ? "Opening Shell…" : "+ Open Shell Here"}
+                  </UiButton>
+                </div>
+              }
+            >
+              {(tid) => <MobileTerminalPane terminalId={tid()} />}
+            </Show>
+          </Show>
+        </div>
+      </SwipeTabPager>
 
       {/* Fullscreen Image Lightbox */}
       <Show when={lightboxUrl()}>

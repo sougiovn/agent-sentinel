@@ -38,7 +38,7 @@ import type {
 } from "./lib/types";
 import { MobileTerminalPane } from "./components/MobileTerminalPane";
 import { NewSessionSheet } from "./components/NewSessionSheet";
-import { SessionChatView } from "./components/SessionChatView";
+import { SessionChatView, type ChatSegment } from "./components/SessionChatView";
 import { SwipeBackView } from "./components/ui/SwipeBackView";
 import { INPUT_CLS, UiButton } from "./components/ui/primitives";
 import { ApprovalsTab } from "./views/ApprovalsTab";
@@ -51,6 +51,7 @@ export function App() {
   const [moreSection, setMoreSection] = createSignal<MoreSection>("menu");
   const [selectedPrId, setSelectedPrId] = createSignal<string | null>(null);
   const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
+  const [activeSessionSegment, setActiveSessionSegment] = createSignal<ChatSegment>("chat");
   const [activeSessionLoading, setActiveSessionLoading] = createSignal(false);
   const [activeSessionLoadError, setActiveSessionLoadError] = createSignal<string | null>(null);
   const [fullscreenTerminal, setFullscreenTerminal] = createSignal<TerminalSummary | null>(null);
@@ -589,6 +590,7 @@ export function App() {
     () => activeSessionId(),
     (sid) => {
       setActiveSessionLoadError(null);
+      setActiveSessionSegment("chat");
       if (!sid) {
         setActiveSessionLoading(false);
         return;
@@ -1140,11 +1142,12 @@ export function App() {
             />
           </Show>
 
-          {/* Overlay Layer: Full-screen Session Chat View (supports swipe-back!) */}
+          {/* Overlay Layer: Full-screen Session Chat View (supports swipe-back from Chat tab!) */}
           <Show when={!fullscreenTerminal() && activeSession()}>
             {(sess) => (
               <div class="absolute inset-0 z-30 flex flex-col">
                 <SwipeBackView
+                  enabled={activeSessionSegment() === "chat"}
                   onBack={closeActiveSession}
                   onDragProgress={updateBackdropDrag}
                 >
@@ -1159,6 +1162,7 @@ export function App() {
                     loadError={activeSessionLoadError()}
                     onRetryLoad={() => void refreshActiveSessionDetail(sess().id)}
                     onBack={closeActiveSession}
+                    onSegmentChange={setActiveSessionSegment}
                     onDeleteSession={(opts) => handleDeleteSession(sess().id, opts)}
                     onTerminalCreated={(t) => {
                       setStore((s) => {

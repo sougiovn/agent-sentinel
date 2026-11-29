@@ -6,6 +6,11 @@ export const SWIPE_COMPLETE_MIN_PX = 110;
 export const SWIPE_FLICK_MIN_PX = 36;
 export const SWIPE_FLICK_VELOCITY_PX_MS = 0.42;
 
+export const TAB_SWIPE_COMPLETE_RATIO = 0.24;
+export const TAB_SWIPE_COMPLETE_MIN_PX = 96;
+export const TAB_SWIPE_FLICK_MIN_PX = 32;
+export const TAB_SWIPE_FLICK_VELOCITY_PX_MS = 0.35;
+
 export type SwipeAxisDecision = "pending" | "horizontal" | "vertical";
 
 export function decideSwipeAxis(dx: number, dy: number): SwipeAxisDecision {
@@ -22,6 +27,21 @@ export function decideSwipeAxis(dx: number, dy: number): SwipeAxisDecision {
   }
 
   if (dx >= SWIPE_LOCK_THRESHOLD_PX && dx > absY * SWIPE_HORIZONTAL_RATIO) {
+    return "horizontal";
+  }
+
+  return "vertical";
+}
+
+export function decideBidirectionalSwipeAxis(dx: number, dy: number): SwipeAxisDecision {
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+
+  if (absX < SWIPE_LOCK_THRESHOLD_PX && absY < SWIPE_LOCK_THRESHOLD_PX) {
+    return "pending";
+  }
+
+  if (absX >= SWIPE_LOCK_THRESHOLD_PX && absX > absY * SWIPE_HORIZONTAL_RATIO) {
     return "horizontal";
   }
 
@@ -47,4 +67,44 @@ export function shouldCompleteSwipeBack(params: {
     return true;
   }
   return false;
+}
+
+export function resolveSwipeTabIndex(params: {
+  currentIndex: number;
+  tabCount: number;
+  offsetX: number;
+  viewportWidth: number;
+  velocityPxPerMs: number;
+  cancelled?: boolean;
+}): number {
+  const { currentIndex, tabCount, offsetX, viewportWidth, velocityPxPerMs, cancelled } = params;
+  if (cancelled || tabCount <= 1 || offsetX === 0) return currentIndex;
+
+  const threshold = Math.min(
+    TAB_SWIPE_COMPLETE_MIN_PX,
+    Math.max(56, viewportWidth * TAB_SWIPE_COMPLETE_RATIO),
+  );
+
+  // Swiping left (negative offset) advances to next tab
+  if (offsetX < 0 && currentIndex < tabCount - 1) {
+    const dist = -offsetX;
+    if (
+      dist >= threshold ||
+      (dist >= TAB_SWIPE_FLICK_MIN_PX && velocityPxPerMs <= -TAB_SWIPE_FLICK_VELOCITY_PX_MS)
+    ) {
+      return currentIndex + 1;
+    }
+  }
+
+  // Swiping right (positive offset) goes back to previous tab
+  if (offsetX > 0 && currentIndex > 0) {
+    if (
+      offsetX >= threshold ||
+      (offsetX >= TAB_SWIPE_FLICK_MIN_PX && velocityPxPerMs >= TAB_SWIPE_FLICK_VELOCITY_PX_MS)
+    ) {
+      return currentIndex - 1;
+    }
+  }
+
+  return currentIndex;
 }

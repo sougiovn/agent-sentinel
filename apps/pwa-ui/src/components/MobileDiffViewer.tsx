@@ -52,6 +52,7 @@ export function MobileDiffViewer(props: {
   sessionId?: string;
   cwd?: string;
   prId?: string | null;
+  refreshTrigger?: number;
   onError?: (msg: string) => void;
 }) {
   const [scope, setScope] = createSignal<DiffScope>("working");
@@ -84,11 +85,12 @@ export function MobileDiffViewer(props: {
       cwd: props.cwd,
       sc: scope(),
       tick: refreshTick(),
+      extTick: props.refreshTrigger ?? 0,
     }),
     ({ sid, cwd, sc }) => {
       if (!sid && !cwd) return;
       let cancelled = false;
-      setLoadingList(true);
+      if (!summary()) setLoadingList(true);
       const req = sid ? api.sessionDiff(sid, sc) : api.gitDiff(cwd!, sc);
       void req
         .then((res) => {
@@ -122,6 +124,7 @@ export function MobileDiffViewer(props: {
       sc: scope(),
       path: selectedPath(),
       tick: refreshTick(),
+      extTick: props.refreshTrigger ?? 0,
     }),
     ({ sid, cwd, sc, path }) => {
       if (!path || (!sid && !cwd)) {
@@ -129,7 +132,7 @@ export function MobileDiffViewer(props: {
         return;
       }
       let cancelled = false;
-      setLoadingFile(true);
+      if (fileDetail()?.file.path !== path) setLoadingFile(true);
       const req = sid
         ? api.sessionFileDiff(sid, path, sc)
         : api.gitFileDiff(cwd!, path, sc);
