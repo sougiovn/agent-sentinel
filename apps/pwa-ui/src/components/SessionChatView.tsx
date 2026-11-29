@@ -41,12 +41,9 @@ import type {
 import { MarkdownText } from "./MarkdownText";
 import { MobileDiffViewer } from "./MobileDiffViewer";
 import { MobileTerminalPane } from "./MobileTerminalPane";
-import { SwipeTabPager } from "./ui/SwipeTabPager";
-import { Badge, BottomSheet, UiButton } from "./ui/primitives";
+import { Badge, BottomSheet, SideDrawer, UiButton } from "./ui/primitives";
 
 export type ChatSegment = "chat" | "diff" | "term";
-
-const CHAT_SEGMENTS: readonly ChatSegment[] = ["chat", "diff", "term"];
 
 const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
 
@@ -362,7 +359,7 @@ function contextStrokeColor(percent: number | null): string {
   return "#fafafa";
 }
 
-function ContextMenuButton(props: {
+function DrawerTriggerButton(props: {
   percent: number | null;
   onClick: () => void;
 }) {
@@ -376,8 +373,8 @@ function ContextMenuButton(props: {
   const dashOffset = createMemo(() => circumference * (1 - ratio()));
   const ariaLabel = createMemo(() =>
     props.percent !== null
-      ? `Session actions (${Math.round(props.percent)}% context used)`
-      : "Session actions",
+      ? `Open session drawer (${Math.round(props.percent)}% context used)`
+      : "Open session drawer",
   );
 
   return (
@@ -386,6 +383,7 @@ function ContextMenuButton(props: {
       onClick={() => props.onClick()}
       aria-label={ariaLabel()}
       title={ariaLabel()}
+      data-session-drawer-trigger="true"
       class="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-zinc-800/90 text-foreground transition-colors active:bg-zinc-700 cursor-pointer touch-manipulation"
     >
       <svg
@@ -416,9 +414,29 @@ function ContextMenuButton(props: {
             class="transition-[stroke-dashoffset,stroke] duration-300 ease-out"
           />
         </Show>
-        <circle cx="12.5" cy="18" r="1.55" fill="#fafafa" />
-        <circle cx="18" cy="18" r="1.55" fill="#fafafa" />
-        <circle cx="23.5" cy="18" r="1.55" fill="#fafafa" />
+        {/* Right-side drawer icon (panel-right) */}
+        <path
+          d="M20.5 12h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3V12Z"
+          fill="rgba(250, 250, 250, 0.28)"
+        />
+        <rect
+          x="10.5"
+          y="12"
+          width="15"
+          height="12"
+          rx="2"
+          fill="none"
+          stroke="#fafafa"
+          stroke-width="1.5"
+        />
+        <line
+          x1="20.5"
+          y1="12"
+          x2="20.5"
+          y2="24"
+          stroke="#fafafa"
+          stroke-width="1.5"
+        />
       </svg>
     </button>
   );
@@ -520,11 +538,6 @@ export function SessionChatView(props: {
   const [termMounted, setTermMounted] = createSignal(false);
   const [copiedPath, setCopiedPath] = createSignal(false);
 
-  const segmentIndex = createMemo(() => {
-    const idx = CHAT_SEGMENTS.indexOf(segment());
-    return idx >= 0 ? idx : 0;
-  });
-
   function selectSegment(next: ChatSegment) {
     if (next === "diff") {
       if (diffMounted()) {
@@ -536,12 +549,6 @@ export function SessionChatView(props: {
       setTermMounted(true);
     }
     setSegment(next);
-  }
-
-  function revealSegmentIndex(idx: number) {
-    const target = CHAT_SEGMENTS[idx];
-    if (target === "diff" && !diffMounted()) setDiffMounted(true);
-    if (target === "term" && !termMounted()) setTermMounted(true);
   }
 
   let scrollEl: HTMLDivElement | undefined;
@@ -1013,9 +1020,15 @@ export function SessionChatView(props: {
         <div class="flex items-center gap-2 px-2.5 py-2">
           <button
             type="button"
-            onClick={() => props.onBack()}
-            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
-            aria-label="Back to sessions"
+            onClick={() => {
+              if (segment() !== "chat") {
+                selectSegment("chat");
+              } else {
+                props.onBack();
+              }
+            }}
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent cursor-pointer touch-manipulation"
+            aria-label={segment() === "chat" ? "Back to sessions" : "Back to chat"}
           >
             ←
           </button>
@@ -1066,62 +1079,47 @@ export function SessionChatView(props: {
             </div>
           </button>
 
-          <ContextMenuButton
+          <DrawerTriggerButton
             percent={contextPercent()}
             onClick={() => setActionsOpen(true)}
           />
         </div>
 
-        {/* Chat | Diff | Term Segmented Control */}
-        <div class="px-2.5 pb-2">
+        {/* Contextual sub-view bar (only shown while inspecting Diff or Terminal) */}
+        <Show when={segment() !== "chat"}>
           <div
-            role="tablist"
-            aria-label="Session view"
-            class="grid grid-cols-3 rounded-lg border border-border bg-background p-0.5"
+            data-subview-banner={segment()}
+            class="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-3 py-1.5"
           >
-            {(
-              [
-                { id: "chat", label: "Chat" },
-                { id: "diff", label: "Diff" },
-                { id: "term", label: "Term" },
-              ] as Array<{ id: ChatSegment; label: string }>
-            ).map((tab) => (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={segment() === tab.id ? "true" : "false"}
-                data-segment-tab={tab.id}
-                onClick={() => selectSegment(tab.id)}
-                class={[
-                  "rounded-md py-1.5 text-xs font-semibold transition-colors",
-                  segment() === tab.id
-                    ? "bg-accent text-foreground shadow-xs"
-                    : "text-muted-foreground active:text-foreground",
-                ].join(" ")}
-              >
-                {tab.label}
-              </button>
-            ))}
+            <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+              <span class="font-mono text-[11px] text-emerald-400">
+                {segment() === "diff" ? "±" : ">_"}
+              </span>
+              <span>{segment() === "diff" ? "Diff" : "Terminal"}</span>
+            </div>
+            <button
+              type="button"
+              data-back-to-chat="true"
+              onClick={() => selectSegment("chat")}
+              class="rounded-md border border-border bg-secondary px-2.5 py-1 text-[11px] font-semibold text-foreground active:bg-accent cursor-pointer touch-manipulation"
+            >
+              Back to Chat
+            </button>
           </div>
-        </div>
+        </Show>
       </header>
 
-      {/* Main Content Area (Swipeable Chat | Diff | Term Pager) */}
-      <SwipeTabPager
-        activeIndex={segmentIndex()}
-        tabCount={CHAT_SEGMENTS.length}
-        onIndexChange={(idx) => {
-          const next = CHAT_SEGMENTS[idx];
-          if (next) selectSegment(next);
-        }}
-        onRevealIndex={revealSegmentIndex}
-      >
-        {/* CHAT TAB */}
+      {/* Main Content Area (Chat primary; Diff and Terminal opened from right drawer) */}
+      <div class="relative flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden">
+        {/* CHAT PANEL */}
         <div
-          role="tabpanel"
           data-segment-panel="chat"
           aria-hidden={segment() !== "chat" ? "true" : undefined}
-          class="relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
+          class={
+            segment() === "chat"
+              ? "relative flex flex-1 h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
+              : "hidden"
+          }
         >
           <div class="relative flex flex-1 min-h-0 min-w-0 flex-col">
             <div
@@ -1542,11 +1540,7 @@ export function SessionChatView(props: {
                     void handleSend();
                   }
                 }}
-                placeholder={
-                  isTurnActive()
-                    ? "Queue follow-up…"
-                    : `Message ${agentShortName(props.session.agent)}…`
-                }
+                placeholder={`Message ${agentShortName(props.session.agent)}…`}
                 class="flex-1 min-w-0 max-h-36 resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
 
@@ -1593,12 +1587,15 @@ export function SessionChatView(props: {
           </div>
         </div>
 
-        {/* DIFF TAB (lazy mounted on first visit/drag reveal, kept mounted for smooth swipe) */}
+        {/* DIFF PANEL (lazy mounted on first visit, kept mounted for instant re-entry) */}
         <div
-          role="tabpanel"
           data-segment-panel="diff"
           aria-hidden={segment() !== "diff" ? "true" : undefined}
-          class="relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
+          class={
+            segment() === "diff"
+              ? "relative flex flex-1 h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
+              : "hidden"
+          }
         >
           <Show when={diffMounted()}>
             <MobileDiffViewer
@@ -1611,12 +1608,15 @@ export function SessionChatView(props: {
           </Show>
         </div>
 
-        {/* TERM TAB (lazy mounted on first visit/drag reveal, kept mounted so PTY stays alive) */}
+        {/* TERM PANEL (lazy mounted on first visit, kept mounted so PTY stays alive) */}
         <div
-          role="tabpanel"
           data-segment-panel="term"
           aria-hidden={segment() !== "term" ? "true" : undefined}
-          class="relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
+          class={
+            segment() === "term"
+              ? "relative flex flex-1 h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
+              : "hidden"
+          }
         >
           <Show when={termMounted()}>
             <Show
@@ -1639,7 +1639,7 @@ export function SessionChatView(props: {
             </Show>
           </Show>
         </div>
-      </SwipeTabPager>
+      </div>
 
       {/* Fullscreen Image Lightbox */}
       <Show when={lightboxUrl()}>
@@ -2026,17 +2026,126 @@ export function SessionChatView(props: {
         </div>
       </BottomSheet>
 
-      {/* Session Actions Sheet (opened by tapping the circular ••• button) */}
-      <BottomSheet
+      {/* Right-Side Session Actions Drawer (opened by tapping the top-right drawer button) */}
+      <SideDrawer
         open={actionsOpen()}
         onOpenChange={setActionsOpen}
         title="Session Actions"
         description={props.session.title || folderName(props.session.cwd)}
       >
-        <div class="space-y-4 pb-2" data-session-actions-sheet="true">
+        <div class="space-y-5 pb-3" data-session-actions-drawer="true">
+          {/* Workspace Tools (Diff, Terminal, and Chat return) */}
+          <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Workspace
+            </div>
+            <div class="space-y-1.5">
+              <Show when={segment() !== "chat"}>
+                <button
+                  type="button"
+                  data-drawer-action="chat"
+                  onClick={() => {
+                    selectSegment("chat");
+                    setActionsOpen(false);
+                  }}
+                  class="flex w-full items-center justify-between gap-3 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left transition-colors active:bg-accent cursor-pointer touch-manipulation"
+                >
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary font-mono text-xs text-foreground">
+                      💬
+                    </span>
+                    <div class="min-w-0">
+                      <div class="text-xs font-semibold text-foreground">Back to Chat</div>
+                      <div class="text-[11px] text-muted-foreground truncate">
+                        Return to agent conversation
+                      </div>
+                    </div>
+                  </div>
+                  <span class="text-sm text-muted-foreground shrink-0">›</span>
+                </button>
+              </Show>
+
+              <button
+                type="button"
+                data-drawer-action="diff"
+                onClick={() => {
+                  selectSegment("diff");
+                  setActionsOpen(false);
+                }}
+                class={[
+                  "flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer touch-manipulation",
+                  segment() === "diff"
+                    ? "border-emerald-500/50 bg-emerald-500/10"
+                    : "border-border/80 bg-background active:bg-accent",
+                ].join(" ")}
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary font-mono text-xs font-semibold text-emerald-400">
+                    ±
+                  </span>
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-foreground">View Diff</div>
+                    <div class="text-[11px] text-muted-foreground truncate">
+                      Inspect git changes &amp; PR diff
+                    </div>
+                  </div>
+                </div>
+                <Show
+                  when={segment() === "diff"}
+                  fallback={<span class="text-sm text-muted-foreground shrink-0">›</span>}
+                >
+                  <Badge variant="success">Open</Badge>
+                </Show>
+              </button>
+
+              <button
+                type="button"
+                data-drawer-action="term"
+                onClick={() => {
+                  selectSegment("term");
+                  setActionsOpen(false);
+                }}
+                class={[
+                  "flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors cursor-pointer touch-manipulation",
+                  segment() === "term"
+                    ? "border-emerald-500/50 bg-emerald-500/10"
+                    : "border-border/80 bg-background active:bg-accent",
+                ].join(" ")}
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary font-mono text-[11px] font-semibold text-sky-400">
+                    &gt;_
+                  </span>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-xs font-semibold text-foreground">Terminal</span>
+                      <Show when={activeTerminalId()}>
+                        <span
+                          class="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0"
+                          title="Shell running"
+                        />
+                      </Show>
+                    </div>
+                    <div class="text-[11px] text-muted-foreground truncate">
+                      {activeTerminalId() ? "Live shell attached" : "Open interactive shell"}
+                    </div>
+                  </div>
+                </div>
+                <Show
+                  when={segment() === "term"}
+                  fallback={<span class="text-sm text-muted-foreground shrink-0">›</span>}
+                >
+                  <Badge variant="success">Open</Badge>
+                </Show>
+              </button>
+            </div>
+          </div>
+
           {/* Live Permission Mode Switcher */}
           <div>
-            <div class="mb-1.5 text-xs font-medium text-muted-foreground">Permission Mode</div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Permission Mode
+            </div>
             <div class="grid grid-cols-3 gap-1.5">
               <For each={PERMISSION_MODES}>
                 {(mode) => (
@@ -2045,10 +2154,10 @@ export function SessionChatView(props: {
                     disabled={actionBusy()}
                     onClick={() => handlePermissionMode(mode)}
                     class={[
-                      "rounded-xl border py-2.5 text-xs font-semibold transition-colors",
+                      "rounded-xl border py-2.5 text-xs font-semibold transition-colors cursor-pointer touch-manipulation",
                       props.session.permission_mode === mode
                         ? "border-primary bg-accent text-foreground"
-                        : "border-border bg-background text-muted-foreground",
+                        : "border-border bg-background text-muted-foreground active:text-foreground",
                     ].join(" ")}
                   >
                     {permissionModeLabel(mode)}
@@ -2058,42 +2167,47 @@ export function SessionChatView(props: {
             </div>
           </div>
 
-          {/* Actions */}
-          <div class="space-y-2">
-            <UiButton
-              variant="secondary"
-              size="lg"
-              class="w-full"
-              disabled={actionBusy()}
-              onClick={handleTogglePause}
-            >
-              {props.session.paused ? "Resume Session" : "Pause Session"}
-            </UiButton>
-
-            <Show when={props.session.worktree_path}>
+          {/* Session Controls */}
+          <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Session
+            </div>
+            <div class="space-y-2">
               <UiButton
-                variant="outline"
+                variant="secondary"
                 size="lg"
                 class="w-full"
                 disabled={actionBusy()}
-                onClick={handleCleanupWorktree}
+                onClick={handleTogglePause}
               >
-                Cleanup Worktree
+                {props.session.paused ? "Resume Session" : "Pause Session"}
               </UiButton>
-            </Show>
 
-            <UiButton
-              variant="destructive"
-              size="lg"
-              class="w-full"
-              disabled={actionBusy()}
-              onClick={openDeleteConfirm}
-            >
-              Delete Session
-            </UiButton>
+              <Show when={props.session.worktree_path}>
+                <UiButton
+                  variant="outline"
+                  size="lg"
+                  class="w-full"
+                  disabled={actionBusy()}
+                  onClick={handleCleanupWorktree}
+                >
+                  Cleanup Worktree
+                </UiButton>
+              </Show>
+
+              <UiButton
+                variant="destructive"
+                size="lg"
+                class="w-full"
+                disabled={actionBusy()}
+                onClick={openDeleteConfirm}
+              >
+                Delete Session
+              </UiButton>
+            </div>
           </div>
         </div>
-      </BottomSheet>
+      </SideDrawer>
 
       {/* Delete Session Confirmation Sheet */}
       <BottomSheet

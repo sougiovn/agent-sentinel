@@ -162,3 +162,72 @@ export function BottomSheet(props: {
     </Dialog>
   );
 }
+
+export function SideDrawer(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description?: string;
+  children?: JSX.Element;
+}) {
+  let swipeStartX = 0;
+  let swipeStartY = 0;
+
+  return (
+    <Dialog open={props.open} onOpenChange={(o) => props.onOpenChange(o)}>
+      <DialogBackdrop class="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs animate-backdrop-fade-in" />
+      <DialogContent
+        style={{
+          top: "var(--app-offset-top, 0px)",
+          height: "var(--app-height, 100dvh)",
+        }}
+        class="fixed right-0 z-50 flex w-[min(86vw,340px)] flex-col border-l border-border bg-card shadow-2xl safe-top safe-bottom safe-right animate-drawer-in-right"
+      >
+        <div
+          class="flex h-full min-h-0 flex-col"
+          onTouchStart={(e) => {
+            const t = e.touches[0];
+            if (!t) return;
+            swipeStartX = t.clientX;
+            swipeStartY = t.clientY;
+          }}
+          onTouchEnd={(e) => {
+            const t = e.changedTouches[0];
+            if (!t) return;
+            const dx = t.clientX - swipeStartX;
+            const dy = Math.abs(t.clientY - swipeStartY);
+            if (dx > 72 && dy < 48) {
+              props.onOpenChange(false);
+            }
+          }}
+        >
+          <div class="flex items-start justify-between gap-3 border-b border-border/70 px-4 py-3 shrink-0">
+            <div class="min-w-0">
+              <DialogTitle class="text-base font-semibold text-foreground">
+                {props.title}
+              </DialogTitle>
+              <Show when={props.description}>
+                {(desc) => (
+                  <DialogDescription class="mt-0.5 truncate text-xs text-muted-foreground">
+                    {desc()}
+                  </DialogDescription>
+                )}
+              </Show>
+            </div>
+            <button
+              type="button"
+              onClick={() => props.onOpenChange(false)}
+              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground active:bg-accent cursor-pointer touch-manipulation"
+              aria-label="Close"
+            >
+              ✕
+            </button>
+          </div>
+          <div class="flex-1 min-h-0 overflow-y-auto scroll-touch px-4 py-3">
+            {props.children}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
