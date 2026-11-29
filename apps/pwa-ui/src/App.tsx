@@ -520,55 +520,31 @@ export function App() {
       const rootEl = document.documentElement;
       const curWidth = vv ? Math.round(vv.width) : window.innerWidth;
       const layoutHeight = window.innerHeight;
-      const rawHeight = vv ? Math.round(vv.height) : layoutHeight;
+      const height = vv ? Math.round(vv.height) : layoutHeight;
 
       if (Math.abs(curWidth - lastViewportWidth) > 20) {
         lastViewportWidth = curWidth;
-        maxViewportHeight = Math.max(layoutHeight, rawHeight);
+        maxViewportHeight = Math.max(layoutHeight, height);
       } else if (layoutHeight > maxViewportHeight) {
         maxViewportHeight = layoutHeight;
-      } else if (rawHeight > maxViewportHeight) {
-        maxViewportHeight = rawHeight;
+      } else if (height > maxViewportHeight) {
+        maxViewportHeight = height;
       }
 
-      // On iOS standalone PWAs with black-translucent + viewport-fit=cover, WebKit
-      // renders y=0 behind the Dynamic Island (safe-area-inset-top > 0) while
-      // reporting visualViewport.height / innerHeight short by ~safe-area-inset-top,
-      // leaving a black chin gap at the bottom when the keyboard is closed.
+      // If running inside an iOS standalone WebClip whose viewport sits behind the
+      // status bar (safe-area-inset-top > 0), add subtle top clearance so headers
+      // stay below iOS 26+'s status-bar blur scrim.
       const sat = parseFloat(window.getComputedStyle(rootEl).getPropertyValue("--sat")) || 0;
-      const isIosStandaloneTranslucent = isIosDevice() && isStandalonePwa() && sat > 0;
-      let fullHeight = Math.max(layoutHeight, maxViewportHeight);
-
-      if (isIosStandaloneTranslucent) {
+      if (isIosDevice() && isStandalonePwa() && sat > 0) {
         rootEl.dataset.iosTranslucentStatus = "true";
-        const isPortrait = curWidth <= Math.max(layoutHeight, rawHeight);
-        const expectedW = isPortrait
-          ? Math.min(window.screen.width, window.screen.height)
-          : Math.max(window.screen.width, window.screen.height);
-        const expectedH = isPortrait
-          ? Math.max(window.screen.width, window.screen.height)
-          : Math.min(window.screen.width, window.screen.height);
-        if (Math.abs(curWidth - expectedW) <= 2 && expectedH > fullHeight) {
-          fullHeight = expectedH;
-        }
       } else {
         delete rootEl.dataset.iosTranslucentStatus;
       }
 
-      const heightDiff = Math.max(layoutHeight - rawHeight, fullHeight - rawHeight);
+      const fullHeight = Math.max(layoutHeight, maxViewportHeight);
+      const heightDiff = Math.max(layoutHeight - height, fullHeight - height);
       const keyboardOpen = heightDiff > 100;
 
-      // Expand to full physical screen height when keyboard is closed on iOS
-      // translucent standalone PWA; keep exact visualViewport.height while keyboard is open.
-      const height =
-        !keyboardOpen &&
-        isIosStandaloneTranslucent &&
-        fullHeight - rawHeight > 0 &&
-        fullHeight - rawHeight <= sat + 24
-          ? fullHeight
-          : rawHeight;
-
-      rootEl.style.setProperty("--app-full-height", `${fullHeight}px`);
       rootEl.style.setProperty("--app-height", `${height}px`);
       if (keyboardOpen) {
         rootEl.dataset.keyboardOpen = "true";
