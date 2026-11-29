@@ -9,6 +9,7 @@ import {
   onSettled,
 } from "solid-js";
 import {
+  ApiError,
   api,
   isUnauthorizedError,
   setActiveHost,
@@ -48,6 +49,7 @@ export function App() {
   const [activeTab, setActiveTab] = createSignal<MobileTab>("sessions");
   const [moreSection, setMoreSection] = createSignal<MoreSection>("menu");
   const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
+  const [activeSessionLoadError, setActiveSessionLoadError] = createSignal<string | null>(null);
   const [fullscreenTerminal, setFullscreenTerminal] = createSignal<TerminalSummary | null>(null);
 
   const [daemonStatus, setDaemonStatus] = createSignal<DaemonStatus | null>(null);
@@ -219,6 +221,9 @@ export function App() {
   async function refreshActiveSessionDetail(sid: string) {
     try {
       const detail = await api.getSession(sid);
+      if (activeSessionId() === sid) {
+        setActiveSessionLoadError(null);
+      }
       setStore((s) => {
         const idx = s.sessions.findIndex((x) => x.id === detail.session.id);
         if (idx >= 0) s.sessions[idx] = detail.session;
@@ -228,7 +233,45 @@ export function App() {
         s.queues[sid] = detail.queued_prompts ?? [];
       });
     } catch (err) {
-      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+      if (isUnauthorizedError(err)) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (activeSessionId() === sid) {
+        setActiveSessionLoadError(msg);
+      }
+      showError(msg);
+    }
+  }
+
+  async function handleDeleteSession(
+    sessionId: string,
+    opts?: { cleanupWorktree?: boolean },
+  ): Promise<void> {
+    if (opts?.cleanupWorktree) {
+      try {
+        await api.cleanupWorktree(sessionId);
+      } catch {
+        // Best effort: never block deleting an invalid/broken session on worktree cleanup
+      }
+    }
+    try {
+      await api.deleteSession(sessionId);
+    } catch (err) {
+      // If the session is already gone on the daemon (404), still remove it from local state
+      if (!(err instanceof ApiError && err.status === 404)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showError(msg);
+        throw err;
+      }
+    }
+    setStore((s) => {
+      s.sessions = s.sessions.filter((x) => x.id !== sessionId);
+      delete s.timelines[sessionId];
+      delete s.approvals[sessionId];
+      delete s.queues[sessionId];
+    });
+    if (activeSessionId() === sessionId) {
+      setActiveSessionLoadError(null);
+      setActiveSessionId(null);
     }
   }
 
@@ -422,6 +465,7 @@ export function App() {
   createEffect(
     () => activeSessionId(),
     (sid) => {
+      setActiveSessionLoadError(null);
       if (!sid) return;
       void refreshActiveSessionDetail(sid);
     },
@@ -876,8 +920,10 @@ export function App() {
                     queuedPrompts={activeQueue()}
                     linkedPrId={linkedPrForActiveSession()}
                     terminals={store.terminals}
+                    loadError={activeSessionLoadError()}
+                    onRetryLoad={() => void refreshActiveSessionDetail(sess().id)}
                     onBack={() => setActiveSessionId(null)}
-                    onSessionStopped={() => setActiveSessionId(null)}
+                    onDeleteSession={(opts) => handleDeleteSession(sess().id, opts)}
                     onTerminalCreated={(t) => {
                       setStore((s) => {
                         if (!s.terminals.some((x) => x.id === t.id)) s.terminals.push(t);
@@ -899,6 +945,7 @@ export function App() {
                     activeHostName={activeHostName()}
                     wsConnected={wsConnected()}
                     onSelectSession={(sid) => setActiveSessionId(sid)}
+                    onDeleteSession={(sid, opts) => handleDeleteSession(sid, opts)}
                     onNewSession={() => openNewSession()}
                     onRefresh={() => void refreshAll()}
                   />

@@ -1,187 +1,70 @@
-import { For, Match, Switch, createMemo, createSignal } from "solid-js";
+import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
+import { parseMarkdown, type InlineToken } from "../lib/markdown";
 
-type Block =
-  | { type: "code"; lang: string; code: string }
-  | { type: "heading"; level: number; text: string }
-  | { type: "list"; ordered: boolean; items: string[] }
-  | { type: "blockquote"; text: string }
-  | { type: "hr" }
-  | { type: "paragraph"; text: string };
+function plainTextFromTokens(tokens: InlineToken[]): string {
+  let out = "";
+  for (const tok of tokens) {
+    if (tok.type === "text" || tok.type === "code") {
+      out += tok.text;
+    } else {
+      out += plainTextFromTokens(tok.children);
+    }
+  }
+  return out;
+}
 
-type InlineToken =
-  | { type: "text"; text: string }
-  | { type: "code"; text: string }
-  | { type: "bold"; text: string }
-  | { type: "italic"; text: string }
-  | { type: "strike"; text: string }
-  | { type: "link"; label: string; href: string };
+function FileLinkChip(props: {
+  children: InlineToken[];
+  path: string;
+  lineRef?: string;
+}) {
+  const [copied, setCopied] = createSignal(false);
 
-function isSafeHref(href: string): boolean {
-  const trimmed = href.trim().toLowerCase();
+  const fullCopyText = createMemo(() =>
+    props.lineRef ? `${props.path}:${props.lineRef}` : props.path,
+  );
+
+  const showLineSuffix = createMemo(() => {
+    if (!props.lineRef) return false;
+    const labelText = plainTextFromTokens(props.children);
+    return !labelText.includes(props.lineRef);
+  });
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(fullCopyText());
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // Clipboard API may be unavailable on restricted origins
+    }
+  }
+
   return (
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("mailto:")
+    <button
+      type="button"
+      onClick={() => void handleCopy()}
+      title={`${fullCopyText()} (tap to copy path)`}
+      class="inline-flex max-w-full items-baseline gap-1 rounded-md border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-left font-mono text-[12px] leading-snug text-sky-300 underline decoration-sky-400/45 underline-offset-2 transition-colors hover:bg-sky-500/20 active:bg-sky-500/25 cursor-pointer break-words align-baseline"
+    >
+      <span class="min-w-0 break-words">
+        <InlineRuns tokens={props.children} />
+        <Show when={showLineSuffix()}>
+          <span class="text-sky-400/75">:{props.lineRef}</span>
+        </Show>
+      </span>
+      <Show when={copied()}>
+        <span class="shrink-0 text-[10px] font-sans font-semibold text-emerald-300 no-underline">
+          ✓
+        </span>
+      </Show>
+    </button>
   );
 }
 
-function parseBlocks(markdown: string): Block[] {
-  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
-  const blocks: Block[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i]!;
-    const trimmed = line.trim();
-
-    if (!trimmed) {
-      i += 1;
-      continue;
-    }
-
-    // Fenced code block
-    const fenceMatch = trimmed.match(/^```([a-zA-Z0-9_+-]*)\s*$/);
-    if (fenceMatch) {
-      const lang = fenceMatch[1] || "";
-      i += 1;
-      const codeLines: string[] = [];
-      while (i < lines.length && !lines[i]!.trim().startsWith("```")) {
-        codeLines.push(lines[i]!);
-        i += 1;
-      }
-      if (i < lines.length) i += 1; // skip closing fence
-      blocks.push({ type: "code", lang, code: codeLines.join("\n") });
-      continue;
-    }
-
-    // Horizontal rule
-    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
-      blocks.push({ type: "hr" });
-      i += 1;
-      continue;
-    }
-
-    // Heading
-    const headingMatch = line.match(/^(#{1,4})\s+(.+)$/);
-    if (headingMatch) {
-      blocks.push({
-        type: "heading",
-        level: headingMatch[1]!.length,
-        text: headingMatch[2]!.trim(),
-      });
-      i += 1;
-      continue;
-    }
-
-    // Blockquote
-    if (trimmed.startsWith(">")) {
-      const qLines: string[] = [];
-      while (i < lines.length && lines[i]!.trim().startsWith(">")) {
-        qLines.push(lines[i]!.trim().replace(/^>\s?/, ""));
-        i += 1;
-      }
-      blocks.push({ type: "blockquote", text: qLines.join("\n") });
-      continue;
-    }
-
-    // Unordered list
-    if (/^[-*+]\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i]!)) {
-        items.push(lines[i]!.replace(/^\s*[-*+]\s+/, ""));
-        i += 1;
-      }
-      blocks.push({ type: "list", ordered: false, items });
-      continue;
-    }
-
-    // Ordered list
-    if (/^\d+\.\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i]!)) {
-        items.push(lines[i]!.replace(/^\s*\d+\.\s+/, ""));
-        i += 1;
-      }
-      blocks.push({ type: "list", ordered: true, items });
-      continue;
-    }
-
-    // Paragraph (consume consecutive plain lines)
-    const pLines: string[] = [];
-    while (i < lines.length) {
-      const cur = lines[i]!;
-      const curTrim = cur.trim();
-      if (
-        !curTrim ||
-        curTrim.startsWith("```") ||
-        /^#{1,4}\s+/.test(cur) ||
-        curTrim.startsWith(">") ||
-        /^[-*+]\s+/.test(curTrim) ||
-        /^\d+\.\s+/.test(curTrim) ||
-        /^(-{3,}|\*{3,}|_{3,})$/.test(curTrim)
-      ) {
-        break;
-      }
-      pLines.push(cur);
-      i += 1;
-    }
-    if (pLines.length > 0) {
-      blocks.push({ type: "paragraph", text: pLines.join("\n") });
-    }
-  }
-
-  return blocks;
-}
-
-function parseInline(text: string): InlineToken[] {
-  const tokens: InlineToken[] = [];
-  const pattern =
-    /(`[^`\n]+`)|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*([^*\n]+)\*\*)|(__([^_\n]+)__)|(~~([^~\n]+)~~)|(\*([^*\n]+)\*)|(_([^_\n]+)_)|(https?:\/\/[^\s<>()]+)/g;
-
-  let lastIdx = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      tokens.push({ type: "text", text: text.slice(lastIdx, match.index) });
-    }
-
-    if (match[1]) {
-      tokens.push({ type: "code", text: match[1].slice(1, -1) });
-    } else if (match[2] && match[3] && match[4]) {
-      if (isSafeHref(match[4])) {
-        tokens.push({ type: "link", label: match[3], href: match[4] });
-      } else {
-        tokens.push({ type: "text", text: match[2] });
-      }
-    } else if (match[5] && match[6]) {
-      tokens.push({ type: "bold", text: match[6] });
-    } else if (match[7] && match[8]) {
-      tokens.push({ type: "bold", text: match[8] });
-    } else if (match[9] && match[10]) {
-      tokens.push({ type: "strike", text: match[10] });
-    } else if (match[11] && match[12]) {
-      tokens.push({ type: "italic", text: match[12] });
-    } else if (match[13] && match[14]) {
-      tokens.push({ type: "italic", text: match[14] });
-    } else if (match[15]) {
-      tokens.push({ type: "link", label: match[15], href: match[15] });
-    }
-
-    lastIdx = pattern.lastIndex;
-  }
-
-  if (lastIdx < text.length) {
-    tokens.push({ type: "text", text: text.slice(lastIdx) });
-  }
-
-  return tokens;
-}
-
-function InlineRuns(props: { text: string }) {
-  const tokens = createMemo(() => parseInline(props.text));
+function InlineRuns(props: { tokens: InlineToken[] }) {
   return (
-    <For each={tokens()}>
+    <For each={props.tokens}>
       {(tok) => (
         <Switch>
           <Match when={tok.type === "code"}>
@@ -191,15 +74,17 @@ function InlineRuns(props: { text: string }) {
           </Match>
           <Match when={tok.type === "bold"}>
             <strong class="font-semibold text-foreground">
-              {tok.type === "bold" ? tok.text : ""}
+              <InlineRuns tokens={tok.type === "bold" ? tok.children : []} />
             </strong>
           </Match>
           <Match when={tok.type === "italic"}>
-            <em class="italic">{tok.type === "italic" ? tok.text : ""}</em>
+            <em class="italic">
+              <InlineRuns tokens={tok.type === "italic" ? tok.children : []} />
+            </em>
           </Match>
           <Match when={tok.type === "strike"}>
             <del class="line-through text-muted-foreground">
-              {tok.type === "strike" ? tok.text : ""}
+              <InlineRuns tokens={tok.type === "strike" ? tok.children : []} />
             </del>
           </Match>
           <Match when={tok.type === "link"}>
@@ -207,10 +92,23 @@ function InlineRuns(props: { text: string }) {
               href={tok.type === "link" ? tok.href : "#"}
               target="_blank"
               rel="noopener noreferrer"
-              class="text-sky-400 underline underline-offset-2 break-all"
+              title={
+                tok.type === "link" ? (tok.title || tok.href) : undefined
+              }
+              class={[
+                "text-sky-400 underline decoration-sky-400/60 underline-offset-2 hover:text-sky-300 active:text-sky-200",
+                tok.type === "link" && tok.isRawUrl ? "break-all" : "break-words",
+              ].join(" ")}
             >
-              {tok.type === "link" ? tok.label : ""}
+              <InlineRuns tokens={tok.type === "link" ? tok.children : []} />
             </a>
+          </Match>
+          <Match when={tok.type === "file_link"}>
+            <FileLinkChip
+              children={tok.type === "file_link" ? tok.children : []}
+              path={tok.type === "file_link" ? tok.path : ""}
+              lineRef={tok.type === "file_link" ? tok.lineRef : undefined}
+            />
           </Match>
           <Match when={tok.type === "text"}>
             <span>{tok.type === "text" ? tok.text : ""}</span>
@@ -256,7 +154,7 @@ function CodeBlock(props: { lang: string; code: string }) {
 }
 
 export function MarkdownText(props: { text: string; class?: string }) {
-  const blocks = createMemo(() => parseBlocks(props.text));
+  const blocks = createMemo(() => parseMarkdown(props.text));
 
   return (
     <div class={["space-y-2 text-[14px] leading-relaxed break-words", props.class ?? ""].join(" ")}>
@@ -280,13 +178,45 @@ export function MarkdownText(props: { text: string; class?: string }) {
                       : "text-sm pt-0.5",
                 ].join(" ")}
               >
-                <InlineRuns text={block.type === "heading" ? block.text : ""} />
+                <InlineRuns tokens={block.type === "heading" ? block.tokens : []} />
               </div>
             </Match>
             <Match when={block.type === "blockquote"}>
               <blockquote class="border-l-2 border-zinc-600 pl-3 text-muted-foreground whitespace-pre-wrap">
-                <InlineRuns text={block.type === "blockquote" ? block.text : ""} />
+                <InlineRuns tokens={block.type === "blockquote" ? block.tokens : []} />
               </blockquote>
+            </Match>
+            <Match when={block.type === "table"}>
+              <div class="my-2 overflow-x-auto rounded-lg border border-border">
+                <table class="w-full border-collapse text-left text-xs">
+                  <thead class="bg-zinc-900/90 text-muted-foreground">
+                    <tr>
+                      <For each={block.type === "table" ? block.headers : []}>
+                        {(cell) => (
+                          <th class="border-b border-border px-2.5 py-1.5 font-semibold">
+                            <InlineRuns tokens={cell} />
+                          </th>
+                        )}
+                      </For>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-border/70">
+                    <For each={block.type === "table" ? block.rows : []}>
+                      {(row) => (
+                        <tr>
+                          <For each={row}>
+                            {(cell) => (
+                              <td class="px-2.5 py-1.5 align-top">
+                                <InlineRuns tokens={cell} />
+                              </td>
+                            )}
+                          </For>
+                        </tr>
+                      )}
+                    </For>
+                  </tbody>
+                </table>
+              </div>
             </Match>
             <Match when={block.type === "hr"}>
               <hr class="border-border my-2" />
@@ -297,7 +227,7 @@ export function MarkdownText(props: { text: string; class?: string }) {
                   <For each={block.items}>
                     {(item) => (
                       <li>
-                        <InlineRuns text={item} />
+                        <InlineRuns tokens={item} />
                       </li>
                     )}
                   </For>
@@ -307,7 +237,7 @@ export function MarkdownText(props: { text: string; class?: string }) {
                   <For each={block.type === "list" ? block.items : []}>
                     {(item) => (
                       <li>
-                        <InlineRuns text={item} />
+                        <InlineRuns tokens={item} />
                       </li>
                     )}
                   </For>
@@ -316,7 +246,7 @@ export function MarkdownText(props: { text: string; class?: string }) {
             </Match>
             <Match when={block.type === "paragraph"}>
               <p class="whitespace-pre-wrap">
-                <InlineRuns text={block.type === "paragraph" ? block.text : ""} />
+                <InlineRuns tokens={block.type === "paragraph" ? block.tokens : []} />
               </p>
             </Match>
           </Switch>

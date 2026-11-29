@@ -217,6 +217,8 @@ export const api = {
       }),
     }),
   getSession: (id: string) => req<SessionDetail>(`api/sessions/${encodeURIComponent(id)}`),
+  deleteSession: (id: string) =>
+    req<{ removed: boolean }>(`api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
   stopSession: (id: string) =>
     req<{ removed: boolean }>(`api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" }),
   sendPrompt: (id: string, text: string, images?: PromptImage[]) =>
