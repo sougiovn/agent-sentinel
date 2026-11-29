@@ -421,7 +421,7 @@ export function MobileDiffViewer(props: {
         <div class="space-y-1.5 pb-2">
           <For each={summary()?.files ?? []} keyed={(f) => f.path}>
             {(file) => {
-              const meta = statusLetter(file().status);
+              const meta = () => statusLetter(file().status);
               const active = () => selectedPath() === file().path;
               return (
                 <button
@@ -439,9 +439,9 @@ export function MobileDiffViewer(props: {
                 >
                   <div class="flex items-center gap-2.5 min-w-0">
                     <span
-                      class={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border font-mono text-[10px] font-bold ${meta.cls}`}
+                      class={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border font-mono text-[10px] font-bold ${meta().cls}`}
                     >
-                      {meta.letter}
+                      {meta().letter}
                     </span>
                     <div class="min-w-0">
                       <div class="truncate font-mono text-xs font-medium text-foreground">

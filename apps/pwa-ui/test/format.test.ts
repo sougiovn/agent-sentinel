@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { contextUsagePercent, formatCost, formatTokenCount } from "../src/lib/format";
+import {
+  contextUsagePercent,
+  formatCost,
+  formatTokenCount,
+  sessionStatusLabel,
+  sessionStatusVariant,
+} from "../src/lib/format";
 
 describe("usage formatting helpers", () => {
   test("formats token counts compactly", () => {
@@ -25,5 +31,19 @@ describe("usage formatting helpers", () => {
     expect(contextUsagePercent({ context_used: 1000, context_size: 0 })).toBeNull();
     expect(contextUsagePercent({ context_used: 50_000, context_size: 200_000 })).toBe(25);
     expect(contextUsagePercent({ context_used: 250_000, context_size: 200_000 })).toBe(100);
+  });
+
+  test("maps session statuses to badge variants and labels", () => {
+    expect(sessionStatusVariant("running")).toBe("info");
+    expect(sessionStatusVariant("starting")).toBe("info");
+    expect(sessionStatusVariant("waiting_approval")).toBe("warning");
+    expect(sessionStatusVariant("idle")).toBe("success");
+    expect(sessionStatusVariant("error")).toBe("destructive");
+    expect(sessionStatusVariant("exited")).toBe("secondary");
+
+    expect(sessionStatusLabel("running")).toBe("running");
+    expect(sessionStatusLabel("idle")).toBe("idle");
+    expect(sessionStatusLabel("waiting_approval")).toBe("waiting approval");
+    expect(sessionStatusLabel(null)).toBe("unknown");
   });
 });

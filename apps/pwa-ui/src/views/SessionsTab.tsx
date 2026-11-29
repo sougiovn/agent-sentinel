@@ -3,6 +3,8 @@ import {
   agentShortName,
   folderName,
   formatRelativeTime,
+  sessionStatusLabel,
+  sessionStatusVariant,
   statusDotClass,
 } from "../lib/format";
 import type { SessionSummary } from "../lib/types";
@@ -34,6 +36,84 @@ function TrashIcon() {
   );
 }
 
+function SessionCard(props: {
+  session: SessionSummary;
+  approvalsCount: number;
+  onSelect: (sessionId: string) => void;
+  onDelete: (session: SessionSummary) => void;
+}) {
+  const pendingCount = () => Math.max(props.session.pending_approvals, props.approvalsCount);
+
+  return (
+    <div
+      data-session-id={props.session.id}
+      data-session-status={props.session.status}
+      class="flex items-stretch overflow-hidden rounded-xl border border-border/80 bg-card transition-colors"
+    >
+      <button
+        type="button"
+        onClick={() => props.onSelect(props.session.id)}
+        class="min-w-0 flex-1 p-3.5 text-left transition-colors active:bg-accent"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span
+              class={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass(props.session.status)}`}
+            />
+            <span class="truncate text-sm font-semibold text-foreground">
+              {props.session.title || folderName(props.session.cwd)}
+            </span>
+          </div>
+          <span class="text-[11px] text-muted-foreground shrink-0">
+            {formatRelativeTime(props.session.updated_at_ms)}
+          </span>
+        </div>
+
+        <div class="mt-2 flex flex-wrap items-center gap-1.5">
+          <Badge variant={sessionStatusVariant(props.session.status)}>
+            {sessionStatusLabel(props.session.status)}
+          </Badge>
+          <Badge variant="default" class="font-mono">
+            {agentShortName(props.session.agent)}
+          </Badge>
+          <Show when={props.session.worktree_branch}>
+            {(br) => (
+              <Badge variant="info" class="max-w-[180px] truncate font-mono">
+                ⎇ {br()}
+              </Badge>
+            )}
+          </Show>
+          <Show when={props.session.paused}>
+            <Badge variant="warning">paused</Badge>
+          </Show>
+          <Show when={pendingCount() > 0}>
+            <Badge variant="warning">
+              {pendingCount()} approval{pendingCount() === 1 ? "" : "s"}
+            </Badge>
+          </Show>
+          <Show when={(props.session.queued_prompts ?? 0) > 0}>
+            <Badge variant="info">{props.session.queued_prompts} queued</Badge>
+          </Show>
+        </div>
+
+        <Show when={props.session.last_error}>
+          {(err) => <div class="mt-1.5 truncate text-xs text-red-400">{err()}</div>}
+        </Show>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => props.onDelete(props.session)}
+        aria-label={`Delete session ${props.session.title || folderName(props.session.cwd)}`}
+        title="Delete session"
+        class="flex w-11 shrink-0 items-center justify-center border-l border-border/60 text-muted-foreground transition-colors hover:bg-red-950/40 hover:text-red-400 active:bg-red-950/70 active:text-red-300 cursor-pointer touch-manipulation"
+      >
+        <TrashIcon />
+      </button>
+    </div>
+  );
+}
+
 export function SessionsTab(props: {
   sessions: SessionSummary[];
   approvalsBySession: Record<string, number>;
@@ -46,9 +126,13 @@ export function SessionsTab(props: {
 }) {
   const [query, setQuery] = createSignal("");
   const [doneExpanded, setDoneExpanded] = createSignal(false);
-  const [pendingDelete, setPendingDelete] = createSignal<SessionSummary | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = createSignal<string | null>(null);
   const [removeWorktree, setRemoveWorktree] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
+
+  const pendingDelete = createMemo(
+    () => props.sessions.find((s) => s.id === pendingDeleteId()) ?? null,
+  );
 
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -82,7 +166,7 @@ export function SessionsTab(props: {
 
   function openDeleteConfirm(s: SessionSummary) {
     setRemoveWorktree(false);
-    setPendingDelete(s);
+    setPendingDeleteId(s.id);
   }
 
   async function confirmDelete() {
@@ -93,84 +177,12 @@ export function SessionsTab(props: {
       await props.onDeleteSession(target.id, {
         cleanupWorktree: Boolean(target.worktree_path && removeWorktree()),
       });
-      setPendingDelete(null);
+      setPendingDeleteId(null);
     } catch {
       // Error banner is handled by parent
     } finally {
       setDeleting(false);
     }
-  }
-
-  function renderSessionCard(s: SessionSummary) {
-    const pendingCount = () =>
-      Math.max(s.pending_approvals, props.approvalsBySession[s.id] ?? 0);
-
-    return (
-      <div class="flex items-stretch overflow-hidden rounded-xl border border-border/80 bg-card transition-colors">
-        <button
-          type="button"
-          onClick={() => props.onSelectSession(s.id)}
-          class="min-w-0 flex-1 p-3.5 text-left transition-colors active:bg-accent"
-        >
-          <div class="flex items-start justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-              <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass(s.status)}`} />
-              <span class="truncate text-sm font-semibold text-foreground">
-                {s.title || folderName(s.cwd)}
-              </span>
-            </div>
-            <span class="text-[11px] text-muted-foreground shrink-0">
-              {formatRelativeTime(s.updated_at_ms)}
-            </span>
-          </div>
-
-          <div class="mt-2 flex flex-wrap items-center gap-1.5">
-            <Badge variant="default" class="font-mono">
-              {agentShortName(s.agent)}
-            </Badge>
-            <Show when={s.worktree_branch}>
-              {(br) => (
-                <Badge variant="info" class="max-w-[180px] truncate font-mono">
-                  ⎇ {br()}
-                </Badge>
-              )}
-            </Show>
-            <Show when={s.paused}>
-              <Badge variant="warning">paused</Badge>
-            </Show>
-            <Show when={pendingCount() > 0}>
-              <Badge variant="warning">
-                {pendingCount()} approval{pendingCount() === 1 ? "" : "s"}
-              </Badge>
-            </Show>
-            <Show when={(s.queued_prompts ?? 0) > 0}>
-              <Badge variant="info">
-                {s.queued_prompts} queued
-              </Badge>
-            </Show>
-            <Show when={s.status === "error"}>
-              <Badge variant="destructive">error</Badge>
-            </Show>
-          </div>
-
-          <Show when={s.last_error}>
-            {(err) => (
-              <div class="mt-1.5 truncate text-xs text-red-400">{err()}</div>
-            )}
-          </Show>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => openDeleteConfirm(s)}
-          aria-label={`Delete session ${s.title || folderName(s.cwd)}`}
-          title="Delete session"
-          class="flex w-11 shrink-0 items-center justify-center border-l border-border/60 text-muted-foreground transition-colors hover:bg-red-950/40 hover:text-red-400 active:bg-red-950/70 active:text-red-300 cursor-pointer touch-manipulation"
-        >
-          <TrashIcon />
-        </button>
-      </div>
-    );
   }
 
   return (
@@ -248,7 +260,14 @@ export function SessionsTab(props: {
                 </div>
                 <div class="space-y-2">
                   <For each={group().sessions} keyed={(s) => s.id}>
-                    {(sess) => renderSessionCard(sess())}
+                    {(sess) => (
+                      <SessionCard
+                        session={sess()}
+                        approvalsCount={props.approvalsBySession[sess().id] ?? 0}
+                        onSelect={props.onSelectSession}
+                        onDelete={openDeleteConfirm}
+                      />
+                    )}
                   </For>
                 </div>
               </section>
@@ -270,7 +289,14 @@ export function SessionsTab(props: {
               <Show when={doneExpanded()}>
                 <div class="space-y-2 opacity-80">
                   <For each={doneSessions()} keyed={(s) => s.id}>
-                    {(sess) => renderSessionCard(sess())}
+                    {(sess) => (
+                      <SessionCard
+                        session={sess()}
+                        approvalsCount={props.approvalsBySession[sess().id] ?? 0}
+                        onSelect={props.onSelectSession}
+                        onDelete={openDeleteConfirm}
+                      />
+                    )}
                   </For>
                 </div>
               </Show>
@@ -283,7 +309,7 @@ export function SessionsTab(props: {
       <BottomSheet
         open={pendingDelete() !== null}
         onOpenChange={(open) => {
-          if (!open && !deleting()) setPendingDelete(null);
+          if (!open && !deleting()) setPendingDeleteId(null);
         }}
         title="Delete Session"
         description={
@@ -339,7 +365,7 @@ export function SessionsTab(props: {
                   size="lg"
                   class="flex-1"
                   disabled={deleting()}
-                  onClick={() => setPendingDelete(null)}
+                  onClick={() => setPendingDeleteId(null)}
                 >
                   Cancel
                 </UiButton>

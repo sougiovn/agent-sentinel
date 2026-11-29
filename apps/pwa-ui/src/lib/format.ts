@@ -4,6 +4,7 @@ import type { AgentKind, PermissionMode, SessionStatus, SessionUsage } from "./t
 export function sessionStatusVariant(status: SessionStatus | string | null | undefined): BadgeVariant {
   switch (status) {
     case "running":
+    case "starting":
     case "busy":
     case "in_progress":
     case "working":
@@ -27,6 +28,19 @@ export function sessionStatusVariant(status: SessionStatus | string | null | und
       return "destructive";
     default:
       return "secondary";
+  }
+}
+
+export function sessionStatusLabel(status: SessionStatus | string | null | undefined): string {
+  switch (status) {
+    case "waiting_approval":
+      return "waiting approval";
+    case null:
+    case undefined:
+    case "":
+      return "unknown";
+    default:
+      return status;
   }
 }
 
