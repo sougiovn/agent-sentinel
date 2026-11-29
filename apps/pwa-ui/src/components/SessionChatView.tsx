@@ -1029,8 +1029,9 @@ export function SessionChatView(props: {
           role="tabpanel"
           data-segment-panel="chat"
           aria-hidden={segment() !== "chat" ? "true" : undefined}
-          class="relative flex h-full w-full min-h-0 shrink-0 flex-col"
+          class="relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
         >
+          <div class="relative flex flex-1 min-h-0 min-w-0 flex-col">
             <div
               ref={scrollEl}
               onScroll={handleScroll}
@@ -1497,6 +1498,7 @@ export function SessionChatView(props: {
                 </div>
               </Show>
             </div>
+          </div>
         </div>
 
         {/* DIFF TAB (lazy mounted on first visit/drag reveal, kept mounted for smooth swipe) */}
@@ -1504,7 +1506,7 @@ export function SessionChatView(props: {
           role="tabpanel"
           data-segment-panel="diff"
           aria-hidden={segment() !== "diff" ? "true" : undefined}
-          class="relative flex h-full w-full min-h-0 shrink-0 flex-col"
+          class="relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
         >
           <Show when={diffMounted()}>
             <MobileDiffViewer
@@ -1522,7 +1524,7 @@ export function SessionChatView(props: {
           role="tabpanel"
           data-segment-panel="term"
           aria-hidden={segment() !== "term" ? "true" : undefined}
-          class="relative flex h-full w-full min-h-0 shrink-0 flex-col"
+          class="relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-col overflow-hidden"
         >
           <Show when={termMounted()}>
             <Show
