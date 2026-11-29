@@ -1400,7 +1400,7 @@ export function SessionChatView(props: {
               class="hidden"
             />
 
-            <div class="flex items-end gap-2">
+            <div class="flex items-end gap-2 min-w-0">
               <button
                 type="button"
                 disabled={sending() || attachingImages() || pendingImages().length >= MAX_PENDING_IMAGES}
@@ -1452,10 +1452,10 @@ export function SessionChatView(props: {
                 }}
                 placeholder={
                   isTurnActive()
-                    ? `Queue follow-up for ${agentShortName(props.session.agent)}…`
+                    ? "Queue follow-up…"
                     : `Message ${agentShortName(props.session.agent)}…`
                 }
-                class="flex-1 max-h-36 resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                class="flex-1 min-w-0 max-h-36 resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
 
               <Show
