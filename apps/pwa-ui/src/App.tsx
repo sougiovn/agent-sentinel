@@ -20,6 +20,7 @@ import {
 } from "./lib/api";
 import { isIosDevice, isStandalonePwa, registerServiceWorker } from "./lib/push";
 import type {
+  BotProfile,
   DaemonEvent,
   DaemonStatus,
   MobileTab,
@@ -29,6 +30,8 @@ import type {
   QueuedPrompt,
   RemoteHostStatus,
   RepoView,
+  RoomDetail,
+  RoomSummary,
   RoutineListEntry,
   RuntimeKind,
   SessionSummary,
@@ -36,8 +39,10 @@ import type {
   TicketRow,
   TimelineItem,
 } from "./lib/types";
+import { BotsManagerSheet } from "./components/BotsManagerSheet";
 import { MobileTerminalPane } from "./components/MobileTerminalPane";
 import { NewSessionSheet } from "./components/NewSessionSheet";
+import { RoomChatView, type LiveRoomBotStream } from "./components/RoomChatView";
 import { SessionChatView, type ChatSegment } from "./components/SessionChatView";
 import { SwipeBackView } from "./components/ui/SwipeBackView";
 import { INPUT_CLS, UiButton } from "./components/ui/primitives";
@@ -51,10 +56,14 @@ export function App() {
   const [moreSection, setMoreSection] = createSignal<MoreSection>("menu");
   const [selectedPrId, setSelectedPrId] = createSignal<string | null>(null);
   const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
+  const [activeRoomId, setActiveRoomId] = createSignal<string | null>(null);
   const [activeSessionSegment, setActiveSessionSegment] = createSignal<ChatSegment>("chat");
+  const [activeRoomSegment, setActiveRoomSegment] = createSignal<ChatSegment>("chat");
   const [activeSessionLoading, setActiveSessionLoading] = createSignal(false);
   const [activeSessionLoadError, setActiveSessionLoadError] = createSignal<string | null>(null);
   const [fullscreenTerminal, setFullscreenTerminal] = createSignal<TerminalSummary | null>(null);
+  const [botsManagerOpen, setBotsManagerOpen] = createSignal(false);
+  const [roomStreams, setRoomStreams] = createSignal<Record<string, LiveRoomBotStream | null>>({});
 
   const [daemonStatus, setDaemonStatus] = createSignal<DaemonStatus | null>(null);
   const [wsConnected, setWsConnected] = createSignal(false);
@@ -77,6 +86,9 @@ export function App() {
 
   const [store, setStore] = createStore<{
     sessions: SessionSummary[];
+    bots: BotProfile[];
+    rooms: RoomSummary[];
+    roomDetails: Record<string, RoomDetail>;
     terminals: TerminalSummary[];
     timelines: Record<string, TimelineItem[]>;
     loadedSessions: Record<string, boolean>;
@@ -88,6 +100,9 @@ export function App() {
     repoView: RepoView | null;
   }>({
     sessions: [],
+    bots: [],
+    rooms: [],
+    roomDetails: {},
     terminals: [],
     timelines: {},
     loadedSessions: {},
@@ -106,7 +121,7 @@ export function App() {
   let baseLayerEl: HTMLDivElement | undefined;
   let scrimEl: HTMLDivElement | undefined;
 
-  type HistoryViewKind = "session" | "terminal" | "more_section" | "pr_detail";
+  type HistoryViewKind = "session" | "room" | "terminal" | "more_section" | "pr_detail";
 
   function pushHistoryView(kind: HistoryViewKind) {
     try {
@@ -132,6 +147,7 @@ export function App() {
 
   function openSession(sid: string, targetTab?: MobileTab) {
     if (targetTab) setActiveTab(targetTab);
+    setActiveRoomId(null);
     if (activeSessionId() !== sid) {
       pushHistoryView("session");
     }
@@ -141,6 +157,20 @@ export function App() {
   function closeActiveSession() {
     setActiveSessionId(null);
     popHistoryIfMatches("session");
+  }
+
+  function openRoom(rid: string, targetTab?: MobileTab) {
+    if (targetTab) setActiveTab(targetTab);
+    setActiveSessionId(null);
+    if (activeRoomId() !== rid) {
+      pushHistoryView("room");
+    }
+    setActiveRoomId(rid);
+  }
+
+  function closeActiveRoom() {
+    setActiveRoomId(null);
+    popHistoryIfMatches("room");
   }
 
   function openFullscreenTerminal(term: TerminalSummary) {
@@ -205,8 +235,22 @@ export function App() {
     () => store.sessions.find((s) => s.id === activeSessionId()) ?? null,
   );
 
+  const activeRoom = createMemo(
+    () => store.rooms.find((r) => r.id === activeRoomId()) ?? null,
+  );
+
+  const activeRoomDetail = createMemo(() => {
+    const rid = activeRoomId();
+    return rid ? (store.roomDetails[rid] ?? null) : null;
+  });
+
+  const activeRoomLiveStream = createMemo(() => {
+    const rid = activeRoomId();
+    return rid ? (roomStreams()[rid] ?? null) : null;
+  });
+
   const hasFullscreenOverlay = createMemo(
-    () => Boolean(fullscreenTerminal() || activeSession()),
+    () => Boolean(fullscreenTerminal() || activeSession() || activeRoom()),
   );
 
   const activeTimeline = createMemo(() => {
@@ -397,12 +441,89 @@ export function App() {
     }
   }
 
+  async function refreshBots() {
+    try {
+      const bots = await api.listBots();
+      setStore((s) => {
+        s.bots = bots;
+      });
+    } catch (err) {
+      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshRooms() {
+    try {
+      const rooms = await api.listRooms();
+      setStore((s) => {
+        s.rooms = rooms;
+      });
+    } catch (err) {
+      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function refreshActiveRoomDetail(rid: string) {
+    try {
+      const detail = await api.getRoom(rid);
+      setStore((s) => {
+        const idx = s.rooms.findIndex((r) => r.id === detail.room.id);
+        if (idx >= 0) s.rooms[idx] = detail.room;
+        else s.rooms.unshift(detail.room);
+        s.roomDetails[rid] = detail;
+      });
+    } catch (err) {
+      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleDeleteRoom(roomId: string): Promise<void> {
+    try {
+      await api.deleteRoom(roomId);
+    } catch (err) {
+      if (!(err instanceof ApiError && err.status === 404)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showError(msg);
+        throw err;
+      }
+    }
+    setStore((s) => {
+      s.rooms = s.rooms.filter((r) => r.id !== roomId);
+      delete s.roomDetails[roomId];
+    });
+    if (activeRoomId() === roomId) {
+      closeActiveRoom();
+    }
+  }
+
+  async function handlePromoteSessionToRoom(sessionId: string): Promise<void> {
+    try {
+      const room = await api.promoteSessionToRoom(sessionId, {
+        additional_bot_ids: [],
+      });
+      setStore((s) => {
+        s.sessions = s.sessions.filter((x) => x.id !== sessionId);
+        const idx = s.rooms.findIndex((r) => r.id === room.id);
+        if (idx >= 0) s.rooms[idx] = room;
+        else s.rooms.unshift(room);
+      });
+      setActiveSessionId(null);
+      openRoom(room.id, "sessions");
+      void refreshActiveRoomDetail(room.id);
+      void refreshBots();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function refreshAll() {
     try {
-      const [status, sessions, approvals, terminals, prs, tickets, routines, repoView] =
+      const [status, sessions, rooms, bots, approvals, terminals, prs, tickets, routines, repoView] =
         await Promise.all([
           api.status(),
           api.listSessions(),
+          api.listRooms().catch(() => [] as RoomSummary[]),
+          api.listBots().catch(() => [] as BotProfile[]),
           api.listApprovals(),
           api.listTerminals(),
           api.listPrs(),
@@ -418,6 +539,8 @@ export function App() {
       }
       setStore((s) => {
         s.sessions = sessions;
+        s.rooms = rooms;
+        s.bots = bots;
         s.approvals = bySession;
         s.terminals = terminals;
         s.prs = prs;
@@ -428,6 +551,10 @@ export function App() {
       const curSid = activeSessionId();
       if (curSid) {
         void refreshActiveSessionDetail(curSid);
+      }
+      const curRid = activeRoomId();
+      if (curRid) {
+        void refreshActiveRoomDetail(curRid);
       }
     } catch (err) {
       if (isUnauthorizedError(err)) {
@@ -580,6 +707,106 @@ export function App() {
         void refreshRoutines();
         void refreshStatus();
         break;
+      case "bots_changed":
+        void refreshBots();
+        break;
+      case "room_updated":
+        setStore((s) => {
+          const idx = s.rooms.findIndex((r) => r.id === ev.room.id);
+          if (idx >= 0) s.rooms[idx] = ev.room;
+          else s.rooms.unshift(ev.room);
+          if (s.roomDetails[ev.room.id]) {
+            s.roomDetails[ev.room.id]!.room = ev.room;
+          }
+        });
+        if (!ev.room.active_handle) {
+          setRoomStreams((prev) => ({ ...prev, [ev.room.id]: null }));
+        }
+        break;
+      case "room_removed":
+        setStore((s) => {
+          s.rooms = s.rooms.filter((r) => r.id !== ev.room_id);
+          delete s.roomDetails[ev.room_id];
+        });
+        setRoomStreams((prev) => ({ ...prev, [ev.room_id]: null }));
+        if (activeRoomId() === ev.room_id) {
+          setActiveRoomId(null);
+        }
+        break;
+      case "room_message_added":
+        setStore((s) => {
+          const detail = s.roomDetails[ev.room_id];
+          if (detail && !detail.messages.some((m) => m.id === ev.message.id)) {
+            detail.messages.push(ev.message);
+          }
+        });
+        if (ev.message.sender_kind === "bot") {
+          setRoomStreams((prev) => ({ ...prev, [ev.room_id]: null }));
+        }
+        break;
+      case "room_bot_stream":
+        setRoomStreams((prev) => {
+          const cur = prev[ev.room_id];
+          const sameTurn = cur && cur.handle === ev.handle && cur.sessionId === ev.session_id;
+          const next: LiveRoomBotStream = sameTurn
+            ? {
+                ...cur,
+                messageId: ev.message_id,
+                text:
+                  ev.kind === "agent_message"
+                    ? cur.messageId === ev.message_id || !cur.text
+                      ? cur.text + ev.delta
+                      : `${cur.text}\n\n${ev.delta}`
+                    : cur.text,
+                thought: ev.kind === "agent_thought" ? cur.thought + ev.delta : cur.thought,
+                tsMs: ev.ts_ms,
+              }
+            : {
+                handle: ev.handle,
+                sessionId: ev.session_id,
+                messageId: ev.message_id,
+                text: ev.kind === "agent_message" ? ev.delta : "",
+                thought: ev.kind === "agent_thought" ? ev.delta : "",
+                latestToolTitle: null,
+                tsMs: ev.ts_ms,
+              };
+          return { ...prev, [ev.room_id]: next };
+        });
+        break;
+      case "room_bot_tool_call":
+        if (ev.item.type === "tool_call") {
+          const toolTitle = ev.item.title || ev.item.kind || "Running tool";
+          setRoomStreams((prev) => {
+            const cur = prev[ev.room_id];
+            const next: LiveRoomBotStream =
+              cur && cur.handle === ev.handle
+                ? { ...cur, latestToolTitle: toolTitle }
+                : {
+                    handle: ev.handle,
+                    sessionId: ev.session_id,
+                    messageId: "",
+                    text: "",
+                    thought: "",
+                    latestToolTitle: toolTitle,
+                    tsMs: ev.item.ts_ms,
+                  };
+            return { ...prev, [ev.room_id]: next };
+          });
+        } else if (ev.item.type === "permission_request") {
+          if (activeRoomId() === ev.room_id) {
+            void refreshActiveRoomDetail(ev.room_id);
+          }
+        }
+        break;
+      case "room_handoff_paused":
+        setStore((s) => {
+          const r = s.rooms.find((x) => x.id === ev.room_id);
+          if (r) r.handoff_paused = ev.pause;
+          if (s.roomDetails[ev.room_id]) {
+            s.roomDetails[ev.room_id]!.room.handoff_paused = ev.pause;
+          }
+        });
+        break;
       default:
         break;
     }
@@ -596,6 +823,16 @@ export function App() {
         return;
       }
       void refreshActiveSessionDetail(sid);
+    },
+  );
+
+  // Load room detail whenever activeRoomId changes
+  createEffect(
+    () => activeRoomId(),
+    (rid) => {
+      setActiveRoomSegment("chat");
+      if (!rid) return;
+      void refreshActiveRoomDetail(rid);
     },
   );
 
@@ -867,6 +1104,10 @@ export function App() {
         setActiveSessionId(null);
         return;
       }
+      if (activeRoomId()) {
+        setActiveRoomId(null);
+        return;
+      }
       if (activeTab() === "more" && moreSection() !== "menu") {
         setMoreSection("menu");
         return;
@@ -902,6 +1143,7 @@ export function App() {
     setWsConnected(false);
     setDaemonStatus(null);
     setActiveSessionId(null);
+    setActiveRoomId(null);
     setSelectedPrId(null);
     setFullscreenTerminal(null);
     setStore((s) => {
@@ -1034,12 +1276,17 @@ export function App() {
                 <Match when={activeTab() === "sessions"}>
                   <SessionsTab
                     sessions={store.sessions}
+                    rooms={store.rooms}
+                    botsCount={store.bots.length}
                     approvalsBySession={approvalsCountBySession()}
                     activeHostName={activeHostName()}
                     wsConnected={wsConnected()}
                     onSelectSession={(sid) => openSession(sid)}
+                    onSelectRoom={(rid) => openRoom(rid)}
                     onDeleteSession={(sid, opts) => handleDeleteSession(sid, opts)}
+                    onDeleteRoom={(rid) => handleDeleteRoom(rid)}
                     onNewSession={() => openNewSession()}
+                    onOpenBots={() => setBotsManagerOpen(true)}
                     onRefresh={() => void refreshAll()}
                   />
                 </Match>
@@ -1170,7 +1417,50 @@ export function App() {
                         else s.sessions.push(updated);
                       });
                     }}
+                    onPromoteToRoom={() => handlePromoteSessionToRoom(sess().id)}
                     onDeleteSession={(opts) => handleDeleteSession(sess().id, opts)}
+                    onTerminalCreated={(t) => {
+                      setStore((s) => {
+                        if (!s.terminals.some((x) => x.id === t.id)) s.terminals.push(t);
+                      });
+                    }}
+                    onError={showError}
+                  />
+                </SwipeBackView>
+              </div>
+            )}
+          </Show>
+
+          {/* Overlay Layer: Full-screen Multi-Agent Room View (supports swipe-back from left edge!) */}
+          <Show when={!fullscreenTerminal() && !activeSession() && activeRoom()}>
+            {(rm) => (
+              <div class="absolute inset-0 z-30 flex flex-col">
+                <SwipeBackView
+                  enabled={activeRoomSegment() === "chat"}
+                  onBack={closeActiveRoom}
+                  onDragProgress={updateBackdropDrag}
+                >
+                  <RoomChatView
+                    room={rm()}
+                    detail={activeRoomDetail()}
+                    liveStream={activeRoomLiveStream()}
+                    bots={store.bots}
+                    terminals={store.terminals}
+                    onBack={closeActiveRoom}
+                    onSegmentChange={setActiveRoomSegment}
+                    onRefreshRoom={() => refreshActiveRoomDetail(rm().id)}
+                    onRoomUpdated={(updated) => {
+                      setStore((s) => {
+                        const idx = s.rooms.findIndex((x) => x.id === updated.id);
+                        if (idx >= 0) s.rooms[idx] = updated;
+                        else s.rooms.unshift(updated);
+                        if (s.roomDetails[updated.id]) {
+                          s.roomDetails[updated.id]!.room = updated;
+                        }
+                      });
+                    }}
+                    onDeleteRoom={() => handleDeleteRoom(rm().id)}
+                    onOpenBotsManager={() => setBotsManagerOpen(true)}
                     onTerminalCreated={(t) => {
                       setStore((s) => {
                         if (!s.terminals.some((x) => x.id === t.id)) s.terminals.push(t);
@@ -1231,11 +1521,12 @@ export function App() {
           </Show>
         </div>
 
-        {/* New Session Bottom Sheet */}
+        {/* New Session / Room Bottom Sheet */}
         <NewSessionSheet
           open={newSessionOpen()}
           onOpenChange={setNewSessionOpen}
           availableAgents={daemonStatus()?.available_agents ?? []}
+          bots={store.bots}
           repoView={store.repoView}
           initialCwd={newSessionCwd()}
           initialRuntime={newSessionRuntime()}
@@ -1249,6 +1540,15 @@ export function App() {
             });
             openSession(sess.id, "sessions");
           }}
+          onCreatedRoom={(rm) => {
+            setStore((s) => {
+              if (!s.rooms.some((x) => x.id === rm.id)) {
+                s.rooms.unshift(rm);
+              }
+              s.roomDetails[rm.id] = { room: rm, messages: [], approvals: [] };
+            });
+            openRoom(rm.id, "sessions");
+          }}
           onCreatedTerminal={(term) => {
             setStore((s) => {
               if (!s.terminals.some((x) => x.id === term.id)) {
@@ -1257,6 +1557,17 @@ export function App() {
             });
             openFullscreenTerminal(term);
           }}
+          onOpenBotsManager={() => setBotsManagerOpen(true)}
+          onError={showError}
+        />
+
+        {/* Bots & Personas Manager Sheet */}
+        <BotsManagerSheet
+          open={botsManagerOpen()}
+          onOpenChange={setBotsManagerOpen}
+          bots={store.bots}
+          cwdHint={activeRoom()?.cwd ?? activeSession()?.cwd}
+          onBotsChanged={() => refreshBots()}
           onError={showError}
         />
       </Show>
