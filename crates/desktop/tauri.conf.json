@@ -4,9 +4,9 @@
   "version": "0.2.0-alpha.0",
   "identifier": "dev.sentinel.agent",
   "build": {
-    "beforeDevCommand": "bun --cwd ../../apps/desktop-ui run dev",
+    "beforeDevCommand": "cargo build -p sentinel-daemon && bun --cwd ../../apps/desktop-ui run dev",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "bun --cwd ../../apps/desktop-ui run build",
+    "beforeBuildCommand": "cargo build --release -p sentinel-daemon && bun --cwd ../../apps/desktop-ui run build",
     "frontendDist": "../../apps/desktop-ui/dist"
   },
   "app": {
@@ -23,11 +23,17 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data: blob: http://127.0.0.1:* ws://127.0.0.1:*"
+      "csp": "default-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data: blob: http://127.0.0.1:* ws://127.0.0.1:*; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* https: wss: ipc: http://ipc.localhost"
     }
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": "all",
+    "icon": ["icons/icon.png"],
+    "macOS": {
+      "files": {
+        "MacOS/sentinel-daemon": "../../target/release/sentinel-daemon"
+      }
+    }
   }
 }

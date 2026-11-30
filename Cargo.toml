@@ -5,6 +5,14 @@ members = [
   "crates/core",
   "crates/daemon",
   "crates/cli",
+  "crates/desktop",
+]
+# Plain `cargo build`/`cargo test` skip the Tauri shell; build it with `cargo tauri` or `-p sentinel-desktop`.
+default-members = [
+  "crates/protocol",
+  "crates/core",
+  "crates/daemon",
+  "crates/cli",
 ]
 
 [workspace.package]

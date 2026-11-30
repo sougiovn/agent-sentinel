@@ -1,5 +1,6 @@
-node_modules/
+node_modules
 dist/
 target/
 *.log
 SPEC.md
+crates/desktop/gen/

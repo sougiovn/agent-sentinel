@@ -7,7 +7,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@ui-sdk/solid";
-import { LOCAL_HOST_TARGET, api, type ActiveHostTarget } from "../lib/api";
+import { LOCAL_HOST_TARGET, api, localDaemonOrigin, type ActiveHostTarget } from "../lib/api";
 import type { RemoteHostStatus, RemoteTransport } from "../lib/types";
 import { Badge, INPUT_CLS, UiButton } from "./ui/primitives";
 
@@ -179,7 +179,7 @@ export function RemotesDialog(props: {
     }
     if (mode === "ssh_tunnel") {
       if (!sshTarget().trim()) {
-        setFormError("SSH target is required for SSH tunnel hosts (e.g. dev@my-server).");
+        setFormError("SSH target is required for SSH tunnel hosts (e.g. me@my-server).");
         return;
       }
       if (!Number.isFinite(portNum) || portNum < 1 || portNum > 65535) {
@@ -290,7 +290,7 @@ export function RemotesDialog(props: {
                   </Show>
                 </div>
                 <p class="font-mono text-[11px] text-muted-foreground">
-                  {window.location.origin} · always manages remote tunnels & host configuration
+                  {localDaemonOrigin()} · always manages remote tunnels & host configuration
                 </p>
               </div>
               <Show when={props.activeHostId !== "local"}>
@@ -509,7 +509,7 @@ export function RemotesDialog(props: {
                     type="text"
                     value={name()}
                     onInput={(e) => setName(e.currentTarget.value)}
-                    placeholder="Dev VPS"
+                    placeholder="My server"
                     class={INPUT_CLS}
                   />
                 </div>
@@ -563,7 +563,7 @@ export function RemotesDialog(props: {
                       type="text"
                       value={url()}
                       onInput={(e) => setUrl(e.currentTarget.value)}
-                      placeholder="https://my-server.my-tailnet.ts.net/apps/sentinel"
+                      placeholder="https://my-host.my-tailnet.ts.net/apps/sentinel"
                       class={`${INPUT_CLS} font-mono`}
                     />
                   </div>
@@ -576,7 +576,7 @@ export function RemotesDialog(props: {
                       type="text"
                       value={sshTarget()}
                       onInput={(e) => setSshTarget(e.currentTarget.value)}
-                      placeholder="dev@my-server"
+                      placeholder="me@my-server"
                       class={`${INPUT_CLS} font-mono`}
                     />
                   </div>

@@ -63,7 +63,40 @@ export function setActiveHost(host: ActiveHostTarget): void {
   };
 }
 
+interface DaemonConnectionInfo {
+  url: string;
+  ws_url: string;
+  token: string | null;
+  sentinel_home: string;
+  error: string | null;
+}
+
+type TauriInternals = { invoke: <T>(cmd: string, args?: unknown) => Promise<T> };
+
+// In a plain browser (vite dev, served by the daemon) the local daemon is the page's own
+// origin. Inside Tauri the page is served from tauri://localhost, so the shell hands over
+// the daemon's loopback URL and token instead.
+let localDaemon: { baseUrl: string; token: string | null } | null = null;
+
+export async function initLocalDaemon(): Promise<string | null> {
+  const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+  if (!tauri) return null;
+  try {
+    const info = await tauri.invoke<DaemonConnectionInfo>("daemon_connection");
+    if (info.error) return info.error;
+    localDaemon = { baseUrl: info.url.replace(/\/+$/, ""), token: info.token };
+    return null;
+  } catch (err) {
+    return `Could not read the daemon connection from the app: ${String(err)}`;
+  }
+}
+
+export function localDaemonOrigin(): string {
+  return localDaemon?.baseUrl ?? window.location.origin;
+}
+
 function getLocalToken(): string | null {
+  if (localDaemon) return localDaemon.token;
   const params = new URLSearchParams(window.location.search);
   return params.get("token") ?? localStorage.getItem("sentinel_token");
 }
@@ -94,7 +127,7 @@ async function fetchJson<T>(
 }
 
 async function localReq<T>(path: string, init?: RequestInit): Promise<T> {
-  return fetchJson<T>(path, getLocalToken(), init);
+  return fetchJson<T>(`${localDaemon?.baseUrl ?? ""}${path}`, getLocalToken(), init);
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -108,6 +141,10 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function wsUrl(path: string): string {
   if (!activeHost.baseUrl) {
+    if (localDaemon) {
+      const wsBase = localDaemon.baseUrl.replace(/^http:\/\//i, "ws://");
+      return `${wsBase}${appendTokenQuery(path, getLocalToken())}`;
+    }
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     return `${proto}//${window.location.host}${appendTokenQuery(path, getLocalToken())}`;
   }

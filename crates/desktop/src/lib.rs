@@ -1,8 +1,8 @@
-use std::net::TcpListener;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::Manager;
@@ -11,8 +11,11 @@ use tauri::Manager;
 pub struct DaemonConnectionInfo {
     pub url: String,
     pub ws_url: String,
-    pub token: String,
+    pub token: Option<String>,
     pub sentinel_home: String,
+    /// Set when the app could not reach or start the daemon; the UI shows it instead of
+    /// failing every request.
+    pub error: Option<String>,
 }
 
 struct DesktopState {
@@ -31,14 +34,72 @@ fn default_sentinel_home() -> PathBuf {
     home.join(".config").join("sentinel")
 }
 
-fn pick_loopback_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .map(|a| a.port())
-        .unwrap_or(47821)
+/// An app opened from Finder or the Dock gets launchd's PATH (/usr/bin:/bin:/usr/sbin:/sbin),
+/// so the daemon would not find gh, claude, npx, acli or rex. Ask the user's login shell for
+/// its PATH, and add the usual install locations in case the shell setup is slow or noisy.
+fn user_path() -> String {
+    let mut dirs: Vec<String> = Vec::new();
+    if let Some(p) = login_shell_path() {
+        dirs.extend(p.split(':').filter(|d| !d.is_empty()).map(String::from));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for d in [
+            ".local/share/mise/shims",
+            ".local/bin",
+            ".cargo/bin",
+            ".bun/bin",
+        ] {
+            dirs.push(home.join(d).display().to_string());
+        }
+    }
+    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+        dirs.push(d.to_string());
+    }
+    if let Ok(cur) = std::env::var("PATH") {
+        dirs.extend(cur.split(':').filter(|d| !d.is_empty()).map(String::from));
+    }
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| seen.insert(d.clone()));
+    dirs.join(":")
 }
 
-fn resolve_daemon_binary() -> PathBuf {
+fn login_shell_path() -> Option<String> {
+    const MARKER: &str = "__SENTINEL_PATH__";
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+    // Interactive (-i) so rc files that run `mise activate` or set PATH are read too.
+    let mut child = Command::new(shell)
+        .args(["-ilc", &format!("printf '\\n{MARKER}%s\\n' \"$PATH\"")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                let _ = child.kill();
+                return None;
+            }
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .find_map(|l| l.strip_prefix(MARKER).map(String::from))
+}
+
+fn find_on_path(bin: &str, path: &str) -> Option<PathBuf> {
+    path.split(':')
+        .map(|d| Path::new(d).join(bin))
+        .find(|c| c.is_file())
+}
+
+/// The bundled app ships `sentinel-daemon` in Contents/MacOS, and `cargo tauri dev` builds it
+/// into the same target dir, so look next to our own binary first.
+fn resolve_daemon_binary(path: &str) -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
@@ -47,55 +108,64 @@ fn resolve_daemon_binary() -> PathBuf {
             return sibling;
         }
     }
-    PathBuf::from("sentinel-daemon")
+    find_on_path("sentinel-daemon", path).unwrap_or_else(|| PathBuf::from("sentinel-daemon"))
 }
 
-/// Ensures `sentinel-daemon` is running detached (`setsid`) so closing the Tauri window
-/// never terminates active ACP agents, PTY terminals, or background pollers.
-fn ensure_detached_daemon(home: &Path) -> DaemonConnectionInfo {
-    let conn_file = home.join("daemon-connection.json");
-    if let Ok(raw) = std::fs::read_to_string(&conn_file)
-        && let Ok(existing) = serde_json::from_str::<serde_json::Value>(&raw)
-        && let (Some(url), Some(token)) = (
-            existing.get("url").and_then(|v| v.as_str()),
-            existing.get("token").and_then(|v| v.as_str()),
-        )
-        && let Some(addr) = url.strip_prefix("http://")
-        && std::net::TcpStream::connect_timeout(
-            &addr.parse().unwrap_or_else(|_| "127.0.0.1:47821".parse().unwrap()),
-            Duration::from_millis(250),
-        )
-        .is_ok()
-    {
-        return DaemonConnectionInfo {
-            url: url.to_string(),
-            ws_url: url.replacen("http://", "ws://", 1),
-            token: token.to_string(),
-            sentinel_home: home.display().to_string(),
+fn read_connection_file(home: &Path) -> Option<(String, Option<String>)> {
+    let raw = std::fs::read_to_string(home.join("daemon-connection.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let url = v.get("url")?.as_str()?.to_string();
+    let token = v.get("token").and_then(|t| t.as_str()).map(String::from);
+    Some((url, token))
+}
+
+fn connection(home: &Path, url: String, token: Option<String>) -> DaemonConnectionInfo {
+    DaemonConnectionInfo {
+        ws_url: url.replacen("http://", "ws://", 1),
+        url,
+        token,
+        sentinel_home: home.display().to_string(),
+        error: None,
+    }
+}
+
+fn failed(home: &Path, error: String) -> DaemonConnectionInfo {
+    DaemonConnectionInfo {
+        url: String::new(),
+        ws_url: String::new(),
+        token: None,
+        sentinel_home: home.display().to_string(),
+        error: Some(error),
+    }
+}
+
+/// Attaches to the daemon for this SENTINEL_HOME, or starts one detached (`setsid`) so closing
+/// the window never stops agents, terminals or pollers.
+fn ensure_daemon(home: &Path) -> DaemonConnectionInfo {
+    let socket = home.join("sentinel.sock");
+    if UnixStream::connect(&socket).is_ok() {
+        return match read_connection_file(home) {
+            Some((url, token)) => connection(home, url, token),
+            None => failed(
+                home,
+                "The Sentinel daemon is running without an HTTP listener. Run `sentinel restart`, then reopen the app.".into(),
+            ),
         };
     }
 
     let _ = std::fs::create_dir_all(home);
-    let port = pick_loopback_port();
-    let token = uuid::Uuid::new_v4().to_string();
-    let addr = format!("127.0.0.1:{port}");
-    let url = format!("http://{addr}");
-    let daemon_bin = resolve_daemon_binary();
+    let path = user_path();
+    let daemon_bin = resolve_daemon_binary(&path);
 
     let mut cmd = Command::new(&daemon_bin);
-    cmd.args([
-        "--sentinel-home",
-        &home.display().to_string(),
-        "--listen",
-        &addr,
-        "--token",
-        &token,
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::null());
+    cmd.arg("--sentinel-home")
+        .arg(home)
+        .args(["--listen", "127.0.0.1:0"])
+        .env("PATH", &path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
 
-    #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         unsafe {
@@ -108,22 +178,31 @@ fn ensure_detached_daemon(home: &Path) -> DaemonConnectionInfo {
         }
     }
 
-    let _ = cmd.spawn();
-
-    let _ = std::fs::write(
-        &conn_file,
-        serde_json::json!({ "url": url, "token": token }).to_string(),
-    );
-
-    DaemonConnectionInfo {
-        ws_url: format!("ws://{addr}"),
-        url,
-        token,
-        sentinel_home: home.display().to_string(),
+    if let Err(err) = cmd.spawn() {
+        return failed(
+            home,
+            format!("Could not start {}: {err}", daemon_bin.display()),
+        );
     }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if UnixStream::connect(&socket).is_ok()
+            && let Some((url, token)) = read_connection_file(home)
+        {
+            return connection(home, url, token);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    failed(
+        home,
+        format!(
+            "The Sentinel daemon did not start within 10s. See {}.",
+            home.join("sentinel.log").display()
+        ),
+    )
 }
 
-#[cfg(unix)]
 unsafe extern "C" {
     #[link_name = "setsid"]
     fn libc_setsid() -> i32;
@@ -137,7 +216,7 @@ fn daemon_connection(state: tauri::State<'_, DesktopState>) -> DaemonConnectionI
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let home = default_sentinel_home();
-    let conn = ensure_detached_daemon(&home);
+    let conn = ensure_daemon(&home);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
