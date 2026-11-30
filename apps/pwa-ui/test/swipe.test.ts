@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
   decideBidirectionalSwipeAxis,
+  decideRightDrawerOpenAxis,
   decideSwipeAxis,
   resolveSwipeTabIndex,
+  shouldCompleteDrawerSwipe,
   shouldCompleteSwipeBack,
 } from "../src/lib/swipe";
 
@@ -138,5 +140,47 @@ describe("bidirectional tab swipe gesture logic", () => {
         cancelled: true,
       }),
     ).toBe(1);
+  });
+});
+
+describe("right-side drawer swipe gesture logic", () => {
+  test("stays pending inside the initial deadzone", () => {
+    expect(decideRightDrawerOpenAxis(0, 0)).toBe("pending");
+    expect(decideRightDrawerOpenAxis(-6, 3)).toBe("pending");
+    expect(decideRightDrawerOpenAxis(5, -4)).toBe("pending");
+  });
+
+  test("locks horizontal only for clear right-to-left swipes", () => {
+    expect(decideRightDrawerOpenAxis(-18, 2)).toBe("horizontal");
+    expect(decideRightDrawerOpenAxis(-24, -10)).toBe("horizontal");
+  });
+
+  test("yields to vertical scrolls and left-to-right swipes (swipe-back)", () => {
+    expect(decideRightDrawerOpenAxis(-4, 20)).toBe("vertical");
+    expect(decideRightDrawerOpenAxis(-15, 16)).toBe("vertical");
+    expect(decideRightDrawerOpenAxis(20, 0)).toBe("vertical");
+  });
+
+  test("completes drawer swipe on sufficient distance or quick flick", () => {
+    expect(
+      shouldCompleteDrawerSwipe({ offsetX: 100, drawerWidth: 335, velocityPxPerMs: 0.1 }),
+    ).toBe(true);
+    expect(
+      shouldCompleteDrawerSwipe({ offsetX: 44, drawerWidth: 335, velocityPxPerMs: 0.55 }),
+    ).toBe(true);
+  });
+
+  test("cancels drawer swipe on short slow drag or cancelled touch", () => {
+    expect(
+      shouldCompleteDrawerSwipe({ offsetX: 30, drawerWidth: 335, velocityPxPerMs: 0.1 }),
+    ).toBe(false);
+    expect(
+      shouldCompleteDrawerSwipe({
+        offsetX: 200,
+        drawerWidth: 335,
+        velocityPxPerMs: 0.9,
+        cancelled: true,
+      }),
+    ).toBe(false);
   });
 });
