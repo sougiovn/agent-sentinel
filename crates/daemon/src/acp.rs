@@ -6,11 +6,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, ImageContent, InitializeRequest, Meta, NewSessionRequest,
-    PermissionOptionKind, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
-    SessionConfigOption as AcpConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, SessionNotification, SessionUpdate,
+    CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest, Meta,
+    NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    SessionConfigKind, SessionConfigOption as AcpConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOptions, SessionId as AcpSessionId, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest as AcpSetConfigOptionRequest, TextContent, Usage as AcpUsage,
     UsageUpdate,
 };
@@ -129,6 +129,7 @@ struct SessionState {
     approvals: HashMap<String, ApprovalSlot>,
     prompt_queue: VecDeque<QueuedPrompt>,
     turn_active: bool,
+    replaying_load: bool,
     active_message_id: Option<String>,
     active_thought_id: Option<String>,
 }
@@ -138,10 +139,162 @@ struct ManagedSession {
     cmd_tx: mpsc::UnboundedSender<SessionCommand>,
 }
 
+#[derive(Clone)]
+struct RoutedSession {
+    sentinel_session_id: String,
+    state: Arc<Mutex<SessionState>>,
+    notif_cfg: sentinel_core::config::NotificationsConfig,
+}
+
+struct PooledAcpAgent {
+    cx: ConnectionTo<Agent>,
+    supports_images: bool,
+    supports_load_session: bool,
+    routes: Arc<RwLock<HashMap<String, RoutedSession>>>,
+}
+
+/// Multiplexes multiple ACP sessions (including multi-bot Room members) over one shared
+/// child process per `(AgentKind, cmd_args)` pair, drastically cutting RAM for multi-bot rooms.
+struct AcpProcessPool {
+    entries: Mutex<HashMap<(AgentKind, Vec<String>), Arc<PooledAcpAgent>>>,
+}
+
+impl AcpProcessPool {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    async fn get_or_spawn(
+        &self,
+        agent: AgentKind,
+        cmd_args: Vec<String>,
+        store: Store,
+        events: broadcast::Sender<DaemonEvent>,
+    ) -> Result<Arc<PooledAcpAgent>> {
+        let key = (agent, cmd_args.clone());
+        let mut guard = self.entries.lock().await;
+        if let Some(existing) = guard.get(&key)
+            && existing.cx.termination().is_none()
+        {
+            return Ok(Arc::clone(existing));
+        }
+
+        info!(?agent, cmd = ?cmd_args, "spawning shared multiplexed ACP agent process");
+        let acp_agent = AcpAgent::from_args(cmd_args)
+            .map_err(|err| anyhow!("failed to build ACP command: {err}"))?;
+
+        let routes: Arc<RwLock<HashMap<String, RoutedSession>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+        let notif_routes = Arc::clone(&routes);
+        let notif_store = store.clone();
+        let notif_events = events.clone();
+
+        let perm_routes = Arc::clone(&routes);
+        let perm_store = store.clone();
+        let perm_events = events.clone();
+
+        let init_routes = Arc::clone(&routes);
+        let (ready_tx, ready_rx) = oneshot::channel::<Result<Arc<PooledAcpAgent>>>();
+        let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
+        let ready_tx_err = Arc::clone(&ready_tx);
+
+        tokio::spawn(async move {
+            let res = agent_client_protocol::Client
+                .v1()
+                .name("agent-sentinel")
+                .on_receive_notification(
+                    async move |notification: SessionNotification, _cx| {
+                        let native_id = notification.session_id.0.as_ref();
+                        let routed = notif_routes.read().await.get(native_id).cloned();
+                        if let Some(target) = routed {
+                            handle_session_update(
+                                &target.sentinel_session_id,
+                                notification.update,
+                                &target.state,
+                                &notif_store,
+                                &notif_events,
+                            )
+                            .await;
+                        }
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
+                .on_receive_request(
+                    async move |request: RequestPermissionRequest, responder, _cx| {
+                        let native_id = request.session_id.0.as_ref();
+                        let routed = perm_routes.read().await.get(native_id).cloned();
+                        let Some(target) = routed else {
+                            let _ = responder.respond(RequestPermissionResponse::new(
+                                RequestPermissionOutcome::Cancelled,
+                            ));
+                            return Ok(());
+                        };
+                        handle_permission_request(
+                            target,
+                            request,
+                            responder,
+                            &perm_store,
+                            &perm_events,
+                        )
+                        .await;
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_with(acp_agent, move |cx: ConnectionTo<Agent>| async move {
+                    let init = cx
+                        .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                        .block_task()
+                        .await?;
+                    let supports_images = init.agent_capabilities.prompt_capabilities.image;
+                    let supports_load_session = init.agent_capabilities.load_session;
+                    info!(
+                        ?agent,
+                        agent_info = ?init.agent_info,
+                        supports_images,
+                        supports_load_session,
+                        "multiplexed ACP agent initialized"
+                    );
+                    let pooled = Arc::new(PooledAcpAgent {
+                        cx: cx.clone(),
+                        supports_images,
+                        supports_load_session,
+                        routes: init_routes,
+                    });
+                    if let Some(tx) = ready_tx.lock().await.take() {
+                        let _ = tx.send(Ok(pooled));
+                    }
+                    // Keep the shared ACP process alive until its transport terminates.
+                    let term = cx.terminated().await;
+                    warn!(?agent, ?term, "shared ACP agent process terminated");
+                    Ok(())
+                })
+                .await;
+
+            if let Err(err) = res {
+                error!(?agent, %err, "shared ACP agent process failed");
+                if let Some(tx) = ready_tx_err.lock().await.take() {
+                    let _ = tx.send(Err(anyhow!("ACP process failed during init: {err}")));
+                }
+            }
+        });
+
+        let pooled = ready_rx
+            .await
+            .map_err(|_| anyhow!("ACP agent process exited before completing initialize"))??;
+        guard.insert(key, Arc::clone(&pooled));
+        Ok(pooled)
+    }
+}
+
 /// Default `AgentRuntime` implementation speaking ACP (JSON-RPC 2.0 over stdio),
 /// backed by SQLite (`Store`) so sessions and timelines persist across daemon restarts.
 pub struct AcpRuntimeManager {
     sessions: Arc<RwLock<HashMap<String, ManagedSession>>>,
+    pool: Arc<AcpProcessPool>,
     store: Store,
     config: Arc<RwLock<SentinelConfig>>,
     daemon_events: broadcast::Sender<DaemonEvent>,
@@ -155,6 +308,7 @@ impl AcpRuntimeManager {
     ) -> Self {
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
+            pool: Arc::new(AcpProcessPool::new()),
             store,
             config,
             daemon_events,
@@ -198,6 +352,7 @@ impl AcpRuntimeManager {
             approvals: HashMap::new(),
             prompt_queue: VecDeque::new(),
             turn_active: false,
+            replaying_load: false,
             active_message_id: None,
             active_thought_id: None,
         }));
@@ -223,17 +378,23 @@ impl AcpRuntimeManager {
         let notif_cfg = cfg.notifications.clone();
         let events = self.daemon_events.clone();
         let store = self.store.clone();
+        let pool = Arc::clone(&self.pool);
+        let sessions_map = Arc::clone(&self.sessions);
         let session_id = summary.id.clone();
+        let agent = summary.agent;
         let cwd = summary.cwd.clone();
         let worker_state = Arc::clone(&state);
 
         tokio::spawn(async move {
             run_acp_session(
                 session_id,
+                agent,
                 cmd_args,
                 cwd,
                 worker_state,
                 cmd_rx,
+                pool,
+                sessions_map,
                 store,
                 notif_cfg,
                 events,
@@ -658,45 +819,190 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 }
 
+async fn handle_permission_request(
+    target: RoutedSession,
+    request: RequestPermissionRequest,
+    responder: agent_client_protocol::Responder<
+        RequestPermissionResponse,
+        agent_client_protocol::V1,
+    >,
+    store: &Store,
+    events: &broadcast::Sender<DaemonEvent>,
+) {
+    let perm_mode = target.state.lock().await.summary.permission_mode;
+
+    // Honor per-session permission policy (`AutoAll` / `AutoEdit`) automatically.
+    let auto_approve = match perm_mode {
+        PermissionMode::AutoAll => true,
+        PermissionMode::AutoEdit => {
+            let kind_dbg = format!("{:?}", request.tool_call.fields.kind).to_lowercase();
+            kind_dbg.contains("edit") || kind_dbg.contains("read")
+        }
+        PermissionMode::Ask => false,
+    };
+
+    if auto_approve {
+        let chosen = [
+            PermissionOptionKind::AllowOnce,
+            PermissionOptionKind::AllowAlways,
+        ]
+        .iter()
+        .find_map(|kind| {
+            request
+                .options
+                .iter()
+                .find(|opt| opt.kind == *kind)
+                .map(|opt| opt.option_id.clone())
+        });
+        let outcome = match chosen {
+            Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
+            None => RequestPermissionOutcome::Cancelled,
+        };
+        let _ = responder.respond(RequestPermissionResponse::new(outcome));
+        return;
+    }
+
+    let req_id = Uuid::new_v4().to_string();
+    let ts = now_ms();
+    let options: Vec<PermissionOptionDto> = request
+        .options
+        .iter()
+        .map(|opt| PermissionOptionDto {
+            option_id: opt.option_id.0.to_string(),
+            name: opt.name.clone(),
+            kind: format!("{:?}", opt.kind).to_lowercase(),
+        })
+        .collect();
+
+    let tool_call_id = request.tool_call.tool_call_id.0.to_string();
+    let title = request
+        .tool_call
+        .fields
+        .title
+        .clone()
+        .unwrap_or_else(|| "Tool permission request".to_string());
+    let raw_input = request.tool_call.fields.raw_input.clone();
+
+    let approval = PendingApproval {
+        request_id: req_id.clone(),
+        session_id: target.sentinel_session_id.clone(),
+        tool_call_id: tool_call_id.clone(),
+        title: title.clone(),
+        raw_input,
+        options: options.clone(),
+        created_at_ms: ts,
+    };
+
+    let timeline_item = TimelineItem::PermissionRequest {
+        request_id: req_id.clone(),
+        tool_call_id,
+        title,
+        options,
+        resolved_option_id: None,
+        cancelled: false,
+        ts_ms: ts,
+    };
+
+    let (reply_tx, reply_rx) = oneshot::channel::<Option<String>>();
+
+    let updated_summary = {
+        let mut st = target.state.lock().await;
+        st.approvals.insert(
+            req_id.clone(),
+            ApprovalSlot {
+                approval: approval.clone(),
+                responder_tx: Some(reply_tx),
+            },
+        );
+        st.timeline.push(timeline_item.clone());
+        st.summary.pending_approvals = st.approvals.len();
+        st.summary.status = SessionStatus::WaitingApproval;
+        st.summary.updated_at_ms = ts;
+        st.summary.clone()
+    };
+
+    let _ = store.save_approval(&approval);
+    let _ = store.append_acp_event(&target.sentinel_session_id, &timeline_item, ts);
+    let _ = store.update_session_runtime_state(
+        &target.sentinel_session_id,
+        "waiting_approval",
+        true,
+        None,
+        None,
+        ts,
+    );
+
+    let _ = events.send(DaemonEvent::TimelineItem {
+        session_id: target.sentinel_session_id.clone(),
+        item: timeline_item,
+    });
+    let _ = events.send(DaemonEvent::ApprovalRequested {
+        approval: approval.clone(),
+    });
+    let _ = events.send(DaemonEvent::SessionUpdated {
+        session: updated_summary.clone(),
+    });
+    emit_notification(
+        &target.notif_cfg,
+        events,
+        "approvalNeeded",
+        format!("Approval needed · {}", updated_summary.title),
+        approval.title.clone(),
+        Some(target.sentinel_session_id.clone()),
+        None,
+    );
+
+    tokio::spawn(async move {
+        let outcome = match reply_rx.await {
+            Ok(Some(chosen_id)) => {
+                if let Some(opt) = request
+                    .options
+                    .into_iter()
+                    .find(|o| o.option_id.0.as_ref() == chosen_id)
+                {
+                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                        opt.option_id,
+                    ))
+                } else {
+                    RequestPermissionOutcome::Cancelled
+                }
+            }
+            _ => RequestPermissionOutcome::Cancelled,
+        };
+        if let Err(err) = responder.respond(RequestPermissionResponse::new(outcome)) {
+            warn!(%err, "failed to respond to ACP permission request");
+        }
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_acp_session(
     session_id: String,
+    agent: AgentKind,
     cmd_args: Vec<String>,
     cwd: String,
     state: Arc<Mutex<SessionState>>,
     mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
+    pool: Arc<AcpProcessPool>,
+    sessions_map: Arc<RwLock<HashMap<String, ManagedSession>>>,
     store: Store,
     notif_cfg: sentinel_core::config::NotificationsConfig,
     events: broadcast::Sender<DaemonEvent>,
 ) {
-    info!(session = %session_id, cmd = ?cmd_args, %cwd, "starting ACP agent process");
-
-    let acp_agent = match AcpAgent::from_args(cmd_args) {
-        Ok(a) => a,
+    let pooled = match pool
+        .get_or_spawn(agent, cmd_args, store.clone(), events.clone())
+        .await
+    {
+        Ok(p) => p,
         Err(err) => {
-            mark_error(
-                &session_id,
-                &state,
-                &store,
-                &events,
-                format!("failed to build ACP command: {err}"),
-            )
-            .await;
+            mark_error(&session_id, &state, &store, &events, err.to_string()).await;
+            sessions_map.write().await.remove(&session_id);
             return;
         }
     };
 
-    let notif_state = Arc::clone(&state);
-    let notif_store = store.clone();
-    let notif_events = events.clone();
-    let notif_sid = session_id.clone();
-
-    let perm_state = Arc::clone(&state);
-    let perm_store = store.clone();
-    let perm_events = events.clone();
-    let perm_notif_cfg = notif_cfg.clone();
-    let perm_sid = session_id.clone();
-
+    let cx = pooled.cx.clone();
+    let supports_images = pooled.supports_images;
     let conn_state = Arc::clone(&state);
     let conn_store = store.clone();
     let conn_events = events.clone();
@@ -704,267 +1010,193 @@ async fn run_acp_session(
     let conn_sid = session_id.clone();
     let conn_cwd = cwd.clone();
 
-    let result = agent_client_protocol::Client
-        .v1()
-        .name("agent-sentinel")
-        .on_receive_notification(
-            async move |notification: SessionNotification, _cx| {
-                handle_session_update(
-                    &notif_sid,
-                    notification.update,
-                    &notif_state,
-                    &notif_store,
-                    &notif_events,
-                )
-                .await;
-                Ok(())
-            },
-            agent_client_protocol::on_receive_notification!(),
-        )
-        .on_receive_request(
-            async move |request: RequestPermissionRequest, responder, _cx| {
-                let perm_mode = perm_state.lock().await.summary.permission_mode;
+    let persisted_native = conn_state.lock().await.summary.native_session_id.clone();
+    let routed_entry = RoutedSession {
+        sentinel_session_id: conn_sid.clone(),
+        state: Arc::clone(&conn_state),
+        notif_cfg: conn_notif_cfg.clone(),
+    };
 
-                // Honor per-session permission policy (`AutoAll` / `AutoEdit`) automatically.
-                let auto_approve = match perm_mode {
-                    PermissionMode::AutoAll => true,
-                    PermissionMode::AutoEdit => {
-                        let kind_dbg = format!("{:?}", request.tool_call.fields.kind).to_lowercase();
-                        kind_dbg.contains("edit") || kind_dbg.contains("read")
-                    }
-                    PermissionMode::Ask => false,
-                };
+    // Phase 3: Attempt `session/load` when resuming an existing native ACP session.
+    // Fall back seamlessly to `session/new` (resetting room cursor so history rehydrates).
+    let mut loaded_result: Option<(AcpSessionId, Vec<SessionConfigOptionInfo>)> = None;
+    if let Some(existing_native) = persisted_native.as_deref()
+        && !existing_native.trim().is_empty()
+        && pooled.supports_load_session
+    {
+        {
+            let mut st = conn_state.lock().await;
+            st.replaying_load = true;
+        }
+        pooled
+            .routes
+            .write()
+            .await
+            .insert(existing_native.to_string(), routed_entry.clone());
 
-                if auto_approve {
-                    let chosen = [
-                        PermissionOptionKind::AllowOnce,
-                        PermissionOptionKind::AllowAlways,
-                    ]
-                    .iter()
-                    .find_map(|kind| {
-                        request
-                            .options
-                            .iter()
-                            .find(|opt| opt.kind == *kind)
-                            .map(|opt| opt.option_id.clone())
-                    });
-                    let outcome = match chosen {
-                        Some(id) => RequestPermissionOutcome::Selected(
-                            SelectedPermissionOutcome::new(id),
-                        ),
-                        None => RequestPermissionOutcome::Cancelled,
-                    };
-                    let _ = responder.respond(RequestPermissionResponse::new(outcome));
-                    return Ok(());
+        match cx
+            .send_request(LoadSessionRequest::new(
+                AcpSessionId::new(existing_native),
+                PathBuf::from(&conn_cwd),
+            ))
+            .block_task()
+            .await
+        {
+            Ok(load_resp) => {
+                {
+                    let mut st = conn_state.lock().await;
+                    st.replaying_load = false;
                 }
-
-                let req_id = Uuid::new_v4().to_string();
-                let ts = now_ms();
-                let options: Vec<PermissionOptionDto> = request
-                    .options
-                    .iter()
-                    .map(|opt| PermissionOptionDto {
-                        option_id: opt.option_id.0.to_string(),
-                        name: opt.name.clone(),
-                        kind: format!("{:?}", opt.kind).to_lowercase(),
-                    })
-                    .collect();
-
-                let tool_call_id = request.tool_call.tool_call_id.0.to_string();
-                let title = request
-                    .tool_call
-                    .fields
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| "Tool permission request".to_string());
-                let raw_input = request.tool_call.fields.raw_input.clone();
-
-                let approval = PendingApproval {
-                    request_id: req_id.clone(),
-                    session_id: perm_sid.clone(),
-                    tool_call_id: tool_call_id.clone(),
-                    title: title.clone(),
-                    raw_input,
-                    options: options.clone(),
-                    created_at_ms: ts,
-                };
-
-                let timeline_item = TimelineItem::PermissionRequest {
-                    request_id: req_id.clone(),
-                    tool_call_id,
-                    title,
-                    options,
-                    resolved_option_id: None,
-                    cancelled: false,
-                    ts_ms: ts,
-                };
-
-                let (reply_tx, reply_rx) = oneshot::channel::<Option<String>>();
-
-                let updated_summary = {
-                    let mut st = perm_state.lock().await;
-                    st.approvals.insert(
-                        req_id.clone(),
-                        ApprovalSlot {
-                            approval: approval.clone(),
-                            responder_tx: Some(reply_tx),
-                        },
-                    );
-                    st.timeline.push(timeline_item.clone());
-                    st.summary.pending_approvals = st.approvals.len();
-                    st.summary.status = SessionStatus::WaitingApproval;
-                    st.summary.updated_at_ms = ts;
-                    st.summary.clone()
-                };
-
-                let _ = perm_store.save_approval(&approval);
-                let _ = perm_store.append_acp_event(&perm_sid, &timeline_item, ts);
-                let _ = perm_store.update_session_runtime_state(
-                    &perm_sid,
-                    "waiting_approval",
-                    true,
-                    None,
-                    None,
-                    ts,
+                let opts = convert_acp_config_options(
+                    load_resp.config_options.as_deref().unwrap_or(&[]),
                 );
-
-                let _ = perm_events.send(DaemonEvent::TimelineItem {
-                    session_id: perm_sid.clone(),
-                    item: timeline_item,
-                });
-                let _ = perm_events.send(DaemonEvent::ApprovalRequested {
-                    approval: approval.clone(),
-                });
-                let _ = perm_events.send(DaemonEvent::SessionUpdated {
-                    session: updated_summary.clone(),
-                });
-                emit_notification(
-                    &perm_notif_cfg,
-                    &perm_events,
-                    "approvalNeeded",
-                    format!("Approval needed · {}", updated_summary.title),
-                    approval.title.clone(),
-                    Some(perm_sid.clone()),
-                    None,
+                info!(
+                    session = %conn_sid,
+                    native = %existing_native,
+                    "resumed existing ACP session via session/load"
                 );
+                loaded_result = Some((AcpSessionId::new(existing_native), opts));
+            }
+            Err(err) => {
+                {
+                    let mut st = conn_state.lock().await;
+                    st.replaying_load = false;
+                }
+                pooled.routes.write().await.remove(existing_native);
+                warn!(
+                    session = %conn_sid,
+                    native = %existing_native,
+                    %err,
+                    "ACP session/load failed; falling back to session/new"
+                );
+                // If this session is a Room bot member, reset its cursor so the next turn
+                // automatically rehydrates the fresh ACP session from room_messages.
+                if let Ok(Some(member)) = conn_store.get_room_member_by_session(&conn_sid) {
+                    let _ = conn_store.update_room_member_cursor(&member.room_id, &member.handle, 0);
+                }
+            }
+        }
+    }
 
-                tokio::spawn(async move {
-                    let outcome = match reply_rx.await {
-                        Ok(Some(chosen_id)) => {
-                            if let Some(opt) = request
-                                .options
-                                .into_iter()
-                                .find(|o| o.option_id.0.as_ref() == chosen_id)
-                            {
-                                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                                    opt.option_id,
-                                ))
-                            } else {
-                                RequestPermissionOutcome::Cancelled
-                            }
-                        }
-                        _ => RequestPermissionOutcome::Cancelled,
-                    };
-                    if let Err(err) = responder.respond(RequestPermissionResponse::new(outcome)) {
-                        warn!(%err, "failed to respond to ACP permission request");
-                    }
-                });
-
-                Ok(())
-            },
-            agent_client_protocol::on_receive_request!(),
-        )
-        .connect_with(acp_agent, move |cx: ConnectionTo<Agent>| async move {
-            let init = cx
-                .send_request(InitializeRequest::new(ProtocolVersion::V1))
-                .block_task()
-                .await?;
-            let supports_images = init.agent_capabilities.prompt_capabilities.image;
-            info!(
-                session = %conn_sid,
-                agent_info = ?init.agent_info,
-                supports_images,
-                "ACP initialized"
-            );
-
-            let new_sess = cx
+    let (native_sid, mut resolved_config_opts) = match loaded_result {
+        Some((sid, opts)) => (sid, opts),
+        None => {
+            let new_sess = match cx
                 .send_request(NewSessionRequest::new(PathBuf::from(&conn_cwd)))
                 .block_task()
-                .await?;
-            let native_sid = new_sess.session_id;
-            let native_str = native_sid.0.to_string();
-            info!(session = %conn_sid, native = %native_str, "ACP session created");
-
-            let mut resolved_config_opts =
-                convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
-
-            // If the session was created with an explicit model/effort preference that differs
-            // from the agent's default, apply it via ACP session/set_config_option right away.
-            let (requested_model, requested_effort) = {
-                let st = conn_state.lock().await;
-                (st.summary.model.clone(), st.summary.effort.clone())
-            };
-            if let Some(req_model) = requested_model
-                && let Some((cfg_id, target_val)) =
-                    find_matching_config_value(&resolved_config_opts, "model", &req_model)
-                && let Ok(resp) = cx
-                    .send_request(AcpSetConfigOptionRequest::new(
-                        native_sid.clone(),
-                        cfg_id,
-                        target_val.as_str(),
-                    ))
-                    .block_task()
-                    .await
+                .await
             {
-                resolved_config_opts = convert_acp_config_options(&resp.config_options);
-            }
-            if let Some(req_effort) = requested_effort
-                && let Some((cfg_id, target_val)) =
-                    find_matching_config_value(&resolved_config_opts, "thought_level", &req_effort)
-                && let Ok(resp) = cx
-                    .send_request(AcpSetConfigOptionRequest::new(
-                        native_sid.clone(),
-                        cfg_id,
-                        target_val.as_str(),
-                    ))
-                    .block_task()
-                    .await
-            {
-                resolved_config_opts = convert_acp_config_options(&resp.config_options);
-            }
-
-            {
-                let ts = now_ms();
-                let mut st = conn_state.lock().await;
-                st.summary.native_session_id = Some(native_str.clone());
-                st.summary.status = SessionStatus::Idle;
-                st.summary.updated_at_ms = ts;
-                if !resolved_config_opts.is_empty() {
-                    apply_config_options_to_summary(&mut st.summary, resolved_config_opts);
+                Ok(r) => r,
+                Err(err) => {
+                    mark_error(
+                        &conn_sid,
+                        &conn_state,
+                        &conn_store,
+                        &conn_events,
+                        format!("ACP session/new failed: {err}"),
+                    )
+                    .await;
+                    sessions_map.write().await.remove(&conn_sid);
+                    return;
                 }
-                let model_snap = st.summary.model.clone();
-                let effort_snap = st.summary.effort.clone();
-                let _ = conn_store.update_session_runtime_state(
-                    &conn_sid,
-                    "idle",
-                    true,
-                    Some(&native_str),
-                    None,
-                    ts,
-                );
-                let _ = conn_store.update_session_model_and_effort(
-                    &conn_sid,
-                    model_snap.as_deref(),
-                    effort_snap.as_deref(),
-                    ts,
-                );
-                let _ = conn_events.send(DaemonEvent::SessionUpdated {
-                    session: st.summary.clone(),
-                });
-            }
+            };
+            let sid = new_sess.session_id;
+            let native_str = sid.0.to_string();
+            pooled
+                .routes
+                .write()
+                .await
+                .insert(native_str.clone(), routed_entry);
+            info!(session = %conn_sid, native = %native_str, "ACP session created");
+            let opts =
+                convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
+            (sid, opts)
+        }
+    };
+    let native_str = native_sid.0.to_string();
 
-            'cmd_loop: while let Some(cmd) = cmd_rx.recv().await {
-                match cmd {
+    // If the session was created with an explicit model/effort preference that differs
+    // from the agent's default, apply it via ACP session/set_config_option right away.
+    let (requested_model, requested_effort) = {
+        let st = conn_state.lock().await;
+        (st.summary.model.clone(), st.summary.effort.clone())
+    };
+    if let Some(req_model) = requested_model
+        && let Some((cfg_id, target_val)) =
+            find_matching_config_value(&resolved_config_opts, "model", &req_model)
+        && let Ok(resp) = cx
+            .send_request(AcpSetConfigOptionRequest::new(
+                native_sid.clone(),
+                cfg_id,
+                target_val.as_str(),
+            ))
+            .block_task()
+            .await
+    {
+        resolved_config_opts = convert_acp_config_options(&resp.config_options);
+    }
+    if let Some(req_effort) = requested_effort
+        && let Some((cfg_id, target_val)) =
+            find_matching_config_value(&resolved_config_opts, "thought_level", &req_effort)
+        && let Ok(resp) = cx
+            .send_request(AcpSetConfigOptionRequest::new(
+                native_sid.clone(),
+                cfg_id,
+                target_val.as_str(),
+            ))
+            .block_task()
+            .await
+    {
+        resolved_config_opts = convert_acp_config_options(&resp.config_options);
+    }
+
+    {
+        let ts = now_ms();
+        let mut st = conn_state.lock().await;
+        st.summary.native_session_id = Some(native_str.clone());
+        st.summary.status = SessionStatus::Idle;
+        st.summary.updated_at_ms = ts;
+        if !resolved_config_opts.is_empty() {
+            apply_config_options_to_summary(&mut st.summary, resolved_config_opts);
+        }
+        let model_snap = st.summary.model.clone();
+        let effort_snap = st.summary.effort.clone();
+        let opts_snap = st.summary.config_options.clone();
+        let _ = conn_store.update_session_runtime_state(
+            &conn_sid,
+            "idle",
+            true,
+            Some(&native_str),
+            None,
+            ts,
+        );
+        let _ = conn_store.update_session_model_and_effort(
+            &conn_sid,
+            model_snap.as_deref(),
+            effort_snap.as_deref(),
+            ts,
+        );
+        if !opts_snap.is_empty() {
+            let _ = conn_store.update_session_config_options(&conn_sid, &opts_snap, ts);
+        }
+        let _ = conn_events.send(DaemonEvent::SessionUpdated {
+            session: st.summary.clone(),
+        });
+    }
+
+    let mut terminated_by_transport = false;
+    'cmd_loop: loop {
+        let cmd = tokio::select! {
+            maybe = cmd_rx.recv() => match maybe {
+                Some(c) => c,
+                None => break 'cmd_loop,
+            },
+            _ = cx.terminated() => {
+                terminated_by_transport = true;
+                break 'cmd_loop;
+            }
+        };
+        match cmd {
                     SessionCommand::Stop => break,
                     SessionCommand::Cancel => {
                         let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
@@ -1279,29 +1511,35 @@ async fn run_acp_session(
                                 }
                             }
                         }
-                    }
-                }
             }
+        }
+    }
 
-            Ok(())
-        })
-        .await;
+    pooled.routes.write().await.remove(&native_str);
+    sessions_map.write().await.remove(&conn_sid);
 
-    match result {
-        Ok(()) => {
-            let ts = now_ms();
-            let mut st = state.lock().await;
+    if terminated_by_transport {
+        // Shared ACP process exited unexpectedly; return session to idle so next prompt respawns cleanly.
+        let ts = now_ms();
+        let updated = {
+            let mut st = conn_state.lock().await;
+            st.turn_active = false;
+            st.summary.status = SessionStatus::Idle;
+            st.summary.updated_at_ms = ts;
+            st.summary.clone()
+        };
+        let _ = conn_store.update_session_runtime_state(&conn_sid, "idle", false, None, None, ts);
+        let _ = conn_events.send(DaemonEvent::SessionUpdated { session: updated });
+    } else {
+        let ts = now_ms();
+        let updated = {
+            let mut st = conn_state.lock().await;
             st.summary.status = SessionStatus::Exited;
             st.summary.updated_at_ms = ts;
-            let _ = store.update_session_runtime_state(&session_id, "exited", false, None, None, ts);
-            let _ = events.send(DaemonEvent::SessionUpdated {
-                session: st.summary.clone(),
-            });
-        }
-        Err(err) => {
-            error!(session = %session_id, %err, "ACP session terminated with error");
-            mark_error(&session_id, &state, &store, &events, err.to_string()).await;
-        }
+            st.summary.clone()
+        };
+        let _ = conn_store.update_session_runtime_state(&conn_sid, "exited", false, None, None, ts);
+        let _ = conn_events.send(DaemonEvent::SessionUpdated { session: updated });
     }
 }
 
@@ -1485,8 +1723,15 @@ async fn handle_session_update(
     events: &broadcast::Sender<DaemonEvent>,
 ) {
     let ts = now_ms();
+    // During ACP `session/load`, agents may replay historical message/tool chunks that are
+    // already persisted in SQLite `acp_events`. Ignore replayed content chunks while still
+    // capturing `ConfigOptionUpdate` and `UsageUpdate`.
+    let is_replaying = state.lock().await.replaying_load;
     match update {
         SessionUpdate::AgentMessageChunk(chunk) => {
+            if is_replaying {
+                return;
+            }
             if let Some(delta) = extract_text(&chunk.content) {
                 let msg_id = {
                     let mut st = state.lock().await;
@@ -1521,6 +1766,9 @@ async fn handle_session_update(
             }
         }
         SessionUpdate::AgentThoughtChunk(chunk) => {
+            if is_replaying {
+                return;
+            }
             if let Some(delta) = extract_text(&chunk.content) {
                 let thought_id = {
                     let mut st = state.lock().await;
@@ -1555,6 +1803,9 @@ async fn handle_session_update(
             }
         }
         SessionUpdate::ToolCall(tc) => {
+            if is_replaying {
+                return;
+            }
             let item = TimelineItem::ToolCall {
                 tool_call_id: tc.tool_call_id.0.to_string(),
                 title: tc.title,
@@ -1576,6 +1827,9 @@ async fn handle_session_update(
             });
         }
         SessionUpdate::ToolCallUpdate(upd) => {
+            if is_replaying {
+                return;
+            }
             let tc_id = upd.tool_call_id.0.to_string();
             let updated_item = {
                 let mut st = state.lock().await;
@@ -1651,7 +1905,7 @@ async fn handle_session_update(
         }
         SessionUpdate::ConfigOptionUpdate(upd) => {
             let opts = convert_acp_config_options(&upd.config_options);
-            let (updated, model_snap, effort_snap) = {
+            let (updated, model_snap, effort_snap, opts_snap) = {
                 let mut st = state.lock().await;
                 apply_config_options_to_summary(&mut st.summary, opts);
                 st.summary.updated_at_ms = ts;
@@ -1659,6 +1913,7 @@ async fn handle_session_update(
                     st.summary.clone(),
                     st.summary.model.clone(),
                     st.summary.effort.clone(),
+                    st.summary.config_options.clone(),
                 )
             };
             let _ = store.update_session_model_and_effort(
@@ -1667,6 +1922,9 @@ async fn handle_session_update(
                 effort_snap.as_deref(),
                 ts,
             );
+            if !opts_snap.is_empty() {
+                let _ = store.update_session_config_options(session_id, &opts_snap, ts);
+            }
             let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
         }
         _ => {}
@@ -1798,7 +2056,7 @@ async fn execute_set_config_option(
 
     let opts = convert_acp_config_options(&resp.config_options);
     let ts = now_ms();
-    let (updated, model_snap, effort_snap) = {
+    let (updated, model_snap, effort_snap, opts_snap) = {
         let mut st = state.lock().await;
         apply_config_options_to_summary(&mut st.summary, opts);
         st.summary.updated_at_ms = ts;
@@ -1806,6 +2064,7 @@ async fn execute_set_config_option(
             st.summary.clone(),
             st.summary.model.clone(),
             st.summary.effort.clone(),
+            st.summary.config_options.clone(),
         )
     };
     let _ = store.update_session_model_and_effort(
@@ -1814,6 +2073,9 @@ async fn execute_set_config_option(
         effort_snap.as_deref(),
         ts,
     );
+    if !opts_snap.is_empty() {
+        let _ = store.update_session_config_options(session_id, &opts_snap, ts);
+    }
     let _ = events.send(DaemonEvent::SessionUpdated {
         session: updated.clone(),
     });

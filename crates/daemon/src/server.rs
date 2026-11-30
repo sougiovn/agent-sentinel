@@ -16,11 +16,14 @@ use sentinel_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_fi
 use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_core::worktrees::{create_isolated_worktree, remove_isolated_worktree};
 use sentinel_protocol::{
-    AgentKind, AttachMultiplexerRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent,
-    DaemonStatus, DiffScope, DraftRequest, PromptImage, PromptRequest, PushSubscribeRequest,
-    PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest, ResolveCommentRequest,
-    RuntimeKind, SetPermissionModeRequest, SetSessionConfigOptionRequest, StageFileRequest,
-    TerminalClientMsg, TerminalServerMsg, UpdateAgentConfigRequest, WatchPrRequest,
+    AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
+    CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus,
+    DiffScope, DraftRequest, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
+    PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest,
+    ResolveCommentRequest, RuntimeKind, SendRoomMessageRequest, SetPermissionModeRequest,
+    SetSessionConfigOptionRequest, StageFileRequest, SyncBotFilesRequest, TerminalClientMsg,
+    TerminalServerMsg, UpdateAgentConfigRequest, UpdateBotRequest, UpdateRoomRequest,
+    WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -33,6 +36,7 @@ use crate::engine::SentinelEngine;
 use crate::mux::MultiplexerRegistry;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
+use crate::rooms::RoomManager;
 use crate::traits::{AgentRuntime, TerminalBackend, TerminalStreamEvent};
 
 #[derive(Clone)]
@@ -44,6 +48,7 @@ pub struct AppState {
     pub auth_token: Option<String>,
     pub static_dir: Option<PathBuf>,
     pub agents: Arc<dyn AgentRuntime>,
+    pub rooms: Arc<RoomManager>,
     pub terminals: Arc<dyn TerminalBackend>,
     pub multiplexers: Arc<MultiplexerRegistry>,
     pub remotes: Arc<RemoteHostManager>,
@@ -56,6 +61,13 @@ pub struct AppState {
 #[derive(Debug, Deserialize)]
 pub struct TokenQuery {
     token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListSessionsQuery {
+    token: Option<String>,
+    #[serde(default)]
+    include_room_members: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -190,6 +202,37 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/approvals/{request_id}",
             post(resolve_approval),
         )
+        .route(
+            "/api/sessions/{id}/promote-room",
+            post(promote_session_to_room),
+        )
+        // Multi-Agent Bots & Rooms
+        .route("/api/bots", get(list_bots).post(create_bot))
+        .route("/api/bots/sync-files", post(sync_bot_files))
+        .route(
+            "/api/bots/{id}",
+            get(get_bot)
+                .patch(update_bot)
+                .delete(delete_bot),
+        )
+        .route("/api/rooms", get(list_rooms).post(create_room))
+        .route(
+            "/api/rooms/{id}",
+            get(get_room)
+                .patch(update_room)
+                .delete(delete_room),
+        )
+        .route("/api/rooms/{id}/members", post(add_room_member))
+        .route(
+            "/api/rooms/{id}/members/{handle}",
+            axum::routing::delete(remove_room_member),
+        )
+        .route(
+            "/api/rooms/{id}/messages",
+            post(send_room_message).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
+        )
+        .route("/api/rooms/{id}/stop", post(stop_room))
+        .route("/api/rooms/{id}/continue", post(continue_room_handoff))
         // Agents Diagnostics & Adapter Management
         .route("/api/agents/diagnostics", get(agent_diagnostics))
         .route("/api/agents/{agent}/config", put(update_agent_config))
@@ -534,12 +577,19 @@ async fn handle_hook(
 async fn list_sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
+    Query(q): Query<ListSessionsQuery>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    Json(state.agents.list_sessions().await).into_response()
+    let mut sessions = state.agents.list_sessions().await;
+    if !q.include_room_members
+        && let Ok(member_ids) = state.engine.store.list_all_room_member_session_ids()
+        && !member_ids.is_empty()
+    {
+        sessions.retain(|s| !member_ids.contains(&s.id));
+    }
+    Json(sessions).into_response()
 }
 
 async fn list_all_approvals(
@@ -1942,6 +1992,354 @@ async fn handle_ws_terminal(socket: WebSocket, state: AppState, id: String) {
     }
 
     send_task.abort();
+}
+
+// ---- Multi-Agent Bots & Rooms ----
+
+async fn list_bots(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.list_bots() {
+        Ok(bots) => Json(bots).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_bot(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.get_bot(&id) {
+        Ok(Some(bot)) => Json(bot).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "bot not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn create_bot(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<CreateBotRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.create_bot(req) {
+        Ok(bot) => (StatusCode::CREATED, Json(bot)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn update_bot(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<UpdateBotRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.update_bot(&id, req) {
+        Ok(bot) => Json(bot).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_bot(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.delete_bot(&id) {
+        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn sync_bot_files(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<SyncBotFilesRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.sync_bot_files(req) {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn list_rooms(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.list_rooms().await {
+        Ok(rooms) => Json(rooms).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn get_room(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.get_room_detail(&id).await {
+        Ok(Some(detail)) => Json(detail).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "room not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn create_room(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<CreateRoomRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.create_room(req).await {
+        Ok(room) => (StatusCode::CREATED, Json(room)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn update_room(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<UpdateRoomRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.update_room(&id, req).await {
+        Ok(room) => Json(room).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn delete_room(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.delete_room(&id).await {
+        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn add_room_member(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<AddRoomMemberRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.add_member(&id, req).await {
+        Ok(room) => Json(room).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn remove_room_member(
+    State(state): State<AppState>,
+    Path((id, handle)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.remove_member(&id, &handle).await {
+        Ok(room) => Json(room).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn send_room_message(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(mut req): Json<SendRoomMessageRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    req.images = match validate_prompt_images(req.images) {
+        Ok(valid) => valid,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
+    match state.rooms.send_human_message(&id, req).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn stop_room(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.stop_room(&id).await {
+        Ok(room) => Json(room).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn continue_room_handoff(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.continue_handoff(&id).await {
+        Ok(room) => Json(room).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn promote_session_to_room(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<PromoteSessionToRoomRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.rooms.promote_session_to_room(&id, req).await {
+        Ok(room) => (StatusCode::CREATED, Json(room)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 #[cfg(test)]

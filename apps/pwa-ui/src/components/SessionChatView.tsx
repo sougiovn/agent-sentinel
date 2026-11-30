@@ -561,6 +561,7 @@ export function SessionChatView(props: {
   onBack: () => void;
   onSegmentChange?: (segment: ChatSegment) => void;
   onSessionUpdated?: (session: SessionSummary) => void;
+  onPromoteToRoom?: () => Promise<void>;
   onDeleteSession: (opts?: { cleanupWorktree?: boolean }) => Promise<void>;
   onTerminalCreated: (term: TerminalSummary) => void;
   onError: (msg: string) => void;
@@ -2261,12 +2262,32 @@ export function SessionChatView(props: {
             </div>
           </div>
 
-          {/* Session Actions (Pause/Resume, Cleanup Worktree, Delete) */}
+          {/* Session Actions (Add Bots, Pause/Resume, Cleanup Worktree, Delete) */}
           <div data-session-controls="true">
             <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
               Session Actions
             </div>
             <div class="space-y-2">
+              <Show when={props.onPromoteToRoom}>
+                <UiButton
+                  variant="secondary"
+                  size="lg"
+                  class="w-full"
+                  disabled={actionBusy()}
+                  onClick={async () => {
+                    setActionBusy(true);
+                    try {
+                      setMetadataOpen(false);
+                      await props.onPromoteToRoom?.();
+                    } finally {
+                      setActionBusy(false);
+                    }
+                  }}
+                >
+                  + Add Bots (Convert to Room)
+                </UiButton>
+              </Show>
+
               <UiButton
                 variant="secondary"
                 size="lg"
