@@ -10,6 +10,7 @@ import { agentsShellView } from "./agents/AgentsView";
 import { approvalsShellView } from "./approvals/Approvals";
 import { useNewSession } from "./context";
 import { CommandPaletteProvider, PaletteButton } from "./palette/CommandPalette";
+import { createCommandPalette } from "./palette/commands";
 import { usePrPaletteCommands } from "./prs/commands";
 import { prsShellView } from "./prs/PrsView";
 import { RemotesHostSwitcher, remotesShellView } from "./remotes/RemotesManager";
@@ -95,13 +96,20 @@ function SentinelUiShell(props: { maxTabs?: number }) {
   const bp = useBreakpoint();
   const all = sentinelShellViews();
   const views = createMemo(() => (bp.isWide() ? all.filter((v) => v.id !== "remotes") : all));
-  // Narrow screens get no header bar: each view has its own, and "Hosts" sits under More.
+  const palette = createCommandPalette();
+  const newSession = useNewSession();
+  // Narrow screens get no header bar: each view has its own, and "Hosts" sits under More, as do
+  // the palette and new-session buttons the wide header carries.
   return (
-    <CommandPaletteProvider views={views()}>
+    <CommandPaletteProvider views={views()} controller={palette}>
       <FeatureCommands />
       <SentinelShell
         views={views()}
         maxTabs={props.maxTabs}
+        moreActions={[
+          { id: "palette", label: "Commands", icon: "⌘", run: () => palette.open() },
+          { id: "new-session", label: "New session", icon: "+", run: () => newSession.open() },
+        ]}
         actions={
           <Show when={bp.isWide()}>
             <HeaderActions />

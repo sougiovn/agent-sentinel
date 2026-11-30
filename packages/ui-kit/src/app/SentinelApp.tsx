@@ -67,6 +67,13 @@ export function SentinelProviders(props: SentinelProvidersProps) {
   );
 }
 
+export interface MoreAction {
+  id: string;
+  label: string;
+  icon: JSX.Element;
+  run: () => void;
+}
+
 export interface SentinelShellProps {
   views: ShellView[];
   /** Header buttons (top bar on wide screens, compact header on narrow ones). */
@@ -81,6 +88,11 @@ export interface SentinelShellProps {
   baseRef?: (el: HTMLDivElement) => void;
   /** Bottom tabs before the rest move into "More". */
   maxTabs?: number;
+  /**
+   * Buttons at the top of the narrow "More" sheet, for what wide screens reach from the header
+   * (narrow screens have no shell header, since each view pads its own for the safe area).
+   */
+  moreActions?: MoreAction[];
   /** Layers over the shell: pushed screens, sheets, dialogs. */
   children?: JSX.Element;
 }
@@ -188,6 +200,8 @@ export function SentinelShell(props: SentinelShellProps) {
   const tabs = createMemo(() => (views().length <= maxTabs() ? views() : views().slice(0, maxTabs() - 1)));
   const overflow = createMemo(() => (views().length <= maxTabs() ? [] : views().slice(maxTabs() - 1)));
   const overflowCount = () => overflow().reduce((acc, v) => acc + (v.badge?.() ?? 0), 0);
+  const moreActions = () => props.moreActions ?? [];
+  const hasMore = () => overflow().length > 0 || moreActions().length > 0;
 
   const select = (view: ShellView) => {
     if (activeId() === view.id) view.onReselect?.();
@@ -248,7 +262,7 @@ export function SentinelShell(props: SentinelShellProps) {
       <nav data-nav="tabs" hidden={chrome.immersive()} class="safe-bottom shrink-0 border-t border-border bg-card">
         <div
           class="grid"
-          style={{ "grid-template-columns": `repeat(${tabs().length + (overflow().length ? 1 : 0)}, minmax(0, 1fr))` }}
+          style={{ "grid-template-columns": `repeat(${tabs().length + (hasMore() ? 1 : 0)}, minmax(0, 1fr))` }}
         >
           <For each={tabs()}>
             {(view) => (
@@ -263,7 +277,7 @@ export function SentinelShell(props: SentinelShellProps) {
               />
             )}
           </For>
-          <Show when={overflow().length > 0}>
+          <Show when={hasMore()}>
             <TabItem
               id="more"
               label="More"
@@ -276,6 +290,26 @@ export function SentinelShell(props: SentinelShellProps) {
         </div>
       </nav>
       <BottomSheet open={moreOpen()} onOpenChange={setMoreOpen} title="More">
+        <Show when={moreActions().length > 0}>
+          <div data-more="actions" class="mb-2 grid grid-cols-2 gap-2 border-b border-border pb-3">
+            <For each={moreActions()}>
+              {(action) => (
+                <button
+                  type="button"
+                  data-action={action.id}
+                  onClick={() => {
+                    setMoreOpen(false);
+                    action.run();
+                  }}
+                  class="flex min-h-11 items-center justify-center gap-2 rounded-lg border border-border bg-secondary px-3 text-sm font-medium text-foreground active:bg-accent"
+                >
+                  <span class="text-base">{action.icon}</span>
+                  <span>{action.label}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <div class="flex flex-col gap-1">
           <For each={overflow()}>
             {(view) => (

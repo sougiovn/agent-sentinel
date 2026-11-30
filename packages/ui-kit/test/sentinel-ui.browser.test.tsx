@@ -167,6 +167,20 @@ describe("SentinelUi", () => {
     }
   });
 
+  test.skipIf(wide())("phones reach the palette and new session from More", async () => {
+    mount();
+    tap(await find('[data-nav="tabs"] [data-view="more"]'));
+    tap(await find('[data-more="actions"] [data-action="palette"]'));
+    await find('input[placeholder^="Search views"]');
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await vi.waitFor(() => expect($('input[placeholder^="Search views"]')).toBeNull());
+
+    tap(await find('[data-nav="tabs"] [data-view="more"]'));
+    tap(await find('[data-more="actions"] [data-action="new-session"]'));
+    await find("[data-new-session]");
+  });
+
   test("navigates every view", async () => {
     mount();
     for (const [id, marker] of VIEW_MARKERS) {
