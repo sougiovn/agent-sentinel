@@ -2,6 +2,9 @@ import type {
   AgentDiagnostic,
   AgentKind,
   AttachMultiplexerRequest,
+  BotProfile,
+  CreateBotRequest,
+  CreateRoomRequest,
   CreateSessionRequest,
   CreateTerminalRequest,
   DaemonStatus,
@@ -14,6 +17,7 @@ import type {
   PendingApproval,
   PermissionMode,
   PrListEntry,
+  PromoteSessionToRoomRequest,
   PromptImage,
   PushSubscribeRequest,
   PushTestResult,
@@ -23,14 +27,21 @@ import type {
   RemoteHostStatus,
   RepoView,
   ResolveCommentRequest,
+  RoomDetail,
+  RoomSummary,
   RoutineListEntry,
   RunRoutineResult,
   SendPromptResult,
+  SendRoomMessageRequest,
+  SendRoomMessageResult,
   SessionDetail,
   SessionDiffSummary,
   SessionSummary,
+  SyncBotFilesResult,
   TerminalSummary,
   TicketRow,
+  UpdateBotRequest,
+  UpdateRoomRequest,
 } from "./types";
 
 function normalizeBase(raw: string | undefined): string {
@@ -413,6 +424,73 @@ export const api = {
   pushTest: () =>
     req<PushTestResult>("api/push/test", {
       method: "POST",
+    }),
+
+  // Multi-Agent Bots & Rooms
+  listBots: () => req<BotProfile[]>("api/bots"),
+  createBot: (body: CreateBotRequest) =>
+    req<BotProfile>("api/bots", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateBot: (id: string, body: UpdateBotRequest) =>
+    req<BotProfile>(`api/bots/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteBot: (id: string) =>
+    req<{ deleted: boolean }>(`api/bots/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  syncBotFiles: (opts?: { cwd?: string; overwrite_existing?: boolean }) =>
+    req<SyncBotFilesResult>("api/bots/sync-files", {
+      method: "POST",
+      body: JSON.stringify(opts ?? {}),
+    }),
+
+  listRooms: () => req<RoomSummary[]>("api/rooms"),
+  getRoom: (id: string) => req<RoomDetail>(`api/rooms/${encodeURIComponent(id)}`),
+  createRoom: (body: CreateRoomRequest) =>
+    req<RoomSummary>("api/rooms", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateRoom: (id: string, body: UpdateRoomRequest) =>
+    req<RoomSummary>(`api/rooms/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteRoom: (id: string) =>
+    req<{ deleted: boolean }>(`api/rooms/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  addRoomMember: (roomId: string, botId: string, handle?: string) =>
+    req<RoomSummary>(`api/rooms/${encodeURIComponent(roomId)}/members`, {
+      method: "POST",
+      body: JSON.stringify({ bot_id: botId, handle: handle || undefined }),
+    }),
+  removeRoomMember: (roomId: string, handle: string) =>
+    req<RoomSummary>(
+      `api/rooms/${encodeURIComponent(roomId)}/members/${encodeURIComponent(handle)}`,
+      { method: "DELETE" },
+    ),
+  sendRoomMessage: (roomId: string, body: SendRoomMessageRequest) =>
+    req<SendRoomMessageResult>(`api/rooms/${encodeURIComponent(roomId)}/messages`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  stopRoom: (roomId: string) =>
+    req<RoomSummary>(`api/rooms/${encodeURIComponent(roomId)}/stop`, {
+      method: "POST",
+    }),
+  continueRoomHandoff: (roomId: string) =>
+    req<RoomSummary>(`api/rooms/${encodeURIComponent(roomId)}/continue`, {
+      method: "POST",
+    }),
+  promoteSessionToRoom: (sessionId: string, body: PromoteSessionToRoomRequest) =>
+    req<RoomSummary>(`api/sessions/${encodeURIComponent(sessionId)}/promote-room`, {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
 };
 

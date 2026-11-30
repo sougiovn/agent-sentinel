@@ -396,7 +396,29 @@ export type DaemonEvent =
       body: string;
       session_id: string | null;
       url: string | null;
-    };
+    }
+  | { type: "bots_changed" }
+  | { type: "room_updated"; room: RoomSummary }
+  | { type: "room_removed"; room_id: string }
+  | { type: "room_message_added"; room_id: string; message: RoomMessage }
+  | {
+      type: "room_bot_stream";
+      room_id: string;
+      handle: string;
+      session_id: string;
+      message_id: string;
+      kind: "agent_message" | "agent_thought";
+      delta: string;
+      ts_ms: number;
+    }
+  | {
+      type: "room_bot_tool_call";
+      room_id: string;
+      handle: string;
+      session_id: string;
+      item: TimelineItem;
+    }
+  | { type: "room_handoff_paused"; room_id: string; pause: RoomHandoffPause };
 
 export interface AgentDiagnostic {
   agent: AgentKind;
@@ -548,4 +570,171 @@ export interface PushTestResult {
   sent: number;
   failed: number;
   pruned: number;
+}
+
+// ============================================================
+// Multi-Agent Rooms & Bot Personas (v2 Rooms)
+// ============================================================
+
+export type RoomConcurrencyMode = "serial" | "parallel_readonly" | "isolated_worktrees";
+export type RoomSenderKind = "human" | "bot" | "system";
+
+export interface BotProfile {
+  id: string;
+  slug: string;
+  name: string;
+  avatar: string;
+  color: string;
+  agent: AgentKind;
+  model?: string | null;
+  effort?: string | null;
+  permission_mode: PermissionMode;
+  role: string;
+  can_edit: boolean;
+  instructions_md: string;
+  instructions_path?: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface CreateBotRequest {
+  slug: string;
+  name: string;
+  avatar?: string;
+  color?: string;
+  agent: AgentKind;
+  model?: string | null;
+  effort?: string | null;
+  permission_mode?: PermissionMode;
+  role?: string;
+  can_edit?: boolean;
+  instructions_md?: string;
+  instructions_path?: string | null;
+}
+
+export interface UpdateBotRequest {
+  slug?: string;
+  name?: string;
+  avatar?: string;
+  color?: string;
+  agent?: AgentKind;
+  model?: string | null;
+  effort?: string | null;
+  permission_mode?: PermissionMode;
+  role?: string;
+  can_edit?: boolean;
+  instructions_md?: string;
+  instructions_path?: string | null;
+}
+
+export interface SyncBotFilesResult {
+  imported: number;
+  updated: number;
+  skipped: number;
+  bots: BotProfile[];
+}
+
+export interface RoomMemberSummary {
+  room_id: string;
+  bot_id: string;
+  handle: string;
+  name: string;
+  avatar: string;
+  color: string;
+  role: string;
+  agent: AgentKind;
+  session_id: string;
+  last_seen_seq: number;
+  joined_at_ms: number;
+  status: SessionStatus;
+  permission_mode: PermissionMode;
+  model?: string | null;
+  effort?: string | null;
+  usage?: SessionUsage | null;
+  config_options?: SessionConfigOptionInfo[];
+  pending_approvals: number;
+}
+
+export interface RoomMessage {
+  room_id: string;
+  seq: number;
+  id: string;
+  sender_kind: RoomSenderKind;
+  sender_handle?: string | null;
+  sender_name?: string | null;
+  sender_session_id?: string | null;
+  reply_to_msg_id?: string | null;
+  mentions: string[];
+  text: string;
+  images?: PromptImage[];
+  hop_count: number;
+  ts_ms: number;
+}
+
+export interface RoomHandoffPause {
+  trigger_seq: number;
+  hop_count: number;
+  pending_handles: string[];
+}
+
+export interface RoomSummary {
+  id: string;
+  title: string;
+  cwd: string;
+  worktree_path?: string | null;
+  worktree_branch?: string | null;
+  concurrency_mode: RoomConcurrencyMode;
+  max_bot_hops: number;
+  paused: boolean;
+  active_handle?: string | null;
+  queued_handles: string[];
+  handoff_paused?: RoomHandoffPause | null;
+  members: RoomMemberSummary[];
+  last_message_preview?: string | null;
+  last_message_sender?: string | null;
+  last_message_ts_ms?: number | null;
+  pending_approvals: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface RoomDetail {
+  room: RoomSummary;
+  messages: RoomMessage[];
+  approvals: PendingApproval[];
+}
+
+export interface CreateRoomRequest {
+  title?: string;
+  cwd: string;
+  bot_ids: string[];
+  concurrency_mode?: RoomConcurrencyMode;
+  max_bot_hops?: number;
+}
+
+export interface UpdateRoomRequest {
+  title?: string;
+  concurrency_mode?: RoomConcurrencyMode;
+  max_bot_hops?: number;
+  paused?: boolean;
+}
+
+export interface SendRoomMessageRequest {
+  text: string;
+  images?: PromptImage[];
+  reply_to_msg_id?: string | null;
+  target_handles?: string[];
+}
+
+export interface SendRoomMessageResult {
+  message: RoomMessage;
+  dispatched_handles: string[];
+  passive: boolean;
+}
+
+export interface PromoteSessionToRoomRequest {
+  title?: string;
+  existing_bot_handle?: string;
+  additional_bot_ids: string[];
+  max_bot_hops?: number;
 }
