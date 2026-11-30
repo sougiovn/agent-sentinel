@@ -9,22 +9,16 @@ import {
   onSettled,
 } from "solid-js";
 import {
-  ApiError,
-  api,
-  isUnauthorizedError,
-  setActiveHost,
-  setLocalToken,
-  setOnUnauthorized,
-  wsUrl,
-  type ActiveHostTarget,
-} from "./lib/api";
-import { isIosDevice, isStandalonePwa, registerServiceWorker } from "./lib/push";
+  DaemonError,
+  checkProtocol,
+  isUnauthorized,
+  openEventStream,
+  type EventStream,
+} from "@sentinel/ui-kit/daemon";
 import type {
   BotProfile,
   DaemonEvent,
   DaemonStatus,
-  MobileTab,
-  MoreSection,
   PendingApproval,
   PrListEntry,
   QueuedPrompt,
@@ -38,7 +32,17 @@ import type {
   TerminalSummary,
   TicketRow,
   TimelineItem,
-} from "./lib/types";
+} from "@sentinel/ui-kit/daemon";
+import {
+  activeClient,
+  api,
+  setActiveHost,
+  setLocalToken,
+  setOnUnauthorized,
+  type ActiveHostTarget,
+} from "./lib/api";
+import { isIosDevice, isStandalonePwa, registerServiceWorker } from "./lib/push";
+import type { MobileTab, MoreSection } from "./ui-types";
 import { BotsManagerSheet } from "./components/BotsManagerSheet";
 import { MobileTerminalPane } from "./components/MobileTerminalPane";
 import { NewSessionSheet } from "./components/NewSessionSheet";
@@ -115,7 +119,7 @@ export function App() {
   });
 
   let errorTimer: number | null = null;
-  let forceReconnectWs: (() => void) | null = null;
+  let eventStream: EventStream | null = null;
   let sessionLoadSeq = 0;
   let ignoreNextPopstate = false;
   let baseLayerEl: HTMLDivElement | undefined;
@@ -231,6 +235,13 @@ export function App() {
     errorTimer = window.setTimeout(() => setErrorBanner(null), 5000);
   }
 
+  const protocolMismatch = createMemo(() => {
+    const status = daemonStatus();
+    if (!status) return null;
+    const compat = checkProtocol(status);
+    return compat.ok ? null : compat;
+  });
+
   const activeSession = createMemo(
     () => store.sessions.find((s) => s.id === activeSessionId()) ?? null,
   );
@@ -311,7 +322,7 @@ export function App() {
       setDaemonStatus(st);
       setAuthRequired(false);
     } catch (err) {
-      if (isUnauthorizedError(err)) {
+      if (isUnauthorized(err)) {
         setAuthRequired(true);
         return;
       }
@@ -326,7 +337,7 @@ export function App() {
         s.prs = prs;
       });
     } catch (err) {
-      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -337,7 +348,7 @@ export function App() {
         s.tickets = tickets;
       });
     } catch (err) {
-      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -348,7 +359,7 @@ export function App() {
         s.routines = routines;
       });
     } catch (err) {
-      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -359,7 +370,7 @@ export function App() {
         s.repoView = repoView;
       });
     } catch (err) {
-      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -397,7 +408,7 @@ export function App() {
       if (seq === sessionLoadSeq && activeSessionId() === sid) {
         setActiveSessionLoading(false);
       }
-      if (isUnauthorizedError(err)) return;
+      if (isUnauthorized(err)) return;
       const msg = err instanceof Error ? err.message : String(err);
       if (seq === sessionLoadSeq && activeSessionId() === sid) {
         setActiveSessionLoadError(msg);
@@ -418,10 +429,10 @@ export function App() {
       }
     }
     try {
-      await api.deleteSession(sessionId);
+      await api.stopSession(sessionId);
     } catch (err) {
       // If the session is already gone on the daemon (404), still remove it from local state
-      if (!(err instanceof ApiError && err.status === 404)) {
+      if (!(err instanceof DaemonError && err.status === 404)) {
         const msg = err instanceof Error ? err.message : String(err);
         showError(msg);
         throw err;
@@ -448,7 +459,7 @@ export function App() {
         s.bots = bots;
       });
     } catch (err) {
-      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -459,7 +470,7 @@ export function App() {
         s.rooms = rooms;
       });
     } catch (err) {
-      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -473,7 +484,7 @@ export function App() {
         s.roomDetails[rid] = detail;
       });
     } catch (err) {
-      if (!isUnauthorizedError(err)) showError(err instanceof Error ? err.message : String(err));
+      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -481,7 +492,7 @@ export function App() {
     try {
       await api.deleteRoom(roomId);
     } catch (err) {
-      if (!(err instanceof ApiError && err.status === 404)) {
+      if (!(err instanceof DaemonError && err.status === 404)) {
         const msg = err instanceof Error ? err.message : String(err);
         showError(msg);
         throw err;
@@ -557,7 +568,7 @@ export function App() {
         void refreshActiveRoomDetail(curRid);
       }
     } catch (err) {
-      if (isUnauthorizedError(err)) {
+      if (isUnauthorized(err)) {
         setAuthRequired(true);
         return;
       }
@@ -836,68 +847,23 @@ export function App() {
     },
   );
 
-  // Connect daemon WebSocket reactively on host or token/reconnect change
+  // The event stream follows the active host and the token; it stays closed while the daemon
+  // wants a token, and the login form reopens it.
   createEffect(
-    () => ({ host: activeHostId(), epoch: connectionEpoch() }),
-    () => {
-      let closed = false;
-      let ws: WebSocket | null = null;
-      let retryTimer: number | null = null;
-
+    () => ({ host: activeHostId(), epoch: connectionEpoch(), auth: authRequired() }),
+    ({ auth }) => {
       setWsConnected(false);
-
-      const connect = () => {
-        if (closed) return;
-        if (retryTimer !== null) {
-          window.clearTimeout(retryTimer);
-          retryTimer = null;
-        }
-        const socket = new WebSocket(wsUrl("ws"));
-        ws = socket;
-        socket.onopen = () => {
-          if (closed) return;
-          setWsConnected(true);
-          void refreshAll();
-        };
-        socket.onmessage = (ev) => {
-          if (closed || typeof ev.data !== "string") return;
-          try {
-            const event = JSON.parse(ev.data) as DaemonEvent;
-            applyDaemonEvent(event);
-          } catch {
-            // Ignore malformed messages
-          }
-        };
-        socket.onclose = () => {
-          if (closed) return;
-          setWsConnected(false);
-          if (!authRequired()) {
-            retryTimer = window.setTimeout(connect, 1800);
-          }
-        };
-      };
-
-      forceReconnectWs = () => {
-        if (closed) return;
-        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
-          connect();
-        }
-      };
-
+      if (auth) return;
       void refreshAll();
-      connect();
-
+      const stream = openEventStream(activeClient, {
+        onEvent: applyDaemonEvent,
+        onOpen: () => void refreshAll(),
+        onConnectionChange: setWsConnected,
+      });
+      eventStream = stream;
       return () => {
-        closed = true;
-        forceReconnectWs = null;
-        if (retryTimer !== null) window.clearTimeout(retryTimer);
-        if (ws) {
-          ws.onopen = null;
-          ws.onmessage = null;
-          ws.onclose = null;
-          ws.onerror = null;
-          ws.close();
-        }
+        stream.close();
+        eventStream = null;
       };
     },
   );
@@ -1071,7 +1037,7 @@ export function App() {
 
     const handleResume = () => {
       if (document.visibilityState === "hidden") return;
-      forceReconnectWs?.();
+      eventStream?.reconnect();
       if (!authRequired()) {
         void refreshAll();
         const sid = activeSessionId();
@@ -1205,22 +1171,33 @@ export function App() {
 
   return (
     <div class="relative flex h-full w-full flex-col bg-background text-foreground overflow-hidden">
-      {/* Error Toast */}
-      <Show when={errorBanner()}>
-        {(msg) => (
-          <div class="safe-top absolute inset-x-3 top-2 z-50 mx-auto max-w-md">
-            <div class="flex items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/95 px-3.5 py-2.5 text-xs text-red-100 shadow-xl backdrop-blur-sm">
-              <span class="break-words">{msg()}</span>
-              <button
-                type="button"
-                onClick={() => setErrorBanner(null)}
-                class="shrink-0 text-red-300 px-1"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-        )}
+      <Show when={errorBanner() || protocolMismatch()}>
+        <div class="safe-top pointer-events-none absolute inset-x-3 top-2 z-50 mx-auto flex max-w-md flex-col gap-2">
+          <Show when={protocolMismatch()}>
+            {(mismatch) => (
+              <div class="pointer-events-auto rounded-xl border border-amber-500/40 bg-amber-950/95 px-3.5 py-2.5 text-xs text-amber-100 shadow-xl backdrop-blur-sm">
+                <div class="font-semibold">
+                  Protocol mismatch (daemon {mismatch().daemon ?? "unknown"}, app {mismatch().ui})
+                </div>
+                <div class="break-words text-amber-200/90">{mismatch().hint}</div>
+              </div>
+            )}
+          </Show>
+          <Show when={errorBanner()}>
+            {(msg) => (
+              <div class="pointer-events-auto flex items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/95 px-3.5 py-2.5 text-xs text-red-100 shadow-xl backdrop-blur-sm">
+                <span class="break-words">{msg()}</span>
+                <button
+                  type="button"
+                  onClick={() => setErrorBanner(null)}
+                  class="shrink-0 text-red-300 px-1"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+          </Show>
+        </div>
       </Show>
 
       {/* 401 Auth Required Screen */}

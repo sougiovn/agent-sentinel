@@ -5,8 +5,8 @@ import {
   folderName,
   formatRelativeTime,
   stringifyCompact,
-} from "../lib/format";
-import type { PendingApproval, SessionSummary } from "../lib/types";
+} from "@sentinel/ui-kit/lib";
+import type { PendingApproval, SessionSummary } from "@sentinel/ui-kit/daemon";
 import { Badge, UiButton } from "../components/ui/primitives";
 
 function ApprovalInboxCard(props: {
@@ -22,7 +22,9 @@ function ApprovalInboxCard(props: {
   async function decide(optionId: string | null) {
     setBusy(true);
     try {
-      await api.resolveApproval(props.approval.session_id, props.approval.request_id, optionId);
+      await api.resolveApproval(props.approval.session_id, props.approval.request_id, {
+        option_id: optionId,
+      });
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {

@@ -8,11 +8,7 @@ import {
   setLocalToken,
   type ActiveHostTarget,
 } from "../lib/api";
-import {
-  folderName,
-  formatRelativeTime,
-  sessionStatusVariant,
-} from "../lib/format";
+import { folderName, formatRelativeTime, sessionStatusVariant } from "@sentinel/ui-kit/lib";
 import {
   getExistingPushSubscription,
   isIosDevice,
@@ -24,7 +20,6 @@ import {
 import type {
   AgentDiagnostic,
   DaemonStatus,
-  MoreSection,
   MultiplexerInfo,
   PushVapidInfo,
   RemoteHostStatus,
@@ -33,7 +28,8 @@ import type {
   RoutineListEntry,
   TerminalSummary,
   TicketRow,
-} from "../lib/types";
+} from "@sentinel/ui-kit/daemon";
+import type { MoreSection } from "../ui-types";
 import { MobileDiffViewer } from "../components/MobileDiffViewer";
 import { MobileTerminalPane } from "../components/MobileTerminalPane";
 import { Badge, BottomSheet, INPUT_CLS, UiButton } from "../components/ui/primitives";

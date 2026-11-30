@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
-import { api, isTerminalSummary } from "../lib/api";
-import { agentDisplayName, agentShortName, folderName } from "../lib/format";
-import { botColorStyle } from "../lib/mentions";
+import { isTerminalSummary } from "@sentinel/ui-kit/daemon";
+import { api } from "../lib/api";
+import { agentDisplayName, agentShortName, botColorStyle, folderName } from "@sentinel/ui-kit/lib";
 import type {
   AgentAvailability,
   AgentKind,
@@ -12,7 +12,7 @@ import type {
   RuntimeKind,
   SessionSummary,
   TerminalSummary,
-} from "../lib/types";
+} from "@sentinel/ui-kit/daemon";
 import { Badge, BottomSheet, INPUT_CLS, UiButton } from "./ui/primitives";
 
 type CreateMode = "acp" | "room" | "pty_tui";

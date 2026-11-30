@@ -6,9 +6,9 @@ import {
   sessionStatusLabel,
   sessionStatusVariant,
   statusDotClass,
-} from "../lib/format";
-import type { RoomSummary, SessionSummary } from "../lib/types";
-import { botColorStyle } from "../lib/mentions";
+  botColorStyle,
+} from "@sentinel/ui-kit/lib";
+import type { RoomSummary, SessionSummary } from "@sentinel/ui-kit/daemon";
 import { Badge, BottomSheet, INPUT_CLS, UiButton } from "../components/ui/primitives";
 
 type UnifiedListItem =

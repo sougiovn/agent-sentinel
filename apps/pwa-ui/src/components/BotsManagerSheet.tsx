@@ -1,8 +1,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { api } from "../lib/api";
-import { agentShortName, permissionModeLabel } from "../lib/format";
-import { botColorStyle } from "../lib/mentions";
-import type { AgentKind, BotProfile, PermissionMode } from "../lib/types";
+import { agentShortName, botColorStyle, permissionModeLabel } from "@sentinel/ui-kit/lib";
+import type { AgentKind, BotProfile, PermissionMode } from "@sentinel/ui-kit/daemon";
 import { Badge, BottomSheet, INPUT_CLS, TEXTAREA_CLS, UiButton } from "./ui/primitives";
 
 const AVATAR_CHOICES = ["🤖", "🏗️", "🦀", "🎨", "🔍", "⚡", "🛡️", "🧪", "📝", "🧠", "🚀", "🔧"];

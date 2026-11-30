@@ -8,13 +8,12 @@ import {
   createSignal,
   onSettled,
 } from "solid-js";
+import { usePlatform } from "@sentinel/ui-kit/platform";
 import { api } from "../lib/api";
 import {
   prepareImageForPrompt,
   promptImageDataUrl,
   type PreparedPromptImage,
-} from "../lib/image";
-import {
   agentShortName,
   contextUsagePercent,
   folderName,
@@ -25,18 +24,14 @@ import {
   sessionStatusVariant,
   statusDotClass,
   stringifyCompact,
-} from "../lib/format";
-import {
   formatActivityGroupSummary,
   groupTimelineItems,
   type ActivityGroupEntry,
-} from "../lib/timeline";
-import {
   SWIPE_EDGE_ZONE_PX,
   decideRightDrawerOpenAxis,
   shouldCompleteDrawerSwipe,
   type SwipeAxisDecision,
-} from "../lib/swipe";
+} from "@sentinel/ui-kit/lib";
 import type {
   PendingApproval,
   PermissionMode,
@@ -44,7 +39,7 @@ import type {
   SessionSummary,
   TerminalSummary,
   TimelineItem,
-} from "../lib/types";
+} from "@sentinel/ui-kit/daemon";
 import { MarkdownText } from "./MarkdownText";
 import { MobileDiffViewer } from "./MobileDiffViewer";
 import { MobileTerminalPane } from "./MobileTerminalPane";
@@ -566,6 +561,7 @@ export function SessionChatView(props: {
   onTerminalCreated: (term: TerminalSummary) => void;
   onError: (msg: string) => void;
 }) {
+  const platform = usePlatform();
   const [segment, setSegment] = createSignal<ChatSegment>("chat");
   const [metadataOpen, setMetadataOpen] = createSignal(false);
   const [actionsOpen, setActionsOpen] = createSignal(false);
@@ -671,7 +667,7 @@ export function SessionChatView(props: {
 
   async function handleCopyCwd() {
     try {
-      await navigator.clipboard.writeText(props.session.cwd);
+      await platform.copyText(props.session.cwd);
       setCopiedPath(true);
       window.setTimeout(() => setCopiedPath(false), 1600);
     } catch {
@@ -1062,11 +1058,10 @@ export function SessionChatView(props: {
       setPendingImages([]);
       if (textareaEl) textareaEl.style.height = "auto";
       setPinnedToBottom(true);
-      await api.sendPrompt(
-        props.session.id,
+      await api.sendPrompt(props.session.id, {
         text,
-        images.map(({ data_b64, mime_type, name }) => ({ data_b64, mime_type, name })),
-      );
+        images: images.map(({ data_b64, mime_type, name }) => ({ data_b64, mime_type, name })),
+      });
       queueMicrotask(() => scrollToBottom(true));
     } catch (err) {
       setPromptText(text);
@@ -1152,7 +1147,7 @@ export function SessionChatView(props: {
 
   async function handleResolveApproval(requestId: string, optionId: string | null) {
     try {
-      await api.resolveApproval(props.session.id, requestId, optionId);
+      await api.resolveApproval(props.session.id, requestId, { option_id: optionId });
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     }
@@ -1166,7 +1161,10 @@ export function SessionChatView(props: {
     if (configBusyId()) return;
     setConfigBusyId(configId);
     try {
-      const updated = await api.setSessionConfigOption(props.session.id, configId, value);
+      const updated = await api.setSessionConfigOption(props.session.id, {
+        config_id: configId,
+        value,
+      });
       props.onSessionUpdated?.(updated);
       if (opts?.closeModelPicker) {
         setModelPickerOpen(false);
@@ -1181,7 +1179,7 @@ export function SessionChatView(props: {
   async function handlePermissionMode(mode: PermissionMode) {
     setActionBusy(true);
     try {
-      await api.setPermissionMode(props.session.id, mode);
+      await api.setPermissionMode(props.session.id, { permission_mode: mode });
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {

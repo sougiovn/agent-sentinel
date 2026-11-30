@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
-import { parseMarkdown, type InlineToken } from "../lib/markdown";
+import { parseMarkdown, type InlineToken } from "@sentinel/ui-kit/lib";
+import { usePlatform } from "@sentinel/ui-kit/platform";
 
 function plainTextFromTokens(tokens: InlineToken[]): string {
   let out = "";
@@ -18,6 +19,7 @@ function FileLinkChip(props: {
   path: string;
   lineRef?: string;
 }) {
+  const platform = usePlatform();
   const [copied, setCopied] = createSignal(false);
 
   const fullCopyText = createMemo(() =>
@@ -32,7 +34,7 @@ function FileLinkChip(props: {
 
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(fullCopyText());
+      await platform.copyText(fullCopyText());
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -63,6 +65,7 @@ function FileLinkChip(props: {
 }
 
 function InlineRuns(props: { tokens: InlineToken[] }) {
+  const platform = usePlatform();
   return (
     <For each={props.tokens}>
       {(tok) => (
@@ -92,6 +95,11 @@ function InlineRuns(props: { tokens: InlineToken[] }) {
               href={tok.type === "link" ? tok.href : "#"}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={(e) => {
+                if (tok.type !== "link") return;
+                e.preventDefault();
+                platform.openExternal(tok.href);
+              }}
               title={
                 tok.type === "link" ? (tok.title || tok.href) : undefined
               }
@@ -120,11 +128,12 @@ function InlineRuns(props: { tokens: InlineToken[] }) {
 }
 
 function CodeBlock(props: { lang: string; code: string }) {
+  const platform = usePlatform();
   const [copied, setCopied] = createSignal(false);
 
   async function handleCopy() {
     try {
-      await navigator.clipboard.writeText(props.code);
+      await platform.copyText(props.code);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
     } catch {

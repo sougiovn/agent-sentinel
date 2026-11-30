@@ -12,7 +12,7 @@ import {
   decideSwipeAxis,
   shouldCompleteDrawerSwipe,
   type SwipeAxisDecision,
-} from "../../lib/swipe";
+} from "@sentinel/ui-kit/lib";
 
 export type ButtonVariant =
   | "default"

@@ -139,9 +139,8 @@ export async function subscribeToWebPush(
 export async function unsubscribeFromWebPush(): Promise<boolean> {
   const sub = await getExistingPushSubscription();
   if (!sub) return false;
-  const endpoint = sub.endpoint;
   try {
-    await api.pushUnsubscribe(endpoint);
+    await api.pushUnsubscribe({ endpoint: sub.endpoint });
   } catch {
     // Still unsubscribe locally even if daemon already pruned it
   }

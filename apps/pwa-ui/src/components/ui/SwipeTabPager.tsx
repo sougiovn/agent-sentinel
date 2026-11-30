@@ -5,7 +5,7 @@ import {
   decideBidirectionalSwipeAxis,
   resolveSwipeTabIndex,
   type SwipeAxisDecision,
-} from "../../lib/swipe";
+} from "@sentinel/ui-kit/lib";
 
 function hasOpenModalOrBlocker(): boolean {
   if (typeof document === "undefined") return false;

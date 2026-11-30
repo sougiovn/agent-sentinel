@@ -1,11 +1,12 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { usePlatform } from "@sentinel/ui-kit/platform";
 import { api } from "../lib/api";
 import {
   formatRelativeTime,
   repoGroupFromPrId,
   sessionStatusVariant,
-} from "../lib/format";
-import type { HumanCommentRow, PrListEntry } from "../lib/types";
+} from "@sentinel/ui-kit/lib";
+import type { HumanCommentRow, PrListEntry } from "@sentinel/ui-kit/daemon";
 import { Badge, TEXTAREA_CLS, UiButton } from "../components/ui/primitives";
 import { SwipeBackView } from "../components/ui/SwipeBackView";
 
@@ -167,6 +168,7 @@ export function PrsTab(props: {
   onPrsUpdated: () => void;
   onError: (msg: string) => void;
 }) {
+  const platform = usePlatform();
   const [comments, setComments] = createSignal<HumanCommentRow[]>([]);
   const [loadingComments, setLoadingComments] = createSignal(false);
   const [refreshing, setRefreshing] = createSignal(false);
@@ -351,6 +353,10 @@ export function PrsTab(props: {
                     href={pr().url}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      platform.openExternal(pr().url);
+                    }}
                     class="inline-flex min-h-8 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-sky-400"
                   >
                     Open on GitHub ↗

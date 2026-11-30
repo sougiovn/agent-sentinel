@@ -1,10 +1,15 @@
 import { Show, createEffect, createSignal } from "solid-js";
 import { WTerm } from "@wterm/dom";
 import { GhosttyCore } from "@wterm/ghostty";
-import { decodeBase64Bytes, encodeBase64Bytes, wsUrl } from "../lib/api";
-import type { TerminalServerMsg } from "../lib/types";
+import type { TerminalClientMsg, TerminalServerMsg } from "@sentinel/ui-kit/daemon";
+import { wsUrl } from "../lib/api";
+import { decodeBase64Bytes, encodeBase64Bytes } from "@sentinel/ui-kit/lib";
 
 const encoder = new TextEncoder();
+
+function send(ws: WebSocket | null, msg: TerminalClientMsg) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
 
 const EXTRA_KEYS: Array<{ label: string; seq: string; title: string }> = [
   { label: "ESC", seq: "\x1b", title: "Escape" },
@@ -28,10 +33,7 @@ export function MobileTerminalPane(props: {
   const [reconnectTick, setReconnectTick] = createSignal(0);
 
   function sendKey(seq: string) {
-    if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-      const bytes = encoder.encode(seq);
-      activeWs.send(JSON.stringify({ type: "input", data_b64: encodeBase64Bytes(bytes) }));
-    }
+    send(activeWs, { type: "input", data_b64: encodeBase64Bytes(encoder.encode(seq)) });
     activeTerm?.focus();
   }
 
@@ -63,20 +65,13 @@ export function MobileTerminalPane(props: {
             autoResize: true,
             renderer: "dom",
             onData: (data) => {
-              if (ws && ws.readyState === WebSocket.OPEN) {
-                const bytes = encoder.encode(data);
-                ws.send(JSON.stringify({ type: "input", data_b64: encodeBase64Bytes(bytes) }));
-              }
+              send(ws, { type: "input", data_b64: encodeBase64Bytes(encoder.encode(data)) });
             },
             onBinary: (bytes) => {
-              if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: "input", data_b64: encodeBase64Bytes(bytes) }));
-              }
+              send(ws, { type: "input", data_b64: encodeBase64Bytes(bytes) });
             },
             onResize: (cols, rows) => {
-              if (ws && ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: "resize", cols, rows }));
-              }
+              send(ws, { type: "resize", cols, rows });
             },
             onTitle: (title) => {
               if (title) props.onTitleChange?.(title);
@@ -91,22 +86,14 @@ export function MobileTerminalPane(props: {
           }
           term.fit();
 
-          const socket = new WebSocket(wsUrl(`ws/terminals/${encodeURIComponent(termId)}`));
+          const socket = new WebSocket(wsUrl("/ws/terminals/{id}", { params: { id: termId } }));
           ws = socket;
           activeWs = socket;
 
           socket.onopen = () => {
             if (disposed) return;
             setConnState("live");
-            if (term) {
-              socket.send(
-                JSON.stringify({
-                  type: "resize",
-                  cols: term.cols,
-                  rows: term.rows,
-                }),
-              );
-            }
+            if (term) send(socket, { type: "resize", cols: term.cols, rows: term.rows });
           };
 
           socket.onmessage = (ev) => {

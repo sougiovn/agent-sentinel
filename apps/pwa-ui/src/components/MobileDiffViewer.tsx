@@ -6,7 +6,7 @@ import type {
   FileDiffDetail,
   HumanCommentRow,
   SessionDiffSummary,
-} from "../lib/types";
+} from "@sentinel/ui-kit/daemon";
 import { Badge, BottomSheet, UiButton } from "./ui/primitives";
 
 const SCOPES: Array<{ id: DiffScope; label: string }> = [
@@ -91,7 +91,7 @@ export function MobileDiffViewer(props: {
       if (!sid && !cwd) return;
       let cancelled = false;
       if (!summary()) setLoadingList(true);
-      const req = sid ? api.sessionDiff(sid, sc) : api.gitDiff(cwd!, sc);
+      const req = sid ? api.sessionDiff(sid, { scope: sc }) : api.gitDiff({ cwd: cwd!, scope: sc });
       void req
         .then((res) => {
           if (cancelled) return;
@@ -134,8 +134,8 @@ export function MobileDiffViewer(props: {
       let cancelled = false;
       if (fileDetail()?.file.path !== path) setLoadingFile(true);
       const req = sid
-        ? api.sessionFileDiff(sid, path, sc)
-        : api.gitFileDiff(cwd!, path, sc);
+        ? api.sessionFileDiff(sid, path, { scope: sc })
+        : api.gitFileDiff(path, { cwd: cwd!, scope: sc });
       void req
         .then((detail) => {
           if (!cancelled) setFileDetail(detail);
@@ -182,9 +182,9 @@ export function MobileDiffViewer(props: {
     setStaging(true);
     try {
       if (scope() === "staged" || (file.staged && !file.unstaged)) {
-        await api.unstageFile(repoCwd, file.path);
+        await api.unstageFile({ cwd: repoCwd, path: file.path });
       } else {
-        await api.stageFile(repoCwd, file.path);
+        await api.stageFile({ cwd: repoCwd, path: file.path });
       }
       setRefreshTick((t) => t + 1);
     } catch (err) {

@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { usePlatform } from "@sentinel/ui-kit/platform";
 import { api } from "../lib/api";
 import {
   agentShortName,
@@ -6,18 +7,14 @@ import {
   formatTimeShort,
   permissionModeLabel,
   sessionStatusVariant,
-} from "../lib/format";
-import {
   prepareImageForPrompt,
   promptImageDataUrl,
   type PreparedPromptImage,
-} from "../lib/image";
-import {
   applyMentionAutocomplete,
   botColorStyle,
   ensureMentionPrefix,
   findActiveMentionToken,
-} from "../lib/mentions";
+} from "@sentinel/ui-kit/lib";
 import type {
   BotProfile,
   PendingApproval,
@@ -28,7 +25,7 @@ import type {
   RoomSummary,
   TerminalSummary,
   TimelineItem,
-} from "../lib/types";
+} from "@sentinel/ui-kit/daemon";
 import { MarkdownText } from "./MarkdownText";
 import { MobileDiffViewer } from "./MobileDiffViewer";
 import { MobileTerminalPane } from "./MobileTerminalPane";
@@ -457,7 +454,7 @@ function RosterMemberCard(props: {
   async function selectConfig(configId: string, value: string, closePicker = false) {
     setBusy(true);
     try {
-      await api.setSessionConfigOption(props.member.session_id, configId, value);
+      await api.setSessionConfigOption(props.member.session_id, { config_id: configId, value });
       if (closePicker) setPickerOpen(false);
       await props.onConfigChanged();
     } catch (err) {
@@ -470,7 +467,7 @@ function RosterMemberCard(props: {
   async function setPerm(mode: PermissionMode) {
     setBusy(true);
     try {
-      await api.setPermissionMode(props.member.session_id, mode);
+      await api.setPermissionMode(props.member.session_id, { permission_mode: mode });
       await props.onConfigChanged();
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
@@ -641,6 +638,7 @@ export function RoomChatView(props: {
   onTerminalCreated: (term: TerminalSummary) => void;
   onError: (msg: string) => void;
 }) {
+  const platform = usePlatform();
   const [segment, setSegment] = createSignal<ChatSegment>("chat");
   const [rosterOpen, setRosterOpen] = createSignal(false);
   const [drawerOpen, setDrawerOpen] = createSignal(false);
@@ -970,7 +968,7 @@ export function RoomChatView(props: {
   async function handleAddBot(botId: string) {
     setActionBusy(true);
     try {
-      const updated = await api.addRoomMember(props.room.id, botId);
+      const updated = await api.addRoomMember(props.room.id, { bot_id: botId });
       props.onRoomUpdated(updated);
       setAddBotOpen(false);
     } catch (err) {
@@ -1014,7 +1012,7 @@ export function RoomChatView(props: {
     optionId: string | null,
   ) {
     try {
-      await api.resolveApproval(sessionId, requestId, optionId);
+      await api.resolveApproval(sessionId, requestId, { option_id: optionId });
       await props.onRefreshRoom();
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
@@ -1023,7 +1021,7 @@ export function RoomChatView(props: {
 
   async function handleCopyCwd() {
     try {
-      await navigator.clipboard.writeText(props.room.cwd);
+      await platform.copyText(props.room.cwd);
       setCopiedPath(true);
       window.setTimeout(() => setCopiedPath(false), 1600);
     } catch {
