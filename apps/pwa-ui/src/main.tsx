@@ -1,16 +1,20 @@
 import { render } from "@solidjs/web";
 import "./index.css";
-import { PlatformProvider } from "@sentinel/ui-kit/platform";
+import { SentinelProviders } from "@sentinel/ui-kit/app";
 import { App } from "./App";
+import { daemon } from "./lib/api";
+import { registerServiceWorker } from "./lib/push";
 import { platform } from "./platform";
+
+void registerServiceWorker();
 
 const root = document.getElementById("root");
 if (root) {
   render(
     () => (
-      <PlatformProvider value={platform}>
+      <SentinelProviders platform={platform} connection={daemon}>
         <App />
-      </PlatformProvider>
+      </SentinelProviders>
     ),
     root,
   );

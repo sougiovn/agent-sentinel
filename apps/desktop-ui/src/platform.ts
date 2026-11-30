@@ -60,6 +60,10 @@ const browserPlatform: Platform = {
       localStorage.getItem("sentinel_token");
     return { baseUrl: "", token };
   },
+  setToken: (token) => {
+    if (token) localStorage.setItem("sentinel_token", token);
+    else localStorage.removeItem("sentinel_token");
+  },
   openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
   copyText: (text) => navigator.clipboard.writeText(text),
 };

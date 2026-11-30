@@ -1,139 +1,71 @@
-import {
-  Match,
-  Show,
-  Switch,
-  createEffect,
-  createMemo,
-  createSignal,
-  createStore,
-  onSettled,
-} from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { SentinelShell, useNavigation, useToasts, type ShellView } from "@sentinel/ui-kit/app";
+import { SwipeBackView } from "@sentinel/ui-kit/components";
 import {
   DaemonError,
-  checkProtocol,
-  isUnauthorized,
-  openEventStream,
-  type EventStream,
+  removeRoom,
+  removeSession,
+  upsertRoom,
+  upsertSession,
+  upsertTerminal,
+  useDaemon,
+  useRoomDetail,
+  useSessionDetail,
+  type HostTarget,
+  type RuntimeKind,
+  type TerminalSummary,
 } from "@sentinel/ui-kit/daemon";
-import type {
-  BotProfile,
-  DaemonEvent,
-  DaemonStatus,
-  PendingApproval,
-  PrListEntry,
-  QueuedPrompt,
-  RemoteHostStatus,
-  RepoView,
-  RoomDetail,
-  RoomSummary,
-  RoutineListEntry,
-  RuntimeKind,
-  SessionSummary,
-  TerminalSummary,
-  TicketRow,
-  TimelineItem,
-} from "@sentinel/ui-kit/daemon";
-import {
-  activeClient,
-  api,
-  setActiveHost,
-  setLocalToken,
-  setOnUnauthorized,
-  type ActiveHostTarget,
-} from "./lib/api";
-import { isIosDevice, isStandalonePwa, registerServiceWorker } from "./lib/push";
-import type { MobileTab, MoreSection } from "./ui-types";
 import { BotsManagerSheet } from "./components/BotsManagerSheet";
 import { MobileTerminalPane } from "./components/MobileTerminalPane";
 import { NewSessionSheet } from "./components/NewSessionSheet";
-import { RoomChatView, type LiveRoomBotStream } from "./components/RoomChatView";
+import { RoomChatView } from "./components/RoomChatView";
 import { SessionChatView, type ChatSegment } from "./components/SessionChatView";
-import { SwipeBackView } from "./components/ui/SwipeBackView";
-import { INPUT_CLS, UiButton } from "./components/ui/primitives";
+import { UiButton } from "./components/ui/primitives";
+import type { MobileTab, MoreSection } from "./ui-types";
 import { ApprovalsTab } from "./views/ApprovalsTab";
 import { MoreTab } from "./views/MoreTab";
 import { PrsTab } from "./views/PrsTab";
 import { SessionsTab } from "./views/SessionsTab";
 
+type HistoryViewKind = "session" | "room" | "terminal" | "more_section" | "pr_detail";
+
 export function App() {
-  const [activeTab, setActiveTab] = createSignal<MobileTab>("sessions");
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const nav = useNavigation();
+  const s = daemon.state;
+  const api = daemon.api;
+
   const [moreSection, setMoreSection] = createSignal<MoreSection>("menu");
   const [selectedPrId, setSelectedPrId] = createSignal<string | null>(null);
   const [activeSessionId, setActiveSessionId] = createSignal<string | null>(null);
   const [activeRoomId, setActiveRoomId] = createSignal<string | null>(null);
   const [activeSessionSegment, setActiveSessionSegment] = createSignal<ChatSegment>("chat");
   const [activeRoomSegment, setActiveRoomSegment] = createSignal<ChatSegment>("chat");
-  const [activeSessionLoading, setActiveSessionLoading] = createSignal(false);
-  const [activeSessionLoadError, setActiveSessionLoadError] = createSignal<string | null>(null);
   const [fullscreenTerminal, setFullscreenTerminal] = createSignal<TerminalSummary | null>(null);
   const [botsManagerOpen, setBotsManagerOpen] = createSignal(false);
-  const [roomStreams, setRoomStreams] = createSignal<Record<string, LiveRoomBotStream | null>>({});
-
-  const [daemonStatus, setDaemonStatus] = createSignal<DaemonStatus | null>(null);
-  const [wsConnected, setWsConnected] = createSignal(false);
-  const [authRequired, setAuthRequired] = createSignal(false);
-  const [authTokenDraft, setAuthTokenDraft] = createSignal("");
-  const [authSubmitting, setAuthSubmitting] = createSignal(false);
-  const [errorBanner, setErrorBanner] = createSignal<string | null>(null);
-
-  const [activeHostId, setActiveHostId] = createSignal<string>("local");
-  const [activeHostName, setActiveHostName] = createSignal<string>("Local");
-  const [remotes, setRemotes] = createSignal<RemoteHostStatus[]>([]);
-  const [connectionEpoch, setConnectionEpoch] = createSignal(0);
-
-  // New Session Sheet
   const [newSessionOpen, setNewSessionOpen] = createSignal(false);
   const [newSessionCwd, setNewSessionCwd] = createSignal<string | undefined>(undefined);
-  const [newSessionRuntime, setNewSessionRuntime] = createSignal<RuntimeKind | undefined>(
-    undefined,
-  );
+  const [newSessionRuntime, setNewSessionRuntime] = createSignal<RuntimeKind | undefined>(undefined);
 
-  const [store, setStore] = createStore<{
-    sessions: SessionSummary[];
-    bots: BotProfile[];
-    rooms: RoomSummary[];
-    roomDetails: Record<string, RoomDetail>;
-    terminals: TerminalSummary[];
-    timelines: Record<string, TimelineItem[]>;
-    loadedSessions: Record<string, boolean>;
-    approvals: Record<string, PendingApproval[]>;
-    queues: Record<string, QueuedPrompt[]>;
-    prs: PrListEntry[];
-    tickets: TicketRow[];
-    routines: RoutineListEntry[];
-    repoView: RepoView | null;
-  }>({
-    sessions: [],
-    bots: [],
-    rooms: [],
-    roomDetails: {},
-    terminals: [],
-    timelines: {},
-    loadedSessions: {},
-    approvals: {},
-    queues: {},
-    prs: [],
-    tickets: [],
-    routines: [],
-    repoView: null,
-  });
+  const session = useSessionDetail(activeSessionId);
+  const room = useRoomDetail(activeRoomId);
 
-  let errorTimer: number | null = null;
-  let eventStream: EventStream | null = null;
-  let sessionLoadSeq = 0;
   let ignoreNextPopstate = false;
   let baseLayerEl: HTMLDivElement | undefined;
   let scrimEl: HTMLDivElement | undefined;
 
-  type HistoryViewKind = "session" | "room" | "terminal" | "more_section" | "pr_detail";
+  const currentTab = () => (nav.view() ?? "sessions") as MobileTab;
+  const showError = toasts.error;
 
+  // Pushed screens get a history entry so the system back gesture closes them.
   function pushHistoryView(kind: HistoryViewKind) {
     try {
       const current = window.history.state as { sentinelNav?: HistoryViewKind } | null;
       if (current?.sentinelNav === kind) return;
       window.history.pushState({ sentinelNav: kind }, "");
     } catch {
-      // Ignore history API errors in restricted contexts
+      // history can be unavailable in restricted contexts
     }
   }
 
@@ -145,16 +77,14 @@ export function App() {
         window.history.back();
       }
     } catch {
-      // Ignore history API errors
+      // history can be unavailable in restricted contexts
     }
   }
 
   function openSession(sid: string, targetTab?: MobileTab) {
-    if (targetTab) setActiveTab(targetTab);
+    if (targetTab) nav.navigate(targetTab);
     setActiveRoomId(null);
-    if (activeSessionId() !== sid) {
-      pushHistoryView("session");
-    }
+    if (activeSessionId() !== sid) pushHistoryView("session");
     setActiveSessionId(sid);
   }
 
@@ -164,11 +94,9 @@ export function App() {
   }
 
   function openRoom(rid: string, targetTab?: MobileTab) {
-    if (targetTab) setActiveTab(targetTab);
+    if (targetTab) nav.navigate(targetTab);
     setActiveSessionId(null);
-    if (activeRoomId() !== rid) {
-      pushHistoryView("room");
-    }
+    if (activeRoomId() !== rid) pushHistoryView("room");
     setActiveRoomId(rid);
   }
 
@@ -189,24 +117,19 @@ export function App() {
 
   function navigateMoreSection(section: MoreSection) {
     const prev = moreSection();
-    if (section !== "menu" && prev === "menu") {
-      pushHistoryView("more_section");
-    } else if (section === "menu" && prev !== "menu") {
-      popHistoryIfMatches("more_section");
-    }
+    if (section !== "menu" && prev === "menu") pushHistoryView("more_section");
+    else if (section === "menu" && prev !== "menu") popHistoryIfMatches("more_section");
     setMoreSection(section);
   }
 
   function navigatePrDetail(prId: string | null) {
     const prev = selectedPrId();
-    if (prId && !prev) {
-      pushHistoryView("pr_detail");
-    } else if (!prId && prev) {
-      popHistoryIfMatches("pr_detail");
-    }
+    if (prId && !prev) pushHistoryView("pr_detail");
+    else if (!prId && prev) popHistoryIfMatches("pr_detail");
     setSelectedPrId(prId);
   }
 
+  // Parallax of the shell under a pushed screen while it is swiped away.
   function updateBackdropDrag(progress: number | null) {
     if (!baseLayerEl || !scrimEl) return;
     if (progress === null) {
@@ -219,273 +142,46 @@ export function App() {
     const clamped = Math.max(0, Math.min(1, progress));
     const isSnapping = clamped === 0 || clamped === 1;
     const parallaxX = -20 * (1 - clamped);
-    baseLayerEl.style.transition = isSnapping
-      ? "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)"
-      : "none";
+    baseLayerEl.style.transition = isSnapping ? "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)" : "none";
     baseLayerEl.style.transform = `translate3d(${parallaxX}%, 0, 0)`;
-    scrimEl.style.transition = isSnapping
-      ? "opacity 200ms cubic-bezier(0.22, 1, 0.36, 1)"
-      : "none";
+    scrimEl.style.transition = isSnapping ? "opacity 200ms cubic-bezier(0.22, 1, 0.36, 1)" : "none";
     scrimEl.style.opacity = String(1 - clamped);
   }
 
-  function showError(msg: string) {
-    setErrorBanner(msg);
-    if (errorTimer !== null) window.clearTimeout(errorTimer);
-    errorTimer = window.setTimeout(() => setErrorBanner(null), 5000);
-  }
-
-  const protocolMismatch = createMemo(() => {
-    const status = daemonStatus();
-    if (!status) return null;
-    const compat = checkProtocol(status);
-    return compat.ok ? null : compat;
-  });
-
-  const activeSession = createMemo(
-    () => store.sessions.find((s) => s.id === activeSessionId()) ?? null,
-  );
-
-  const activeRoom = createMemo(
-    () => store.rooms.find((r) => r.id === activeRoomId()) ?? null,
-  );
-
-  const activeRoomDetail = createMemo(() => {
-    const rid = activeRoomId();
-    return rid ? (store.roomDetails[rid] ?? null) : null;
-  });
-
-  const activeRoomLiveStream = createMemo(() => {
-    const rid = activeRoomId();
-    return rid ? (roomStreams()[rid] ?? null) : null;
-  });
-
-  const hasFullscreenOverlay = createMemo(
-    () => Boolean(fullscreenTerminal() || activeSession() || activeRoom()),
-  );
-
-  const activeTimeline = createMemo(() => {
-    const sid = activeSessionId();
-    return sid ? (store.timelines[sid] ?? []) : [];
-  });
-
-  const isActiveSessionLoading = createMemo(() => {
-    const sid = activeSessionId();
-    if (!sid) return false;
-    if (activeSessionLoadError()) return false;
-    return activeSessionLoading() || !store.loadedSessions[sid];
-  });
-
-  const activeApprovals = createMemo(() => {
-    const sid = activeSessionId();
-    return sid ? (store.approvals[sid] ?? []) : [];
-  });
-
-  const activeQueue = createMemo(() => {
-    const sid = activeSessionId();
-    return sid ? (store.queues[sid] ?? []) : [];
-  });
+  const activeSession = () => (fullscreenTerminal() ? null : session.session());
+  const activeRoom = () => (fullscreenTerminal() || session.session() ? null : room.room());
+  const hasFullscreenOverlay = createMemo(() => Boolean(fullscreenTerminal() || session.session() || room.room()));
 
   const linkedPrForActiveSession = createMemo(() => {
     const sid = activeSessionId();
-    if (!sid) return null;
-    return store.prs.find((p) => p.session_id === sid)?.id ?? null;
-  });
-
-  const allPendingApprovals = createMemo(() => {
-    const list: PendingApproval[] = [];
-    for (const arr of Object.values(store.approvals)) {
-      if (arr) list.push(...arr);
-    }
-    list.sort((a, b) => a.created_at_ms - b.created_at_ms);
-    return list;
+    return sid ? (s.prs.find((p) => p.session_id === sid)?.id ?? null) : null;
   });
 
   const approvalsCountBySession = createMemo(() => {
     const map: Record<string, number> = {};
-    for (const [sid, arr] of Object.entries(store.approvals)) {
-      map[sid] = arr?.length ?? 0;
-    }
+    for (const [sid, arr] of Object.entries(s.approvals)) map[sid] = arr?.length ?? 0;
     return map;
   });
 
-  const totalPendingApprovals = createMemo(() =>
-    Math.max(
-      allPendingApprovals().length,
-      store.sessions.reduce((acc, s) => acc + s.pending_approvals, 0),
-    ),
-  );
-
-  async function refreshStatus() {
-    try {
-      const st = await api.status();
-      setDaemonStatus(st);
-      setAuthRequired(false);
-    } catch (err) {
-      if (isUnauthorized(err)) {
-        setAuthRequired(true);
-        return;
-      }
-      showError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function refreshPrs() {
-    try {
-      const prs = await api.listPrs();
-      setStore((s) => {
-        s.prs = prs;
-      });
-    } catch (err) {
-      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function refreshTickets() {
-    try {
-      const tickets = await api.listTickets();
-      setStore((s) => {
-        s.tickets = tickets;
-      });
-    } catch (err) {
-      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function refreshRoutines() {
-    try {
-      const routines = await api.listRoutines();
-      setStore((s) => {
-        s.routines = routines;
-      });
-    } catch (err) {
-      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function refreshRepos() {
-    try {
-      const repoView = await api.listRepos();
-      setStore((s) => {
-        s.repoView = repoView;
-      });
-    } catch (err) {
-      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function refreshRemotes() {
-    try {
-      const list = await api.listRemotes();
-      setRemotes(list);
-    } catch {
-      // Ignore if remotes endpoint unavailable
-    }
-  }
-
-  async function refreshActiveSessionDetail(sid: string) {
-    const seq = ++sessionLoadSeq;
-    if (activeSessionId() === sid) {
-      setActiveSessionLoading(true);
-      setActiveSessionLoadError(null);
-    }
-    try {
-      const detail = await api.getSession(sid);
-      setStore((s) => {
-        const idx = s.sessions.findIndex((x) => x.id === detail.session.id);
-        if (idx >= 0) s.sessions[idx] = detail.session;
-        else s.sessions.push(detail.session);
-        s.timelines[sid] = detail.timeline;
-        s.loadedSessions[sid] = true;
-        s.approvals[sid] = detail.approvals;
-        s.queues[sid] = detail.queued_prompts ?? [];
-      });
-      if (seq === sessionLoadSeq && activeSessionId() === sid) {
-        setActiveSessionLoadError(null);
-        setActiveSessionLoading(false);
-      }
-    } catch (err) {
-      if (seq === sessionLoadSeq && activeSessionId() === sid) {
-        setActiveSessionLoading(false);
-      }
-      if (isUnauthorized(err)) return;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (seq === sessionLoadSeq && activeSessionId() === sid) {
-        setActiveSessionLoadError(msg);
-      }
-      showError(msg);
-    }
-  }
-
-  async function handleDeleteSession(
-    sessionId: string,
-    opts?: { cleanupWorktree?: boolean },
-  ): Promise<void> {
+  async function handleDeleteSession(sessionId: string, opts?: { cleanupWorktree?: boolean }): Promise<void> {
     if (opts?.cleanupWorktree) {
       try {
         await api.cleanupWorktree(sessionId);
       } catch {
-        // Best effort: never block deleting an invalid/broken session on worktree cleanup
+        // Best effort: never block deleting a broken session on worktree cleanup.
       }
     }
     try {
       await api.stopSession(sessionId);
     } catch (err) {
-      // If the session is already gone on the daemon (404), still remove it from local state
+      // Already gone on the daemon (404): still drop it here.
       if (!(err instanceof DaemonError && err.status === 404)) {
-        const msg = err instanceof Error ? err.message : String(err);
-        showError(msg);
+        showError(err instanceof Error ? err.message : String(err));
         throw err;
       }
     }
-    setStore((s) => {
-      s.sessions = s.sessions.filter((x) => x.id !== sessionId);
-      delete s.timelines[sessionId];
-      delete s.loadedSessions[sessionId];
-      delete s.approvals[sessionId];
-      delete s.queues[sessionId];
-    });
-    if (activeSessionId() === sessionId) {
-      setActiveSessionLoading(false);
-      setActiveSessionLoadError(null);
-      closeActiveSession();
-    }
-  }
-
-  async function refreshBots() {
-    try {
-      const bots = await api.listBots();
-      setStore((s) => {
-        s.bots = bots;
-      });
-    } catch (err) {
-      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function refreshRooms() {
-    try {
-      const rooms = await api.listRooms();
-      setStore((s) => {
-        s.rooms = rooms;
-      });
-    } catch (err) {
-      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  async function refreshActiveRoomDetail(rid: string) {
-    try {
-      const detail = await api.getRoom(rid);
-      setStore((s) => {
-        const idx = s.rooms.findIndex((r) => r.id === detail.room.id);
-        if (idx >= 0) s.rooms[idx] = detail.room;
-        else s.rooms.unshift(detail.room);
-        s.roomDetails[rid] = detail;
-      });
-    } catch (err) {
-      if (!isUnauthorized(err)) showError(err instanceof Error ? err.message : String(err));
-    }
+    daemon.update((d) => removeSession(d, sessionId));
+    if (activeSessionId() === sessionId) closeActiveSession();
   }
 
   async function handleDeleteRoom(roomId: string): Promise<void> {
@@ -493,657 +189,35 @@ export function App() {
       await api.deleteRoom(roomId);
     } catch (err) {
       if (!(err instanceof DaemonError && err.status === 404)) {
-        const msg = err instanceof Error ? err.message : String(err);
-        showError(msg);
+        showError(err instanceof Error ? err.message : String(err));
         throw err;
       }
     }
-    setStore((s) => {
-      s.rooms = s.rooms.filter((r) => r.id !== roomId);
-      delete s.roomDetails[roomId];
-    });
-    if (activeRoomId() === roomId) {
-      closeActiveRoom();
-    }
+    daemon.update((d) => removeRoom(d, roomId));
+    if (activeRoomId() === roomId) closeActiveRoom();
   }
 
   async function handlePromoteSessionToRoom(sessionId: string): Promise<void> {
     try {
-      const room = await api.promoteSessionToRoom(sessionId, {
-        additional_bot_ids: [],
-      });
-      setStore((s) => {
-        s.sessions = s.sessions.filter((x) => x.id !== sessionId);
-        const idx = s.rooms.findIndex((r) => r.id === room.id);
-        if (idx >= 0) s.rooms[idx] = room;
-        else s.rooms.unshift(room);
+      const promoted = await api.promoteSessionToRoom(sessionId, { additional_bot_ids: [] });
+      daemon.update((d) => {
+        d.sessions = d.sessions.filter((x) => x.id !== sessionId);
+        upsertRoom(d, promoted);
       });
       setActiveSessionId(null);
-      openRoom(room.id, "sessions");
-      void refreshActiveRoomDetail(room.id);
-      void refreshBots();
+      openRoom(promoted.id, "sessions");
+      void daemon.refreshBots();
     } catch (err) {
       showError(err instanceof Error ? err.message : String(err));
     }
   }
 
-  async function refreshAll() {
-    try {
-      const [status, sessions, rooms, bots, approvals, terminals, prs, tickets, routines, repoView] =
-        await Promise.all([
-          api.status(),
-          api.listSessions(),
-          api.listRooms().catch(() => [] as RoomSummary[]),
-          api.listBots().catch(() => [] as BotProfile[]),
-          api.listApprovals(),
-          api.listTerminals(),
-          api.listPrs(),
-          api.listTickets(),
-          api.listRoutines(),
-          api.listRepos(),
-        ]);
-      setAuthRequired(false);
-      setDaemonStatus(status);
-      const bySession: Record<string, PendingApproval[]> = {};
-      for (const a of approvals) {
-        (bySession[a.session_id] ??= []).push(a);
-      }
-      setStore((s) => {
-        s.sessions = sessions;
-        s.rooms = rooms;
-        s.bots = bots;
-        s.approvals = bySession;
-        s.terminals = terminals;
-        s.prs = prs;
-        s.tickets = tickets;
-        s.routines = routines;
-        s.repoView = repoView;
-      });
-      const curSid = activeSessionId();
-      if (curSid) {
-        void refreshActiveSessionDetail(curSid);
-      }
-      const curRid = activeRoomId();
-      if (curRid) {
-        void refreshActiveRoomDetail(curRid);
-      }
-    } catch (err) {
-      if (isUnauthorized(err)) {
-        setAuthRequired(true);
-        return;
-      }
-      showError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  function handleNavigateFromNotification(payload: { url?: string; session_id?: string | null }) {
-    if (payload.session_id) {
-      setFullscreenTerminal(null);
-      openSession(payload.session_id, "sessions");
-      void refreshActiveSessionDetail(payload.session_id);
-      return;
-    }
-    const url = (payload.url ?? "").toLowerCase();
-    if (url.includes("approvals")) {
-      setActiveSessionId(null);
-      setActiveTab("approvals");
-    } else if (url.includes("settings")) {
-      setActiveSessionId(null);
-      setActiveTab("more");
-      navigateMoreSection("settings");
-    } else if (url.includes("prs")) {
-      setActiveSessionId(null);
-      setActiveTab("prs");
-    }
-  }
-
-  function applyDaemonEvent(ev: DaemonEvent) {
-    switch (ev.type) {
-      case "session_updated":
-        setStore((s) => {
-          const idx = s.sessions.findIndex((x) => x.id === ev.session.id);
-          if (idx >= 0) s.sessions[idx] = ev.session;
-          else s.sessions.push(ev.session);
-        });
-        break;
-      case "session_removed":
-        setStore((s) => {
-          s.sessions = s.sessions.filter((x) => x.id !== ev.session_id);
-          delete s.timelines[ev.session_id];
-          delete s.loadedSessions[ev.session_id];
-          delete s.approvals[ev.session_id];
-          delete s.queues[ev.session_id];
-        });
-        if (activeSessionId() === ev.session_id) {
-          setActiveSessionLoading(false);
-          setActiveSessionLoadError(null);
-          setActiveSessionId(null);
-        }
-        break;
-      case "timeline_item": {
-        const incoming = ev.item;
-        setStore((s) => {
-          const list = (s.timelines[ev.session_id] ??= []);
-          if (incoming.type === "tool_call") {
-            const idx = list.findIndex(
-              (x) => x.type === "tool_call" && x.tool_call_id === incoming.tool_call_id,
-            );
-            if (idx >= 0) {
-              list[idx] = incoming;
-              return;
-            }
-          }
-          list.push(incoming);
-        });
-        break;
-      }
-      case "message_delta":
-        setStore((s) => {
-          const list = (s.timelines[ev.session_id] ??= []);
-          const existing = list.find(
-            (x) =>
-              (ev.kind === "agent_message" &&
-                x.type === "agent_message" &&
-                x.id === ev.message_id) ||
-              (ev.kind === "agent_thought" &&
-                x.type === "agent_thought" &&
-                x.id === ev.message_id),
-          );
-          if (
-            existing &&
-            (existing.type === "agent_message" || existing.type === "agent_thought")
-          ) {
-            existing.text += ev.delta;
-          } else {
-            list.push({
-              type: ev.kind,
-              id: ev.message_id,
-              text: ev.delta,
-              ts_ms: ev.ts_ms,
-            });
-          }
-        });
-        break;
-      case "approval_requested":
-        setStore((s) => {
-          const list = (s.approvals[ev.approval.session_id] ??= []);
-          if (!list.some((a) => a.request_id === ev.approval.request_id)) {
-            list.push(ev.approval);
-          }
-        });
-        break;
-      case "approval_resolved":
-        setStore((s) => {
-          const list = s.approvals[ev.session_id];
-          if (list) {
-            s.approvals[ev.session_id] = list.filter((a) => a.request_id !== ev.request_id);
-          }
-          const tl = s.timelines[ev.session_id];
-          if (tl) {
-            for (const item of tl) {
-              if (item.type === "permission_request" && item.request_id === ev.request_id) {
-                item.resolved_option_id = ev.option_id;
-                item.cancelled = ev.option_id === null;
-              }
-            }
-          }
-        });
-        break;
-      case "queue_updated":
-        setStore((s) => {
-          s.queues[ev.session_id] = ev.queue;
-        });
-        break;
-      case "terminal_updated":
-        setStore((s) => {
-          const idx = s.terminals.findIndex((t) => t.id === ev.terminal.id);
-          if (idx >= 0) s.terminals[idx] = ev.terminal;
-          else s.terminals.push(ev.terminal);
-        });
-        break;
-      case "terminal_removed":
-        setStore((s) => {
-          s.terminals = s.terminals.filter((t) => t.id !== ev.terminal_id);
-        });
-        break;
-      case "prs_changed":
-        void refreshPrs();
-        void refreshStatus();
-        break;
-      case "tickets_changed":
-        void refreshTickets();
-        void refreshStatus();
-        break;
-      case "routines_changed":
-        void refreshRoutines();
-        void refreshStatus();
-        break;
-      case "bots_changed":
-        void refreshBots();
-        break;
-      case "room_updated":
-        setStore((s) => {
-          const idx = s.rooms.findIndex((r) => r.id === ev.room.id);
-          if (idx >= 0) s.rooms[idx] = ev.room;
-          else s.rooms.unshift(ev.room);
-          if (s.roomDetails[ev.room.id]) {
-            s.roomDetails[ev.room.id]!.room = ev.room;
-          }
-        });
-        if (!ev.room.active_handle) {
-          setRoomStreams((prev) => ({ ...prev, [ev.room.id]: null }));
-        }
-        break;
-      case "room_removed":
-        setStore((s) => {
-          s.rooms = s.rooms.filter((r) => r.id !== ev.room_id);
-          delete s.roomDetails[ev.room_id];
-        });
-        setRoomStreams((prev) => ({ ...prev, [ev.room_id]: null }));
-        if (activeRoomId() === ev.room_id) {
-          setActiveRoomId(null);
-        }
-        break;
-      case "room_message_added":
-        setStore((s) => {
-          const detail = s.roomDetails[ev.room_id];
-          if (detail && !detail.messages.some((m) => m.id === ev.message.id)) {
-            detail.messages.push(ev.message);
-          }
-        });
-        if (ev.message.sender_kind === "bot") {
-          setRoomStreams((prev) => ({ ...prev, [ev.room_id]: null }));
-        }
-        break;
-      case "room_bot_stream":
-        setRoomStreams((prev) => {
-          const cur = prev[ev.room_id];
-          const sameTurn = cur && cur.handle === ev.handle && cur.sessionId === ev.session_id;
-          const next: LiveRoomBotStream = sameTurn
-            ? {
-                ...cur,
-                messageId: ev.message_id,
-                text:
-                  ev.kind === "agent_message"
-                    ? cur.messageId === ev.message_id || !cur.text
-                      ? cur.text + ev.delta
-                      : `${cur.text}\n\n${ev.delta}`
-                    : cur.text,
-                thought: ev.kind === "agent_thought" ? cur.thought + ev.delta : cur.thought,
-                tsMs: ev.ts_ms,
-              }
-            : {
-                handle: ev.handle,
-                sessionId: ev.session_id,
-                messageId: ev.message_id,
-                text: ev.kind === "agent_message" ? ev.delta : "",
-                thought: ev.kind === "agent_thought" ? ev.delta : "",
-                latestToolTitle: null,
-                tsMs: ev.ts_ms,
-              };
-          return { ...prev, [ev.room_id]: next };
-        });
-        break;
-      case "room_bot_tool_call":
-        if (ev.item.type === "tool_call") {
-          const toolTitle = ev.item.title || ev.item.kind || "Running tool";
-          setRoomStreams((prev) => {
-            const cur = prev[ev.room_id];
-            const next: LiveRoomBotStream =
-              cur && cur.handle === ev.handle
-                ? { ...cur, latestToolTitle: toolTitle }
-                : {
-                    handle: ev.handle,
-                    sessionId: ev.session_id,
-                    messageId: "",
-                    text: "",
-                    thought: "",
-                    latestToolTitle: toolTitle,
-                    tsMs: ev.item.ts_ms,
-                  };
-            return { ...prev, [ev.room_id]: next };
-          });
-        } else if (ev.item.type === "permission_request") {
-          if (activeRoomId() === ev.room_id) {
-            void refreshActiveRoomDetail(ev.room_id);
-          }
-        }
-        break;
-      case "room_handoff_paused":
-        setStore((s) => {
-          const r = s.rooms.find((x) => x.id === ev.room_id);
-          if (r) r.handoff_paused = ev.pause;
-          if (s.roomDetails[ev.room_id]) {
-            s.roomDetails[ev.room_id]!.room.handoff_paused = ev.pause;
-          }
-        });
-        break;
-      default:
-        break;
-    }
-  }
-
-  // Load session detail whenever activeSessionId changes
-  createEffect(
-    () => activeSessionId(),
-    (sid) => {
-      setActiveSessionLoadError(null);
-      setActiveSessionSegment("chat");
-      if (!sid) {
-        setActiveSessionLoading(false);
-        return;
-      }
-      void refreshActiveSessionDetail(sid);
-    },
-  );
-
-  // Load room detail whenever activeRoomId changes
-  createEffect(
-    () => activeRoomId(),
-    (rid) => {
-      setActiveRoomSegment("chat");
-      if (!rid) return;
-      void refreshActiveRoomDetail(rid);
-    },
-  );
-
-  // The event stream follows the active host and the token; it stays closed while the daemon
-  // wants a token, and the login form reopens it.
-  createEffect(
-    () => ({ host: activeHostId(), epoch: connectionEpoch(), auth: authRequired() }),
-    ({ auth }) => {
-      setWsConnected(false);
-      if (auth) return;
-      void refreshAll();
-      const stream = openEventStream(activeClient, {
-        onEvent: applyDaemonEvent,
-        onOpen: () => void refreshAll(),
-        onConnectionChange: setWsConnected,
-      });
-      eventStream = stream;
-      return () => {
-        stream.close();
-        eventStream = null;
-      };
-    },
-  );
-
-  // Lifecycle listeners: visualViewport keyboard height, foreground resume, SW messages
-  onSettled(() => {
-    setOnUnauthorized(() => setAuthRequired(true));
-    void registerServiceWorker();
-    void refreshRemotes();
-
-    // Handle initial hash route if opened from a push notification
-    if (window.location.hash) {
-      handleNavigateFromNotification({ url: window.location.hash });
-    }
-
-    const isEditableElement = (el: Element | null): boolean => {
-      if (!(el instanceof HTMLElement)) return false;
-      const tag = el.tagName;
-      return tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable;
-    };
-
-    let rafId: number | null = null;
-    let rafUntil = 0;
-    let maxViewportHeight = Math.max(
-      window.innerHeight,
-      window.visualViewport ? Math.round(window.visualViewport.height) : 0,
-    );
-    let lastViewportWidth = window.visualViewport
-      ? Math.round(window.visualViewport.width)
-      : window.innerWidth;
-    let attemptedScrollReset = false;
-
-    const stopViewportLoop = () => {
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-        rafId = null;
-      }
-    };
-
-    const updateViewportMetrics = () => {
-      const vv = window.visualViewport;
-      if (vv && Math.abs(vv.scale - 1) > 0.01) return;
-
-      const rootEl = document.documentElement;
-      const curWidth = vv ? Math.round(vv.width) : window.innerWidth;
-      const layoutHeight = window.innerHeight;
-      const height = vv ? Math.round(vv.height) : layoutHeight;
-
-      if (Math.abs(curWidth - lastViewportWidth) > 20) {
-        lastViewportWidth = curWidth;
-        maxViewportHeight = Math.max(layoutHeight, height);
-      } else if (layoutHeight > maxViewportHeight) {
-        maxViewportHeight = layoutHeight;
-      } else if (height > maxViewportHeight) {
-        maxViewportHeight = height;
-      }
-
-      // If running inside an iOS standalone WebClip whose viewport sits behind the
-      // status bar (safe-area-inset-top > 0), add subtle top clearance so headers
-      // stay below iOS 26+'s status-bar blur scrim.
-      const sat = parseFloat(window.getComputedStyle(rootEl).getPropertyValue("--sat")) || 0;
-      if (isIosDevice() && isStandalonePwa() && sat > 0) {
-        rootEl.dataset.iosTranslucentStatus = "true";
-      } else {
-        delete rootEl.dataset.iosTranslucentStatus;
-      }
-
-      const fullHeight = Math.max(layoutHeight, maxViewportHeight);
-      const heightDiff = Math.max(layoutHeight - height, fullHeight - height);
-      const keyboardOpen = heightDiff > 100;
-
-      rootEl.style.setProperty("--app-height", `${height}px`);
-      if (keyboardOpen) {
-        rootEl.dataset.keyboardOpen = "true";
-      } else {
-        delete rootEl.dataset.keyboardOpen;
-      }
-
-      // On iOS Safari / standalone PWA, focusing a bottom textarea triggers WebKit's
-      // automatic scroll-into-view based on the pre-keyboard position, shifting the
-      // root viewport upward while #root simultaneously shrinks to visualViewport.height.
-      // First clear any document scroll and attempt a single scrollTo(0, 0) with #root
-      // at top: 0 (so the focused input is already inside [0, height]). If WebKit still
-      // holds visualViewport.offsetTop > 0 on the next frame, pin #root to offsetTop so
-      // the composer never floats at the top above an empty gap.
-      const hasDocScroll =
-        window.scrollY !== 0 ||
-        window.scrollX !== 0 ||
-        rootEl.scrollTop !== 0 ||
-        document.body.scrollTop !== 0;
-
-      if (hasDocScroll) {
-        rootEl.scrollTop = 0;
-        document.body.scrollTop = 0;
-        window.scrollTo(0, 0);
-      }
-
-      const offsetTop = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
-      if (offsetTop === 0) {
-        attemptedScrollReset = false;
-        rootEl.style.setProperty("--app-offset-top", "0px");
-        rootEl.style.setProperty("--app-offset-bottom", `${Math.max(0, fullHeight - height)}px`);
-        return;
-      }
-
-      if (!attemptedScrollReset) {
-        attemptedScrollReset = true;
-        rootEl.style.setProperty("--app-offset-top", "0px");
-        rootEl.style.setProperty("--app-offset-bottom", `${Math.max(0, fullHeight - height)}px`);
-        window.scrollTo(0, 0);
-        const settledOffset = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
-        if (settledOffset === 0) {
-          attemptedScrollReset = false;
-        }
-        return;
-      }
-
-      const offsetBottom = Math.max(0, fullHeight - (height + offsetTop));
-      rootEl.style.setProperty("--app-offset-top", `${offsetTop}px`);
-      rootEl.style.setProperty("--app-offset-bottom", `${offsetBottom}px`);
-    };
-
-    const startViewportLoop = (durationMs = 750) => {
-      rafUntil = Math.max(rafUntil, performance.now() + durationMs);
-      if (rafId !== null) return;
-      const tick = () => {
-        rafId = null;
-        updateViewportMetrics();
-        if (performance.now() < rafUntil) {
-          rafId = window.requestAnimationFrame(tick);
-        }
-      };
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    updateViewportMetrics();
-    startViewportLoop(300);
-
-    const handleViewportResize = () => {
-      attemptedScrollReset = false;
-      updateViewportMetrics();
-      startViewportLoop(750);
-    };
-
-    const handleViewportScroll = () => {
-      updateViewportMetrics();
-      startViewportLoop(250);
-    };
-
-    const handleFocusIn = (ev: FocusEvent) => {
-      if (!isEditableElement(ev.target instanceof Element ? ev.target : null)) return;
-      attemptedScrollReset = false;
-      updateViewportMetrics();
-      startViewportLoop(800);
-    };
-
-    const handleFocusOut = () => {
-      attemptedScrollReset = false;
-      updateViewportMetrics();
-      startViewportLoop(750);
-    };
-
-    const vv = window.visualViewport;
-    vv?.addEventListener("resize", handleViewportResize);
-    vv?.addEventListener("scroll", handleViewportScroll);
-    window.addEventListener("resize", handleViewportResize);
-    window.addEventListener("scroll", handleViewportScroll, { passive: true });
-    window.addEventListener("orientationchange", handleViewportResize);
-    document.addEventListener("focusin", handleFocusIn);
-    document.addEventListener("focusout", handleFocusOut);
-
-    const handleResume = () => {
-      if (document.visibilityState === "hidden") return;
-      eventStream?.reconnect();
-      if (!authRequired()) {
-        void refreshAll();
-        const sid = activeSessionId();
-        if (sid) void refreshActiveSessionDetail(sid);
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleResume);
-    window.addEventListener("focus", handleResume);
-    window.addEventListener("online", handleResume);
-
-    const handleSwMessage = (ev: MessageEvent) => {
-      const data = ev.data as { type?: string; url?: string; session_id?: string | null } | null;
-      if (data && data.type === "sentinel:navigate") {
-        handleNavigateFromNotification({ url: data.url, session_id: data.session_id });
-      }
-    };
-    navigator.serviceWorker?.addEventListener("message", handleSwMessage);
-
-    const handlePopState = () => {
-      if (ignoreNextPopstate) {
-        ignoreNextPopstate = false;
-        return;
-      }
-      if (fullscreenTerminal()) {
-        setFullscreenTerminal(null);
-        return;
-      }
-      if (activeSessionId()) {
-        setActiveSessionId(null);
-        return;
-      }
-      if (activeRoomId()) {
-        setActiveRoomId(null);
-        return;
-      }
-      if (activeTab() === "more" && moreSection() !== "menu") {
-        setMoreSection("menu");
-        return;
-      }
-      if (activeTab() === "prs" && selectedPrId()) {
-        setSelectedPrId(null);
-        return;
-      }
-    };
-    window.addEventListener("popstate", handlePopState);
-
-    return () => {
-      setOnUnauthorized(null);
-      stopViewportLoop();
-      vv?.removeEventListener("resize", handleViewportResize);
-      vv?.removeEventListener("scroll", handleViewportScroll);
-      window.removeEventListener("resize", handleViewportResize);
-      window.removeEventListener("scroll", handleViewportScroll);
-      window.removeEventListener("orientationchange", handleViewportResize);
-      document.removeEventListener("focusin", handleFocusIn);
-      document.removeEventListener("focusout", handleFocusOut);
-      document.removeEventListener("visibilitychange", handleResume);
-      window.removeEventListener("focus", handleResume);
-      window.removeEventListener("online", handleResume);
-      navigator.serviceWorker?.removeEventListener("message", handleSwMessage);
-      window.removeEventListener("popstate", handlePopState);
-      if (errorTimer !== null) window.clearTimeout(errorTimer);
-    };
-  });
-
-  function handleSelectHost(host: ActiveHostTarget) {
-    setActiveHost(host);
-    setWsConnected(false);
-    setDaemonStatus(null);
+  function handleSelectHost(host: HostTarget) {
+    daemon.setActiveHost(host);
     setActiveSessionId(null);
     setActiveRoomId(null);
     setSelectedPrId(null);
     setFullscreenTerminal(null);
-    setStore((s) => {
-      s.sessions = [];
-      s.terminals = [];
-      s.timelines = {};
-      s.loadedSessions = {};
-      s.approvals = {};
-      s.queues = {};
-      s.prs = [];
-      s.tickets = [];
-      s.routines = [];
-      s.repoView = null;
-    });
-    setActiveHostName(host.name);
-    setActiveHostId(host.id);
-  }
-
-  async function handleAuthSubmit(e: Event) {
-    e.preventDefault();
-    const tok = authTokenDraft().trim();
-    if (!tok) return;
-    setAuthSubmitting(true);
-    try {
-      setLocalToken(tok);
-      await api.status();
-      setAuthRequired(false);
-      setAuthTokenDraft("");
-      setConnectionEpoch((n) => n + 1);
-    } catch (err) {
-      showError(err instanceof Error ? err.message : "Authentication failed");
-    } finally {
-      setAuthSubmitting(false);
-    }
   }
 
   function openNewSession(cwd?: string, runtime?: RuntimeKind) {
@@ -1152,402 +226,287 @@ export function App() {
     setNewSessionOpen(true);
   }
 
-  const navItems: Array<{
-    id: MobileTab;
-    label: string;
-    icon: string;
-    badge?: () => number;
-  }> = [
-    { id: "sessions", label: "Sessions", icon: "◈" },
+  createEffect(activeSessionId, () => void setActiveSessionSegment("chat"));
+  createEffect(activeRoomId, () => void setActiveRoomSegment("chat"));
+
+  onCleanup(
+    daemon.onEvent((ev) => {
+      if (ev.type === "session_removed" && activeSessionId() === ev.session_id) setActiveSessionId(null);
+      if (ev.type === "room_removed" && activeRoomId() === ev.room_id) setActiveRoomId(null);
+    }),
+  );
+
+  onCleanup(
+    nav.onDeepLink((link) => {
+      switch (link.kind) {
+        case "session":
+          setFullscreenTerminal(null);
+          openSession(link.sessionId, "sessions");
+          return true;
+        case "room":
+          setFullscreenTerminal(null);
+          openRoom(link.roomId, "sessions");
+          return true;
+        case "view":
+          setActiveSessionId(null);
+          setActiveRoomId(null);
+          if (link.view === "settings") {
+            nav.navigate("more");
+            navigateMoreSection("settings");
+            return true;
+          }
+          return false;
+        case "external":
+          return false;
+      }
+    }),
+  );
+
+  onSettled(() => {
+    const handlePopState = () => {
+      if (ignoreNextPopstate) {
+        ignoreNextPopstate = false;
+        return;
+      }
+      if (fullscreenTerminal()) setFullscreenTerminal(null);
+      else if (activeSessionId()) setActiveSessionId(null);
+      else if (activeRoomId()) setActiveRoomId(null);
+      else if (currentTab() === "more" && moreSection() !== "menu") setMoreSection("menu");
+      else if (currentTab() === "prs" && selectedPrId()) setSelectedPrId(null);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  });
+
+  const views: ShellView[] = [
+    {
+      id: "sessions",
+      label: "Sessions",
+      icon: "◈",
+      render: () => (
+        <SessionsTab
+          sessions={s.sessions}
+          rooms={s.rooms}
+          botsCount={s.bots.length}
+          approvalsBySession={approvalsCountBySession()}
+          activeHostName={daemon.activeHost().name}
+          wsConnected={daemon.eventStream() === "open"}
+          onSelectSession={(sid) => openSession(sid)}
+          onSelectRoom={(rid) => openRoom(rid)}
+          onDeleteSession={(sid, opts) => handleDeleteSession(sid, opts)}
+          onDeleteRoom={(rid) => handleDeleteRoom(rid)}
+          onNewSession={() => openNewSession()}
+          onOpenBots={() => setBotsManagerOpen(true)}
+          onRefresh={() => void daemon.refreshAll()}
+        />
+      ),
+    },
     {
       id: "approvals",
       label: "Approvals",
       icon: "✓",
-      badge: () => totalPendingApprovals(),
+      badge: daemon.approvalCount,
+      render: () => (
+        <ApprovalsTab
+          approvals={daemon.approvals()}
+          sessions={s.sessions}
+          onOpenChat={(sid) => openSession(sid, "sessions")}
+          onRefresh={() => void daemon.refreshAll()}
+          onError={showError}
+        />
+      ),
     },
-    { id: "prs", label: "PRs", icon: "⎇" },
-    { id: "more", label: "More", icon: "☰" },
+    {
+      id: "prs",
+      label: "PRs",
+      icon: "⎇",
+      onReselect: () => navigatePrDetail(null),
+      render: () => (
+        <PrsTab
+          prs={s.prs}
+          selectedPrId={selectedPrId()}
+          onSelectPr={navigatePrDetail}
+          onOpenSession={(sid) => openSession(sid, "sessions")}
+          onPrsUpdated={() => void daemon.refreshPrs()}
+          onError={showError}
+        />
+      ),
+    },
+    {
+      id: "more",
+      label: "More",
+      icon: "☰",
+      onReselect: () => navigateMoreSection("menu"),
+      render: () => (
+        <MoreTab
+          section={moreSection()}
+          onSectionChange={navigateMoreSection}
+          daemonStatus={s.status}
+          repoView={s.repoView}
+          tickets={s.tickets}
+          routines={s.routines}
+          remotes={daemon.remotes()}
+          activeHostId={daemon.activeHost().id}
+          activeHostName={daemon.activeHost().name}
+          onSelectHost={handleSelectHost}
+          onRemotesChanged={() => void daemon.refreshRemotes()}
+          onNewSessionForCwd={(cwd) => openNewSession(cwd, "acp")}
+          onOpenSession={(sid) => openSession(sid, "sessions")}
+          onRefreshRepos={() => void daemon.refreshRepos()}
+          onRefreshTickets={() => void daemon.refreshTickets()}
+          onRefreshRoutines={() => void daemon.refreshRoutines()}
+          // MoreTab writes the token itself; re-read it and reconnect.
+          onTokenSaved={() => void daemon.connection.resolveLocal().then(daemon.reconnect)}
+          onError={showError}
+        />
+      ),
+    },
   ];
 
   return (
-    <div class="relative flex h-full w-full flex-col bg-background text-foreground overflow-hidden">
-      <Show when={errorBanner() || protocolMismatch()}>
-        <div class="safe-top pointer-events-none absolute inset-x-3 top-2 z-50 mx-auto flex max-w-md flex-col gap-2">
-          <Show when={protocolMismatch()}>
-            {(mismatch) => (
-              <div class="pointer-events-auto rounded-xl border border-amber-500/40 bg-amber-950/95 px-3.5 py-2.5 text-xs text-amber-100 shadow-xl backdrop-blur-sm">
-                <div class="font-semibold">
-                  Protocol mismatch (daemon {mismatch().daemon ?? "unknown"}, app {mismatch().ui})
-                </div>
-                <div class="break-words text-amber-200/90">{mismatch().hint}</div>
-              </div>
-            )}
-          </Show>
-          <Show when={errorBanner()}>
-            {(msg) => (
-              <div class="pointer-events-auto flex items-center justify-between gap-2 rounded-xl border border-red-500/40 bg-red-950/95 px-3.5 py-2.5 text-xs text-red-100 shadow-xl backdrop-blur-sm">
-                <span class="break-words">{msg()}</span>
-                <button
-                  type="button"
-                  onClick={() => setErrorBanner(null)}
-                  class="shrink-0 text-red-300 px-1"
-                >
-                  ✕
-                </button>
-              </div>
-            )}
-          </Show>
-        </div>
+    <SentinelShell views={views} obscured={hasFullscreenOverlay()} baseRef={(el) => (baseLayerEl = el)}>
+      <Show when={hasFullscreenOverlay()}>
+        <div ref={scrimEl} class="pointer-events-none absolute inset-0 z-20 bg-black/45" />
       </Show>
 
-      {/* 401 Auth Required Screen */}
-      <Show
-        when={!authRequired()}
-        fallback={
-          <div class="safe-top safe-bottom flex flex-1 flex-col items-center justify-center p-5">
-            <form
-              onSubmit={handleAuthSubmit}
-              class="w-full max-w-sm rounded-2xl border border-border bg-card p-5 shadow-xl space-y-4"
+      <Show when={activeSession()}>
+        {(sess) => (
+          <div class="absolute inset-0 z-30 flex flex-col">
+            <SwipeBackView
+              enabled={activeSessionSegment() === "chat"}
+              onBack={closeActiveSession}
+              onDragProgress={updateBackdropDrag}
             >
-              <div class="space-y-1">
-                <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background text-lg text-emerald-400">
-                  ◈
-                </div>
-                <h1 class="pt-1 text-lg font-bold text-foreground">Agent Sentinel</h1>
-                <p class="text-xs text-muted-foreground">
-                  This daemon requires a Bearer token. Enter your access token to connect.
-                </p>
-              </div>
-              <input
-                type="password"
-                value={authTokenDraft()}
-                onInput={(e) => setAuthTokenDraft(e.currentTarget.value)}
-                placeholder="Enter bearer token"
-                autocomplete="current-password"
-                class={`${INPUT_CLS} font-mono`}
+              <SessionChatView
+                session={sess()}
+                timeline={session.timeline()}
+                approvals={session.approvals()}
+                queuedPrompts={session.queue()}
+                linkedPrId={linkedPrForActiveSession()}
+                terminals={s.terminals}
+                loading={session.loading()}
+                loadError={session.error()}
+                onRetryLoad={session.reload}
+                onBack={closeActiveSession}
+                onSegmentChange={setActiveSessionSegment}
+                onSessionUpdated={(updated) => daemon.update((d) => upsertSession(d, updated))}
+                onPromoteToRoom={() => handlePromoteSessionToRoom(sess().id)}
+                onDeleteSession={(opts) => handleDeleteSession(sess().id, opts)}
+                onTerminalCreated={(t) => daemon.update((d) => upsertTerminal(d, t))}
+                onError={showError}
               />
-              <UiButton
-                type="submit"
-                size="lg"
-                class="w-full"
-                disabled={authSubmitting() || authTokenDraft().trim().length === 0}
-              >
-                {authSubmitting() ? "Connecting…" : "Connect"}
-              </UiButton>
-            </form>
+            </SwipeBackView>
           </div>
-        }
-      >
-        <div class="relative flex flex-1 min-h-0 flex-col overflow-hidden">
-          {/* Base Layer: Top-Level 4-Tab Views (kept mounted so swipe-back reveals it seamlessly & keeps scroll state) */}
-          <div
-            ref={baseLayerEl}
-            aria-hidden={hasFullscreenOverlay() ? "true" : undefined}
-            class={[
-              "flex flex-1 min-h-0 flex-col",
-              hasFullscreenOverlay() ? "pointer-events-none select-none" : "",
-            ].join(" ")}
-          >
-            <main class="flex-1 min-h-0 flex flex-col">
-              <Switch>
-                <Match when={activeTab() === "sessions"}>
-                  <SessionsTab
-                    sessions={store.sessions}
-                    rooms={store.rooms}
-                    botsCount={store.bots.length}
-                    approvalsBySession={approvalsCountBySession()}
-                    activeHostName={activeHostName()}
-                    wsConnected={wsConnected()}
-                    onSelectSession={(sid) => openSession(sid)}
-                    onSelectRoom={(rid) => openRoom(rid)}
-                    onDeleteSession={(sid, opts) => handleDeleteSession(sid, opts)}
-                    onDeleteRoom={(rid) => handleDeleteRoom(rid)}
-                    onNewSession={() => openNewSession()}
-                    onOpenBots={() => setBotsManagerOpen(true)}
-                    onRefresh={() => void refreshAll()}
-                  />
-                </Match>
+        )}
+      </Show>
 
-                <Match when={activeTab() === "approvals"}>
-                  <ApprovalsTab
-                    approvals={allPendingApprovals()}
-                    sessions={store.sessions}
-                    onOpenChat={(sid) => openSession(sid, "sessions")}
-                    onRefresh={() => void refreshAll()}
-                    onError={showError}
-                  />
-                </Match>
+      <Show when={activeRoom()}>
+        {(rm) => (
+          <div class="absolute inset-0 z-30 flex flex-col">
+            <SwipeBackView
+              enabled={activeRoomSegment() === "chat"}
+              onBack={closeActiveRoom}
+              onDragProgress={updateBackdropDrag}
+            >
+              <RoomChatView
+                room={rm()}
+                detail={room.detail()}
+                liveStream={room.liveStream()}
+                bots={s.bots}
+                terminals={s.terminals}
+                onBack={closeActiveRoom}
+                onSegmentChange={setActiveRoomSegment}
+                onRefreshRoom={room.reload}
+                onRoomUpdated={(updated) => daemon.update((d) => upsertRoom(d, updated))}
+                onDeleteRoom={() => handleDeleteRoom(rm().id)}
+                onOpenBotsManager={() => setBotsManagerOpen(true)}
+                onTerminalCreated={(t) => daemon.update((d) => upsertTerminal(d, t))}
+                onError={showError}
+              />
+            </SwipeBackView>
+          </div>
+        )}
+      </Show>
 
-                <Match when={activeTab() === "prs"}>
-                  <PrsTab
-                    prs={store.prs}
-                    selectedPrId={selectedPrId()}
-                    onSelectPr={navigatePrDetail}
-                    onOpenSession={(sid) => openSession(sid, "sessions")}
-                    onPrsUpdated={() => void refreshPrs()}
-                    onError={showError}
-                  />
-                </Match>
-
-                <Match when={activeTab() === "more"}>
-                  <MoreTab
-                    section={moreSection()}
-                    onSectionChange={navigateMoreSection}
-                    daemonStatus={daemonStatus()}
-                    repoView={store.repoView}
-                    tickets={store.tickets}
-                    routines={store.routines}
-                    remotes={remotes()}
-                    activeHostId={activeHostId()}
-                    activeHostName={activeHostName()}
-                    onSelectHost={handleSelectHost}
-                    onRemotesChanged={() => void refreshRemotes()}
-                    onNewSessionForCwd={(cwd) => openNewSession(cwd, "acp")}
-                    onOpenSession={(sid) => openSession(sid, "sessions")}
-                    onRefreshRepos={() => void refreshRepos()}
-                    onRefreshTickets={() => void refreshTickets()}
-                    onRefreshRoutines={() => void refreshRoutines()}
-                    onTokenSaved={() => setConnectionEpoch((n) => n + 1)}
-                    onError={showError}
-                  />
-                </Match>
-              </Switch>
-            </main>
-
-            {/* 4-Tab Bottom Navigation Bar */}
-            <nav class="safe-bottom border-t border-border bg-card shrink-0">
-              <div class="grid grid-cols-4">
-                {navItems.map((item) => {
-                  const isActive = () => activeTab() === item.id;
-                  const count = () => item.badge?.() ?? 0;
-                  return (
+      <Show when={fullscreenTerminal()}>
+        {(term) => (
+          <div class="absolute inset-0 z-30 flex flex-col">
+            <SwipeBackView edgeOnly onBack={closeFullscreenTerminal} onDragProgress={updateBackdropDrag}>
+              <div class="flex h-full min-h-0 flex-col bg-background">
+                <header class="safe-top-header flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-2.5 pb-2">
+                  <div class="flex min-w-0 items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => {
-                        if (item.id === "more" && activeTab() === "more") {
-                          navigateMoreSection("menu");
-                        }
-                        if (item.id === "prs" && activeTab() === "prs") {
-                          navigatePrDetail(null);
-                        }
-                        setActiveTab(item.id);
-                      }}
-                      class={[
-                        "relative flex flex-col items-center justify-center gap-0.5 py-2.5 text-[11px] font-medium transition-colors select-none touch-manipulation",
-                        isActive() ? "text-foreground" : "text-muted-foreground",
-                      ].join(" ")}
+                      onClick={closeFullscreenTerminal}
+                      class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
                     >
-                      <span
-                        class={[
-                          "relative text-base leading-none",
-                          isActive() ? "text-emerald-400" : "",
-                        ].join(" ")}
-                      >
-                        {item.icon}
-                        <Show when={count() > 0}>
-                          <span class="absolute -right-3 -top-1.5 inline-flex min-w-4 h-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-zinc-950">
-                            {count() > 99 ? "99+" : count()}
-                          </span>
-                        </Show>
-                      </span>
-                      <span>{item.label}</span>
+                      ←
                     </button>
-                  );
-                })}
-              </div>
-            </nav>
-          </div>
-
-          {/* Dimming Scrim between base layer and foreground view */}
-          <Show when={hasFullscreenOverlay()}>
-            <div
-              ref={scrimEl}
-              class="pointer-events-none absolute inset-0 z-20 bg-black/45"
-            />
-          </Show>
-
-          {/* Overlay Layer: Full-screen Session Chat View (supports swipe-back from Chat tab!) */}
-          <Show when={!fullscreenTerminal() && activeSession()}>
-            {(sess) => (
-              <div class="absolute inset-0 z-30 flex flex-col">
-                <SwipeBackView
-                  enabled={activeSessionSegment() === "chat"}
-                  onBack={closeActiveSession}
-                  onDragProgress={updateBackdropDrag}
-                >
-                  <SessionChatView
-                    session={sess()}
-                    timeline={activeTimeline()}
-                    approvals={activeApprovals()}
-                    queuedPrompts={activeQueue()}
-                    linkedPrId={linkedPrForActiveSession()}
-                    terminals={store.terminals}
-                    loading={isActiveSessionLoading()}
-                    loadError={activeSessionLoadError()}
-                    onRetryLoad={() => void refreshActiveSessionDetail(sess().id)}
-                    onBack={closeActiveSession}
-                    onSegmentChange={setActiveSessionSegment}
-                    onSessionUpdated={(updated) => {
-                      setStore((s) => {
-                        const idx = s.sessions.findIndex((x) => x.id === updated.id);
-                        if (idx >= 0) s.sessions[idx] = updated;
-                        else s.sessions.push(updated);
-                      });
-                    }}
-                    onPromoteToRoom={() => handlePromoteSessionToRoom(sess().id)}
-                    onDeleteSession={(opts) => handleDeleteSession(sess().id, opts)}
-                    onTerminalCreated={(t) => {
-                      setStore((s) => {
-                        if (!s.terminals.some((x) => x.id === t.id)) s.terminals.push(t);
-                      });
-                    }}
-                    onError={showError}
-                  />
-                </SwipeBackView>
-              </div>
-            )}
-          </Show>
-
-          {/* Overlay Layer: Full-screen Multi-Agent Room View (supports swipe-back from left edge!) */}
-          <Show when={!fullscreenTerminal() && !activeSession() && activeRoom()}>
-            {(rm) => (
-              <div class="absolute inset-0 z-30 flex flex-col">
-                <SwipeBackView
-                  enabled={activeRoomSegment() === "chat"}
-                  onBack={closeActiveRoom}
-                  onDragProgress={updateBackdropDrag}
-                >
-                  <RoomChatView
-                    room={rm()}
-                    detail={activeRoomDetail()}
-                    liveStream={activeRoomLiveStream()}
-                    bots={store.bots}
-                    terminals={store.terminals}
-                    onBack={closeActiveRoom}
-                    onSegmentChange={setActiveRoomSegment}
-                    onRefreshRoom={() => refreshActiveRoomDetail(rm().id)}
-                    onRoomUpdated={(updated) => {
-                      setStore((s) => {
-                        const idx = s.rooms.findIndex((x) => x.id === updated.id);
-                        if (idx >= 0) s.rooms[idx] = updated;
-                        else s.rooms.unshift(updated);
-                        if (s.roomDetails[updated.id]) {
-                          s.roomDetails[updated.id]!.room = updated;
-                        }
-                      });
-                    }}
-                    onDeleteRoom={() => handleDeleteRoom(rm().id)}
-                    onOpenBotsManager={() => setBotsManagerOpen(true)}
-                    onTerminalCreated={(t) => {
-                      setStore((s) => {
-                        if (!s.terminals.some((x) => x.id === t.id)) s.terminals.push(t);
-                      });
-                    }}
-                    onError={showError}
-                  />
-                </SwipeBackView>
-              </div>
-            )}
-          </Show>
-
-          {/* Overlay Layer: Full-screen PTY Terminal View (edge swipe-back!) */}
-          <Show when={fullscreenTerminal()}>
-            {(term) => (
-              <div class="absolute inset-0 z-30 flex flex-col">
-                <SwipeBackView
-                  edgeOnly
-                  onBack={closeFullscreenTerminal}
-                  onDragProgress={updateBackdropDrag}
-                >
-                  <div class="flex h-full min-h-0 flex-col bg-background">
-                    <header class="safe-top-header flex items-center justify-between gap-2 border-b border-border bg-card px-2.5 pb-2 shrink-0">
-                      <div class="flex items-center gap-2 min-w-0">
-                        <button
-                          type="button"
-                          onClick={closeFullscreenTerminal}
-                          class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
-                        >
-                          ←
-                        </button>
-                        <div class="truncate text-sm font-semibold text-foreground">
-                          {term().title || "PTY Terminal"}
-                        </div>
-                      </div>
-                      <UiButton
-                        variant="destructive"
-                        size="sm"
-                        onClick={async () => {
-                          try {
-                            await api.killTerminal(term().id);
-                          } catch {
-                            // Ignore if already exited
-                          }
-                          closeFullscreenTerminal();
-                        }}
-                      >
-                        Kill
-                      </UiButton>
-                    </header>
-                    <div class="flex-1 min-h-0">
-                      <MobileTerminalPane terminalId={term().id} />
-                    </div>
+                    <div class="truncate text-sm font-semibold text-foreground">{term().title || "PTY Terminal"}</div>
                   </div>
-                </SwipeBackView>
+                  <UiButton
+                    variant="destructive"
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        await api.killTerminal(term().id);
+                      } catch {
+                        // already exited
+                      }
+                      closeFullscreenTerminal();
+                    }}
+                  >
+                    Kill
+                  </UiButton>
+                </header>
+                <div class="min-h-0 flex-1">
+                  <MobileTerminalPane terminalId={term().id} />
+                </div>
               </div>
-            )}
-          </Show>
-        </div>
-
-        {/* New Session / Room Bottom Sheet */}
-        <NewSessionSheet
-          open={newSessionOpen()}
-          onOpenChange={setNewSessionOpen}
-          availableAgents={daemonStatus()?.available_agents ?? []}
-          bots={store.bots}
-          repoView={store.repoView}
-          initialCwd={newSessionCwd()}
-          initialRuntime={newSessionRuntime()}
-          onCreatedSession={(sess) => {
-            setStore((s) => {
-              if (!s.sessions.some((x) => x.id === sess.id)) {
-                s.sessions.unshift(sess);
-              }
-              s.timelines[sess.id] = [];
-              s.loadedSessions[sess.id] = true;
-            });
-            openSession(sess.id, "sessions");
-          }}
-          onCreatedRoom={(rm) => {
-            setStore((s) => {
-              if (!s.rooms.some((x) => x.id === rm.id)) {
-                s.rooms.unshift(rm);
-              }
-              s.roomDetails[rm.id] = { room: rm, messages: [], approvals: [] };
-            });
-            openRoom(rm.id, "sessions");
-          }}
-          onCreatedTerminal={(term) => {
-            setStore((s) => {
-              if (!s.terminals.some((x) => x.id === term.id)) {
-                s.terminals.unshift(term);
-              }
-            });
-            openFullscreenTerminal(term);
-          }}
-          onOpenBotsManager={() => setBotsManagerOpen(true)}
-          onError={showError}
-        />
-
-        {/* Bots & Personas Manager Sheet */}
-        <BotsManagerSheet
-          open={botsManagerOpen()}
-          onOpenChange={setBotsManagerOpen}
-          bots={store.bots}
-          cwdHint={activeRoom()?.cwd ?? activeSession()?.cwd}
-          onBotsChanged={() => refreshBots()}
-          onError={showError}
-        />
+            </SwipeBackView>
+          </div>
+        )}
       </Show>
-    </div>
+
+      <NewSessionSheet
+        open={newSessionOpen()}
+        onOpenChange={setNewSessionOpen}
+        availableAgents={s.status?.available_agents ?? []}
+        bots={s.bots}
+        repoView={s.repoView}
+        initialCwd={newSessionCwd()}
+        initialRuntime={newSessionRuntime()}
+        onCreatedSession={(sess) => {
+          daemon.update((d) => {
+            upsertSession(d, sess, "start");
+            d.timelines[sess.id] = [];
+            d.loadedSessions[sess.id] = true;
+          });
+          openSession(sess.id, "sessions");
+        }}
+        onCreatedRoom={(rm) => {
+          daemon.update((d) => {
+            upsertRoom(d, rm);
+            d.roomDetails[rm.id] = { room: rm, messages: [], approvals: [] };
+          });
+          openRoom(rm.id, "sessions");
+        }}
+        onCreatedTerminal={(term) => {
+          daemon.update((d) => upsertTerminal(d, term, "start"));
+          openFullscreenTerminal(term);
+        }}
+        onOpenBotsManager={() => setBotsManagerOpen(true)}
+        onError={showError}
+      />
+
+      <BotsManagerSheet
+        open={botsManagerOpen()}
+        onOpenChange={setBotsManagerOpen}
+        bots={s.bots}
+        cwdHint={room.room()?.cwd ?? session.session()?.cwd}
+        onBotsChanged={() => daemon.refreshBots()}
+        onError={showError}
+      />
+    </SentinelShell>
   );
 }

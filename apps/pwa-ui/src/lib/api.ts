@@ -1,9 +1,4 @@
-import {
-  createDaemonApi,
-  createDaemonClient,
-  type DaemonClient,
-  type DaemonTarget,
-} from "@sentinel/ui-kit/daemon";
+import { LOCAL_HOST, createDaemonConnection, type DaemonTarget, type HostTarget } from "@sentinel/ui-kit/daemon";
 
 function normalizeBase(raw: string | undefined): string {
   const trimmed = (raw ?? "/").trim();
@@ -51,73 +46,26 @@ export function setLocalToken(token: string | null): void {
   }
 }
 
-export interface ActiveHostTarget {
-  id: string;
-  name: string;
-  /** "" for the daemon serving the PWA, otherwise e.g. "http://127.0.0.1:47832". */
-  baseUrl: string;
-  token: string | null;
+/** The daemon that serves the PWA, with the stored token. */
+export async function localDaemonTarget(): Promise<DaemonTarget> {
+  return { baseUrl: "", token: getLocalToken() };
 }
 
-export const LOCAL_HOST_TARGET: ActiveHostTarget = {
-  id: "local",
-  name: "Local",
-  baseUrl: "",
-  token: null,
-};
-
-let activeHost: ActiveHostTarget = { ...LOCAL_HOST_TARGET };
-let onUnauthorizedCallback: (() => void) | null = null;
-
-export function setOnUnauthorized(cb: (() => void) | null): void {
-  onUnauthorizedCallback = cb;
-}
-
-export function handleUnauthorized(): void {
-  onUnauthorizedCallback?.();
-}
-
-export function getActiveHost(): ActiveHostTarget {
-  return activeHost;
-}
-
-export function setActiveHost(host: ActiveHostTarget): void {
-  activeHost = {
-    id: host.id,
-    name: host.name,
-    baseUrl: host.baseUrl.replace(/\/+$/, ""),
-    token: host.token || null,
-  };
-}
-
-export const localTarget = (): DaemonTarget => ({ baseUrl: "", token: getLocalToken() });
-
-const clientOptions = {
+/**
+ * The one set of daemon clients. `<SentinelProviders>` gets this connection, so the views that
+ * still import `api` from here share its active host and token. It is built from these options
+ * rather than from `platform` because platform.ts and push.ts import this module.
+ */
+export const daemon = createDaemonConnection({
   basePath: APP_BASE,
-  onUnauthorized: handleUnauthorized,
-};
+  localDaemon: localDaemonTarget,
+  setToken: setLocalToken,
+});
 
-export const localClient: DaemonClient = createDaemonClient(localTarget, clientOptions);
+export type ActiveHostTarget = HostTarget;
+export const LOCAL_HOST_TARGET = LOCAL_HOST;
 
-/** The daemon the UI is looking at: local, or the remote host picked in More › Remotes. */
-export const activeClient: DaemonClient = createDaemonClient(
-  () => (activeHost.baseUrl ? { baseUrl: activeHost.baseUrl, token: activeHost.token } : localTarget()),
-  clientOptions,
-);
+/** The active host's API; remote-host management always goes to the local daemon. */
+export const { api } = daemon;
 
-export const localApi = createDaemonApi(localClient);
-
-const activeApi = createDaemonApi(activeClient);
-
-// Remote hosts are managed by the local daemon, whichever host is active.
-export const api = {
-  ...activeApi,
-  listRemotes: localApi.listRemotes,
-  upsertRemote: localApi.upsertRemote,
-  deleteRemote: localApi.deleteRemote,
-  connectRemote: localApi.connectRemote,
-  disconnectRemote: localApi.disconnectRemote,
-  remoteToken: localApi.remoteToken,
-};
-
-export const wsUrl = activeClient.wsUrl;
+export const wsUrl = daemon.client.wsUrl;
