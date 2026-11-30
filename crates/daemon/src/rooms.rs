@@ -8,11 +8,10 @@ use sentinel_core::bots::{discover_bot_spec_files, normalize_bot_handle};
 use sentinel_core::db::{RoomDbRow, RoomMemberDbRow, Store};
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, BotProfile, CreateBotRequest, CreateRoomRequest, DaemonEvent,
-    DeltaKind, PendingApproval, PermissionMode, PromoteSessionToRoomRequest, PromptImage,
-    RoomConcurrencyMode, RoomDetail, RoomHandoffPause, RoomMemberSummary, RoomMessage,
-    RoomSenderKind, RoomSummary, SendRoomMessageRequest, SendRoomMessageResult, SessionStatus,
-    SessionSummary, SyncBotFilesRequest, SyncBotFilesResult, TimelineItem, UpdateBotRequest,
-    UpdateRoomRequest,
+    DeltaKind, PendingApproval, PermissionMode, PromoteSessionToRoomRequest, RoomConcurrencyMode,
+    RoomDetail, RoomHandoffPause, RoomMemberSummary, RoomMessage, RoomSenderKind, RoomSummary,
+    SendRoomMessageRequest, SendRoomMessageResult, SessionStatus, SessionSummary,
+    SyncBotFilesRequest, SyncBotFilesResult, TimelineItem, UpdateBotRequest, UpdateRoomRequest,
 };
 use tokio::sync::{Mutex, broadcast};
 use tracing::{info, warn};
@@ -1646,7 +1645,7 @@ fn default_color_for_agent(agent: AgentKind) -> &'static str {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use sentinel_protocol::{RuntimeKind, SendPromptResult, SessionDetail};
+    use sentinel_protocol::{PromptImage, RuntimeKind, SendPromptResult, SessionDetail};
 
     struct MockAgentRuntime {
         store: Store,
