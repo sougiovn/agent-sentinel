@@ -7,8 +7,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
     ActivityItem, AgentKind, BotProfile, DraftRequest, HumanCommentRow, PendingApproval,
     PermissionMode, PrEventRow, PrListEntry, PrRow, PromptImage, RoomConcurrencyMode, RoomMessage,
-    RoomSenderKind, RoutineRunRow, RuntimeKind, SessionStatus, SessionSummary, SessionUsage,
-    TicketRow, TimelineItem,
+    RoomSenderKind, RoutineRunRow, RuntimeKind, SessionConfigOptionInfo, SessionStatus,
+    SessionSummary, SessionUsage, TicketRow, TimelineItem,
 };
 
 pub const EVENTS_PER_PR: usize = 50;
@@ -225,8 +225,10 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN usage_json TEXT;
     "#,
-    // 14 — Multi-Agent Rooms & Bot Personas
+    // 14 — Multi-Agent Rooms, Bot Personas & Persisted ACP Config Options
     r#"
+    ALTER TABLE sessions ADD COLUMN config_options_json TEXT;
+
     CREATE TABLE bots (
       id TEXT PRIMARY KEY,
       slug TEXT NOT NULL UNIQUE,
@@ -537,6 +539,21 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_session_config_options(
+        &self,
+        session_id: &str,
+        opts: &[SessionConfigOptionInfo],
+        now_ms: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let payload = serde_json::to_string(opts)?;
+        conn.execute(
+            "UPDATE sessions SET config_options_json = ?2, updated_at = ?3 WHERE session_id = ?1",
+            params![session_id, payload, now_ms],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM acp_events WHERE session_id = ?1", params![session_id])?;
@@ -555,7 +572,8 @@ impl Store {
               s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
-              s.usage_json
+              s.usage_json,
+              s.config_options_json
             FROM sessions s
             ORDER BY COALESCE(s.updated_at, s.created_at, 0) DESC, s.session_id ASC
             "#,
@@ -578,7 +596,8 @@ impl Store {
               s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
-              s.usage_json
+              s.usage_json,
+              s.config_options_json
             FROM sessions s
             WHERE s.session_id = ?1
             "#,
@@ -1449,6 +1468,11 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         .as_deref()
         .and_then(|raw| serde_json::from_str::<SessionUsage>(raw).ok())
         .filter(|u| !u.is_empty());
+    let config_options_json: Option<String> = r.get(20)?;
+    let config_options = config_options_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Vec<SessionConfigOptionInfo>>(raw).ok())
+        .unwrap_or_default();
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
     let status = match state_str.as_str() {
@@ -1483,7 +1507,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         pending_approvals: pending_approvals.max(0) as usize,
         queued_prompts: 0,
         usage,
-        config_options: Vec::new(),
+        config_options,
     })
 }
 
@@ -2099,8 +2123,25 @@ mod tests {
             cached_write_tokens: Some(2_000),
         };
         store.update_session_usage("manual-1", &usage, 2500).unwrap();
+        let cfg_opts = vec![SessionConfigOptionInfo {
+            id: "model".into(),
+            name: "Model".into(),
+            description: None,
+            category: Some("model".into()),
+            current_value: "gemini-4-neon".into(),
+            options: vec![sentinel_protocol::SessionConfigChoice {
+                value: "gemini-4-neon".into(),
+                name: "Gemini 4 Neon".into(),
+                description: None,
+                group: None,
+            }],
+        }];
+        store
+            .update_session_config_options("manual-1", &cfg_opts, 2600)
+            .unwrap();
         let loaded = store.get_session("manual-1").unwrap().unwrap();
         assert_eq!(loaded.usage.as_ref(), Some(&usage));
+        assert_eq!(loaded.config_options, cfg_opts);
 
         store.delete_pr("github.com/a/b#1").unwrap();
         assert!(store.get_session("manual-1").unwrap().is_some());
