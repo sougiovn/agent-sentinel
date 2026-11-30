@@ -7,7 +7,7 @@ import {
   permissionModeLabel,
   repoGroupFromPrId,
   sessionStatusVariant,
-} from "../lib/format";
+} from "@sentinel/ui-kit/lib";
 import type {
   PendingApproval,
   PermissionMode,
@@ -16,7 +16,7 @@ import type {
   TerminalSummary,
   TicketRow,
   TimelineItem,
-} from "../lib/types";
+} from "@sentinel/ui-kit/daemon";
 import { Badge, UiButton } from "../components/ui/primitives";
 import { DiffViewer } from "../components/DiffViewer";
 
@@ -142,7 +142,7 @@ export function SessionsView(props: {
     setSendingPrompt(true);
     try {
       setPromptInput("");
-      await api.sendPrompt(sid, text);
+      await api.sendPrompt(sid, { text });
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -177,7 +177,7 @@ export function SessionsView(props: {
   async function handleSetPermissionMode(id: string, mode: PermissionMode) {
     setUpdatingPermMode(true);
     try {
-      await api.setPermissionMode(id, mode);
+      await api.setPermissionMode(id, { permission_mode: mode });
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -656,7 +656,7 @@ export function SessionsView(props: {
                                   api.resolveApproval(
                                     approval().session_id,
                                     approval().request_id,
-                                    opt.option_id,
+                                    { option_id: opt.option_id },
                                   )
                                 }
                               >
@@ -671,7 +671,7 @@ export function SessionsView(props: {
                               api.resolveApproval(
                                 approval().session_id,
                                 approval().request_id,
-                                null,
+                                { option_id: null },
                               )
                             }
                           >
@@ -837,6 +837,12 @@ export function SessionsView(props: {
                           Send
                         </UiButton>
                       </div>
+                      <Show when={sess().queued_prompts > 0}>
+                        <div class="mt-1.5 text-[11px] text-amber-300">
+                          {sess().queued_prompts} prompt{sess().queued_prompts === 1 ? "" : "s"} queued,
+                          sent when the current turn ends
+                        </div>
+                      </Show>
                     </div>
                   </>
                 }

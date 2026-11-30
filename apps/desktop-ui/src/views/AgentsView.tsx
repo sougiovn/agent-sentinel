@@ -6,7 +6,7 @@ import type {
   InstallAdapterResult,
   MultiplexerInfo,
   TerminalSummary,
-} from "../lib/types";
+} from "@sentinel/ui-kit/daemon";
 import { Badge, INPUT_CLS, UiButton } from "../components/ui/primitives";
 
 interface AgentDraft {

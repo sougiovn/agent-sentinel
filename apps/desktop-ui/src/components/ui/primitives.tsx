@@ -1,5 +1,7 @@
 import { Button as SdkButton } from "@ui-sdk/solid";
 import type { JSX } from "@solidjs/web";
+import type { BadgeVariant } from "@sentinel/ui-kit/lib";
+import { usePlatform } from "@sentinel/ui-kit/platform";
 
 export type ButtonVariant = "default" | "secondary" | "outline" | "ghost" | "destructive";
 export type ButtonSize = "sm" | "md" | "icon";
@@ -53,7 +55,22 @@ export function UiButton(props: {
   );
 }
 
-export type BadgeVariant = "default" | "secondary" | "success" | "warning" | "destructive" | "info";
+/** Opens `href` through the platform: a Tauri webview ignores `target="_blank"`. */
+export function ExternalLink(props: { href: string; class?: string; children?: JSX.Element }) {
+  const platform = usePlatform();
+  return (
+    <a
+      href={props.href}
+      class={props.class}
+      onClick={(e) => {
+        e.preventDefault();
+        platform.openExternal(props.href);
+      }}
+    >
+      {props.children}
+    </a>
+  );
+}
 
 const BADGE_VARIANTS: Record<BadgeVariant, string> = {
   default: "bg-primary/15 text-primary border-primary/25",

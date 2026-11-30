@@ -6,7 +6,8 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@ui-sdk/solid";
-import type { ActiveView, SessionSummary, TerminalSummary } from "../lib/types";
+import type { SessionSummary, TerminalSummary } from "@sentinel/ui-kit/daemon";
+import type { ActiveView } from "../ui-types";
 import { Badge } from "./ui/primitives";
 
 interface PaletteItem {

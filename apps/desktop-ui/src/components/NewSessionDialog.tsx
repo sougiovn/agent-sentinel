@@ -7,8 +7,9 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@ui-sdk/solid";
-import { api, isTerminalSummary } from "../lib/api";
-import { agentDisplayName } from "../lib/format";
+import { isTerminalSummary } from "@sentinel/ui-kit/daemon";
+import { agentDisplayName } from "@sentinel/ui-kit/lib";
+import { api } from "../lib/api";
 import type {
   AgentAvailability,
   AgentKind,
@@ -16,7 +17,7 @@ import type {
   RuntimeKind,
   SessionSummary,
   TerminalSummary,
-} from "../lib/types";
+} from "@sentinel/ui-kit/daemon";
 import { Badge, INPUT_CLS, UiButton } from "./ui/primitives";
 
 const DEFAULT_AGENTS: AgentAvailability[] = [

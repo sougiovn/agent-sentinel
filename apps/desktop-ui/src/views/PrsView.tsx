@@ -15,7 +15,7 @@ import {
   formatUsd,
   repoGroupFromPrId,
   sessionStatusVariant,
-} from "../lib/format";
+} from "@sentinel/ui-kit/lib";
 import type {
   AgentKind,
   HumanCommentRow,
@@ -23,8 +23,9 @@ import type {
   PrEventRow,
   PrListEntry,
   WatchPrResult,
-} from "../lib/types";
-import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../components/ui/primitives";
+} from "@sentinel/ui-kit/daemon";
+import { usePlatform } from "@sentinel/ui-kit/platform";
+import { Badge, ExternalLink, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../components/ui/primitives";
 
 const AGENTS: AgentKind[] = ["agy", "opencode", "codex", "claude"];
 
@@ -34,6 +35,7 @@ function CommentDraftCard(props: {
   onUpdated: () => void;
   onError: (msg: string) => void;
 }) {
+  const platform = usePlatform();
   const [summary, setSummary] = createSignal(() => props.comment.draft_summary ?? "");
   const [change, setChange] = createSignal(() => props.comment.draft_change ?? "");
   const [reply, setReply] = createSignal(() => props.comment.draft_reply ?? "");
@@ -86,7 +88,7 @@ function CommentDraftCard(props: {
     const text = reply().trim();
     if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await platform.copyText(text);
       setCopiedNotice(true);
       window.setTimeout(() => setCopiedNotice(false), 1500);
     } catch {
@@ -120,14 +122,9 @@ function CommentDraftCard(props: {
         <div class="flex items-center gap-2">
           <Show when={props.comment.url}>
             {(u) => (
-              <a
-                href={u()}
-                target="_blank"
-                rel="noreferrer"
-                class="text-[11px] text-sky-400 hover:underline"
-              >
+              <ExternalLink href={u()} class="text-[11px] text-sky-400 hover:underline">
                 GitHub ↗
-              </a>
+              </ExternalLink>
             )}
           </Show>
           <UiButton
@@ -580,14 +577,12 @@ export function PrsView(props: {
                   <div class="flex flex-wrap items-start justify-between gap-2">
                     <div class="min-w-0 space-y-1">
                       <div class="flex flex-wrap items-center gap-2">
-                        <a
+                        <ExternalLink
                           href={pr().url}
-                          target="_blank"
-                          rel="noreferrer"
                           class="text-sm font-semibold text-foreground hover:text-sky-300 hover:underline"
                         >
                           {pr().title ?? pr().id} ↗
-                        </a>
+                        </ExternalLink>
                         <Badge variant={sessionStatusVariant(pr().last_status)}>
                           {pr().last_status}
                         </Badge>

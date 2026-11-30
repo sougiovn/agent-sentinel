@@ -1,8 +1,9 @@
 import { createEffect, createSignal } from "solid-js";
 import { WTerm } from "@wterm/dom";
 import { GhosttyCore } from "@wterm/ghostty";
-import { decodeBase64Bytes, encodeBase64Bytes, wsUrl } from "../lib/api";
-import type { TerminalServerMsg } from "../lib/types";
+import type { TerminalServerMsg } from "@sentinel/ui-kit/daemon";
+import { activeClient } from "../lib/api";
+import { decodeBase64Bytes, encodeBase64Bytes } from "@sentinel/ui-kit/lib";
 
 const encoder = new TextEncoder();
 
@@ -69,7 +70,9 @@ export function TerminalPane(props: {
           }
           term.fit();
 
-          const socket = new WebSocket(wsUrl(`/ws/terminals/${encodeURIComponent(termId)}`));
+          const socket = new WebSocket(
+            activeClient.wsUrl("/ws/terminals/{id}", { params: { id: termId } }),
+          );
           ws = socket;
 
           socket.onopen = () => {

@@ -1,7 +1,7 @@
 import { For, Show, createSignal } from "solid-js";
 import { api } from "../lib/api";
-import { formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../lib/format";
-import type { RoutineListEntry, RoutinesStatusInfo } from "../lib/types";
+import { formatRelativeTime, formatTimestamp, sessionStatusVariant } from "@sentinel/ui-kit/lib";
+import type { RoutineListEntry, RoutinesStatusInfo } from "@sentinel/ui-kit/daemon";
 import { Badge, UiButton } from "../components/ui/primitives";
 
 export function RoutinesView(props: {

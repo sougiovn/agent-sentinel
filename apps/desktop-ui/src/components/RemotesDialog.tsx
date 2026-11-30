@@ -7,8 +7,8 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@ui-sdk/solid";
-import { LOCAL_HOST_TARGET, api, localDaemonOrigin, type ActiveHostTarget } from "../lib/api";
-import type { RemoteHostStatus, RemoteTransport } from "../lib/types";
+import type { RemoteHostStatus, RemoteTransport } from "@sentinel/ui-kit/daemon";
+import { LOCAL_HOST_TARGET, localApi, localDaemonOrigin, type ActiveHostTarget } from "../lib/api";
 import { Badge, INPUT_CLS, UiButton } from "./ui/primitives";
 
 export function RemotesDialog(props: {
@@ -41,7 +41,7 @@ export function RemotesDialog(props: {
     setLoading(true);
     setDialogError(null);
     try {
-      const list = await api.listRemotes();
+      const list = await localApi.listRemotes();
       props.onRemotesChanged(list);
       if (list.length === 0) {
         setShowAddForm(true);
@@ -77,13 +77,13 @@ export function RemotesDialog(props: {
     try {
       let current = remote;
       if (!current.connected || !current.effective_url) {
-        current = await api.connectRemote(remote.id);
+        current = await localApi.connectRemote(remote.id);
       }
       if (!current.effective_url) {
         throw new Error(current.error ?? `Remote host "${remote.name}" has no active endpoint URL`);
       }
-      const tokRes = await api.remoteToken(remote.id);
-      const list = await api.listRemotes().catch(() => null);
+      const tokRes = await localApi.remoteToken(remote.id);
+      const list = await localApi.listRemotes().catch(() => null);
       if (list) props.onRemotesChanged(list);
       props.onSelectHost({
         id: current.id,
@@ -105,8 +105,8 @@ export function RemotesDialog(props: {
     setBusyHostId(remoteId);
     setDialogError(null);
     try {
-      await api.connectRemote(remoteId);
-      const list = await api.listRemotes();
+      await localApi.connectRemote(remoteId);
+      const list = await localApi.listRemotes();
       props.onRemotesChanged(list);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -120,11 +120,11 @@ export function RemotesDialog(props: {
     setBusyHostId(remoteId);
     setDialogError(null);
     try {
-      await api.disconnectRemote(remoteId);
+      await localApi.disconnectRemote(remoteId);
       if (props.activeHostId === remoteId) {
         props.onSelectHost({ ...LOCAL_HOST_TARGET });
       }
-      const list = await api.listRemotes();
+      const list = await localApi.listRemotes();
       props.onRemotesChanged(list);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -138,11 +138,11 @@ export function RemotesDialog(props: {
     setBusyHostId(remoteId);
     setDialogError(null);
     try {
-      await api.deleteRemote(remoteId);
+      await localApi.deleteRemote(remoteId);
       if (props.activeHostId === remoteId) {
         props.onSelectHost({ ...LOCAL_HOST_TARGET });
       }
-      const list = await api.listRemotes();
+      const list = await localApi.listRemotes();
       props.onRemotesChanged(list);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -193,7 +193,7 @@ export function RemotesDialog(props: {
 
     setSubmitting(true);
     try {
-      await api.upsertRemote({
+      await localApi.upsertRemote({
         id: slug,
         name: displayName,
         transport: mode,
@@ -203,7 +203,7 @@ export function RemotesDialog(props: {
         tokenEnv: tokenEnv().trim() || null,
         token: token().trim() || null,
       });
-      const list = await api.listRemotes();
+      const list = await localApi.listRemotes();
       props.onRemotesChanged(list);
       setId("");
       setName("");

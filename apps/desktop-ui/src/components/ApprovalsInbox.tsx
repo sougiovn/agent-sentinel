@@ -8,8 +8,8 @@ import {
   DialogTitle,
 } from "@ui-sdk/solid";
 import { api } from "../lib/api";
-import { agentDisplayName, formatRelativeTime } from "../lib/format";
-import type { PendingApproval, SessionSummary } from "../lib/types";
+import { agentDisplayName, formatRelativeTime } from "@sentinel/ui-kit/lib";
+import type { PendingApproval, SessionSummary } from "@sentinel/ui-kit/daemon";
 import { Badge, UiButton } from "./ui/primitives";
 
 export function ApprovalsInbox(props: {
@@ -37,7 +37,7 @@ export function ApprovalsInbox(props: {
   ) {
     setResolvingIds((prev) => ({ ...prev, [requestId]: true }));
     try {
-      await api.resolveApproval(sessionId, requestId, optionId);
+      await api.resolveApproval(sessionId, requestId, { option_id: optionId });
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {

@@ -18,10 +18,16 @@ import {
   TabsPanel,
   TabsTab,
 } from "@ui-sdk/solid";
-import { api, setActiveHost, wsUrl, type ActiveHostTarget } from "./lib/api";
+import {
+  checkProtocol,
+  openEventStream,
+  type DaemonEvent,
+  type ProtocolCompatibility,
+} from "@sentinel/ui-kit/daemon";
+import { usePlatform } from "@sentinel/ui-kit/platform";
+import { activeClient, api, localApi, setActiveHost, type ActiveHostTarget } from "./lib/api";
+import type { ActiveView } from "./ui-types";
 import type {
-  ActiveView,
-  DaemonEvent,
   DaemonStatus,
   PendingApproval,
   PrListEntry,
@@ -33,8 +39,8 @@ import type {
   TerminalSummary,
   TicketRow,
   TimelineItem,
-} from "./lib/types";
-import { Badge, UiButton } from "./components/ui/primitives";
+} from "@sentinel/ui-kit/daemon";
+import { Badge, ExternalLink, UiButton } from "./components/ui/primitives";
 import { TerminalPane } from "./components/TerminalPane";
 import { NewSessionDialog } from "./components/NewSessionDialog";
 import { ApprovalsInbox } from "./components/ApprovalsInbox";
@@ -97,10 +103,13 @@ export function App() {
   const [activeHostName, setActiveHostName] = createSignal<string>("Local");
   const [remotes, setRemotes] = createSignal<RemoteHostStatus[]>([]);
   const [toasts, setToasts] = createSignal<ToastNotice[]>([]);
-  const [notifPermission, setNotifPermission] = createSignal<NotificationPermission | "unsupported">(
-    typeof Notification !== "undefined" ? Notification.permission : "unsupported",
-  );
   const toastTimers = new Map<string, number>();
+  const platform = usePlatform();
+  const [protocolIssue, setProtocolIssue] = createSignal<
+    Extract<ProtocolCompatibility, { ok: false }> | null
+  >(null);
+  // Checked once per host: the first successful status() after (re)selecting it.
+  let protocolChecked = false;
 
   // Shared New Session Dialog state
   const [newSessionOpen, setNewSessionOpen] = createSignal(false);
@@ -145,10 +154,17 @@ export function App() {
     () => store.routines.filter((r) => !r.valid).length,
   );
 
+  function applyStatus(status: DaemonStatus) {
+    setDaemonStatus(status);
+    if (protocolChecked) return;
+    protocolChecked = true;
+    const compat = checkProtocol(status);
+    setProtocolIssue(compat.ok ? null : compat);
+  }
+
   async function refreshStatus() {
     try {
-      const st = await api.status();
-      setDaemonStatus(st);
+      applyStatus(await api.status());
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : String(err));
     }
@@ -232,16 +248,6 @@ export function App() {
     toastTimers.set(id, timer);
   }
 
-  async function handleRequestNotificationPermission() {
-    if (typeof Notification === "undefined") return;
-    try {
-      const result = await Notification.requestPermission();
-      setNotifPermission(result);
-    } catch {
-      // Ignore permission request errors in restricted contexts
-    }
-  }
-
   async function refreshAll() {
     try {
       const [status, sessions, approvals, terminals, prs, tickets, routines, repoView] =
@@ -255,7 +261,7 @@ export function App() {
           api.listRoutines(),
           api.listRepos(),
         ]);
-      setDaemonStatus(status);
+      applyStatus(status);
       const approvalsBySession: Record<string, PendingApproval[]> = {};
       for (const a of approvals) {
         (approvalsBySession[a.session_id] ??= []).push(a);
@@ -305,7 +311,7 @@ export function App() {
 
   // Global Cmd/Ctrl+K shortcut, initial remote hosts probe & toast timer cleanup
   onSettled(() => {
-    void api
+    void localApi
       .listRemotes()
       .then((list) => setRemotes(list))
       .catch(() => {
@@ -332,6 +338,8 @@ export function App() {
     setActiveHost(host);
     setWsConnected(false);
     setDaemonStatus(null);
+    protocolChecked = false;
+    setProtocolIssue(null);
     setGlobalError(null);
     setSelectedSessionId(null);
     setSelectedPrId(null);
@@ -354,47 +362,18 @@ export function App() {
   createEffect(
     () => activeHostId(),
     () => {
-      let closed = false;
-      let ws: WebSocket | null = null;
-      let retryTimer: number | null = null;
-
       setWsConnected(false);
-
-      const connect = () => {
-        if (closed) return;
-        const socket = new WebSocket(wsUrl("/ws"));
-        ws = socket;
-        socket.onopen = () => {
-          if (closed) return;
-          setWsConnected(true);
-          void refreshAll();
-        };
-        socket.onmessage = (ev) => {
-          if (closed || typeof ev.data !== "string") return;
-          const event = JSON.parse(ev.data) as DaemonEvent;
-          applyDaemonEvent(event);
-        };
-        socket.onclose = () => {
-          if (closed) return;
-          setWsConnected(false);
-          retryTimer = window.setTimeout(connect, 1500);
-        };
-      };
-
       void refreshAll();
-      connect();
-
-      return () => {
-        closed = true;
-        if (retryTimer !== null) window.clearTimeout(retryTimer);
-        if (ws) {
-          ws.onopen = null;
-          ws.onmessage = null;
-          ws.onclose = null;
-          ws.onerror = null;
-          ws.close();
-        }
-      };
+      const stream = openEventStream(
+        activeClient,
+        {
+          onEvent: applyDaemonEvent,
+          onOpen: () => void refreshAll(),
+          onConnectionChange: setWsConnected,
+        },
+        1500,
+      );
+      return () => stream.close();
     },
   );
 
@@ -515,21 +494,7 @@ export function App() {
         break;
       case "notification":
         pushToast(ev);
-        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-          try {
-            const notif = new Notification(ev.title, { body: ev.body });
-            notif.onclick = () => {
-              window.focus();
-              if (ev.session_id) {
-                jumpToSession(ev.session_id);
-              } else if (ev.url) {
-                window.open(ev.url, "_blank", "noopener,noreferrer");
-              }
-            };
-          } catch {
-            // Ignore Web Notification failures in unsupported environments
-          }
-        }
+        if (document.hidden || !document.hasFocus()) platform.notify?.(ev.title, ev.body);
         break;
       case "hello":
         break;
@@ -703,18 +668,6 @@ export function App() {
               </span>
             </button>
           </Show>
-          <Show when={notifPermission() === "default"}>
-            <UiButton
-              variant="ghost"
-              size="icon"
-              title="Enable desktop notifications"
-              onClick={() => void handleRequestNotificationPermission()}
-            >
-              <span aria-hidden="true" class="text-xs">
-                🔔
-              </span>
-            </UiButton>
-          </Show>
           <button
             type="button"
             title="Command Palette (Cmd/Ctrl+K)"
@@ -736,6 +689,18 @@ export function App() {
           </UiButton>
         </div>
       </header>
+
+      <Show when={protocolIssue()}>
+        {(issue) => (
+          <div class="flex shrink-0 items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300">
+            <span class="font-medium">Protocol mismatch</span>
+            <span class="font-mono text-[11px] opacity-80">
+              daemon {issue().daemon ?? "unknown"} · app {issue().ui}
+            </span>
+            <span>{issue().hint}</span>
+          </div>
+        )}
+      </Show>
 
       <Show when={globalError()}>
         {(err) => (
@@ -1048,14 +1013,12 @@ export function App() {
                     </Show>
                     <Show when={toast().url}>
                       {(url) => (
-                        <a
+                        <ExternalLink
                           href={url()}
-                          target="_blank"
-                          rel="noopener noreferrer"
                           class="text-[11px] font-medium text-sky-400 underline hover:text-sky-300"
                         >
                           Open Link
-                        </a>
+                        </ExternalLink>
                       )}
                     </Show>
                   </div>

@@ -7,8 +7,9 @@ import type {
   FileDiffDetail,
   HumanCommentRow,
   SessionDiffSummary,
-} from "../lib/types";
-import { Badge, UiButton } from "./ui/primitives";
+} from "@sentinel/ui-kit/daemon";
+import { usePlatform } from "@sentinel/ui-kit/platform";
+import { Badge, ExternalLink, UiButton } from "./ui/primitives";
 
 type DiffViewMode = "unified" | "split";
 
@@ -152,14 +153,9 @@ function InlinePrCommentCard(props: { comment: HumanCommentRow }) {
         </div>
         <Show when={props.comment.url}>
           {(u) => (
-            <a
-              href={u()}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-[10px] text-sky-400 underline hover:text-sky-300"
-            >
+            <ExternalLink href={u()} class="text-[10px] text-sky-400 underline hover:text-sky-300">
               GitHub ↗
-            </a>
+            </ExternalLink>
           )}
         </Show>
       </div>
@@ -196,6 +192,7 @@ export function DiffViewer(props: {
   onError?: (msg: string) => void;
   onClose?: () => void;
 }) {
+  const platform = usePlatform();
   const [scope, setScope] = createSignal<DiffScope>("working");
   const [viewMode, setViewMode] = createSignal<DiffViewMode>("unified");
   const [fileQuery, setFileQuery] = createSignal("");
@@ -239,8 +236,8 @@ export function DiffViewer(props: {
       setSummaryError(null);
 
       const promise = next.sessionId
-        ? api.sessionDiff(next.sessionId, next.scope)
-        : api.gitDiff(next.cwd!, next.scope);
+        ? api.sessionDiff(next.sessionId, { scope: next.scope })
+        : api.gitDiff({ cwd: next.cwd!, scope: next.scope });
 
       void promise
         .then((res) => {
@@ -288,8 +285,8 @@ export function DiffViewer(props: {
       setFileError(null);
 
       const promise = next.sessionId
-        ? api.sessionFileDiff(next.sessionId, next.path, next.scope)
-        : api.gitFileDiff(next.cwd!, next.path, next.scope);
+        ? api.sessionFileDiff(next.sessionId, next.path, { scope: next.scope })
+        : api.gitFileDiff(next.path, { cwd: next.cwd!, scope: next.scope });
 
       void promise
         .then((detail) => {
@@ -412,9 +409,9 @@ export function DiffViewer(props: {
     setMutatingPath(file.path);
     try {
       if (action === "stage") {
-        await api.stageFile(cwd, file.path);
+        await api.stageFile({ cwd, path: file.path });
       } else {
-        await api.unstageFile(cwd, file.path);
+        await api.unstageFile({ cwd, path: file.path });
       }
       triggerRefresh();
     } catch (err) {
@@ -428,7 +425,7 @@ export function DiffViewer(props: {
 
   async function handleCopyPath(path: string) {
     try {
-      await navigator.clipboard.writeText(path);
+      await platform.copyText(path);
       setCopiedPath(true);
       window.setTimeout(() => setCopiedPath(false), 1500);
     } catch {

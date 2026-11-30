@@ -1,8 +1,8 @@
 import { For, Show, createSignal, createStore, onSettled, snapshot } from "solid-js";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@ui-sdk/solid";
 import { api } from "../lib/api";
-import { joinListInput, splitListInput } from "../lib/format";
-import type { AgentKind, SentinelConfig } from "../lib/types";
+import { joinListInput, splitListInput } from "@sentinel/ui-kit/lib";
+import type { AgentKind, SentinelConfig } from "@sentinel/ui-kit/daemon";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../components/ui/primitives";
 
 const AGENT_KEYS: AgentKind[] = ["agy", "opencode", "codex", "claude"];

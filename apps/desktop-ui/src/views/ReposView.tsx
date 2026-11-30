@@ -6,8 +6,8 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@ui-sdk/solid";
-import { folderName, repoGroupFromPrId } from "../lib/format";
-import type { RepoView } from "../lib/types";
+import { folderName, repoGroupFromPrId } from "@sentinel/ui-kit/lib";
+import type { RepoView } from "@sentinel/ui-kit/daemon";
 import { Badge, UiButton } from "../components/ui/primitives";
 import { DiffViewer } from "../components/DiffViewer";
 

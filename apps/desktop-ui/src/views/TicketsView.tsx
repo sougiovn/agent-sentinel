@@ -1,8 +1,8 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { api } from "../lib/api";
-import { formatRelativeTime, sessionStatusVariant } from "../lib/format";
-import type { JiraStatusInfo, TicketRow } from "../lib/types";
-import { Badge, UiButton } from "../components/ui/primitives";
+import { formatRelativeTime, sessionStatusVariant } from "@sentinel/ui-kit/lib";
+import type { JiraStatusInfo, TicketRow } from "@sentinel/ui-kit/daemon";
+import { Badge, ExternalLink, UiButton } from "../components/ui/primitives";
 
 export function TicketsView(props: {
   tickets: TicketRow[];
@@ -142,14 +142,12 @@ export function TicketsView(props: {
                   <div class="space-y-1.5">
                     <div class="flex items-start justify-between gap-2">
                       <div class="flex flex-wrap items-center gap-2 min-w-0">
-                        <a
+                        <ExternalLink
                           href={ticket().url}
-                          target="_blank"
-                          rel="noreferrer"
                           class="font-mono font-semibold text-sky-300 hover:underline"
                         >
                           {ticket().key} ↗
-                        </a>
+                        </ExternalLink>
                         <Badge variant={sessionStatusVariant(ticket().last_status)}>
                           {ticket().last_status}
                         </Badge>

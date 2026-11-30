@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the main window's UI may call: the daemon handshake, notifications, opening links in the browser, and writing to the clipboard.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "notification:default",
+    "opener:allow-open-url",
+    "clipboard-manager:allow-write-text"
+  ]
+}
