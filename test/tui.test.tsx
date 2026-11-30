@@ -1150,3 +1150,34 @@ test("TUI first run offers to trust the prompts folder: y opens Claude there, es
   expect(f).not.toContain("not trusted");
   t.renderer.destroy();
 });
+
+test("TUI copies highlighted text when copy-on-select is on, and not when it is off", async () => {
+  for (const on of [true, false]) {
+    const d = makeDaemon();
+    const cfg = defaultConfig();
+    expect(cfg.copyOnSelect).toBe(true);
+    cfg.copyOnSelect = on;
+    saveConfig(d.paths.config, cfg);
+    const copied: string[] = [];
+    const client: RpcClient = { call: (m, p) => d.daemon.handle(m, p) };
+    const t = await testRender(() => <App paths={d.paths} autoStart={false} client={client} copy={(s) => copied.push(s)} />, { width: 120, height: 30 });
+    const frame = async () => {
+      await Bun.sleep(100);
+      await t.renderOnce();
+      return t.captureCharFrame();
+    };
+    const lines = (await frame()).split("\n");
+    const y = lines.findIndex((l) => l.includes("Agent Sentinel"));
+    const x = lines[y]!.indexOf("Agent Sentinel");
+    await t.mockMouse.drag(x, y, x + "Agent Sentinel".length, y);
+    const f = await frame();
+    if (on) {
+      expect(copied).toEqual(["Agent Sentinel"]);
+      expect(f).toContain("Copied 14 characters");
+    } else {
+      expect(copied).toEqual([]);
+      expect(f).not.toContain("Copied");
+    }
+    t.renderer.destroy();
+  }
+});
