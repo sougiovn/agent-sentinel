@@ -42,6 +42,7 @@ serde_yml = "0.0.12"
 tokio = { version = "1.44", features = ["full"] }
 tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
 tracing = "0.1"
+ts-rs = { version = "12.0.1", features = ["serde-json-impl", "no-serde-warnings"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.16", features = ["v4", "serde"] }
 sentinel-protocol = { path = "crates/protocol" }

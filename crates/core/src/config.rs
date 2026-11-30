@@ -5,6 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use sentinel_protocol::RemoteHostConfig;
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
 pub const DEFAULT_FIX_TEMPLATE: &str = r#"Sentinel detected new activity on {{prUrl}} that needs your attention.
 
@@ -60,8 +61,9 @@ Rules:
 
 pub const AGENT_DEFAULT: &str = "default";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct SentinelConfig {
     /// v2 runtime mode: "embedded" (default: ACP + libghostty-vt) or external multiplexer power-up.
     pub runtime: String,
@@ -113,8 +115,9 @@ impl Default for SentinelConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct EvaluatorConfig {
     pub model: String,
     pub max_budget_usd: f64,
@@ -131,8 +134,9 @@ impl Default for EvaluatorConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct AgentCmdConfig {
     pub command: String,
     pub args: Vec<String>,
@@ -151,8 +155,9 @@ impl Default for AgentCmdConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct AgentsConfig {
     pub claude: AgentCmdConfig,
     pub codex: AgentCmdConfig,
@@ -187,8 +192,9 @@ impl Default for AgentsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct SpawnConfig {
     pub layout: String,
     pub max_panes_per_tab: usize,
@@ -211,8 +217,9 @@ impl Default for SpawnConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct NewWatchConfig {
     pub only_mine: bool,
     pub repo_roots: Vec<String>,
@@ -251,8 +258,9 @@ impl Default for NewWatchConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct JiraConfig {
     pub enabled: bool,
     pub command: String,
@@ -293,8 +301,9 @@ impl Default for JiraConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct RoutinesConfig {
     pub enabled: bool,
     pub tick_sec: u64,
@@ -319,8 +328,9 @@ impl Default for RoutinesConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
 pub struct NotificationsConfig {
     pub enabled: bool,
     pub method: String,

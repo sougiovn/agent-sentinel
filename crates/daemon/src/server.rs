@@ -462,6 +462,7 @@ async fn status(
 
     Json(DaemonStatus {
         version: state.version.clone(),
+        protocol_version: sentinel_protocol::PROTOCOL_VERSION,
         pid: state.pid,
         started_at_ms: state.started_at_ms,
         sentinel_home: state.sentinel_home.clone(),

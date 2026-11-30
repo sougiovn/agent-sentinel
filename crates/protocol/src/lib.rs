@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
+use ts_rs::TS;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Bump on any change a client built against the previous version could break on: a removed or
+/// renamed field, endpoint or event, or a changed meaning. The UI compares it with the version it
+/// was generated from and warns when the daemon is out of sync.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentKind {
     Agy,
@@ -39,7 +45,7 @@ impl AgentKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RuntimeKind {
     #[default]
@@ -66,7 +72,7 @@ impl RuntimeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
     #[default]
@@ -93,7 +99,7 @@ impl PermissionMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
     Starting,
@@ -104,38 +110,45 @@ pub enum SessionStatus {
     Exited,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct CreateSessionRequest {
     pub agent: AgentKind,
     pub cwd: String,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
+    #[ts(optional, as = "Option<RuntimeKind>")]
     pub runtime_kind: RuntimeKind,
     #[serde(default)]
+    #[ts(optional, as = "Option<PermissionMode>")]
     pub permission_mode: PermissionMode,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub isolate_worktree: bool,
     #[serde(default)]
     pub worktree_branch: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SetPermissionModeRequest {
     pub permission_mode: PermissionMode,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SetSessionConfigOptionRequest {
     pub config_id: String,
     pub value: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
 pub struct SessionConfigChoice {
     pub value: String,
     pub name: String,
@@ -145,7 +158,8 @@ pub struct SessionConfigChoice {
     pub group: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
 pub struct SessionConfigOptionInfo {
     pub id: String,
     pub name: String,
@@ -158,7 +172,8 @@ pub struct SessionConfigOptionInfo {
     pub options: Vec<SessionConfigChoice>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq)]
+#[ts(optional_fields = nullable)]
 pub struct SessionUsage {
     /// Tokens currently occupying the active context window (from ACP `UsageUpdate.used`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,7 +215,8 @@ impl SessionUsage {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SessionSummary {
     pub id: String,
     pub agent: AgentKind,
@@ -227,19 +243,23 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<SessionConfigOptionInfo>>")]
     pub config_options: Vec<SessionConfigOptionInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
 pub struct QueuedPrompt {
     pub id: String,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SendPromptResult {
     pub ok: bool,
     pub queued: bool,
@@ -247,7 +267,8 @@ pub struct SendPromptResult {
     pub queued_prompts: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SessionDetail {
     pub session: SessionSummary,
     pub timeline: Vec<TimelineItem>,
@@ -256,7 +277,8 @@ pub struct SessionDetail {
     pub queued_prompts: Vec<QueuedPrompt>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
 pub struct PromptImage {
     /// Raw base64-encoded image bytes (without a `data:` URI prefix).
     pub data_b64: String,
@@ -266,22 +288,27 @@ pub struct PromptImage {
     pub name: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PromptRequest {
     #[serde(default)]
+    #[ts(optional, as = "Option<String>")]
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PermissionOptionDto {
     pub option_id: String,
     pub name: String,
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PendingApproval {
     pub request_id: String,
     pub session_id: String,
@@ -292,26 +319,28 @@ pub struct PendingApproval {
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct ResolveApprovalRequest {
     /// `None` rejects/cancels the permission request.
     pub option_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DeltaKind {
     AgentMessage,
     AgentThought,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TimelineItem {
     UserMessage {
         id: String,
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<PromptImage>>")]
         images: Vec<PromptImage>,
         ts_ms: i64,
     },
@@ -357,7 +386,8 @@ pub enum TimelineItem {
 // Terminal types
 // ============================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct CreateTerminalRequest {
     pub cwd: String,
     #[serde(default = "default_cols")]
@@ -380,7 +410,8 @@ fn default_rows() -> u16 {
     34
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct TerminalSummary {
     pub id: String,
     pub session_id: Option<String>,
@@ -397,7 +428,7 @@ pub struct TerminalSummary {
 // Sentinel v1 Parity Domain Types (PRs, Tickets, Routines, Repos)
 // ============================================================
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     InlineComment,
@@ -407,8 +438,9 @@ pub enum ItemKind {
     MergeConflict,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(optional_fields = nullable)]
 pub struct ActivityItem {
     pub id: String,
     pub kind: ItemKind,
@@ -438,7 +470,8 @@ pub struct ActivityItem {
     pub base_ref: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PrRow {
     pub id: String,
     pub url: String,
@@ -456,7 +489,8 @@ pub struct PrRow {
     pub eval_count: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PrListEntry {
     #[serde(flatten)]
     pub pr: PrRow,
@@ -465,15 +499,18 @@ pub struct PrListEntry {
     pub session_paused: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct WatchPrRequest {
     pub prs: Vec<String>,
     pub agent: AgentKind,
     pub session_id: Option<String>,
     pub cwd: String,
     #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub include_existing: bool,
     #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub start_now: bool,
     #[serde(default)]
     pub model: Option<String>,
@@ -481,7 +518,8 @@ pub struct WatchPrRequest {
     pub effort: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct WatchPrResult {
     pub input: String,
     pub ok: bool,
@@ -490,7 +528,8 @@ pub struct WatchPrResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct MyPr {
     pub id: String,
     pub host: String,
@@ -504,7 +543,8 @@ pub struct MyPr {
     pub watched: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct HumanCommentRow {
     pub pr_id: String,
     pub item_id: String,
@@ -528,7 +568,8 @@ pub struct HumanCommentRow {
     pub draft_by: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct DraftRequest {
     pub pr: String,
     pub item: String,
@@ -542,13 +583,15 @@ pub struct DraftRequest {
     pub by: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct ResolveCommentRequest {
     pub item: String,
     pub resolved: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PrEventRow {
     pub id: i64,
     pub pr_id: String,
@@ -557,7 +600,8 @@ pub struct PrEventRow {
     pub detail: Option<serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct TicketRow {
     pub key: String,
     pub url: String,
@@ -571,7 +615,8 @@ pub struct TicketRow {
     pub pr_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RoutineRunRow {
     pub id: i64,
     pub routine_id: String,
@@ -583,7 +628,8 @@ pub struct RoutineRunRow {
     pub reason: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RoutineListEntry {
     pub id: String,
     pub dir: String,
@@ -602,14 +648,16 @@ pub struct RoutineListEntry {
     pub recent_runs: Vec<RoutineRunRow>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RunRoutineResult {
     pub ok: bool,
     pub session_id: Option<String>,
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct WorktreeEntry {
     pub path: String,
     pub branch: Option<String>,
@@ -621,7 +669,8 @@ pub struct WorktreeEntry {
     pub tickets: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RepoEntry {
     pub path: String,
     pub root: String,
@@ -630,13 +679,15 @@ pub struct RepoEntry {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RepoView {
     pub roots: Vec<String>,
     pub repos: Vec<RepoEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RefreshResult {
     pub accepted: bool,
     pub error: Option<String>,
@@ -650,7 +701,8 @@ pub struct RefreshResult {
 // Daemon Status & Events
 // ============================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AgentAvailability {
     pub agent: AgentKind,
     pub command: String,
@@ -658,7 +710,8 @@ pub struct AgentAvailability {
     pub acp_supported: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct JiraStatusInfo {
     pub enabled: bool,
     pub label: String,
@@ -668,7 +721,8 @@ pub struct JiraStatusInfo {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RoutinesStatusInfo {
     pub enabled: bool,
     pub dir: String,
@@ -677,9 +731,11 @@ pub struct RoutinesStatusInfo {
     pub next_run_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct DaemonStatus {
     pub version: String,
+    pub protocol_version: u32,
     pub pid: u32,
     pub started_at_ms: i64,
     pub sentinel_home: String,
@@ -696,7 +752,7 @@ pub struct DaemonStatus {
     pub available_agents: Vec<AgentAvailability>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DaemonEvent {
     Hello {
@@ -786,7 +842,8 @@ pub enum DaemonEvent {
 // Phase 1B: Agent Diagnostics & Multiplexer Power-Ups
 // ============================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AgentDiagnostic {
     pub agent: AgentKind,
     pub display_name: String,
@@ -802,7 +859,8 @@ pub struct AgentDiagnostic {
     pub install_hint: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct UpdateAgentConfigRequest {
     #[serde(default)]
     pub command: Option<String>,
@@ -810,7 +868,8 @@ pub struct UpdateAgentConfigRequest {
     pub acp_command: Option<Vec<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct InstallAdapterResult {
     pub ok: bool,
     pub command: String,
@@ -818,14 +877,16 @@ pub struct InstallAdapterResult {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct MultiplexerSessionInfo {
     pub id: String,
     pub label: String,
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct MultiplexerInfo {
     pub name: String,
     pub available: bool,
@@ -834,7 +895,8 @@ pub struct MultiplexerInfo {
     pub sessions: Vec<MultiplexerSessionInfo>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AttachMultiplexerRequest {
     #[serde(default)]
     pub target: Option<String>,
@@ -846,7 +908,7 @@ pub struct AttachMultiplexerRequest {
 // Phase 2: Remote Hosts & Rich Git Diff Viewer
 // ============================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RemoteTransport {
     #[default]
@@ -854,8 +916,9 @@ pub enum RemoteTransport {
     SshTunnel,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
+#[ts(optional_fields = nullable)]
 pub struct RemoteHostConfig {
     pub id: String,
     pub name: String,
@@ -882,7 +945,8 @@ fn default_remote_port() -> u16 {
     47821
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RemoteHostStatus {
     pub id: String,
     pub name: String,
@@ -900,7 +964,7 @@ pub struct RemoteHostStatus {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffScope {
     #[default]
@@ -909,7 +973,8 @@ pub enum DiffScope {
     Branch,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct DiffFileSummary {
     pub path: String,
     pub old_path: Option<String>,
@@ -921,7 +986,8 @@ pub struct DiffFileSummary {
     pub binary: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct DiffLine {
     pub kind: String,
     pub old_line: Option<u32>,
@@ -929,7 +995,8 @@ pub struct DiffLine {
     pub content: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct DiffHunk {
     pub header: String,
     pub old_start: u32,
@@ -939,14 +1006,16 @@ pub struct DiffHunk {
     pub lines: Vec<DiffLine>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct FileDiffDetail {
     pub file: DiffFileSummary,
     pub hunks: Vec<DiffHunk>,
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SessionDiffSummary {
     pub cwd: String,
     pub scope: DiffScope,
@@ -957,7 +1026,8 @@ pub struct SessionDiffSummary {
     pub total_deletions: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct StageFileRequest {
     pub cwd: String,
     pub path: String,
@@ -967,14 +1037,16 @@ pub struct StageFileRequest {
 // Web Push (W3C VAPID — PWA / iOS 16.4+ / Desktop)
 // ============================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PushVapidInfo {
     pub enabled: bool,
     pub public_key: String,
     pub subscription_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PushSubscribeRequest {
     pub endpoint: String,
     pub p256dh: String,
@@ -983,19 +1055,21 @@ pub struct PushSubscribeRequest {
     pub label: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PushUnsubscribeRequest {
     pub endpoint: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PushTestResult {
     pub sent: usize,
     pub failed: usize,
     pub pruned: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalServerMsg {
     Snapshot {
@@ -1016,7 +1090,7 @@ pub enum TerminalServerMsg {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TerminalClientMsg {
     Input { data_b64: String },
@@ -1027,7 +1101,7 @@ pub enum TerminalClientMsg {
 // Multi-Agent Rooms & Bot Personas (v2 Rooms)
 // ============================================================
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomConcurrencyMode {
     #[default]
@@ -1054,7 +1128,7 @@ impl RoomConcurrencyMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RoomSenderKind {
     Human,
@@ -1080,7 +1154,8 @@ impl RoomSenderKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
 pub struct BotProfile {
     pub id: String,
     pub slug: String,
@@ -1122,7 +1197,8 @@ fn default_max_bot_hops() -> u32 {
     6
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct CreateBotRequest {
     pub slug: String,
     pub name: String,
@@ -1136,18 +1212,22 @@ pub struct CreateBotRequest {
     #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
+    #[ts(optional, as = "Option<PermissionMode>")]
     pub permission_mode: PermissionMode,
     #[serde(default)]
+    #[ts(optional, as = "Option<String>")]
     pub role: String,
     #[serde(default = "default_true")]
     pub can_edit: bool,
     #[serde(default)]
+    #[ts(optional, as = "Option<String>")]
     pub instructions_md: String,
     #[serde(default)]
     pub instructions_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct UpdateBotRequest {
     #[serde(default)]
     pub slug: Option<String>,
@@ -1175,15 +1255,18 @@ pub struct UpdateBotRequest {
     pub instructions_path: Option<Option<String>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SyncBotFilesRequest {
     #[serde(default)]
     pub cwd: Option<String>,
     #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub overwrite_existing: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SyncBotFilesResult {
     pub imported: usize,
     pub updated: usize,
@@ -1191,7 +1274,8 @@ pub struct SyncBotFilesResult {
     pub bots: Vec<BotProfile>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RoomMemberSummary {
     pub room_id: String,
     pub bot_id: String,
@@ -1213,12 +1297,14 @@ pub struct RoomMemberSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<SessionConfigOptionInfo>>")]
     pub config_options: Vec<SessionConfigOptionInfo>,
     #[serde(default)]
     pub pending_approvals: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
 pub struct RoomMessage {
     pub room_id: String,
     pub seq: i64,
@@ -1236,20 +1322,23 @@ pub struct RoomMessage {
     pub mentions: Vec<String>,
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
     #[serde(default)]
     pub hop_count: i64,
     pub ts_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
 pub struct RoomHandoffPause {
     pub trigger_seq: i64,
     pub hop_count: i64,
     pub pending_handles: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RoomSummary {
     pub id: String,
     pub title: String,
@@ -1284,7 +1373,8 @@ pub struct RoomSummary {
     pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct RoomDetail {
     pub room: RoomSummary,
     pub messages: Vec<RoomMessage>,
@@ -1292,24 +1382,29 @@ pub struct RoomDetail {
     pub approvals: Vec<PendingApproval>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct CreateRoomRequest {
     #[serde(default)]
     pub title: Option<String>,
     pub cwd: String,
     #[serde(default)]
+    #[ts(optional, as = "Option<Vec<String>>")]
     pub bot_ids: Vec<String>,
     #[serde(default)]
+    #[ts(optional, as = "Option<RoomConcurrencyMode>")]
     pub concurrency_mode: RoomConcurrencyMode,
     #[serde(default = "default_max_bot_hops")]
     pub max_bot_hops: u32,
     #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
     pub isolate_worktree: bool,
     #[serde(default)]
     pub worktree_branch: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct UpdateRoomRequest {
     #[serde(default)]
     pub title: Option<String>,
@@ -1321,39 +1416,47 @@ pub struct UpdateRoomRequest {
     pub paused: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct AddRoomMemberRequest {
     pub bot_id: String,
     #[serde(default)]
     pub handle: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SendRoomMessageRequest {
     #[serde(default)]
+    #[ts(optional, as = "Option<String>")]
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
     #[serde(default)]
     pub reply_to_msg_id: Option<String>,
     #[serde(default)]
+    #[ts(optional, as = "Option<Vec<String>>")]
     pub target_handles: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct SendRoomMessageResult {
     pub message: RoomMessage,
     pub dispatched_handles: Vec<String>,
     pub passive: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
 pub struct PromoteSessionToRoomRequest {
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
     pub existing_bot_handle: Option<String>,
     #[serde(default)]
+    #[ts(optional, as = "Option<Vec<String>>")]
     pub additional_bot_ids: Vec<String>,
     #[serde(default)]
     pub max_bot_hops: Option<u32>,
