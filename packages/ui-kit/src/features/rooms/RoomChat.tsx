@@ -1,0 +1,629 @@
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { useToasts } from "../../app/toasts";
+import { Badge, UiButton, type ButtonVariant } from "../../components/primitives";
+import { SideDrawer } from "../../components/SideDrawer";
+import { useDaemon, useRoomDetail } from "../../daemon/context";
+import type {
+  PendingApproval,
+  RoomMemberSummary,
+  RoomMessage,
+  RoomSummary,
+  SessionSummary,
+} from "../../daemon/generated/protocol";
+import { upsertTerminal } from "../../daemon/state";
+import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { folderName } from "../../lib/format";
+import { botColorStyle } from "../../lib/mentions";
+import { approvalChoices, type ApprovalTone } from "../approvals/choices";
+import { useOpenBotsManager } from "../bots/controller";
+import type { ChatSegment } from "../chat/SessionChat";
+import { DrawerTriggerButton } from "../chat/SessionInfo";
+import { ChatTimelineSkeleton, ImageLightbox } from "../chat/timeline";
+import { useFeatures } from "../context";
+import { DeleteRoomOverlay } from "../sessions/DeleteSessionOverlay";
+import { RoomComposer } from "./RoomComposer";
+import { HopPicker, RoomInfoOverlay, roomTitle, useRoomActions } from "./RoomInfo";
+import { LiveStreamBubble, RoomMessageBubble } from "./RoomMessageBubble";
+
+const SEGMENTS: Array<{ id: ChatSegment; label: string }> = [
+  { id: "chat", label: "Chat" },
+  { id: "diff", label: "Diff" },
+  { id: "term", label: "Term" },
+];
+
+const TONE_VARIANT: Record<ApprovalTone, ButtonVariant> = {
+  allow: "success",
+  reject: "destructive",
+  neutral: "secondary",
+};
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function BackButton(props: { onClick: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      onClick={() => props.onClick()}
+      class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground hover:bg-accent active:bg-accent"
+      aria-label={props.label}
+    >
+      ←
+    </button>
+  );
+}
+
+function RoomApprovalCard(props: { roomId: string; approval: PendingApproval; member: RoomMemberSummary | null }) {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const [busy, setBusy] = createSignal(false);
+  const style = () => botColorStyle(props.member?.color);
+
+  async function decide(optionId: string | null) {
+    setBusy(true);
+    try {
+      await daemon.api.resolveApproval(props.approval.session_id, props.approval.request_id, { option_id: optionId });
+      // Room approvals live in the room detail, which no event updates.
+      await daemon.loadRoom(props.roomId);
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div data-room-approval={props.approval.request_id} class="space-y-2 rounded-xl border border-amber-500/45 bg-amber-950/35 p-3 shadow-lg">
+      <div class="flex min-w-0 items-center gap-1.5">
+        <Badge variant="warning">Approval needed</Badge>
+        <Show when={props.member}>
+          {(m) => (
+            <span class={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] ${style().badge}`}>
+              <span>{m().avatar}</span>
+              <span>@{m().handle}</span>
+            </span>
+          )}
+        </Show>
+      </div>
+      <div class="break-words text-sm font-semibold text-foreground">{props.approval.title}</div>
+      <div class="flex flex-wrap gap-2">
+        <For each={approvalChoices(props.approval)}>
+          {(choice) => (
+            <UiButton
+              variant={TONE_VARIANT[choice.tone]}
+              size="md"
+              class="min-w-[96px] flex-1"
+              disabled={busy()}
+              onClick={() => void decide(choice.optionId)}
+            >
+              {choice.label}
+            </UiButton>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A room's group chat with its diff and terminal one tap away; reads everything from the store.
+ * Wide screens get the Chat/Diff/Term tabs in the header, narrow ones the actions drawer.
+ */
+export function RoomChat(props: {
+  roomId: string;
+  /** Back to the list; shown on narrow screens, where the chat is pushed over it. */
+  onBack?: () => void;
+  /** The diff and terminal own horizontal swipes, so a parent swipe-back should stand down. */
+  onSegmentChange?: (segment: ChatSegment) => void;
+}) {
+  const room = useRoomDetail(() => props.roomId);
+  return (
+    <Show
+      when={room.room()}
+      fallback={
+        <div data-room-chat={props.roomId} class="flex h-full min-h-0 flex-col bg-background">
+          <header class="safe-top flex shrink-0 items-center gap-2 border-b border-border bg-card px-2.5 py-2">
+            <Show when={props.onBack}>
+              <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
+            </Show>
+            <span class="text-sm font-semibold text-muted-foreground">Room</span>
+          </header>
+          <div class="flex-1 px-3 py-3">
+            <ChatTimelineSkeleton />
+          </div>
+        </div>
+      }
+    >
+      {(rm) => <LoadedRoomChat room={rm()} detail={room} onBack={props.onBack} onSegmentChange={props.onSegmentChange} />}
+    </Show>
+  );
+}
+
+function LoadedRoomChat(props: {
+  room: RoomSummary;
+  detail: ReturnType<typeof useRoomDetail>;
+  onBack?: () => void;
+  onSegmentChange?: (segment: ChatSegment) => void;
+}) {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const bp = useBreakpoint();
+  const { slots } = useFeatures();
+  const openBotsManager = useOpenBotsManager();
+  const actions = useRoomActions(() => props.room);
+
+  const [segment, setSegment] = createSignal<ChatSegment>("chat");
+  const [diffMounted, setDiffMounted] = createSignal(false);
+  const [diffTick, setDiffTick] = createSignal(0);
+  const [termMounted, setTermMounted] = createSignal(false);
+  const [infoOpen, setInfoOpen] = createSignal(false);
+  const [infoAdd, setInfoAdd] = createSignal(false);
+  const [drawerOpen, setDrawerOpen] = createSignal(false);
+  const [deleteOpen, setDeleteOpen] = createSignal(false);
+  const [replyTo, setReplyTo] = createSignal<RoomMessage | null>(null);
+  const [lightboxUrl, setLightboxUrl] = createSignal<string | null>(null);
+  const [pinned, setPinned] = createSignal(true);
+  const [creatingTerm, setCreatingTerm] = createSignal(false);
+  const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
+  let scrollEl: HTMLDivElement | undefined;
+
+  const room = () => props.room;
+  const messages = createMemo(() => props.detail.detail()?.messages ?? []);
+  const approvals = createMemo(() => props.detail.detail()?.approvals ?? []);
+  const loaded = () => props.detail.detail() !== null;
+  const stream = () => props.detail.liveStream();
+  const memberByHandle = createMemo(() => new Map(room().members.map((m) => [m.handle, m])));
+  const memberBySession = createMemo(() => new Map(room().members.map((m) => [m.session_id, m])));
+  const messageById = createMemo(() => new Map(messages().map((m) => [m.id, m])));
+  const multiBot = () => room().members.length > 1;
+  const busy = () => Boolean(room().active_handle) || room().queued_handles.length > 0;
+  const cwd = () => room().worktree_path || room().cwd;
+  const activeTerminalId = createMemo(
+    () => localTerminalId() ?? daemon.state.terminals.find((t) => t.cwd === cwd() || t.cwd === room().cwd)?.id ?? null,
+  );
+  // The diff slot takes a session; a room's diff is its folder, seen through its first member.
+  const diffSession = createMemo(
+    () =>
+      ({
+        ...(daemon.state.sessions.find((s) => s.id === room().members[0]?.session_id) ?? {}),
+        id: room().members[0]?.session_id ?? room().id,
+        title: roomTitle(room()),
+        cwd: cwd(),
+      }) as SessionSummary,
+  );
+
+  function selectSegment(next: ChatSegment) {
+    if (next === "diff") {
+      if (diffMounted()) setDiffTick((n) => n + 1);
+      else setDiffMounted(true);
+    }
+    if (next === "term") setTermMounted(true);
+    setSegment(next);
+  }
+
+  createEffect(segment, (seg) => void props.onSegmentChange?.(seg));
+
+  function scrollToBottom(smooth = true) {
+    if (!scrollEl) return;
+    scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    setPinned(true);
+  }
+
+  const scrollSignature = createMemo(
+    () => `${messages().length}:${stream()?.text.length ?? 0}:${approvals().length}:${room().handoff_paused ? 1 : 0}`,
+  );
+  createEffect(
+    () => ({ sig: scrollSignature(), seg: segment(), stick: pinned() }),
+    ({ seg, stick }) => {
+      if (seg === "chat" && stick) queueMicrotask(() => scrollToBottom(false));
+    },
+  );
+
+  function jumpTo(msgId: string) {
+    document.getElementById(`room-msg-${msgId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
+  async function openShell() {
+    setCreatingTerm(true);
+    try {
+      const term = await daemon.api.createTerminal({ cwd: cwd(), title: `${roomTitle(room())} shell` });
+      daemon.update((d) => upsertTerminal(d, term));
+      setLocalTerminalId(term.id);
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setCreatingTerm(false);
+    }
+  }
+
+  function openInfo(add = false) {
+    setInfoAdd(add);
+    setInfoOpen(true);
+  }
+
+  const panelClass = (id: ChatSegment) =>
+    segment() === id ? "relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden" : "hidden";
+
+  const statusDot = () =>
+    room().active_handle ? "bg-sky-400 animate-pulse" : room().paused ? "bg-amber-400" : "bg-emerald-400";
+
+  return (
+    <div data-room-chat={room().id} class="flex h-full min-h-0 flex-col bg-background">
+      <header class="safe-top shrink-0 border-b border-border bg-card">
+        <div class="flex items-center gap-2 px-2.5 py-2">
+          <Show when={props.onBack || segment() !== "chat"}>
+            <BackButton
+              onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
+              label={segment() === "chat" ? "Back to sessions" : "Back to room"}
+            />
+          </Show>
+          <button
+            type="button"
+            onClick={() => openInfo()}
+            data-room-title-trigger=""
+            aria-label="Open room members and settings"
+            class="group min-w-0 flex-1 cursor-pointer touch-manipulation rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-accent/50 active:bg-accent/70"
+          >
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span class={`h-2 w-2 shrink-0 rounded-full ${statusDot()}`} />
+              <h1 class="truncate text-sm font-semibold text-foreground">{roomTitle(room())}</h1>
+              <span class="shrink-0 text-[10px] text-muted-foreground" aria-hidden="true">
+                ▾
+              </span>
+            </div>
+            <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span class="shrink-0">
+                {room().members.length} bot{room().members.length === 1 ? "" : "s"}
+              </span>
+              <span class="shrink-0">·</span>
+              <Show when={room().active_handle} fallback={<span class="truncate">{room().paused ? "paused" : "serial"}</span>}>
+                {(h) => <span class="truncate font-mono text-sky-400">@{h()} running</span>}
+              </Show>
+              <Show when={room().worktree_branch}>
+                {(branch) => <span class="hidden truncate font-mono text-sky-300 lg:inline">· ⎇ {branch()}</span>}
+              </Show>
+            </div>
+          </button>
+
+          <Show when={bp.isWide()}>
+            <div role="tablist" aria-label="Room pane" class="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+              <For each={SEGMENTS}>
+                {(seg) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    data-segment-tab={seg.id}
+                    aria-selected={segment() === seg.id ? "true" : "false"}
+                    onClick={() => selectSegment(seg.id)}
+                    class={[
+                      "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                      segment() === seg.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+                    ].join(" ")}
+                  >
+                    {seg.label}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+          <DrawerTriggerButton percent={null} onClick={() => setDrawerOpen(true)} />
+        </div>
+
+        <Show when={segment() !== "chat" && !bp.isWide()}>
+          <div data-subview-banner={segment()} class="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-3 py-1.5">
+            <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+              <span class="font-mono text-[11px] text-emerald-400">{segment() === "diff" ? "±" : ">_"}</span>
+              <span>{segment() === "diff" ? "Diff" : "Terminal"}</span>
+            </div>
+            <button
+              type="button"
+              data-back-to-chat=""
+              onClick={() => selectSegment("chat")}
+              class="cursor-pointer touch-manipulation rounded-md border border-border bg-secondary px-2.5 py-1 text-[11px] font-semibold text-foreground active:bg-accent"
+            >
+              Back to room
+            </button>
+          </div>
+        </Show>
+      </header>
+
+      <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div data-segment-panel="chat" aria-hidden={segment() !== "chat" ? "true" : undefined} class={panelClass("chat")}>
+          <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            <div
+              ref={scrollEl}
+              onScroll={() => {
+                if (scrollEl) setPinned(scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 72);
+              }}
+              class="scroll-touch min-h-0 flex-1 overflow-y-auto px-3 py-3"
+            >
+              <div data-room-log="" class="mx-auto max-w-4xl space-y-3">
+                <Show
+                  when={messages().length > 0 || stream() !== null}
+                  fallback={
+                    <Show when={loaded()} fallback={<ChatTimelineSkeleton />}>
+                      <div data-room-empty="" class="flex flex-col items-center justify-center gap-2.5 py-12 text-center">
+                        <div class="flex flex-wrap items-center justify-center gap-1.5">
+                          <For each={room().members} keyed={(m) => m.handle}>
+                            {(m) => (
+                              <span class={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 font-mono text-xs ${botColorStyle(m().color).badge}`}>
+                                <span>{m().avatar}</span>
+                                <span>@{m().handle}</span>
+                              </span>
+                            )}
+                          </For>
+                        </div>
+                        <div class="text-sm font-semibold text-foreground">
+                          {room().members.length === 0 ? "Add bots to start collaborating" : "Tag a @bot to start"}
+                        </div>
+                        <div class="max-w-xs text-xs text-muted-foreground">
+                          {multiBot()
+                            ? "Untagged messages stay quiet as room notes. Tag @handle to wake a bot, or reply to one of its messages."
+                            : "Send a message, or add more bots from the room header."}
+                        </div>
+                        <Show when={room().members.length === 0}>
+                          <UiButton size="md" onClick={() => openInfo(true)}>
+                            + Add bots to room
+                          </UiButton>
+                        </Show>
+                      </div>
+                    </Show>
+                  }
+                >
+                  <For each={messages()} keyed={(m) => m.id}>
+                    {(msg) => (
+                      <RoomMessageBubble
+                        message={msg()}
+                        member={msg().sender_handle ? (memberByHandle().get(msg().sender_handle!) ?? null) : null}
+                        replyTarget={msg().reply_to_msg_id ? (messageById().get(msg().reply_to_msg_id!) ?? null) : null}
+                        multiBot={multiBot()}
+                        onReply={setReplyTo}
+                        onJumpTo={jumpTo}
+                        onOpenImage={setLightboxUrl}
+                      />
+                    )}
+                  </For>
+                  <Show when={stream()}>
+                    {(s) => <LiveStreamBubble stream={s()} member={memberByHandle().get(s().handle) ?? null} />}
+                  </Show>
+                </Show>
+
+                <Show when={room().queued_handles.length > 0}>
+                  <div data-room-queue="" class="flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-950/25 px-3 py-2 text-xs">
+                    <span class="text-muted-foreground">Next in turn:</span>
+                    <For each={room().queued_handles}>
+                      {(h) => <span class="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">@{h}</span>}
+                    </For>
+                  </div>
+                </Show>
+
+                <Show when={room().handoff_paused}>
+                  {(pause) => (
+                    <div data-room-handoff-paused="" class="space-y-2 rounded-xl border border-amber-500/45 bg-amber-950/30 p-3">
+                      <div class="flex items-center justify-between gap-2">
+                        <Badge variant="warning">Auto-handoff paused</Badge>
+                        <span class="font-mono text-[11px] text-amber-200/80">
+                          {pause().hop_count} / {room().max_bot_hops} hops
+                        </span>
+                      </div>
+                      <div class="text-xs text-zinc-200">
+                        Waiting to notify {pause().pending_handles.map((h) => `@${h}`).join(", ")}. Continue grants another{" "}
+                        {room().max_bot_hops} bot turns.
+                      </div>
+                      <div class="flex gap-2">
+                        <UiButton size="sm" disabled={actions.busy()} onClick={() => void actions.continueHandoff()}>
+                          Continue (+{room().max_bot_hops} hops)
+                        </UiButton>
+                        <UiButton variant="secondary" size="sm" disabled={actions.busy()} onClick={() => void actions.stop()}>
+                          Dismiss
+                        </UiButton>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+              </div>
+            </div>
+            <Show when={!pinned()}>
+              <button
+                type="button"
+                onClick={() => scrollToBottom(true)}
+                class="absolute bottom-3 right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
+              >
+                ↓ Latest
+              </button>
+            </Show>
+          </div>
+
+          <Show when={approvals().length > 0}>
+            <div class="scroll-touch max-h-60 shrink-0 space-y-2 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
+              <For each={approvals()} keyed={(a) => a.request_id}>
+                {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
+              </For>
+            </div>
+          </Show>
+
+          <RoomComposer
+            room={room()}
+            replyTo={replyTo()}
+            onCancelReply={() => setReplyTo(null)}
+            onOpenImage={setLightboxUrl}
+            onSend={() => {
+              setPinned(true);
+              queueMicrotask(() => scrollToBottom(true));
+            }}
+          />
+        </div>
+
+        <div data-segment-panel="diff" aria-hidden={segment() !== "diff" ? "true" : undefined} class={panelClass("diff")}>
+          <Show when={diffMounted()}>
+            {slots.renderDiff({
+              get session() {
+                return diffSession();
+              },
+              prId: null,
+              get refreshTick() {
+                return diffTick();
+              },
+            })}
+          </Show>
+        </div>
+
+        {/* Kept mounted after the first visit so the PTY stays attached. */}
+        <div data-segment-panel="term" aria-hidden={segment() !== "term" ? "true" : undefined} class={panelClass("term")}>
+          <Show when={termMounted()}>
+            <Show
+              when={activeTerminalId()}
+              fallback={
+                <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                  <div class="text-sm font-semibold text-foreground">No shell attached</div>
+                  <div class="max-w-xs text-xs text-muted-foreground">
+                    Start an interactive shell inside <span class="font-mono text-zinc-300">{folderName(cwd())}</span>.
+                  </div>
+                  <UiButton size="lg" disabled={creatingTerm()} onClick={() => void openShell()}>
+                    {creatingTerm() ? "Opening shell…" : "+ Open shell here"}
+                  </UiButton>
+                </div>
+              }
+            >
+              {(tid) =>
+                slots.renderTerminal({
+                  get terminalId() {
+                    return tid();
+                  },
+                })
+              }
+            </Show>
+          </Show>
+        </div>
+      </div>
+
+      <ImageLightbox url={lightboxUrl()} onClose={() => setLightboxUrl(null)} />
+
+      <RoomInfoOverlay room={room()} open={infoOpen()} onOpenChange={setInfoOpen} addOpen={infoAdd()} />
+
+      <SideDrawer open={drawerOpen()} onOpenChange={setDrawerOpen} title="Room actions" description={roomTitle(room())}>
+        <div data-room-actions-drawer="" class="space-y-5 pb-3">
+          <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
+            <div class="space-y-1.5">
+              <For each={SEGMENTS}>
+                {(seg) => (
+                  <Show when={seg.id !== "chat" || segment() !== "chat"}>
+                    <button
+                      type="button"
+                      data-drawer-action={seg.id}
+                      onClick={() => {
+                        selectSegment(seg.id);
+                        setDrawerOpen(false);
+                      }}
+                      class={[
+                        "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
+                        segment() === seg.id && seg.id !== "chat"
+                          ? "border-emerald-500/50 bg-emerald-500/10"
+                          : "border-border/80 bg-background hover:bg-accent active:bg-accent",
+                      ].join(" ")}
+                    >
+                      <div class="flex min-w-0 items-center gap-2.5">
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary font-mono text-xs font-semibold text-emerald-400">
+                          {seg.id === "chat" ? "💬" : seg.id === "diff" ? "±" : ">_"}
+                        </span>
+                        <div class="min-w-0">
+                          <div class="text-xs font-semibold text-foreground">
+                            {seg.id === "chat" ? "Back to room" : seg.id === "diff" ? "View diff" : "Terminal"}
+                          </div>
+                          <div class="truncate text-[11px] text-muted-foreground">
+                            {seg.id === "chat"
+                              ? "Return to the group chat"
+                              : seg.id === "diff"
+                                ? "Inspect the folder's changes"
+                                : activeTerminalId()
+                                  ? "Live shell attached"
+                                  : "Open an interactive shell"}
+                          </div>
+                        </div>
+                      </div>
+                      <Show
+                        when={segment() === seg.id && seg.id !== "chat"}
+                        fallback={<span class="shrink-0 text-sm text-muted-foreground">›</span>}
+                      >
+                        <Badge variant="success">Open</Badge>
+                      </Show>
+                    </button>
+                  </Show>
+                )}
+              </For>
+            </div>
+          </div>
+
+          <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Max bot-to-bot hops</div>
+            <HopPicker room={room()} busy={actions.busy()} onPick={(n) => void actions.update({ max_bot_hops: n })} />
+          </div>
+
+          <div class="space-y-2">
+            <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Room controls</div>
+            <Show when={busy()}>
+              <UiButton
+                variant="destructive"
+                size="lg"
+                class="w-full"
+                disabled={actions.busy()}
+                onClick={() => {
+                  setDrawerOpen(false);
+                  void actions.stop();
+                }}
+              >
+                Stop all active bots
+              </UiButton>
+            </Show>
+            <UiButton
+              variant="secondary"
+              size="lg"
+              class="w-full"
+              onClick={() => {
+                setDrawerOpen(false);
+                openInfo(true);
+              }}
+            >
+              + Add / manage room bots
+            </UiButton>
+            <UiButton
+              variant="outline"
+              size="lg"
+              class="w-full"
+              onClick={() => {
+                setDrawerOpen(false);
+                openBotsManager();
+              }}
+            >
+              Edit bot personas
+            </UiButton>
+            <UiButton
+              variant="secondary"
+              size="lg"
+              class="w-full"
+              disabled={actions.busy()}
+              onClick={() => void actions.update({ paused: !room().paused })}
+            >
+              {room().paused ? "Resume room" : "Pause room"}
+            </UiButton>
+            <UiButton
+              variant="destructive"
+              size="lg"
+              class="w-full"
+              onClick={() => {
+                setDrawerOpen(false);
+                setDeleteOpen(true);
+              }}
+            >
+              Delete room
+            </UiButton>
+          </div>
+        </div>
+      </SideDrawer>
+
+      <DeleteRoomOverlay room={deleteOpen() ? room() : null} onClose={() => setDeleteOpen(false)} />
+    </div>
+  );
+}

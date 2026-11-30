@@ -1,0 +1,338 @@
+import { afterEach, beforeEach, expect, vi } from "vitest";
+import { render } from "@solidjs/web";
+import { createComponent, flush } from "solid-js";
+import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
+import { createDaemonConnection } from "../src/daemon/connection";
+import type {
+  DaemonStatus,
+  HumanCommentRow,
+  MyPr,
+  PrEventRow,
+  PrListEntry,
+  RepoEntry,
+  RepoView,
+  RoutineListEntry,
+  RoutineRunRow,
+  SessionSummary,
+  TicketRow,
+  WorktreeEntry,
+} from "../src/daemon/generated/protocol";
+import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
+import type { FeatureSlots } from "../src/features/context";
+import { SentinelFeatures } from "../src/features/SentinelFeatures";
+import { prsShellView } from "../src/features/prs/PrsView";
+import { reposShellView } from "../src/features/repos/ReposView";
+import { routinesShellView } from "../src/features/routines/RoutinesView";
+import { sessionsShellView } from "../src/features/sessions/SessionsView";
+import { ticketsShellView } from "../src/features/tickets/TicketsView";
+import type { Platform } from "../src/platform";
+import { FakeWebSocket, fakeDaemonFetch, fakePlatform, fakeStatus } from "./fake-daemon";
+
+// The browser suites run once per viewport instance in vitest.config.ts.
+export const wide = () => window.innerWidth >= 1024;
+
+export interface WorkRequest {
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  body: unknown;
+}
+
+/** What the fake daemon serves. The lists are read on every request, so tests can change them. */
+export interface WorkData {
+  sessions?: SessionSummary[];
+  prs?: PrListEntry[];
+  tickets?: TicketRow[];
+  routines?: RoutineListEntry[];
+  repoView?: RepoView;
+  myPrs?: MyPr[];
+  comments?: Record<string, HumanCommentRow[]>;
+  history?: Record<string, PrEventRow[]>;
+  status?: Partial<DaemonStatus>;
+  config?: unknown;
+  /** Answers a request before the defaults; `undefined` falls through to them. */
+  handle?: (req: WorkRequest) => unknown;
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+/** fakeDaemonFetch plus the work endpoints, recording each request with its query. */
+export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch {
+  const base = fakeDaemonFetch({ sessions: data.sessions });
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://daemon.test");
+    const query = Object.fromEntries(url.searchParams);
+    delete query.token;
+    const req: WorkRequest = {
+      method: init?.method ?? "GET",
+      path: url.pathname,
+      query,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    };
+    requests.push(req);
+    const custom = data.handle?.(req);
+    if (custom !== undefined) return custom instanceof Response ? custom : json(custom);
+    if (req.method === "GET") {
+      switch (req.path) {
+        case "/api/status":
+          return json({ ...fakeStatus(PROTOCOL_VERSION), ...data.status });
+        case "/api/prs":
+          return json(data.prs ?? []);
+        case "/api/prs/my":
+          return json(data.myPrs ?? []);
+        case "/api/pr-comments":
+          return json(data.comments?.[query.pr ?? ""] ?? []);
+        case "/api/pr-history":
+          return json(data.history?.[query.pr ?? ""] ?? []);
+        case "/api/tickets":
+          return json(data.tickets ?? []);
+        case "/api/routines":
+          return json(data.routines ?? []);
+        case "/api/repos":
+          return json(data.repoView ?? { roots: [], repos: [] });
+        case "/api/config":
+          return json(data.config ?? {});
+      }
+    }
+    return base(input, init);
+  }) as typeof fetch;
+}
+
+const slots: FeatureSlots = {
+  renderDiff: () => null,
+  renderTerminal: () => null,
+};
+
+function WorkShell() {
+  const views = [sessionsShellView(), prsShellView(), ticketsShellView(), routinesShellView(), reposShellView()];
+  return createComponent(SentinelShell, { views });
+}
+
+export interface WorkHarness {
+  requests: WorkRequest[];
+  copied: string[];
+  opened: string[];
+  /** Requests with this method and path. */
+  sent(method: string, path: string): WorkRequest[];
+  /** Mounts the shell with the sessions and work views; `hash` is the URL it opens with. */
+  mount(data?: WorkData, options?: { hash?: string; platform?: Partial<Platform> }): void;
+}
+
+/** Registers the per-test setup and teardown; call it once at the top of a suite. */
+export function useWorkHarness(): WorkHarness {
+  let container: HTMLDivElement;
+  let dispose: (() => void) | undefined;
+  const harness: WorkHarness = {
+    requests: [],
+    copied: [],
+    opened: [],
+    sent: (method, path) => harness.requests.filter((r) => r.method === method && r.path === path),
+    mount(data = {}, options = {}) {
+      if (options.hash) history.replaceState(null, "", options.hash);
+      const platform = fakePlatform({
+        copyText: async (text) => void harness.copied.push(text),
+        openExternal: (url) => void harness.opened.push(url),
+        ...options.platform,
+      });
+      const connection = createDaemonConnection({ ...platform, fetch: workFetch(data, harness.requests) });
+      dispose = render(
+        () =>
+          createComponent(SentinelProviders, {
+            platform,
+            connection,
+            get children() {
+              return createComponent(SentinelFeatures, {
+                slots,
+                get children() {
+                  return createComponent(WorkShell, {});
+                },
+              });
+            },
+          }),
+        container,
+      );
+    },
+  };
+
+  beforeEach(() => {
+    harness.requests = [];
+    harness.copied = [];
+    harness.opened = [];
+    FakeWebSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    container = document.createElement("div");
+    container.style.height = "100vh";
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    dispose?.();
+    dispose = undefined;
+    container.remove();
+    vi.unstubAllGlobals();
+    history.replaceState(null, "", location.pathname + location.search);
+  });
+
+  return harness;
+}
+
+export const $ = (selector: string, root: ParentNode = document) => root.querySelector<HTMLElement>(selector);
+export const $$ = (selector: string, root: ParentNode = document) => [...root.querySelectorAll<HTMLElement>(selector)];
+
+export function buttons(label: string | RegExp, root: ParentNode = document): HTMLButtonElement[] {
+  return [...root.querySelectorAll<HTMLButtonElement>("button")].filter((b) => {
+    const text = (b.textContent ?? "").trim();
+    return typeof label === "string" ? text === label : label.test(text);
+  });
+}
+
+export function button(label: string | RegExp, root: ParentNode = document): HTMLButtonElement {
+  const found = buttons(label, root);
+  if (found.length === 0) throw new Error(`no button "${label}"`);
+  return found[0]!;
+}
+
+// Signal writes commit on the next flush; a user's next keystroke or tap always comes after it.
+export function typeInto(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  el.value = value;
+  el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+}
+
+export function tap(el: HTMLElement) {
+  el.click();
+  flush();
+}
+
+export function choose(el: HTMLSelectElement, value: string) {
+  el.value = value;
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+}
+
+export function toggle(el: HTMLInputElement) {
+  el.click();
+  flush();
+}
+
+export async function find(selector: string, root?: ParentNode): Promise<HTMLElement> {
+  return vi.waitFor(() => {
+    const el = $(selector, root);
+    expect(el, selector).not.toBeNull();
+    return el!;
+  });
+}
+
+/** The detail pane: beside the list (wide) or pushed over it (narrow). */
+export function detail(): HTMLElement | null {
+  return $("[data-split-detail]");
+}
+
+/** Asserts the layout for the viewport: side by side on wide screens, pushed on narrow ones. */
+export function expectLayout(listSelector: string) {
+  if (wide()) {
+    expect($('[data-split="side-by-side"]')).not.toBeNull();
+    expect($(listSelector)?.closest("[aria-hidden]")).toBeNull();
+  } else {
+    expect($('[data-split="stacked"]')).not.toBeNull();
+    expect($(listSelector)?.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect($('[data-nav="tabs"]')?.hidden).toBe(true);
+  }
+}
+
+// Fixtures: only the fields the views read; the casts keep them short.
+
+export function prEntry(id: string, extra: Partial<PrListEntry> = {}): PrListEntry {
+  return {
+    id,
+    url: `https://${id.replace("#", "/pull/")}`,
+    agent: "claude",
+    session_id: "s1",
+    cwd: "/work/api",
+    registered_at: 0,
+    last_checked_at: Date.now() - 60_000,
+    last_status: "ok",
+    title: `Title of ${id}`,
+    human_open: 0,
+    session_paused: false,
+    eval_cost_usd: 0,
+    eval_count: 0,
+    ...extra,
+  } as PrListEntry;
+}
+
+export function humanComment(prId: string, itemId: string, extra: Partial<HumanCommentRow> = {}): HumanCommentRow {
+  return {
+    pr_id: prId,
+    item_id: itemId,
+    kind: "review_comment",
+    author: "alice",
+    body: `body of ${itemId}`,
+    first_seen_at: Date.now() - 120_000,
+    gh_resolved: false,
+    ...extra,
+  } as HumanCommentRow;
+}
+
+export function prEvent(prId: string, id: number, kind: string, detail: unknown = null): PrEventRow {
+  return { id, pr_id: prId, ts: Date.now() - id * 1000, kind, detail } as PrEventRow;
+}
+
+export function myPr(owner: string, repo: string, number: number, extra: Partial<MyPr> = {}): MyPr {
+  return {
+    id: `github.com/${owner}/${repo}#${number}`,
+    host: "github.com",
+    owner,
+    repo,
+    number,
+    title: `${repo} change ${number}`,
+    url: `https://github.com/${owner}/${repo}/pull/${number}`,
+    is_draft: false,
+    updated_at: "",
+    watched: false,
+    ...extra,
+  };
+}
+
+export function ticketRow(key: string, extra: Partial<TicketRow> = {}): TicketRow {
+  return {
+    key,
+    url: `https://tickets.test/browse/${key}`,
+    summary: `Summary of ${key}`,
+    session_id: "s1",
+    cwd: "/work/api",
+    picked_at: Date.now() - 3_600_000,
+    last_status: "in_progress",
+    dismissed: false,
+    ...extra,
+  } as TicketRow;
+}
+
+export function routineRun(routineId: string, id: number, extra: Partial<RoutineRunRow> = {}): RoutineRunRow {
+  return { id, routine_id: routineId, slot: id, manual: false, started_at: Date.now() - id * 60_000, status: "done", ...extra } as RoutineRunRow;
+}
+
+export function routineEntry(id: string, extra: Partial<RoutineListEntry> = {}): RoutineListEntry {
+  return {
+    id,
+    dir: `/home/me/.config/sentinel/routines/${id}`,
+    name: `Routine ${id}`,
+    description: `What ${id} does`,
+    schedule: "0 9 * * 1-5",
+    enabled: true,
+    valid: true,
+    status: "idle",
+    recent_runs: [],
+    ...extra,
+  } as RoutineListEntry;
+}
+
+export function worktree(path: string, extra: Partial<WorktreeEntry> = {}): WorktreeEntry {
+  return { path, branch: "main", head: "abcdef1234", main: false, locked: false, prunable: false, prs: [], tickets: [], ...extra };
+}
+
+export function repoEntry(path: string, worktrees: WorktreeEntry[], extra: Partial<RepoEntry> = {}): RepoEntry {
+  return { path, root: "/work", worktrees, ...extra } as RepoEntry;
+}

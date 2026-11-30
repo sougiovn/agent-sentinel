@@ -1,0 +1,303 @@
+import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
+import type { ShellView } from "../../app/SentinelApp";
+import { useToasts } from "../../app/toasts";
+import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
+import { SplitView } from "../../components/SplitView";
+import { useDaemon } from "../../daemon/context";
+import type { RepoEntry, WorktreeEntry } from "../../daemon/generated/protocol";
+import { upsertTerminal } from "../../daemon/state";
+import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { folderName } from "../../lib/format";
+import { Overlay } from "../../components/Overlay";
+import { useFeatures, useNewSession } from "../context";
+import { DiffView } from "../diff/DiffView";
+import {
+  DetailHeader,
+  EmptyState,
+  LIST_ROW_CLS,
+  ListHeader,
+  PrChip,
+  TicketChip,
+  createRouteSelection,
+  errorMessage,
+  listRowState,
+  type RouteSelection,
+} from "../prs/work";
+
+export function worktreeLabel(wt: Pick<WorktreeEntry, "branch" | "head">): string {
+  return wt.branch ?? `detached ${wt.head?.slice(0, 8) ?? ""}`.trim();
+}
+
+/** Matches the repo's path and remote, and its worktrees' branches, paths, PRs and tickets. */
+export function filterRepos(repos: RepoEntry[], query: string): RepoEntry[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return repos;
+  const has = (v: string | null | undefined) => (v ?? "").toLowerCase().includes(q);
+  return repos.filter(
+    (r) =>
+      has(r.path) ||
+      has(r.remote) ||
+      r.worktrees.some((w) => has(w.branch) || has(w.path) || w.prs.some(has) || w.tickets.some(has)),
+  );
+}
+
+function RepoListRow(props: { repo: RepoEntry; selected: boolean; onSelect: () => void }) {
+  const linkedPrs = () => props.repo.worktrees.reduce((n, w) => n + w.prs.length, 0);
+  const linkedTickets = () => props.repo.worktrees.reduce((n, w) => n + w.tickets.length, 0);
+  return (
+    <button
+      type="button"
+      data-repo-path={props.repo.path}
+      aria-current={props.selected ? "true" : undefined}
+      onClick={() => props.onSelect()}
+      class={[LIST_ROW_CLS, "space-y-1", listRowState(props.selected)].join(" ")}
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="truncate text-sm font-semibold text-foreground pointer-fine:text-xs">{folderName(props.repo.path)}</span>
+        <Badge variant="secondary">{props.repo.worktrees.length} wt</Badge>
+      </div>
+      <div class="truncate font-mono text-[11px] text-muted-foreground">{props.repo.path}</div>
+      <div class="flex flex-wrap items-center gap-1">
+        <Show when={linkedPrs() > 0}>
+          <Badge variant="info">{linkedPrs()} PR</Badge>
+        </Show>
+        <Show when={linkedTickets() > 0}>
+          <Badge variant="secondary">{linkedTickets()} ticket</Badge>
+        </Show>
+        <Show when={props.repo.error}>
+          <Badge variant="destructive">scan error</Badge>
+        </Show>
+      </div>
+    </button>
+  );
+}
+
+export function RepoList(props: { selection: RouteSelection }) {
+  const daemon = useDaemon();
+  const [query, setQuery] = createSignal("");
+  const [rescanning, setRescanning] = createSignal(false);
+  const repos = () => daemon.state.repoView?.repos ?? [];
+  const visible = createMemo(() => filterRepos(repos(), query()));
+
+  async function rescan() {
+    setRescanning(true);
+    try {
+      await daemon.refreshRepos();
+    } finally {
+      setRescanning(false);
+    }
+  }
+
+  return (
+    <div data-repo-list="" class="flex min-h-0 flex-1 flex-col">
+      <ListHeader
+        title="Repos"
+        count={repos().length}
+        actions={
+          <UiButton variant="secondary" size="sm" disabled={rescanning()} onClick={rescan}>
+            {rescanning() ? "Scanning…" : "↻ Rescan"}
+          </UiButton>
+        }
+      >
+        <input
+          type="search"
+          aria-label="Filter repos"
+          value={query()}
+          onInput={(e) => setQuery(e.currentTarget.value)}
+          placeholder="Filter by name, branch, PR or ticket…"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck={false}
+          class={`${INPUT_CLS} mt-2`}
+        />
+      </ListHeader>
+      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+        <Show when={(daemon.state.repoView?.roots.length ?? 0) > 0}>
+          <div class="flex flex-wrap items-center gap-1 px-1 text-[10px] text-muted-foreground">
+            <span>roots:</span>
+            <For each={daemon.state.repoView?.roots ?? []}>
+              {(root) => <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{root}</span>}
+            </For>
+          </div>
+        </Show>
+        <For
+          each={visible()}
+          keyed={(r) => r.path}
+          fallback={
+            <EmptyState>
+              <Show
+                when={repos().length > 0}
+                fallback={
+                  <>
+                    No git repositories found under the repo roots. Set <span class="font-mono">newWatch.repoRoots</span> in
+                    Settings, then rescan.
+                  </>
+                }
+              >
+                No repos match the filter.
+              </Show>
+            </EmptyState>
+          }
+        >
+          {(r) => (
+            <RepoListRow
+              repo={r()}
+              selected={props.selection.selected() === r().path}
+              onSelect={() => props.selection.select(r().path, { replace: props.selection.selected() !== null })}
+            />
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const newSession = useNewSession();
+  const { slots } = useFeatures();
+  const [spawning, setSpawning] = createSignal(false);
+  const [diffOpen, setDiffOpen] = createSignal(false);
+  const wt = () => props.worktree;
+
+  async function openShell() {
+    setSpawning(true);
+    try {
+      const terminal = await daemon.api.createTerminal({
+        cwd: wt().path,
+        title: `shell · ${wt().branch ?? folderName(wt().path)}`,
+      });
+      daemon.update((d) => upsertTerminal(d, terminal, "start"));
+      slots.onTerminalCreated?.(terminal);
+    } catch (err) {
+      toasts.error(errorMessage(err));
+    } finally {
+      setSpawning(false);
+    }
+  }
+
+  return (
+    <div data-worktree={wt().path} class="space-y-2 rounded-xl border border-border bg-card p-3 text-xs">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="font-mono font-medium break-all text-foreground">⎇ {worktreeLabel(wt())}</span>
+        <Show when={wt().main}>
+          <Badge variant="info">main</Badge>
+        </Show>
+        <Show when={wt().locked}>
+          <Badge variant="warning">locked</Badge>
+        </Show>
+        <Show when={wt().prunable}>
+          <Badge variant="destructive">prunable</Badge>
+        </Show>
+      </div>
+      <div class="font-mono text-[11px] break-all text-muted-foreground">{wt().path}</div>
+      <Show when={wt().prs.length > 0 || wt().tickets.length > 0}>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <For each={wt().prs}>{(id) => <PrChip prId={id} />}</For>
+          <For each={wt().tickets}>{(key) => <TicketChip ticketKey={key} />}</For>
+        </div>
+      </Show>
+      <div class="flex flex-wrap gap-1.5 pt-0.5">
+        <UiButton size="sm" onClick={() => newSession.open({ cwd: wt().path })}>
+          + Session
+        </UiButton>
+        <UiButton size="sm" variant="secondary" disabled={spawning()} onClick={openShell}>
+          + Shell
+        </UiButton>
+        <UiButton size="sm" variant="outline" onClick={() => setDiffOpen(true)}>
+          Diff
+        </UiButton>
+      </div>
+      <Overlay open={diffOpen()} onOpenChange={setDiffOpen} title={`${folderName(props.repo.path)} · ${worktreeLabel(wt())}`} size="xl" tall>
+        <Show when={diffOpen()}>
+          <div class="flex h-[70vh] min-h-0 flex-col">
+            <DiffView cwd={wt().path} prId={wt().prs[0] ?? null} onError={(msg) => toasts.error(msg)} onClose={() => setDiffOpen(false)} />
+          </div>
+        </Show>
+      </Overlay>
+    </div>
+  );
+}
+
+export function RepoDetail(props: { path: string; onBack?: () => void }) {
+  const daemon = useDaemon();
+  const repo = createMemo(() => daemon.state.repoView?.repos.find((r) => r.path === props.path) ?? null);
+  return (
+    <div data-repo-detail={props.path} class="flex min-h-0 flex-1 flex-col">
+      <Show
+        when={repo()}
+        fallback={
+          <>
+            <DetailHeader onBack={props.onBack} title={folderName(props.path)} eyebrow={props.path} />
+            <div class="p-4">
+              <EmptyState>This repo is not under the repo roots any more.</EmptyState>
+            </div>
+          </>
+        }
+      >
+        {(r) => (
+          <>
+            <DetailHeader onBack={props.onBack} eyebrow={r().path} title={folderName(r().path)}>
+              <Show when={r().remote}>{(rem) => <div class="truncate font-mono text-[11px] text-sky-300/90">{rem()}</div>}</Show>
+            </DetailHeader>
+            <div class="scroll-touch min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5">
+              <Show when={r().error}>
+                {(err) => (
+                  <div class="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">Scan error: {err()}</div>
+                )}
+              </Show>
+              <For each={r().worktrees} keyed={(w) => w.path} fallback={<EmptyState>No worktrees.</EmptyState>}>
+                {(w) => <WorktreeCard repo={r()} worktree={w()} />}
+              </For>
+            </div>
+          </>
+        )}
+      </Show>
+    </div>
+  );
+}
+
+/** `#/repos` and `#/repos/{path}`: local repos and their worktrees, with the PRs and tickets on each. */
+export function ReposView(props: { selection: RouteSelection }) {
+  const bp = useBreakpoint();
+  const sel = props.selection;
+  onSettled(() => sel.syncHash());
+  return (
+    <div data-view-root="repos" class="flex h-full min-h-0 flex-col">
+      <SplitView
+        list={<RepoList selection={sel} />}
+        hasDetail={sel.selected() !== null}
+        onBack={() => sel.back()}
+        listWidth="w-80 xl:w-96"
+        empty={
+          <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <h2 class="text-base font-semibold">Repos & worktrees</h2>
+            <p class="max-w-md text-xs text-muted-foreground">
+              Pick a repo to see its worktrees, the PRs and tickets on each, and start a session or a shell in one.
+            </p>
+          </div>
+        }
+        detail={
+          <Show when={sel.selected()} keyed>
+            {(path: string) => <RepoDetail path={path} onBack={bp.isWide() ? undefined : () => sel.back()} />}
+          </Show>
+        }
+      />
+    </div>
+  );
+}
+
+export function reposShellView(): ShellView {
+  const selection = createRouteSelection("repos");
+  const bp = useBreakpoint();
+  return {
+    id: "repos",
+    label: "Repos",
+    icon: "▦",
+    onReselect: () => {
+      if (selection.selected() && !bp.isWide()) selection.back();
+    },
+    render: () => <ReposView selection={selection} />,
+  };
+}

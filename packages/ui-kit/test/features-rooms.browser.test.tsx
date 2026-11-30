@@ -1,0 +1,318 @@
+import { describe, expect, test } from "vitest";
+import { createSignal } from "solid-js";
+import { CreateRoomOverlay } from "../src/features/rooms/CreateRoomOverlay";
+import { mentionSuggestions, roomTargetHandles } from "../src/features/rooms/mentions";
+import { PromoteRoomOverlay } from "../src/features/rooms/PromoteRoomOverlay";
+import { SentinelShell } from "../src/app/SentinelApp";
+import type { BotProfile, RoomDetail, RoomMemberSummary, RoomMessage, RoomSummary } from "../src/daemon/generated/protocol";
+import { BotsManagerProvider } from "../src/features/bots/BotsManager";
+import { createBotsManagerController } from "../src/features/bots/controller";
+import { roomsSlot } from "../src/features/rooms/RoomDetailPane";
+import { sessionsShellView } from "../src/features/sessions/SessionsView";
+import { room, roomMessage, session } from "./fixtures";
+import { $, $$, button, mountAdmin, openStream, sent, tap, typeInto, useAdminTestEnv, waitFor, wide, type Routes } from "./helpers-admin";
+
+useAdminTestEnv();
+
+function member(handle: string, extra: Partial<RoomMemberSummary> = {}): RoomMemberSummary {
+  return {
+    room_id: "r1",
+    bot_id: `bot-${handle}`,
+    handle,
+    name: handle[0]!.toUpperCase() + handle.slice(1),
+    avatar: "🤖",
+    color: "sky",
+    role: `${handle} role`,
+    agent: "claude",
+    session_id: `m-${handle}`,
+    last_seen_seq: 0,
+    joined_at_ms: 0,
+    status: "idle",
+    permission_mode: "ask",
+    pending_approvals: 0,
+    ...extra,
+  } as RoomMemberSummary;
+}
+
+const MEMBERS = [member("architect"), member("rust", { color: "amber" })];
+
+function roomWith(extra: Partial<RoomSummary> = {}): RoomSummary {
+  return room("r1", { title: "Auth room", cwd: "/work/auth", members: MEMBERS, max_bot_hops: 6, ...extra });
+}
+
+function botMessage(id: string, handle: string, text: string): RoomMessage {
+  return { ...roomMessage("r1", id, "bot"), sender_handle: handle, sender_name: handle, text, seq: 2 };
+}
+
+const BOTS: BotProfile[] = [
+  { id: "bot-architect", slug: "architect", name: "Architect", avatar: "🏗️", color: "sky", agent: "claude" } as BotProfile,
+  { id: "bot-reviewer", slug: "reviewer", name: "Reviewer", avatar: "🔍", color: "violet", agent: "codex", role: "" } as BotProfile,
+];
+
+function routesFor(summary: RoomSummary, messages: RoomMessage[] = []): Routes {
+  const detail: RoomDetail = { room: summary, messages, approvals: [] };
+  return {
+    "GET /api/rooms": [summary],
+    "GET /api/rooms/r1": detail,
+    "GET /api/bots": BOTS,
+    "POST /api/rooms/r1/messages": (req: { body: unknown }) => ({
+      message: { ...roomMessage("r1", "sent", "human"), text: (req.body as { text: string }).text },
+      dispatched_handles: [],
+      passive: false,
+    }),
+    "POST /api/rooms/r1/continue": { ...summary, handoff_paused: null },
+    "POST /api/rooms/r1/members": { ...summary, members: [...summary.members, member("reviewer")] },
+  };
+}
+
+function mountRoom(summary = roomWith(), messages: RoomMessage[] = []) {
+  history.replaceState(null, "", "#/room/r1");
+  const bots = createBotsManagerController();
+  return mountAdmin(
+    () => (
+      <BotsManagerProvider controller={bots}>
+        <SentinelShell views={[sessionsShellView()]} />
+      </BotsManagerProvider>
+    ),
+    {
+      routes: routesFor(summary, messages),
+      slots: { rooms: roomsSlot({ openBotsManager: bots.open }) },
+    },
+  );
+}
+
+async function roomInput(): Promise<HTMLTextAreaElement> {
+  return waitFor(() => {
+    const el = $('[data-room-chat="r1"] [data-room-input]') as HTMLTextAreaElement | null;
+    expect(el).not.toBeNull();
+    return el!;
+  });
+}
+
+describe("room chat", () => {
+  test("#/room/{id} opens the room in the sessions view", async () => {
+    mountRoom(roomWith(), [botMessage("m1", "architect", "Hello from the architect")]);
+    await roomInput();
+    await waitFor(() => expect($('[data-room-message="m1"]')?.textContent).toContain("Hello from the architect"));
+    expect($('[data-room-chat="r1"] h1')?.textContent).toBe("Auth room");
+    if (wide()) {
+      expect($('[data-room-chat="r1"] [data-segment-tab="diff"]')).not.toBeNull();
+      expect(buttons("←").length).toBe(0);
+    } else {
+      expect($('[data-room-chat="r1"] [data-segment-tab]')).toBeNull();
+      expect($('[data-room-chat="r1"] [aria-label="Back to sessions"]')).not.toBeNull();
+    }
+  });
+
+  test("sends the message with the members it @mentions as target_handles", async () => {
+    const { requests } = mountRoom();
+    const input = await roomInput();
+    typeInto(input, "@rust check this, cc @Architect and @nobody (mail me@host.dev)");
+    tap(button("Send", $('[data-room-composer]')!));
+    await waitFor(() => expect(sent("POST", "/api/rooms/r1/messages", requests)).toHaveLength(1));
+    const body = sent("POST", "/api/rooms/r1/messages", requests)[0]!.body as Record<string, unknown>;
+    expect(body.text).toBe("@rust check this, cc @Architect and @nobody (mail me@host.dev)");
+    expect(body.target_handles).toEqual(["rust", "architect"]);
+  });
+
+  test("@all targets every member", async () => {
+    const { requests } = mountRoom();
+    const input = await roomInput();
+    typeInto(input, "@all standup please");
+    tap(button("Send", $('[data-room-composer]')!));
+    await waitFor(() => expect(sent("POST", "/api/rooms/r1/messages", requests)).toHaveLength(1));
+    expect((sent("POST", "/api/rooms/r1/messages", requests)[0]!.body as { target_handles: string[] }).target_handles).toEqual([
+      "architect",
+      "rust",
+    ]);
+  });
+
+  test("typing @ offers the members and @all; picking one completes the handle", async () => {
+    mountRoom();
+    const input = await roomInput();
+    typeInto(input, "hey @");
+    await waitFor(() =>
+      expect($$("[data-mention-choice]").map((el) => el.dataset.mentionChoice)).toEqual(["architect", "rust", "all"]),
+    );
+    typeInto(input, "hey @ru");
+    await waitFor(() => expect($$("[data-mention-choice]").map((el) => el.dataset.mentionChoice)).toEqual(["rust"]));
+    tap($('[data-mention-choice="rust"]')!);
+    await waitFor(() => expect(input.value).toBe("hey @rust "));
+    expect($("[data-mention-autocomplete]")).toBeNull();
+  });
+
+  test("a quick-mention chip tags the bot", async () => {
+    mountRoom();
+    const input = await roomInput();
+    tap($('[data-quick-mention="architect"]')!);
+    await waitFor(() => expect(input.value).toBe("@architect "));
+  });
+
+  test("replying to a bot tags it and sends reply_to_msg_id", async () => {
+    const { requests } = mountRoom(roomWith(), [botMessage("m1", "architect", "Plan ready")]);
+    const input = await roomInput();
+    await waitFor(() => expect($('[data-reply-to="m1"]')).not.toBeNull());
+    tap($('[data-reply-to="m1"]')!);
+    await waitFor(() => expect($('[data-reply-banner="m1"]')).not.toBeNull());
+    await waitFor(() => expect(input.value).toBe("@architect "));
+    typeInto(input, `${input.value}go ahead`);
+    tap(button("Send", $('[data-room-composer]')!));
+    await waitFor(() => expect(sent("POST", "/api/rooms/r1/messages", requests)).toHaveLength(1));
+    const body = sent("POST", "/api/rooms/r1/messages", requests)[0]!.body as Record<string, unknown>;
+    expect(body.reply_to_msg_id).toBe("m1");
+    expect(body.target_handles).toEqual(["architect"]);
+    expect($("[data-reply-banner]")).toBeNull();
+  });
+
+  test("a bot's streamed reply shows live, with its tool call", async () => {
+    mountRoom(roomWith({ active_handle: "rust" }));
+    await roomInput();
+    const ws = await openStream();
+    ws.emit({ type: "room_bot_stream", room_id: "r1", handle: "rust", session_id: "m-rust", message_id: "x1", kind: "agent_message", delta: "Looking at ", ts_ms: 1 });
+    ws.emit({ type: "room_bot_stream", room_id: "r1", handle: "rust", session_id: "m-rust", message_id: "x1", kind: "agent_message", delta: "the borrow checker", ts_ms: 2 });
+    const live = await waitFor(() => {
+      const el = $('[data-room-live-stream="rust"]');
+      expect(el?.textContent).toContain("Looking at the borrow checker");
+      return el!;
+    });
+    expect(live.textContent).toContain("working…");
+    // The finished reply replaces the live bubble.
+    ws.emit({ type: "room_message_added", room_id: "r1", message: botMessage("m9", "rust", "Done: fixed the lifetimes") });
+    await waitFor(() => expect($('[data-room-message="m9"]')).not.toBeNull());
+    expect($("[data-room-live-stream]")).toBeNull();
+  });
+
+  test("a paused hand-off offers Continue, which resumes it", async () => {
+    const { requests } = mountRoom(roomWith({ handoff_paused: { trigger_seq: 4, hop_count: 6, pending_handles: ["rust"] } }));
+    await roomInput();
+    const card = await waitFor(() => {
+      const el = $("[data-room-handoff-paused]");
+      expect(el?.textContent).toContain("@rust");
+      return el!;
+    });
+    tap(button(/^Continue/, card));
+    await waitFor(() => expect(sent("POST", "/api/rooms/r1/continue", requests)).toHaveLength(1));
+    await waitFor(() => expect($("[data-room-handoff-paused]")).toBeNull());
+  });
+
+  test("a swipe to the right on a message starts a reply", async () => {
+    mountRoom(roomWith(), [botMessage("m1", "architect", "Swipe me")]);
+    const input = await roomInput();
+    const bubble = await waitFor(() => {
+      const el = $('[data-room-message="m1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const touch = (x: number) => new Touch({ identifier: 1, target: bubble, clientX: x, clientY: 200 });
+    bubble.dispatchEvent(new TouchEvent("touchstart", { touches: [touch(100)], bubbles: true }));
+    bubble.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(130)], bubbles: true }));
+    bubble.dispatchEvent(new TouchEvent("touchmove", { touches: [touch(180)], bubbles: true }));
+    bubble.dispatchEvent(new TouchEvent("touchend", { touches: [], bubbles: true }));
+    await waitFor(() => expect($('[data-reply-banner="m1"]')).not.toBeNull());
+    await waitFor(() => expect(input.value).toBe("@architect "));
+  });
+
+  test("the room info lists the members and adds a bot", async () => {
+    const { requests } = mountRoom();
+    await roomInput();
+    tap($('[data-room-chat="r1"] [data-room-title-trigger]')!);
+    const info = await waitFor(() => {
+      const el = $('[data-room-info="r1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect($$("[data-room-member]", info).map((el) => el.dataset.roomMember)).toEqual(["architect", "rust"]);
+    tap(button("+ Add bot", info));
+    const add = await waitFor(() => {
+      const el = $('[data-add-bot="bot-reviewer"]', info);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    // The architect is already a member, so only the reviewer is offered.
+    expect($('[data-add-bot="bot-architect"]', info)).toBeNull();
+    tap(add);
+    await waitFor(() => expect(sent("POST", "/api/rooms/r1/members", requests)).toHaveLength(1));
+    expect(sent("POST", "/api/rooms/r1/members", requests)[0]!.body).toEqual({ bot_id: "bot-reviewer" });
+    await waitFor(() => expect($('[data-room-member="reviewer"]', info)).not.toBeNull());
+  });
+});
+
+describe("creating rooms", () => {
+  function Harness(props: { promote?: boolean }) {
+    const [open, setOpen] = createSignal(true);
+    return (
+      <>
+        <SentinelShell views={[sessionsShellView()]} />
+        {props.promote ? (
+          <PromoteRoomOverlay session={open() ? session("s1", { title: "Solo", cwd: "/work/auth", agent: "claude" }) : null} onClose={() => setOpen(false)} />
+        ) : (
+          <CreateRoomOverlay open={open()} onOpenChange={setOpen} cwd="/work/auth" />
+        )}
+      </>
+    );
+  }
+
+  function mountCreate(promote = false) {
+    const created = roomWith({ id: "r1" });
+    return mountAdmin(() => <Harness promote={promote} />, {
+      routes: {
+        ...routesFor(created),
+        "GET /api/rooms": [],
+        "POST /api/rooms": created,
+        "POST /api/sessions/s1/promote-room": created,
+      },
+      slots: { rooms: roomsSlot({ openBotsManager: () => {} }) },
+    });
+  }
+
+  test("creates a room with the picked bots and hop limit, then opens it", async () => {
+    const { requests } = mountCreate();
+    const form = await waitFor(() => {
+      const el = $("[data-create-room]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await waitFor(() => expect($('[data-pick-bot="bot-reviewer"]', form)).not.toBeNull());
+    tap($('[data-pick-bot="bot-reviewer"]', form)!);
+    tap(button("10", form));
+    tap(button("Create room"));
+    await waitFor(() => expect(sent("POST", "/api/rooms", requests)).toHaveLength(1));
+    expect(sent("POST", "/api/rooms", requests)[0]!.body).toMatchObject({
+      cwd: "/work/auth",
+      bot_ids: ["bot-reviewer"],
+      max_bot_hops: 10,
+      concurrency_mode: "serial",
+    });
+    await waitFor(() => expect(location.hash).toBe("#/room/r1"));
+    await roomInput();
+  });
+
+  test("promotes a session to a room and opens the room", async () => {
+    const { requests } = mountCreate(true);
+    await waitFor(() => expect($('[data-promote-room="s1"]')).not.toBeNull());
+    tap(button("Convert to room"));
+    await waitFor(() => expect(sent("POST", "/api/sessions/s1/promote-room", requests)).toHaveLength(1));
+    expect(sent("POST", "/api/sessions/s1/promote-room", requests)[0]!.body).toMatchObject({ additional_bot_ids: [], max_bot_hops: 6 });
+    await waitFor(() => expect(location.hash).toBe("#/room/r1"));
+  });
+});
+
+describe("room mentions", () => {
+  test("target handles skip code spans, emails and strangers, and @all expands", () => {
+    expect(roomTargetHandles("`@rust` and ```\n@architect\n``` only", MEMBERS)).toEqual([]);
+    expect(roomTargetHandles("ask @RUST, not a@architect.dev", MEMBERS)).toEqual(["rust"]);
+    expect(roomTargetHandles("@all go", MEMBERS)).toEqual(["architect", "rust"]);
+    expect(roomTargetHandles("hi", MEMBERS, ["@architect", "ghost"])).toEqual(["architect"]);
+  });
+
+  test("suggestions offer @all only with several bots", () => {
+    expect(mentionSuggestions(MEMBERS, null)).toEqual([]);
+    expect(mentionSuggestions(MEMBERS, "").map((s) => s.handle)).toEqual(["architect", "rust", "all"]);
+    expect(mentionSuggestions([MEMBERS[0]!], "").map((s) => s.handle)).toEqual(["architect"]);
+    expect(mentionSuggestions(MEMBERS, "rus").map((s) => s.handle)).toEqual(["rust"]);
+  });
+});
+
+function buttons(label: string): HTMLButtonElement[] {
+  return [...document.querySelectorAll<HTMLButtonElement>("[data-room-chat] button")].filter((b) => b.textContent?.trim() === label);
+}

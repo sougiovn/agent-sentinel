@@ -1,0 +1,328 @@
+import { describe, expect, test, vi } from "vitest";
+import type { PrListEntry, WatchPrResult } from "../src/daemon/generated/protocol";
+import { filterMyPrs, groupPrsByRepo, watchRefs } from "../src/features/prs/grouping";
+import { itemIdFromLink, prHash } from "../src/features/prs/work";
+import { parseDeepLink } from "../src/app/deep-link";
+import { session } from "./fixtures";
+import {
+  $,
+  $$,
+  button,
+  choose,
+  detail,
+  expectLayout,
+  find,
+  humanComment,
+  myPr,
+  prEntry,
+  prEvent,
+  tap,
+  ticketRow,
+  toggle,
+  typeInto,
+  useWorkHarness,
+  wide,
+} from "./helpers-work";
+
+const h = useWorkHarness();
+
+const API_12 = "github.com/acme/api#12";
+const API_7 = "github.com/acme/api#7";
+const WEB_3 = "github.com/acme/web#3";
+
+const PRS: PrListEntry[] = [
+  prEntry(WEB_3, { title: "Web tweak", last_status: "needs_fix", session_paused: true }),
+  prEntry(API_7, { title: "Older API fix", mergeable: "CONFLICTING", session_id: "s2" }),
+  prEntry(API_12, { title: "API feature", human_open: 2 }),
+];
+
+const SESSIONS = [
+  session("s1", { title: "API work", cwd: "/work/api", agent: "claude", updated_at_ms: 2 }),
+  session("s2", { title: "Older", cwd: "/work/api", agent: "codex", updated_at_ms: 1 }),
+];
+
+const rowFor = (id: string) => $(`[data-pr-list] [data-pr-id="${CSS.escape(id)}"]`);
+const detailFor = (id: string) => find(`[data-split-detail] [data-pr-detail="${CSS.escape(id)}"]`);
+
+describe("pr helpers", () => {
+  test("groups by repo, newest PR first", () => {
+    const groups = groupPrsByRepo(PRS);
+    expect(groups.map((g) => g.repo)).toEqual(["acme/api", "acme/web"]);
+    expect(groups[0]!.items.map((p) => p.id)).toEqual([API_12, API_7]);
+  });
+
+  test("merges picked and pasted refs without duplicates", () => {
+    expect(watchRefs(["a"], "a, b\n c ,")).toEqual(["a", "b", "c"]);
+  });
+
+  test("filters my PRs by repo, number and title", () => {
+    const list = [myPr("acme", "api", 1), myPr("acme", "web", 22, { title: "Fix login" })];
+    expect(filterMyPrs(list, "#22").map((p) => p.number)).toEqual([22]);
+    expect(filterMyPrs(list, "login").map((p) => p.number)).toEqual([22]);
+    expect(filterMyPrs(list, "acme/api").map((p) => p.number)).toEqual([1]);
+  });
+
+  test("PR ids round-trip through the hash, encoded or not", () => {
+    expect(itemIdFromLink(parseDeepLink(prHash(API_12)), "prs")).toBe(API_12);
+    expect(itemIdFromLink(parseDeepLink("#/prs"), "prs")).toBeNull();
+    expect(itemIdFromLink(parseDeepLink("#/tickets/X-1"), "prs")).toBeUndefined();
+  });
+});
+
+describe("prs view", () => {
+  test("lists watched PRs by repo with status badges", async () => {
+    h.mount({ sessions: SESSIONS, prs: PRS }, { hash: "#/prs" });
+    await vi.waitFor(() => expect($$("[data-pr-list] [data-pr-id]")).toHaveLength(3));
+
+    expect($$("[data-pr-group]").map((g) => g.dataset.prGroup)).toEqual(["acme/api", "acme/web"]);
+    expect(rowFor(API_12)!.textContent).toContain("2 comments");
+    expect(rowFor(API_7)!.textContent).toContain("merge conflict");
+    expect(rowFor(WEB_3)!.textContent).toContain("paused");
+    expect(rowFor(WEB_3)!.textContent).toContain("needs_fix");
+    // The nav item badges the open human comments.
+    expect($('[data-view="prs"]')!.textContent).toContain("2");
+  });
+
+  test(wide() ? "selecting a PR shows it beside the list" : "selecting a PR pushes its detail", async () => {
+    h.mount({ sessions: SESSIONS, prs: PRS }, { hash: "#/prs" });
+    await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
+
+    tap(rowFor(API_12)!);
+    const pane = await detailFor(API_12);
+    expect(location.hash).toBe(prHash(API_12));
+    expectLayout("[data-pr-list]");
+    expect(pane.textContent).toContain("API feature");
+
+    if (!wide()) {
+      tap(button("←", pane));
+      await vi.waitFor(() => expect(detail()).toBeNull());
+      expect(location.hash).toBe("#/prs");
+      expect($('[data-nav="tabs"]')?.hidden).toBe(false);
+    }
+  });
+
+  test("a deep link opens the PR with its comments and history, also after the app started", async () => {
+    h.mount(
+      {
+        sessions: SESSIONS,
+        prs: PRS,
+        comments: { [API_12]: [humanComment(API_12, "c1"), humanComment(API_12, "c2", { gh_resolved: true })] },
+        history: { [API_12]: [prEvent(API_12, 1, "checked", { ok: true }), prEvent(API_12, 2, "needs_fix")] },
+      },
+      { hash: prHash(API_12) },
+    );
+    const pane = await detailFor(API_12);
+    await vi.waitFor(() => expect($$("[data-pr-comment]", pane)).toHaveLength(2));
+    expect(h.sent("GET", "/api/pr-comments").at(-1)!.query).toEqual({ pr: API_12 });
+
+    toggle($('input[type="checkbox"]', $("header", pane)!) as HTMLInputElement);
+    await vi.waitFor(() => expect($$("[data-pr-comment]", pane).map((c) => c.dataset.prComment)).toEqual(["c1"]));
+
+    tap($('[data-pr-tab="history"]', pane)!);
+    await vi.waitFor(() => expect($$("[data-pr-event]", pane)).toHaveLength(2));
+    expect(pane.textContent).toContain("needs_fix");
+
+    location.hash = prHash(WEB_3);
+    await detailFor(WEB_3);
+  });
+
+  test("a PR that is not watched says so", async () => {
+    h.mount({ sessions: SESSIONS, prs: PRS }, { hash: prHash("github.com/acme/gone#1") });
+    const pane = await detailFor("github.com/acme/gone#1");
+    expect(pane.textContent).toContain("not watched");
+  });
+
+  test("check now and unwatch call the daemon with the PR", async () => {
+    const data = { sessions: SESSIONS, prs: [...PRS] };
+    h.mount(data, { hash: prHash(API_12) });
+    const pane = await detailFor(API_12);
+    await vi.waitFor(() => expect(button("Check now", pane).disabled).toBe(false));
+
+    tap(button("Check now", pane));
+    await vi.waitFor(() => expect(h.sent("POST", "/api/prs/check")).toHaveLength(1));
+    expect(h.sent("POST", "/api/prs/check")[0]!.query).toEqual({ pr: API_12 });
+
+    data.prs = PRS.filter((p) => p.id !== API_12);
+    tap(button("Unwatch", pane));
+    await vi.waitFor(() => expect(h.sent("DELETE", "/api/prs")).toHaveLength(1));
+    expect(h.sent("DELETE", "/api/prs")[0]!.query).toEqual({ pr: API_12 });
+    await vi.waitFor(() => expect($("[data-pr-detail]")).toBeNull());
+    expect(location.hash).toBe("#/prs");
+    await vi.waitFor(() => expect(rowFor(API_12)).toBeNull());
+  });
+
+  test("refresh reports a cooldown", async () => {
+    h.mount({
+      sessions: SESSIONS,
+      prs: PRS,
+      handle: (req) =>
+        req.path === "/api/prs/refresh" ? { accepted: false, error: "Too soon.", retry_after_sec: 30, checked: [], tickets: [] } : undefined,
+    }, { hash: "#/prs" });
+    await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
+    tap(button("↻ Refresh", $("[data-pr-list]")!));
+    await vi.waitFor(() => expect($('[data-pr-list] [data-notice="warning"]')?.textContent).toContain("Too soon. Retry in 30s."));
+    expect(h.sent("POST", "/api/prs/refresh")).toHaveLength(1);
+  });
+
+  test("a comment's draft is saved, its reply copied and the comment resolved", async () => {
+    h.mount(
+      {
+        sessions: SESSIONS,
+        prs: PRS,
+        comments: { [API_12]: [humanComment(API_12, "c1", { draft_reply: "Fixed in abc", draft_by: "claude", draft_at: Date.now() })] },
+      },
+      { hash: prHash(API_12) },
+    );
+    const pane = await detailFor(API_12);
+    const card = await find('[data-pr-comment="c1"]', pane);
+    expect(card.textContent).toContain("by claude");
+
+    tap(button("Copy reply", card));
+    await vi.waitFor(() => expect(h.copied).toEqual(["Fixed in abc"]));
+
+    typeInto($('[data-draft-field="summary"]', card) as HTMLInputElement, "Rename the flag");
+    typeInto($('[data-draft-field="reply"]', card) as HTMLTextAreaElement, "Renamed it");
+    tap(button("Save draft", card));
+    await vi.waitFor(() => expect(h.sent("POST", "/api/pr-draft")).toHaveLength(1));
+    expect(h.sent("POST", "/api/pr-draft")[0]!.body).toEqual({
+      pr: API_12,
+      item: "c1",
+      summary: "Rename the flag",
+      change: null,
+      reply: "Renamed it",
+      by: "user",
+    });
+
+    tap(button("Mark resolved", card));
+    await vi.waitFor(() => expect(h.sent("POST", "/api/pr-resolve-comment")).toHaveLength(1));
+    const resolve = h.sent("POST", "/api/pr-resolve-comment")[0]!;
+    expect(resolve.query).toEqual({ pr: API_12 });
+    expect(resolve.body).toEqual({ item: "c1", resolved: true });
+  });
+
+  test("open on GitHub goes through the platform", async () => {
+    h.mount({ sessions: SESSIONS, prs: PRS }, { hash: prHash(API_12) });
+    const pane = await detailFor(API_12);
+    const link = [...pane.querySelectorAll("a")].find((a) => a.textContent?.includes("Open on GitHub"))!;
+    tap(link);
+    expect(h.opened).toEqual([PRS[2]!.url]);
+  });
+
+  test("the linked session and ticket chips navigate", async () => {
+    h.mount(
+      { sessions: SESSIONS, prs: PRS, tickets: [ticketRow("API-9", { pr_id: API_12 })] },
+      { hash: prHash(API_12) },
+    );
+    const pane = await detailFor(API_12);
+    await find('[data-ticket-link="API-9"]', pane);
+    tap($('[data-session-link="s1"]', pane)!);
+    await find('[data-split-detail] [data-session-chat="s1"]');
+    expect(location.hash).toBe("#/session/s1");
+
+    location.hash = prHash(API_12);
+    tap(await find('[data-ticket-link="API-9"]', await detailFor(API_12)));
+    await find('[data-split-detail] [data-ticket-detail="API-9"]');
+    expect(location.hash).toBe("#/tickets/API-9");
+  });
+});
+
+describe("watch overlay", () => {
+  test("posts the picked PRs with every option and opens the first watched PR", async () => {
+    const newId = "github.com/acme/api#40";
+    const data = {
+      sessions: SESSIONS,
+      prs: [...PRS],
+      myPrs: [myPr("acme", "api", 40), myPr("acme", "api", 12, { watched: true })],
+      handle: (req: { method: string; path: string }) => {
+        if (req.method !== "POST" || req.path !== "/api/prs/watch") return undefined;
+        data.prs = [...PRS, prEntry(newId, { title: "Fresh PR" })];
+        return [{ input: "x", ok: true, pr_id: newId, session_id: "s9" }] satisfies WatchPrResult[];
+      },
+    };
+    h.mount(data, { hash: "#/prs" });
+    await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
+
+    tap(button("+ Watch", $("[data-pr-list]")!));
+    const form = await find("[data-watch-pr]");
+    expect($(wide() ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')).not.toBeNull();
+    await vi.waitFor(() => expect($$("[data-my-pr]", form)).toHaveLength(2));
+    // Defaults: Claude in the home folder.
+    expect(($("#watch-pr-agent", form) as HTMLSelectElement).value).toBe("claude");
+    expect(($("#watch-pr-cwd", form) as HTMLInputElement).value).toBe("~");
+    expect(($('[data-my-pr="github.com/acme/api#12"] input', form) as HTMLInputElement).disabled).toBe(true);
+
+    toggle($(`[data-my-pr="${CSS.escape(newId)}"] input`, form) as HTMLInputElement);
+    typeInto($("#watch-pr-refs", form) as HTMLInputElement, "acme/web#5");
+    choose($("#watch-pr-agent", form) as HTMLSelectElement, "codex");
+    typeInto($("#watch-pr-cwd", form) as HTMLInputElement, "/work/api");
+    typeInto($("#watch-pr-model", form) as HTMLInputElement, "gpt-5");
+    typeInto($("#watch-pr-effort", form) as HTMLInputElement, "high");
+    toggle($("#watch-pr-start-now", form) as HTMLInputElement);
+    toggle($("#watch-pr-include-existing", form) as HTMLInputElement);
+    tap(button("Watch"));
+
+    await vi.waitFor(() => expect(h.sent("POST", "/api/prs/watch")).toHaveLength(1));
+    expect(h.sent("POST", "/api/prs/watch")[0]!.body).toEqual({
+      prs: ["https://github.com/acme/api/pull/40", "acme/web#5"],
+      agent: "codex",
+      cwd: "/work/api",
+      session_id: null,
+      model: "gpt-5",
+      effort: "high",
+      include_existing: false,
+      start_now: false,
+    });
+    await detailFor(newId);
+    expect(location.hash).toBe(prHash(newId));
+    await vi.waitFor(() => expect($("[data-watch-pr]")).toBeNull());
+  });
+
+  test("resuming an existing session sends it with its agent and folder", async () => {
+    h.mount(
+      {
+        sessions: SESSIONS,
+        prs: PRS,
+        handle: (req) => (req.path === "/api/prs/watch" ? [{ input: "acme/web#5", ok: false, error: "not found" }] : undefined),
+      },
+      { hash: "#/prs" },
+    );
+    await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
+    tap(button("+ Watch", $("[data-pr-list]")!));
+    const form = await find("[data-watch-pr]");
+    await vi.waitFor(() => expect($('#watch-pr-session option[value="s2"]', form)).not.toBeNull());
+
+    choose($("#watch-pr-session", form) as HTMLSelectElement, "s2");
+    typeInto($("#watch-pr-refs", form) as HTMLInputElement, "acme/web#5");
+    tap(button("Watch"));
+    await vi.waitFor(() => expect(h.sent("POST", "/api/prs/watch")).toHaveLength(1));
+    expect(h.sent("POST", "/api/prs/watch")[0]!.body).toMatchObject({
+      prs: ["acme/web#5"],
+      session_id: "s2",
+      agent: "codex",
+      cwd: "/work/api",
+      include_existing: true,
+      start_now: true,
+    });
+    // A failed ref keeps the overlay open with the error.
+    await vi.waitFor(() => expect($("[data-watch-results]")?.textContent).toContain("not found"));
+    expect($("[data-watch-pr]")).not.toBeNull();
+  });
+
+  test("defaults come from the newWatch config", async () => {
+    h.mount(
+      {
+        sessions: SESSIONS,
+        prs: PRS,
+        config: { newWatch: { model: "opus", effort: "max", models: ["opus"], efforts: ["max"], startNow: false, includeExisting: false, onlyMine: true, repoRoots: [] } },
+      },
+      { hash: "#/prs" },
+    );
+    await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
+    tap(button("+ Watch", $("[data-pr-list]")!));
+    const form = await find("[data-watch-pr]");
+    await vi.waitFor(() => expect(($("#watch-pr-model", form) as HTMLInputElement).value).toBe("opus"));
+    expect(($("#watch-pr-effort", form) as HTMLInputElement).value).toBe("max");
+    expect(($("#watch-pr-start-now", form) as HTMLInputElement).checked).toBe(false);
+    expect(($("#watch-pr-include-existing", form) as HTMLInputElement).checked).toBe(false);
+  });
+});
