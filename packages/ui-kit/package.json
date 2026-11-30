@@ -1,0 +1,36 @@
+{
+  "name": "@sentinel/ui-kit",
+  "version": "0.2.0-alpha.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./daemon": "./src/daemon/index.ts",
+    "./lib": "./src/lib/index.ts",
+    "./platform": "./src/platform.ts",
+    "./theme.css": "./src/theme.css",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@solidjs/web": "^2.0.4",
+    "@ui-sdk/core": "^0.1.0-beta.17",
+    "@ui-sdk/solid": "^0.1.0-beta.17",
+    "@wterm/dom": "^0.6.0",
+    "@wterm/ghostty": "^0.6.0",
+    "solid-js": "^2.0.4"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "^3.0.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitest/browser-playwright": "^5.1.2",
+    "playwright": "^1.65.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

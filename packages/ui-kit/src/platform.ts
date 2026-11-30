@@ -1,0 +1,42 @@
+import { createContext, useContext } from "solid-js";
+import type { DaemonTarget } from "./daemon/client";
+
+/**
+ * What differs between the desktop app (Tauri) and the PWA. Shared code asks the platform
+ * instead of checking which app it runs in; everything else is the same in both.
+ */
+export interface Platform {
+  kind: "desktop" | "pwa";
+
+  /**
+   * The daemon on this machine (desktop: the one the shell started or attached to; PWA: the
+   * daemon that serves the page). It also manages remote hosts.
+   */
+  localDaemon(): Promise<DaemonTarget>;
+  /** Prefix for relative daemon URLs (the PWA's base path); "" when targets carry full URLs. */
+  basePath: string;
+  /** Called when the daemon answers 401; the PWA asks for a token, the desktop can't recover. */
+  onUnauthorized?(): void;
+  /** Store a token the user entered (PWA). */
+  setToken?(token: string | null): void;
+
+  openExternal(url: string): void;
+  copyText(text: string): Promise<void>;
+  /** OS-level notification for events the user should see while the window is in the background. */
+  notify?(title: string, body: string): void;
+
+  /** Present when the platform can receive pushes with the window closed (PWA Web Push). */
+  push?: {
+    supported(): boolean;
+    subscribed(): Promise<boolean>;
+    subscribe(): Promise<void>;
+    unsubscribe(): Promise<void>;
+  };
+}
+
+/** Solid 2 contexts are their own provider: `<PlatformProvider value={platform}>…`. */
+export const PlatformProvider = createContext<Platform>();
+
+export function usePlatform(): Platform {
+  return useContext(PlatformProvider);
+}
