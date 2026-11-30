@@ -1,5 +1,4 @@
 import { For, Show, createMemo, createSignal, createStore, onSettled, snapshot } from "solid-js";
-import type { ShellView } from "../../app/SentinelApp";
 import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { SentinelConfig } from "../../daemon/generated/protocol";
@@ -278,14 +277,3 @@ export function SettingsView() {
   );
 }
 
-export function settingsShellView(): ShellView {
-  const daemon = useDaemon();
-  return {
-    id: "settings",
-    label: "Settings",
-    icon: "⚙",
-    badge: () => (daemon.state.status?.config_error ? 1 : 0),
-    badgeTone: "destructive",
-    render: () => <SettingsView />,
-  };
-}

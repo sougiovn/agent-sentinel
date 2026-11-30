@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createSignal, lazy, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useShellChrome } from "../../components/chrome";
 import { UiButton } from "../../components/primitives";
@@ -6,7 +6,10 @@ import { SwipeBackView } from "../../components/SwipeBackView";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import type { FeatureSlots } from "../context";
 import { useTerminalDrawer } from "./controller";
-import { TerminalView } from "./TerminalView";
+import { Deferred } from "../../components/Deferred";
+
+// wterm and libghostty are the heaviest dependencies; load them when a terminal is first shown.
+const TerminalView = lazy(() => import("./TerminalView"), { export: "TerminalView" });
 
 export interface TerminalDrawerProps {
   /** The view the drawer sits under (wide) or the full-screen terminal covers (narrow). */
@@ -181,7 +184,11 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
         </div>
         <div role="tabpanel" class="flex min-h-0 flex-1 flex-col">
           <Show when={drawer.activeId()} keyed fallback={<EmptyTerminals onSpawn={spawn} />}>
-            {(id: string) => <TerminalView terminalId={id} />}
+            {(id: string) => (
+              <Deferred>
+                <TerminalView terminalId={id} />
+              </Deferred>
+            )}
           </Show>
         </div>
       </div>
@@ -250,7 +257,11 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
             </Show>
             <div class="flex min-h-0 flex-1 flex-col">
               <Show when={drawer.activeId()} keyed fallback={<EmptyTerminals onSpawn={spawn} />}>
-                {(id: string) => <TerminalView terminalId={id} />}
+                {(id: string) => (
+              <Deferred>
+                <TerminalView terminalId={id} />
+              </Deferred>
+            )}
               </Show>
             </div>
           </div>
@@ -278,4 +289,8 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
 }
 
 /** Drop-in for `FeatureSlots.renderTerminal`. */
-export const renderTerminalSlot: FeatureSlots["renderTerminal"] = (p) => <TerminalView terminalId={p.terminalId} />;
+export const renderTerminalSlot: FeatureSlots["renderTerminal"] = (p) => (
+  <Deferred>
+    <TerminalView terminalId={p.terminalId} />
+  </Deferred>
+);

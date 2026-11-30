@@ -144,6 +144,8 @@ Every view, the daemon client and the shell, shared by both apps. SolidJS 2 (`@s
 | `src/theme.css` | Theme tokens both apps import. |
 | `test/` | Vitest tests (section 7), with a fake daemon, fixtures and helpers. |
 
+Code splitting: a feature's shell view is a small `view.tsx` (label, icon, badge, deep-link route) that loads the view itself with Solid's `lazy()` inside `<Deferred>` (`src/components/Deferred.tsx`). Sessions and Approvals load up front; PRs, Tickets, Routines, Repos, Agents and Settings, the diff viewer (`features/diff/slot.tsx`) and the terminal emulator (wterm and libghostty, loaded by `TerminalDrawer`) are separate chunks fetched the first time they're shown. Keep a new view's heavy code out of its `view.tsx`, and out of anything the shell imports, or it lands in the main bundle again.
+
 Layout follows the window width, not the app: at 1024 px and wider the shell is a sidebar plus header and list/detail views sit side by side; below that it has bottom tabs with "More", and details push over their list. The desktop window can be resized below 1024 px (its minimum width is 960), and a tablet in landscape gets the wide layout.
 
 **The `Platform` contract** (`src/platform.ts`):

@@ -1,5 +1,4 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
-import type { ShellView } from "../../app/SentinelApp";
 import { useToasts } from "../../app/toasts";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -12,7 +11,7 @@ import { Overlay } from "../../components/Overlay";
 import { useFeatures, useNewSession } from "../context";
 import { DiffView } from "../diff/DiffView";
 import { PrChip, TicketChip } from "../../app/chips";
-import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
+import type { RouteSelection } from "../../app/route-selection";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, listRowState } from "../../components/panes";
 export function worktreeLabel(wt: Pick<WorktreeEntry, "branch" | "head">): string {
   return wt.branch ?? `detached ${wt.head?.slice(0, 8) ?? ""}`.trim();
@@ -278,16 +277,3 @@ export function ReposView(props: { selection: RouteSelection }) {
   );
 }
 
-export function reposShellView(): ShellView {
-  const selection = createRouteSelection("repos");
-  const bp = useBreakpoint();
-  return {
-    id: "repos",
-    label: "Repos",
-    icon: "▦",
-    onReselect: () => {
-      if (selection.selected() && !bp.isWide()) selection.back();
-    },
-    render: () => <ReposView selection={selection} />,
-  };
-}

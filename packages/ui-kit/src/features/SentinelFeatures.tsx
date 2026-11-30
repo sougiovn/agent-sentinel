@@ -4,7 +4,7 @@ import { upsertTerminal } from "../daemon/state";
 import { BotsManagerProvider } from "./bots/BotsManager";
 import { createBotsManagerController, type BotsManagerController } from "./bots/controller";
 import { FeatureContext, createNewSessionController, type FeatureSlots } from "./context";
-import { renderDiffSlot } from "./diff/DiffView";
+import { renderDiffSlot } from "./diff/slot";
 import { NewSessionOverlay } from "./new-session/NewSessionOverlay";
 import { roomsSlot } from "./rooms/RoomDetailPane";
 import { TerminalDrawerProvider, useTerminalDrawer } from "./terminal/controller";

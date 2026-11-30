@@ -13,4 +13,5 @@ export {
   type ConfigGroupId,
   type ConfigSection,
 } from "./fields";
-export { SettingsView, settingsShellView } from "./SettingsView";
+export { SettingsView } from "./SettingsView";
+export { settingsShellView } from "./view";

@@ -20,11 +20,11 @@ import type {
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
 import type { FeatureSlots } from "../src/features/context";
 import { SentinelFeatures } from "../src/features/SentinelFeatures";
-import { prsShellView } from "../src/features/prs/PrsView";
-import { reposShellView } from "../src/features/repos/ReposView";
-import { routinesShellView } from "../src/features/routines/RoutinesView";
+import { prsShellView } from "../src/features/prs/view";
+import { reposShellView } from "../src/features/repos/view";
+import { routinesShellView } from "../src/features/routines/view";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
-import { ticketsShellView } from "../src/features/tickets/TicketsView";
+import { ticketsShellView } from "../src/features/tickets/view";
 import type { Platform } from "../src/platform";
 import { FakeWebSocket, fakeDaemonFetch, fakePlatform, fakeStatus } from "./fake-daemon";
 

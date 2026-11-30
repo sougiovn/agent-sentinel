@@ -1,5 +1,4 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
-import type { ShellView } from "../../app/SentinelApp";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
 import { Badge, UiButton } from "../../components/primitives";
@@ -9,7 +8,7 @@ import type { TicketRow } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
 import { PrChip, SessionChip } from "../../app/chips";
-import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
+import type { RouteSelection } from "../../app/route-selection";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState } from "../../components/panes";
 export type TicketFilter = "all" | "active" | "done";
 
@@ -256,16 +255,3 @@ export function TicketsView(props: { selection: RouteSelection }) {
   );
 }
 
-export function ticketsShellView(): ShellView {
-  const selection = createRouteSelection("tickets");
-  const bp = useBreakpoint();
-  return {
-    id: "tickets",
-    label: "Tickets",
-    icon: "▤",
-    onReselect: () => {
-      if (selection.selected() && !bp.isWide()) selection.back();
-    },
-    render: () => <TicketsView selection={selection} />,
-  };
-}

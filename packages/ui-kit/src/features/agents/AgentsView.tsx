@@ -1,5 +1,4 @@
 import { For, Show, createSignal, createStore, onSettled } from "solid-js";
-import type { ShellView } from "../../app/SentinelApp";
 import { useToasts } from "../../app/toasts";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -366,11 +365,3 @@ export function AgentsView() {
   );
 }
 
-export function agentsShellView(): ShellView {
-  return {
-    id: "agents",
-    label: "Agents & Mux",
-    icon: "◉",
-    render: () => <AgentsView />,
-  };
-}

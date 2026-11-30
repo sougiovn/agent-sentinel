@@ -1,5 +1,4 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
-import type { ShellView } from "../../app/SentinelApp";
 import { useToasts } from "../../app/toasts";
 import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -8,7 +7,7 @@ import type { RoutineListEntry, RoutineRunRow } from "../../daemon/generated/pro
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
 import { SessionChip } from "../../app/chips";
-import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
+import type { RouteSelection } from "../../app/route-selection";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState } from "../../components/panes";
 /** Invalid routines first (they need fixing), then by name. */
 export function sortRoutines(list: RoutineListEntry[]): RoutineListEntry[] {
@@ -275,19 +274,3 @@ export function RoutinesView(props: { selection: RouteSelection }) {
   );
 }
 
-export function routinesShellView(): ShellView {
-  const selection = createRouteSelection("routines");
-  const bp = useBreakpoint();
-  const routines = useRoutines();
-  return {
-    id: "routines",
-    label: "Routines",
-    icon: "⏱",
-    badge: () => routines().filter((r) => !r.valid).length,
-    badgeTone: "destructive",
-    onReselect: () => {
-      if (selection.selected() && !bp.isWide()) selection.back();
-    },
-    render: () => <RoutinesView selection={selection} />,
-  };
-}

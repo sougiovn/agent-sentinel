@@ -188,7 +188,8 @@ describe("TerminalDrawer", () => {
 
     controller.show("t1");
     flush();
-    expect($('[data-terminal-fullscreen] [data-terminal-view="t1"]')).not.toBeNull();
+    // The terminal emulator is a lazily loaded chunk.
+    await vi.waitFor(() => expect($('[data-terminal-fullscreen] [data-terminal-view="t1"]')).not.toBeNull());
     expect(history.state?.sentinelNav).toBe("terminal");
     expect($$("[data-terminal-tab]")).toHaveLength(2);
 

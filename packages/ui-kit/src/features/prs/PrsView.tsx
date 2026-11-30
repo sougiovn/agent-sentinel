@@ -1,5 +1,4 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
-import type { ShellView } from "../../app/SentinelApp";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
 import { Badge, UiButton } from "../../components/primitives";
@@ -12,7 +11,7 @@ import { CommentCard } from "./CommentCard";
 import { groupPrsByRepo, hasMergeConflict, isCommentResolved } from "./grouping";
 import { WatchPrOverlay } from "./WatchPrOverlay";
 import { SessionChip, TicketChip } from "../../app/chips";
-import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
+import type { RouteSelection } from "../../app/route-selection";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState, type NoticeTone } from "../../components/panes";
 function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void }) {
   return (
@@ -400,18 +399,3 @@ export function PrsView(props: { selection: RouteSelection }) {
   );
 }
 
-export function prsShellView(): ShellView {
-  const selection = createRouteSelection("prs");
-  const bp = useBreakpoint();
-  const prs = usePrs();
-  return {
-    id: "prs",
-    label: "PRs",
-    icon: "⇄",
-    badge: () => prs().reduce((acc, p) => acc + p.human_open, 0),
-    onReselect: () => {
-      if (selection.selected() && !bp.isWide()) selection.back();
-    },
-    render: () => <PrsView selection={selection} />,
-  };
-}

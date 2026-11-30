@@ -15,7 +15,6 @@ import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useHotkeys } from "../../hooks/useHotkeys";
-import type { FeatureSlots } from "../context";
 import {
   DIFF_SCOPES,
   buildSplitRows,
@@ -841,7 +840,3 @@ export function DiffView(props: DiffViewProps) {
   );
 }
 
-/** Drop-in for `FeatureSlots.renderDiff`. */
-export const renderDiffSlot: FeatureSlots["renderDiff"] = (p) => (
-  <DiffView session={p.session} prId={p.prId} refreshTick={p.refreshTick} />
-);

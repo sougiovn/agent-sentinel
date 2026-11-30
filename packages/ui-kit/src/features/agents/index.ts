@@ -1,1 +1,2 @@
-export { AgentsView, agentsShellView } from "./AgentsView";
+export { AgentsView } from "./AgentsView";
+export { agentsShellView } from "./view";
