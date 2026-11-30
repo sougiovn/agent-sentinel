@@ -17,7 +17,7 @@ use tokio::net::UnixStream;
 const EMBEDDED_SKILL: &str = include_str!("../../../skills/sentinel/SKILL.md");
 
 #[derive(Debug, Parser)]
-#[command(name = "sentinel-v2", version, about = "Agent Sentinel v2 CLI")]
+#[command(name = "sentinel", version, about = "Agent Sentinel CLI")]
 struct Cli {
     #[arg(long, env = "SENTINEL_HOME")]
     sentinel_home: Option<PathBuf>,
@@ -176,7 +176,7 @@ fn resolve_home(override_home: Option<PathBuf>) -> PathBuf {
 }
 
 fn socket_path(home: &Path) -> PathBuf {
-    home.join("sentinel-v2.sock")
+    home.join("sentinel.sock")
 }
 
 /// Minimal HTTP/1.1 client over Unix Domain Socket (avoids extra HTTP client crates).
@@ -385,8 +385,10 @@ async fn ensure_daemon_started(home: &Path) -> Result<DaemonStatus> {
         .unwrap_or_else(|| PathBuf::from("sentinel-daemon"));
 
     let mut cmd = Command::new(&daemon_bin);
+    // The loopback listener is what lets the desktop app attach to a daemon the CLI started.
     cmd.arg("--sentinel-home")
         .arg(home)
+        .args(["--listen", "127.0.0.1:0"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -477,7 +479,7 @@ async fn main() -> Result<()> {
             }
             let st = ensure_daemon_started(&home).await?;
             println!(
-                "Sentinel v2 daemon running (pid {}, runtime={}, prs={}, sessions={}, terminals={})",
+                "Sentinel daemon running (pid {}, runtime={}, prs={}, sessions={}, terminals={})",
                 st.pid, st.runtime, st.prs, st.sessions, st.terminals
             );
         }
@@ -490,9 +492,15 @@ async fn main() -> Result<()> {
                 bail!("`restart` is only supported for the local daemon (omit --host)");
             }
             let _ = uds_request::<serde_json::Value>(&sock, "POST", "/api/stop", None).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            // A daemon refuses to start while the old one still answers on the socket.
+            for _ in 0..50 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                if UnixStream::connect(&sock).await.is_err() {
+                    break;
+                }
+            }
             let st = ensure_daemon_started(&home).await?;
-            println!("Sentinel v2 daemon restarted (pid {}).", st.pid);
+            println!("Sentinel daemon restarted (pid {}).", st.pid);
         }
         Commands::Status { json } => {
             let st: DaemonStatus = client.request("GET", "/api/status", None).await?;
@@ -836,7 +844,7 @@ async fn main() -> Result<()> {
             if shell != "bash" {
                 bail!("only bash completion is currently supported");
             }
-            print!("{}", include_str!("../../../src/cli/completion.bash"));
+            print!("{}", include_str!("../completion.bash"));
         }
         Commands::Hook { signal, session } => {
             let sid = session

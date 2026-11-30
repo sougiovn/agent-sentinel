@@ -11,7 +11,8 @@ mod server;
 mod traits;
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,23 +35,33 @@ use crate::rooms::RoomManager;
 use crate::server::{AppState, build_router};
 
 #[derive(Debug, Parser)]
-#[command(name = "sentinel-daemon", version, about = "Agent Sentinel v2 daemon")]
+#[command(name = "sentinel-daemon", version, about = "Agent Sentinel daemon")]
 struct Args {
     /// Directory for Sentinel state (defaults to $SENTINEL_HOME or ~/.config/sentinel)
     #[arg(long, env = "SENTINEL_HOME")]
     sentinel_home: Option<PathBuf>,
 
-    /// Unix socket path (defaults to <sentinel_home>/sentinel-v2.sock)
+    /// Unix socket path (defaults to <sentinel_home>/sentinel.sock)
     #[arg(long)]
     socket: Option<PathBuf>,
 
-    /// Optional loopback HTTP/WS listen address (e.g. 127.0.0.1:47821) for web/PWA/remote access
+    /// Loopback HTTP/WS listen address for the desktop app, PWA and remote access
+    /// (e.g. 127.0.0.1:47821; port 0 picks a free one). Its URL and token are written to
+    /// <sentinel_home>/daemon-connection.json.
     #[arg(long)]
     listen: Option<SocketAddr>,
 
-    /// Optional bearer token required for HTTP/WS requests
+    /// Bearer token required for HTTP/WS requests. Generated when --listen is set without one.
     #[arg(long, env = "SENTINEL_DAEMON_TOKEN")]
     token: Option<String>,
+
+    /// Serve HTTP/WS without a token. Only for a reverse proxy that authenticates on its own.
+    #[arg(long, conflicts_with = "token")]
+    no_auth: bool,
+
+    /// Log file used when stdout is not a terminal (defaults to <sentinel_home>/sentinel.log)
+    #[arg(long)]
+    log_file: Option<PathBuf>,
 
     /// Optional static directory (e.g. built `apps/pwa-ui/dist`) served as an SPA alongside `/api/*` and `/ws`
     #[arg(long, env = "SENTINEL_STATIC_DIR")]
@@ -68,19 +79,80 @@ fn default_sentinel_home() -> PathBuf {
     home.join(".config").join("sentinel")
 }
 
+/// The CLI and the desktop app start the daemon with stdout on /dev/null, so without a
+/// file its logs would be lost.
+fn init_tracing(log_file: &Path) -> Result<()> {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "sentinel_daemon=info,tower_http=info".into());
+    if std::io::stdout().is_terminal() {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    } else {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_file)
+            .with_context(|| format!("failed to open log file {}", log_file.display()))?;
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(file))
+            .init();
+    }
+    Ok(())
+}
+
+fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(contents.as_bytes())
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "sentinel_daemon=info,tower_http=info".into()),
-        )
-        .init();
+    let result = run(Args::parse()).await;
+    // Started by the CLI or the desktop app, stderr is /dev/null; the log is the only trace.
+    if let Err(ref err) = result {
+        tracing::error!(error = %format!("{err:#}"), "sentinel-daemon exited");
+    }
+    result
+}
 
-    let args = Args::parse();
+async fn run(args: Args) -> Result<()> {
     let sentinel_home = args.sentinel_home.unwrap_or_else(default_sentinel_home);
     std::fs::create_dir_all(&sentinel_home)
         .with_context(|| format!("failed to create {}", sentinel_home.display()))?;
+    init_tracing(
+        &args
+            .log_file
+            .clone()
+            .unwrap_or_else(|| sentinel_home.join("sentinel.log")),
+    )?;
+
+    let socket_path = args
+        .socket
+        .clone()
+        .unwrap_or_else(|| sentinel_home.join("sentinel.sock"));
+    if socket_path.exists() {
+        if std::os::unix::net::UnixStream::connect(&socket_path).is_ok() {
+            anyhow::bail!(
+                "another Sentinel daemon is already running on {} (stop it with `sentinel stop`)",
+                socket_path.display()
+            );
+        }
+        let _ = std::fs::remove_file(&socket_path);
+    }
+
+    let auth_token = match (&args.token, args.listen, args.no_auth) {
+        (Some(t), _, _) => Some(t.clone()),
+        (None, Some(_), false) => Some(uuid::Uuid::new_v4().to_string()),
+        _ => None,
+    };
 
     let db_path = sentinel_home.join("sentinel.db");
     let store = Store::open(&db_path)?;
@@ -101,14 +173,7 @@ async fn main() -> Result<()> {
     let config = Arc::new(RwLock::new(initial_cfg));
     let config_error = Arc::new(RwLock::new(initial_cfg_err));
 
-    let socket_path = args
-        .socket
-        .unwrap_or_else(|| sentinel_home.join("sentinel-v2.sock"));
-    if socket_path.exists() {
-        let _ = std::fs::remove_file(&socket_path);
-    }
-
-    let pid_path = sentinel_home.join("sentinel-v2.pid");
+    let pid_path = sentinel_home.join("sentinel.pid");
     let _ = std::fs::write(&pid_path, std::process::id().to_string());
 
     let started_at_ms = SystemTime::now()
@@ -162,7 +227,7 @@ async fn main() -> Result<()> {
         pid: std::process::id(),
         started_at_ms,
         sentinel_home: sentinel_home.display().to_string(),
-        auth_token: args.token,
+        auth_token: auth_token.clone(),
         static_dir: args.static_dir,
         agents,
         rooms,
@@ -175,7 +240,11 @@ async fn main() -> Result<()> {
         shutdown_tx,
     };
 
-    let uds_router = build_router(state.clone());
+    // The socket is 0600, so file permissions are its auth; the CLI sends no token.
+    let uds_router = build_router(AppState {
+        auth_token: None,
+        ..state.clone()
+    });
     let uds_listener = UnixListener::bind(&socket_path)
         .with_context(|| format!("failed to bind Unix socket {}", socket_path.display()))?;
     #[cfg(unix)]
@@ -191,6 +260,8 @@ async fn main() -> Result<()> {
         }
     });
 
+    let conn_path = sentinel_home.join("daemon-connection.json");
+    let _ = std::fs::remove_file(&conn_path);
     let tcp_handle = if let Some(addr) = args.listen {
         if !addr.ip().is_loopback() {
             anyhow::bail!("refusing to bind non-loopback address {addr}; bind 127.0.0.1 only");
@@ -199,7 +270,16 @@ async fn main() -> Result<()> {
         let tcp_listener = TcpListener::bind(addr)
             .await
             .with_context(|| format!("failed to bind TCP {addr}"))?;
-        info!(%addr, "sentinel-daemon listening on loopback HTTP/WS");
+        let bound = tcp_listener.local_addr().unwrap_or(addr);
+        info!(addr = %bound, "sentinel-daemon listening on loopback HTTP/WS");
+        let conn = serde_json::json!({
+            "url": format!("http://{bound}"),
+            "token": auth_token,
+            "pid": std::process::id(),
+        });
+        if let Err(err) = write_private_file(&conn_path, &conn.to_string()) {
+            warn!(%err, path = %conn_path.display(), "failed to write daemon-connection.json");
+        }
         Some(tokio::spawn(async move {
             if let Err(err) = axum::serve(tcp_listener, tcp_router).await {
                 tracing::error!(%err, "TCP server exited");
@@ -222,6 +302,7 @@ async fn main() -> Result<()> {
     }
     let _ = std::fs::remove_file(&socket_path);
     let _ = std::fs::remove_file(&pid_path);
+    let _ = std::fs::remove_file(&conn_path);
     Ok(())
 }
 
