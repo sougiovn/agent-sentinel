@@ -750,6 +750,36 @@ pub enum DaemonEvent {
         session_id: Option<String>,
         url: Option<String>,
     },
+    BotsChanged,
+    RoomUpdated {
+        room: RoomSummary,
+    },
+    RoomRemoved {
+        room_id: String,
+    },
+    RoomMessageAdded {
+        room_id: String,
+        message: RoomMessage,
+    },
+    RoomBotStream {
+        room_id: String,
+        handle: String,
+        session_id: String,
+        message_id: String,
+        kind: DeltaKind,
+        delta: String,
+        ts_ms: i64,
+    },
+    RoomBotToolCall {
+        room_id: String,
+        handle: String,
+        session_id: String,
+        item: TimelineItem,
+    },
+    RoomHandoffPaused {
+        room_id: String,
+        pause: RoomHandoffPause,
+    },
 }
 
 // ============================================================
@@ -991,6 +1021,342 @@ pub enum TerminalServerMsg {
 pub enum TerminalClientMsg {
     Input { data_b64: String },
     Resize { cols: u16, rows: u16 },
+}
+
+// ============================================================
+// Multi-Agent Rooms & Bot Personas (v2 Rooms)
+// ============================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomConcurrencyMode {
+    #[default]
+    Serial,
+    ParallelReadonly,
+    IsolatedWorktrees,
+}
+
+impl RoomConcurrencyMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Serial => "serial",
+            Self::ParallelReadonly => "parallel_readonly",
+            Self::IsolatedWorktrees => "isolated_worktrees",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "parallel_readonly" => Self::ParallelReadonly,
+            "isolated_worktrees" => Self::IsolatedWorktrees,
+            _ => Self::Serial,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoomSenderKind {
+    Human,
+    Bot,
+    System,
+}
+
+impl RoomSenderKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Bot => "bot",
+            Self::System => "system",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bot" => Self::Bot,
+            "system" => Self::System,
+            _ => Self::Human,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BotProfile {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub avatar: String,
+    pub color: String,
+    pub agent: AgentKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default = "default_true")]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub instructions_md: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions_path: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_bot_avatar() -> String {
+    "🤖".to_string()
+}
+
+fn default_bot_color() -> String {
+    "emerald".to_string()
+}
+
+fn default_max_bot_hops() -> u32 {
+    6
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateBotRequest {
+    pub slug: String,
+    pub name: String,
+    #[serde(default = "default_bot_avatar")]
+    pub avatar: String,
+    #[serde(default = "default_bot_color")]
+    pub color: String,
+    pub agent: AgentKind,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub permission_mode: PermissionMode,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default = "default_true")]
+    pub can_edit: bool,
+    #[serde(default)]
+    pub instructions_md: String,
+    #[serde(default)]
+    pub instructions_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateBotRequest {
+    #[serde(default)]
+    pub slug: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub agent: Option<AgentKind>,
+    #[serde(default)]
+    pub model: Option<Option<String>>,
+    #[serde(default)]
+    pub effort: Option<Option<String>>,
+    #[serde(default)]
+    pub permission_mode: Option<PermissionMode>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub can_edit: Option<bool>,
+    #[serde(default)]
+    pub instructions_md: Option<String>,
+    #[serde(default)]
+    pub instructions_path: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncBotFilesRequest {
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub overwrite_existing: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncBotFilesResult {
+    pub imported: usize,
+    pub updated: usize,
+    pub skipped: usize,
+    pub bots: Vec<BotProfile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoomMemberSummary {
+    pub room_id: String,
+    pub bot_id: String,
+    pub handle: String,
+    pub name: String,
+    pub avatar: String,
+    pub color: String,
+    pub role: String,
+    pub agent: AgentKind,
+    pub session_id: String,
+    pub last_seen_seq: i64,
+    pub joined_at_ms: i64,
+    pub status: SessionStatus,
+    pub permission_mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SessionUsage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub config_options: Vec<SessionConfigOptionInfo>,
+    #[serde(default)]
+    pub pending_approvals: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoomMessage {
+    pub room_id: String,
+    pub seq: i64,
+    pub id: String,
+    pub sender_kind: RoomSenderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to_msg_id: Option<String>,
+    #[serde(default)]
+    pub mentions: Vec<String>,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PromptImage>,
+    #[serde(default)]
+    pub hop_count: i64,
+    pub ts_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoomHandoffPause {
+    pub trigger_seq: i64,
+    pub hop_count: i64,
+    pub pending_handles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoomSummary {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub concurrency_mode: RoomConcurrencyMode,
+    #[serde(default = "default_max_bot_hops")]
+    pub max_bot_hops: u32,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_handle: Option<String>,
+    #[serde(default)]
+    pub queued_handles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_paused: Option<RoomHandoffPause>,
+    #[serde(default)]
+    pub members: Vec<RoomMemberSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_sender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message_ts_ms: Option<i64>,
+    #[serde(default)]
+    pub pending_approvals: usize,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoomDetail {
+    pub room: RoomSummary,
+    pub messages: Vec<RoomMessage>,
+    #[serde(default)]
+    pub approvals: Vec<PendingApproval>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateRoomRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    pub cwd: String,
+    #[serde(default)]
+    pub bot_ids: Vec<String>,
+    #[serde(default)]
+    pub concurrency_mode: RoomConcurrencyMode,
+    #[serde(default = "default_max_bot_hops")]
+    pub max_bot_hops: u32,
+    #[serde(default)]
+    pub isolate_worktree: bool,
+    #[serde(default)]
+    pub worktree_branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateRoomRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub concurrency_mode: Option<RoomConcurrencyMode>,
+    #[serde(default)]
+    pub max_bot_hops: Option<u32>,
+    #[serde(default)]
+    pub paused: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddRoomMemberRequest {
+    pub bot_id: String,
+    #[serde(default)]
+    pub handle: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendRoomMessageRequest {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PromptImage>,
+    #[serde(default)]
+    pub reply_to_msg_id: Option<String>,
+    #[serde(default)]
+    pub target_handles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendRoomMessageResult {
+    pub message: RoomMessage,
+    pub dispatched_handles: Vec<String>,
+    pub passive: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PromoteSessionToRoomRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub existing_bot_handle: Option<String>,
+    #[serde(default)]
+    pub additional_bot_ids: Vec<String>,
+    #[serde(default)]
+    pub max_bot_hops: Option<u32>,
 }
 
 #[cfg(test)]
