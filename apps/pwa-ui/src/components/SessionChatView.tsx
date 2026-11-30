@@ -6,6 +6,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  onSettled,
 } from "solid-js";
 import { api } from "../lib/api";
 import {
@@ -30,6 +31,12 @@ import {
   groupTimelineItems,
   type ActivityGroupEntry,
 } from "../lib/timeline";
+import {
+  SWIPE_EDGE_ZONE_PX,
+  decideRightDrawerOpenAxis,
+  shouldCompleteDrawerSwipe,
+  type SwipeAxisDecision,
+} from "../lib/swipe";
 import type {
   PendingApproval,
   PermissionMode,
@@ -46,6 +53,54 @@ import { Badge, BottomSheet, SideDrawer, UiButton } from "./ui/primitives";
 export type ChatSegment = "chat" | "diff" | "term";
 
 const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
+
+function hasOpenModalOrBlocker(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(
+    document.querySelector('[role="dialog"], [data-swipe-block="true"]'),
+  );
+}
+
+function shouldYieldToRightDrawerTarget(
+  target: EventTarget | null,
+  boundary: HTMLElement,
+  startX: number,
+  viewportWidth: number,
+): boolean {
+  // Always allow starting right at the right screen edge
+  if (startX >= viewportWidth - SWIPE_EDGE_ZONE_PX) return false;
+  if (!(target instanceof Element)) return false;
+
+  let cur: Element | null = target;
+  while (cur && cur !== boundary) {
+    if (cur instanceof HTMLElement) {
+      const tag = cur.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        cur.isContentEditable ||
+        cur.classList.contains("sentinel-term-host") ||
+        cur.dataset.swipeIgnore === "true"
+      ) {
+        return true;
+      }
+
+      // Yield to horizontally scrollable containers that still have room to scroll right
+      if (cur.scrollWidth > cur.clientWidth + 2) {
+        const style = window.getComputedStyle(cur);
+        const ox = style.overflowX;
+        const maxScrollLeft = cur.scrollWidth - cur.clientWidth;
+        if ((ox === "auto" || ox === "scroll") && cur.scrollLeft < maxScrollLeft - 1) {
+          return true;
+        }
+      }
+    }
+    cur = cur.parentElement;
+  }
+
+  return false;
+}
 
 function ThoughtAccordion(props: {
   text: string;
@@ -513,6 +568,8 @@ export function SessionChatView(props: {
   const [segment, setSegment] = createSignal<ChatSegment>("chat");
   const [metadataOpen, setMetadataOpen] = createSignal(false);
   const [actionsOpen, setActionsOpen] = createSignal(false);
+  const [drawerDragProgress, setDrawerDragProgress] = createSignal<number | null>(null);
+  const [drawerDragSettling, setDrawerDragSettling] = createSignal(false);
   const [modelPickerOpen, setModelPickerOpen] = createSignal(false);
   const [configBusyId, setConfigBusyId] = createSignal<string | null>(null);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = createSignal(false);
@@ -551,10 +608,12 @@ export function SessionChatView(props: {
     setSegment(next);
   }
 
+  let rootEl: HTMLDivElement | undefined;
   let scrollEl: HTMLDivElement | undefined;
   let textareaEl: HTMLTextAreaElement | undefined;
   let fileInputEl: HTMLInputElement | undefined;
   let lastClientHeight = 0;
+  let cancelDrawerSettle: (() => void) | undefined;
 
   const sessionId = createMemo(() => props.session.id);
   const sessionCwd = createMemo(() => props.session.cwd);
@@ -669,6 +728,9 @@ export function SessionChatView(props: {
       setOpenStepsGroupId(null);
       setMetadataOpen(false);
       setActionsOpen(false);
+      cancelDrawerSettle?.();
+      setDrawerDragProgress(null);
+      setDrawerDragSettling(false);
       setModelPickerOpen(false);
       setConfigBusyId(null);
       setDeleteConfirmOpen(false);
@@ -676,6 +738,181 @@ export function SessionChatView(props: {
       queueMicrotask(() => scrollToBottom(false));
     },
   );
+
+  // Interactive right-to-left swipe anywhere on the session view to pull open the right-side Actions drawer
+  onSettled(() => {
+    const el = rootEl;
+    if (!el) return;
+
+    let tracking = false;
+    let axis: SwipeAxisDecision = "pending";
+    let startX = 0;
+    let startY = 0;
+    let currentOffset = 0;
+    let lastX = 0;
+    let lastTime = 0;
+    let velocity = 0;
+    let animating = false;
+    let settleTimer: number | null = null;
+
+    const clearSettleTimer = () => {
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+    };
+
+    cancelDrawerSettle = () => {
+      clearSettleTimer();
+      animating = false;
+      tracking = false;
+      axis = "pending";
+      setDrawerDragSettling(false);
+      setDrawerDragProgress(null);
+    };
+
+    const getDrawerWidth = () => {
+      const vw = Math.max(el.clientWidth, window.innerWidth, 1);
+      return Math.min(vw * 0.86, 340);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (
+        animating ||
+        actionsOpen() ||
+        metadataOpen() ||
+        deleteConfirmOpen() ||
+        openStepsGroupId() !== null ||
+        lightboxUrl() !== null
+      ) {
+        return;
+      }
+      if (e.touches.length !== 1) {
+        tracking = false;
+        return;
+      }
+      if (hasOpenModalOrBlocker()) return;
+
+      const touch = e.touches[0]!;
+      const x = touch.clientX;
+      const y = touch.clientY;
+      const vw = Math.max(el.clientWidth, window.innerWidth, 1);
+
+      if (shouldYieldToRightDrawerTarget(e.target, el, x, vw)) return;
+
+      tracking = true;
+      axis = "pending";
+      startX = x;
+      startY = y;
+      currentOffset = 0;
+      lastX = x;
+      lastTime = performance.now();
+      velocity = 0;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!tracking || animating || e.touches.length !== 1) return;
+
+      const touch = e.touches[0]!;
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+
+      if (axis === "pending") {
+        const decision = decideRightDrawerOpenAxis(dx, dy);
+        if (decision === "pending") return;
+        axis = decision;
+        if (axis === "vertical") {
+          tracking = false;
+          return;
+        }
+        // Locked into right-to-left drawer pull; dismiss virtual keyboard cleanly
+        if (
+          document.activeElement instanceof HTMLElement &&
+          (document.activeElement.tagName === "TEXTAREA" ||
+            document.activeElement.tagName === "INPUT")
+        ) {
+          document.activeElement.blur();
+        }
+      }
+
+      if (axis === "horizontal") {
+        if (e.cancelable) e.preventDefault();
+        const now = performance.now();
+        const dt = now - lastTime;
+        if (dt > 0) {
+          const instantV = -(touch.clientX - lastX) / dt;
+          velocity = velocity * 0.35 + instantV * 0.65;
+          lastX = touch.clientX;
+          lastTime = now;
+        }
+        const drawerWidth = getDrawerWidth();
+        currentOffset = Math.max(0, Math.min(drawerWidth, -dx));
+        setDrawerDragSettling(false);
+        setDrawerDragProgress(currentOffset / drawerWidth);
+      }
+    };
+
+    const finishGesture = (cancelled: boolean) => {
+      if (!tracking) return;
+      tracking = false;
+
+      if (axis !== "horizontal") {
+        axis = "pending";
+        return;
+      }
+      axis = "pending";
+
+      const drawerWidth = getDrawerWidth();
+      const complete = shouldCompleteDrawerSwipe({
+        offsetX: currentOffset,
+        drawerWidth,
+        velocityPxPerMs: velocity,
+        cancelled,
+      });
+
+      animating = true;
+      setDrawerDragSettling(true);
+      clearSettleTimer();
+
+      if (complete) {
+        setDrawerDragProgress(1);
+        setActionsOpen(true);
+        settleTimer = window.setTimeout(() => {
+          settleTimer = null;
+          animating = false;
+          setDrawerDragSettling(false);
+          setDrawerDragProgress(null);
+        }, 210);
+      } else {
+        setDrawerDragProgress(0);
+        settleTimer = window.setTimeout(() => {
+          settleTimer = null;
+          animating = false;
+          setDrawerDragSettling(false);
+          setDrawerDragProgress(null);
+        }, 200);
+      }
+    };
+
+    const onTouchEnd = () => finishGesture(false);
+    const onTouchCancel = () => finishGesture(true);
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchCancel, { passive: true });
+
+    return () => {
+      cancelDrawerSettle = undefined;
+      clearSettleTimer();
+      setDrawerDragSettling(false);
+      setDrawerDragProgress(null);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchCancel);
+    };
+  });
 
   // Sync active segment to parent (for coordinating outer SwipeBackView) and lazy-mount tabs
   createEffect(
@@ -1014,7 +1251,7 @@ export function SessionChatView(props: {
   }
 
   return (
-    <div class="flex h-full min-h-0 flex-col bg-background">
+    <div ref={rootEl} class="flex h-full min-h-0 flex-col bg-background">
       {/* Sticky Compact Header */}
       <header class="safe-top border-b border-border bg-card shrink-0">
         <div class="flex items-center gap-2 px-2.5 py-2">
@@ -2066,12 +2303,17 @@ export function SessionChatView(props: {
         </div>
       </BottomSheet>
 
-      {/* Right-Side Actions Drawer (opened by tapping the top-right drawer button) */}
+      {/* Right-Side Actions Drawer (opened by tapping the top-right drawer button or swiping right-to-left) */}
       <SideDrawer
         open={actionsOpen()}
-        onOpenChange={setActionsOpen}
+        onOpenChange={(open) => {
+          setActionsOpen(open);
+          if (!open) cancelDrawerSettle?.();
+        }}
         title="Actions"
         description={props.session.title || folderName(props.session.cwd)}
+        dragOpenProgress={drawerDragProgress()}
+        dragOpenSettling={drawerDragSettling()}
       >
         <div class="space-y-5 pb-3" data-session-actions-drawer="true">
           {/* Workspace Tools (Diff, Terminal, and Chat return) */}
