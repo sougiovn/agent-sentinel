@@ -1,3 +1,4 @@
+import { backoffDelay } from "./backoff";
 import type { DaemonClient } from "./client";
 import type { DaemonEvent } from "./generated/protocol";
 
@@ -14,15 +15,24 @@ export interface EventStream {
   close(): void;
 }
 
-/** The daemon's `/ws` event stream, reconnecting after `retryMs` whenever it drops. */
+export interface EventStreamOptions {
+  /**
+   * Reconnect with backoff whenever the socket drops (default). Off when the caller owns
+   * reconnecting, e.g. for the local daemon, whose address has to be resolved again first.
+   */
+  retry?: boolean;
+}
+
+/** The daemon's `/ws` event stream. */
 export function openEventStream(
   client: DaemonClient,
   handlers: EventStreamHandlers,
-  retryMs = 1800,
+  options: EventStreamOptions = {},
 ): EventStream {
   let closed = false;
   let ws: WebSocket | null = null;
   let retry: ReturnType<typeof setTimeout> | null = null;
+  let attempt = 0;
 
   const connect = () => {
     if (closed) return;
@@ -34,6 +44,7 @@ export function openEventStream(
     ws = socket;
     socket.onopen = () => {
       if (closed) return;
+      attempt = 0;
       handlers.onConnectionChange?.(true);
       handlers.onOpen?.();
     };
@@ -50,7 +61,7 @@ export function openEventStream(
     socket.onclose = () => {
       if (closed) return;
       handlers.onConnectionChange?.(false);
-      retry = setTimeout(connect, retryMs);
+      if (options.retry !== false) retry = setTimeout(connect, backoffDelay(attempt++));
     };
   };
 

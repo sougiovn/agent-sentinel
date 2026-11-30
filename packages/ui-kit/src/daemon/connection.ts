@@ -42,15 +42,19 @@ export interface DaemonConnection {
   /** The active host's API, with remote-host management routed to the local daemon. */
   api: DaemonApi;
   localTarget(): DaemonTarget;
-  /** Asks the platform for the local daemon again (the PWA's token can change). */
+  /** Asks the platform for the local daemon again (a restart or a new token changes it). */
   resolveLocal(): Promise<DaemonTarget>;
   activeHost: Accessor<HostTarget>;
+  /** Whether requests on `client` go to the local daemon, as of now (no flush needed). */
+  isLocal(): boolean;
   setActiveHost(host: HostTarget): void;
   /** Stores a token for the local daemon through the platform and re-resolves it. */
   setToken(token: string | null): Promise<void>;
-  /** Fires when the local daemon answers 401. */
-  onUnauthorized(listener: () => void): () => void;
+  /** Fires when a request to the local daemon gets 401 or no answer at all. */
+  onLocalFailure(listener: (failure: LocalFailure) => void): () => void;
 }
+
+export type LocalFailure = "unauthorized" | "unreachable";
 
 function normalizeHost(host: HostTarget): HostTarget {
   return {
@@ -71,19 +75,27 @@ export function createDaemonConnection(options: DaemonConnectionOptions): Daemon
   // request issued right after `setActiveHost` must already go to the new host.
   let active: HostTarget = { ...LOCAL_HOST };
   const [activeHost, setActiveHostSignal] = createSignal<HostTarget>(active);
-  const unauthorized = new Set<() => void>();
-  const notifyUnauthorized = () => {
-    for (const listener of unauthorized) listener();
+  const failureListeners = new Set<(failure: LocalFailure) => void>();
+  const notify = (failure: LocalFailure) => {
+    for (const listener of failureListeners) listener(failure);
   };
+  const isLocal = () => !active.baseUrl;
 
   const base = { basePath: options.basePath, fetch: options.fetch };
-  const localClient = createDaemonClient(() => local, { ...base, onUnauthorized: notifyUnauthorized });
+  const localClient = createDaemonClient(() => local, {
+    ...base,
+    onUnauthorized: () => notify("unauthorized"),
+    onUnreachable: () => notify("unreachable"),
+  });
   const client = createDaemonClient(
     () => (active.baseUrl ? { baseUrl: active.baseUrl, token: active.token } : local),
     {
       ...base,
       onUnauthorized: () => {
-        if (!active.baseUrl) notifyUnauthorized();
+        if (isLocal()) notify("unauthorized");
+      },
+      onUnreachable: () => {
+        if (isLocal()) notify("unreachable");
       },
     },
   );
@@ -106,6 +118,7 @@ export function createDaemonConnection(options: DaemonConnectionOptions): Daemon
     localTarget: () => local,
     resolveLocal,
     activeHost,
+    isLocal,
     setActiveHost(host) {
       active = normalizeHost(host);
       setActiveHostSignal(active);
@@ -114,9 +127,9 @@ export function createDaemonConnection(options: DaemonConnectionOptions): Daemon
       options.setToken?.(token);
       await resolveLocal();
     },
-    onUnauthorized(listener) {
-      unauthorized.add(listener);
-      return () => unauthorized.delete(listener);
+    onLocalFailure(listener) {
+      failureListeners.add(listener);
+      return () => failureListeners.delete(listener);
     },
   };
 }

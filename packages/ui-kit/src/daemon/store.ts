@@ -1,5 +1,5 @@
 import { createMemo, createSignal, createStore, type Accessor } from "solid-js";
-import { isUnauthorized } from "./client";
+import { isUnauthorized, isUnreachable } from "./client";
 import type { DaemonConnection, HostTarget } from "./connection";
 import type { BotProfile, DaemonEvent, RemoteHostStatus, RoomSummary } from "./generated/protocol";
 import { isReplayable, reduceDaemonEvent, type DaemonEffect, type RefreshTarget } from "./reducer";
@@ -60,11 +60,15 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     });
   }
 
+  // The local daemon's 401s and lost connections go to the provider's recovery instead (through
+  // `conn.onLocalFailure`): it re-resolves the daemon and asks for a token only if that fails.
   function fail(err: unknown): void {
+    const local = conn.isLocal();
     if (isUnauthorized(err)) {
-      setAuthRequired(true);
+      if (!local) setAuthRequired(true);
       return;
     }
+    if (local && isUnreachable(err)) return;
     options.onError?.(message(err));
   }
 

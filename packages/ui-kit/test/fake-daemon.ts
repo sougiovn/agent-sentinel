@@ -38,6 +38,12 @@ export class FakeWebSocket {
     this.readyState = FakeWebSocket.CLOSED;
   }
 
+  /** The daemon went away. */
+  drop(): void {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.(new CloseEvent("close"));
+  }
+
   static latest(): FakeWebSocket | undefined {
     return FakeWebSocket.instances.at(-1);
   }
@@ -81,6 +87,23 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
         return json(200, []);
     }
   }) as typeof fetch;
+}
+
+/**
+ * Daemons by origin, for restarts: `up` (re)starts one with new options, `down` makes requests
+ * to it fail like fetch does when nothing listens.
+ */
+export function fakeNetwork() {
+  const daemons = new Map<string, typeof fetch>();
+  const fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const daemon = daemons.get(new URL(String(input), "http://daemon.test").origin);
+    return daemon ? daemon(input, init) : Promise.reject(new TypeError("Failed to fetch"));
+  }) as typeof globalThis.fetch;
+  return {
+    fetch,
+    up: (origin: string, options: FakeDaemonOptions = {}) => void daemons.set(origin, fakeDaemonFetch(options)),
+    down: (origin: string) => void daemons.delete(origin),
+  };
 }
 
 export function fakePlatform(overrides: Partial<Platform> = {}): Platform & { tokens: Array<string | null> } {

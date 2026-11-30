@@ -332,6 +332,7 @@ export function SentinelShell(props: SentinelShellProps) {
           aria-live="polite"
           class="pointer-events-none fixed right-4 bottom-4 z-50 flex w-84 max-w-[calc(100vw-2rem)] flex-col gap-2"
         >
+          <OfflineBanner />
           <ToastList />
         </div>
       </Show>

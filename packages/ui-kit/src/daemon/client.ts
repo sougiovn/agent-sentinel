@@ -26,8 +26,20 @@ export class DaemonError extends Error {
   }
 }
 
+/** The request never got an HTTP answer (nothing listens at the address, or the network is down). */
+export class DaemonUnreachableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DaemonUnreachableError";
+  }
+}
+
 export function isUnauthorized(err: unknown): boolean {
   return err instanceof DaemonError && err.status === 401;
+}
+
+export function isUnreachable(err: unknown): boolean {
+  return err instanceof DaemonUnreachableError;
 }
 
 export interface RequestOptions {
@@ -41,6 +53,7 @@ export interface DaemonClientOptions {
   /** Prefix for relative requests when `baseUrl` is "" (the PWA's VITE_BASE_PATH). */
   basePath?: string;
   onUnauthorized?: () => void;
+  onUnreachable?: () => void;
   fetch?: typeof fetch;
 }
 
@@ -95,12 +108,19 @@ export function createDaemonClient(
       if (opts.body !== undefined) headers["Content-Type"] = "application/json";
       if (t.token) headers.Authorization = `Bearer ${t.token}`;
 
-      const res = await doFetch(url, {
-        method,
-        headers,
-        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
-        signal: opts.signal,
-      });
+      let res: Response;
+      try {
+        res = await doFetch(url, {
+          method,
+          headers,
+          body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+          signal: opts.signal,
+        });
+      } catch (err) {
+        if (opts.signal?.aborted) throw err;
+        options.onUnreachable?.();
+        throw new DaemonUnreachableError(`Could not reach the daemon: ${err instanceof Error ? err.message : String(err)}`);
+      }
       if (!res.ok) {
         if (res.status === 401) options.onUnauthorized?.();
         const body = (await res.json().catch(() => ({}))) as { error?: string };

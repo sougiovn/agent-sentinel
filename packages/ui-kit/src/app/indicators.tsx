@@ -1,6 +1,6 @@
-import { Match, Show, Switch } from "solid-js";
+import { Match, Show, Switch, createSignal } from "solid-js";
 import { useDaemon } from "../daemon/context";
-import { Badge } from "../components/primitives";
+import { Badge, UiButton } from "../components/primitives";
 
 /** Event-stream state: the daemon's pid while connected. */
 export function ConnectionBadge() {
@@ -16,7 +16,7 @@ export function ConnectionBadge() {
       <Match when={daemon.eventStream() === "offline"}>
         <Badge variant="destructive" title="Reconnecting to the daemon">
           <span class="h-1.5 w-1.5 rounded-full bg-red-400" />
-          offline
+          {daemon.connectionState() === "daemon_down" ? "daemon down" : "offline"}
         </Badge>
       </Match>
       <Match when={daemon.eventStream() === "connecting"}>
@@ -59,18 +59,49 @@ export function ProtocolBanner(props: { floating?: boolean }) {
   );
 }
 
-/** Only once the stream has dropped; the first connect shows nothing. */
+/** Shown only when the platform can start the daemon (desktop). */
+export function StartDaemonButton(props: { size?: "sm" | "lg"; class?: string }) {
+  const daemon = useDaemon();
+  const [starting, setStarting] = createSignal(false);
+  const start = async () => {
+    setStarting(true);
+    try {
+      await daemon.startDaemon?.();
+    } finally {
+      setStarting(false);
+    }
+  };
+  return (
+    <Show when={daemon.startDaemon}>
+      <UiButton
+        size={props.size ?? "sm"}
+        class={props.class}
+        disabled={starting()}
+        onClick={() => void start()}
+      >
+        {starting() ? "Starting…" : "Start daemon"}
+      </UiButton>
+    </Show>
+  );
+}
+
+/** Only once the connection broke; the first connect shows nothing. */
 export function OfflineBanner() {
   const daemon = useDaemon();
+  const down = () => daemon.connectionState() === "daemon_down";
   return (
-    <Show when={daemon.eventStream() === "offline"}>
+    <Show when={daemon.connectionState() !== "connected" || daemon.eventStream() === "offline"}>
       <div
         role="status"
         data-banner="offline"
-        class="pointer-events-auto mx-auto flex items-center gap-1.5 rounded-full border border-red-500/40 bg-red-950/95 px-3 py-1 text-[11px] font-medium text-red-100 shadow-lg backdrop-blur-sm"
+        data-state={down() ? "daemon_down" : "reconnecting"}
+        class="pointer-events-auto mx-auto flex items-center gap-2 rounded-full border border-red-500/40 bg-red-950/95 py-1 pr-1 pl-3 text-[11px] font-medium text-red-100 shadow-lg backdrop-blur-sm"
       >
-        <span class="h-1.5 w-1.5 rounded-full bg-red-400" />
-        Offline · reconnecting
+        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400" />
+        <span class="py-1 pr-2">{down() ? "Daemon not running · retrying" : "Reconnecting…"}</span>
+        <Show when={down()}>
+          <StartDaemonButton class="rounded-full" />
+        </Show>
       </div>
     </Show>
   );

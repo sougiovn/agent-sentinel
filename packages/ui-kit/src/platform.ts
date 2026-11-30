@@ -9,10 +9,13 @@ export interface Platform {
   kind: "desktop" | "pwa";
 
   /**
-   * The daemon on this machine (desktop: the one the shell started or attached to; PWA: the
-   * daemon that serves the page). It also manages remote hosts.
+   * The daemon on this machine (desktop: the one running for SENTINEL_HOME; PWA: the daemon
+   * that serves the page). It also manages remote hosts. Called again after every connection
+   * loss, since a restarted daemon has a new address and token; it throws while none runs.
    */
   localDaemon(): Promise<DaemonTarget>;
+  /** Starts the local daemon (desktop); the UI offers it while none is running. */
+  startDaemon?(): Promise<void>;
   /** Prefix for relative daemon URLs (the PWA's base path); "" when targets carry full URLs. */
   basePath: string;
   /**

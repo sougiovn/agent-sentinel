@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { useDaemon } from "../daemon/context";
 import { usePlatform } from "../platform";
 import { INPUT_CLS, UiButton } from "../components/primitives";
+import { StartDaemonButton } from "./indicators";
 
 function CenteredCard(props: { children: JSX.Element }) {
   return (
@@ -24,7 +25,7 @@ function Brand(props: { subtitle: string }) {
   );
 }
 
-/** Holds the app back until the local daemon's address is known. */
+/** Holds the app back until the local daemon first answers; it keeps looking in the background. */
 export function DaemonGate(props: { children?: JSX.Element }) {
   const daemon = useDaemon();
   return (
@@ -37,7 +38,8 @@ export function DaemonGate(props: { children?: JSX.Element }) {
             <pre class="whitespace-pre-wrap break-words rounded-md border border-border bg-background p-3 font-mono text-xs text-red-300">
               {daemon.readinessError()}
             </pre>
-            <UiButton size="lg" class="w-full" onClick={() => daemon.retry()}>
+            <StartDaemonButton size="lg" class="w-full" />
+            <UiButton size="lg" variant="secondary" class="w-full" onClick={() => daemon.retry()}>
               Retry
             </UiButton>
           </CenteredCard>
@@ -82,7 +84,7 @@ export function AuthScreen() {
         when={platform.setToken}
         fallback={
           <CenteredCard>
-            <Brand subtitle="The daemon rejected this app's token. Restart the app, or run `sentinel restart`." />
+            <Brand subtitle="The daemon rejected this app's token. Run `sentinel restart`, then retry." />
             <UiButton size="lg" class="w-full" onClick={() => daemon.setAuthRequired(false)}>
               Retry
             </UiButton>

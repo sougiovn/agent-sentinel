@@ -1,7 +1,6 @@
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -19,7 +18,7 @@ pub struct DaemonConnectionInfo {
 }
 
 struct DesktopState {
-    conn: Mutex<DaemonConnectionInfo>,
+    home: PathBuf,
 }
 
 fn default_sentinel_home() -> PathBuf {
@@ -52,7 +51,14 @@ fn user_path() -> String {
             dirs.push(home.join(d).display().to_string());
         }
     }
-    for d in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+    for d in [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ] {
         dirs.push(d.to_string());
     }
     if let Ok(cur) = std::env::var("PATH") {
@@ -139,18 +145,27 @@ fn failed(home: &Path, error: String) -> DaemonConnectionInfo {
     }
 }
 
+/// The daemon writes the connection file on every start (new port and token), so it is read
+/// again on each call rather than cached.
+fn live_connection(home: &Path) -> Result<DaemonConnectionInfo, String> {
+    if UnixStream::connect(home.join("sentinel.sock")).is_err() {
+        return Err("The Sentinel daemon is not running.".into());
+    }
+    match read_connection_file(home) {
+        Some((url, token)) => Ok(connection(home, url, token)),
+        None => Err(
+            "The Sentinel daemon is running without an HTTP listener. Run `sentinel restart`."
+                .into(),
+        ),
+    }
+}
+
 /// Attaches to the daemon for this SENTINEL_HOME, or starts one detached (`setsid`) so closing
 /// the window never stops agents, terminals or pollers.
 fn ensure_daemon(home: &Path) -> DaemonConnectionInfo {
     let socket = home.join("sentinel.sock");
     if UnixStream::connect(&socket).is_ok() {
-        return match read_connection_file(home) {
-            Some((url, token)) => connection(home, url, token),
-            None => failed(
-                home,
-                "The Sentinel daemon is running without an HTTP listener. Run `sentinel restart`, then reopen the app.".into(),
-            ),
-        };
+        return live_connection(home).unwrap_or_else(|err| failed(home, err));
     }
 
     let _ = std::fs::create_dir_all(home);
@@ -208,24 +223,34 @@ unsafe extern "C" {
     fn libc_setsid() -> i32;
 }
 
+/// Never starts a daemon: one the user stopped stays stopped until they ask (`start_daemon`).
 #[tauri::command]
 fn daemon_connection(state: tauri::State<'_, DesktopState>) -> DaemonConnectionInfo {
-    state.conn.lock().unwrap().clone()
+    live_connection(&state.home).unwrap_or_else(|err| failed(&state.home, err))
+}
+
+/// Starting can wait up to 10s for the daemon, so it runs off the main thread.
+#[tauri::command]
+async fn start_daemon(app: tauri::AppHandle) -> DaemonConnectionInfo {
+    let home = app.state::<DesktopState>().home.clone();
+    let start_home = home.clone();
+    tauri::async_runtime::spawn_blocking(move || ensure_daemon(&start_home))
+        .await
+        .unwrap_or_else(|err| failed(&home, err.to_string()))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let home = default_sentinel_home();
-    let conn = ensure_daemon(&home);
+    // A failure here shows up as "not running" in the UI; its Start button retries and reports it.
+    let _ = ensure_daemon(&home);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .manage(DesktopState {
-            conn: Mutex::new(conn),
-        })
-        .invoke_handler(tauri::generate_handler![daemon_connection])
+        .manage(DesktopState { home })
+        .invoke_handler(tauri::generate_handler![daemon_connection, start_daemon])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("Agent Sentinel");

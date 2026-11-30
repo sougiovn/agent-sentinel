@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { isUnreachable } from "../src/daemon/client";
 import { createDaemonConnection } from "../src/daemon/connection";
 
 function recorder(status = 200) {
@@ -27,22 +28,40 @@ describe("daemon connection", () => {
     expect(urls).toEqual(["http://remote/api/sessions?token=rt", "http://local/api/remotes", "http://local/api/sessions"]);
   });
 
-  test("only the local daemon's 401 asks for a token", async () => {
+  test("only the local daemon's 401s and lost connections are reported", async () => {
     const { fetch } = recorder(401);
-    let unauthorized = 0;
+    const failures: string[] = [];
     const conn = createDaemonConnection({
       basePath: "",
       localDaemon: async () => ({ baseUrl: "http://local", token: null }),
       fetch,
     });
-    conn.onUnauthorized(() => unauthorized++);
+    conn.onLocalFailure((f) => failures.push(f));
     await conn.resolveLocal();
 
     await conn.api.status().catch(() => {});
-    expect(unauthorized).toBe(1);
+    expect(failures).toEqual(["unauthorized"]);
     conn.setActiveHost({ id: "r1", name: "Remote", baseUrl: "http://remote", token: null });
     await conn.api.status().catch(() => {});
-    expect(unauthorized).toBe(1);
+    await conn.localApi.listRemotes().catch(() => {});
+    expect(failures).toEqual(["unauthorized", "unauthorized"]);
+  });
+
+  test("a request that gets no answer fails with DaemonUnreachableError", async () => {
+    const failures: string[] = [];
+    const conn = createDaemonConnection({
+      basePath: "",
+      localDaemon: async () => ({ baseUrl: "http://local", token: null }),
+      fetch: (async () => {
+        throw new TypeError("Failed to fetch");
+      }) as unknown as typeof globalThis.fetch,
+    });
+    conn.onLocalFailure((f) => failures.push(f));
+    await conn.resolveLocal();
+
+    const err = await conn.api.status().catch((e: unknown) => e);
+    expect(isUnreachable(err)).toBe(true);
+    expect(failures).toEqual(["unreachable"]);
   });
 
   test("setToken stores it through the platform and re-resolves the local daemon", async () => {

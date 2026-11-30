@@ -30,6 +30,11 @@ async function tauriLocalDaemon(): Promise<DaemonTarget> {
   return { baseUrl: info.url.replace(/\/+$/, ""), token: info.token };
 }
 
+async function tauriStartDaemon(): Promise<void> {
+  const info = await invoke<DaemonConnectionInfo>("start_daemon");
+  if (info.error) throw new Error(info.error);
+}
+
 let notifyAllowed: Promise<boolean> | null = null;
 
 function tauriNotify(title: string, body: string): void {
@@ -45,6 +50,7 @@ const tauriPlatform: Platform = {
   kind: "desktop",
   basePath: "",
   localDaemon: tauriLocalDaemon,
+  startDaemon: tauriStartDaemon,
   openExternal: (url) => void openUrl(url),
   copyText: (text) => writeText(text),
   notify: tauriNotify,

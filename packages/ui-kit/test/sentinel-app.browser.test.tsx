@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { SentinelApp, type ShellView } from "../src/app/SentinelApp";
+import type { DaemonTarget } from "../src/daemon/client";
+import { createDaemonConnection } from "../src/daemon/connection";
 import { useSessions } from "../src/daemon/context";
-import { FakeWebSocket, fakeConnection, fakePlatform, type FakeDaemonOptions } from "./fake-daemon";
+import type { Platform } from "../src/platform";
+import { FakeWebSocket, fakeConnection, fakeNetwork, fakePlatform, type FakeDaemonOptions } from "./fake-daemon";
 import { session } from "./fixtures";
 
 // The suite runs once per viewport instance in vitest.config.ts.
@@ -38,6 +41,51 @@ function mount(options: FakeDaemonOptions & { views?: number } = {}) {
     container,
   );
   return { platform, connection };
+}
+
+/**
+ * A local daemon that can restart: `restart` brings it up at another address and token (like
+ * `sentinel restart` does) and `stop` takes it down; the platform resolves whatever runs now.
+ */
+function mountRestartable(first: FakeDaemonOptions, overrides: Partial<Platform> = {}) {
+  const net = fakeNetwork();
+  let target: DaemonTarget | null = { baseUrl: "http://a.test", token: "t1" };
+  net.up("http://a.test", { requireToken: "t1", ...first });
+  const platform = fakePlatform({
+    localDaemon: async () => {
+      if (!target) throw new Error("The Sentinel daemon is not running.");
+      return target;
+    },
+    ...overrides,
+  });
+  const connection = createDaemonConnection({ ...platform, fetch: net.fetch });
+  dispose = render(() => <SentinelApp platform={platform} connection={connection} views={views(4)} />, container);
+  return {
+    connection,
+    restart(baseUrl: string, token: string, options: FakeDaemonOptions = {}) {
+      if (target) net.down(target.baseUrl);
+      net.up(baseUrl, { requireToken: token, ...options });
+      target = { baseUrl, token };
+    },
+    stop() {
+      if (target) net.down(target.baseUrl);
+      target = null;
+    },
+  };
+}
+
+async function openStream(url: string): Promise<FakeWebSocket> {
+  const ws = await vi.waitFor(() => {
+    const latest = FakeWebSocket.latest();
+    expect(latest?.url).toBe(url);
+    return latest!;
+  });
+  ws.open();
+  return ws;
+}
+
+function sessionCount(): string | null | undefined {
+  return $('[data-testid="session-count"]')?.textContent;
 }
 
 const $ = (selector: string) => container.querySelector(selector);
@@ -135,5 +183,90 @@ describe("<SentinelApp>", () => {
     await vi.waitFor(() => expect($('[data-screen="auth"]')).toBeNull());
     expect(platform.tokens).toEqual(["s3cret"]);
     await vi.waitFor(() => expect($('[data-testid="session-count"]')).not.toBeNull());
+  });
+
+  test("a stored token the daemon rejects still reaches the auth screen", async () => {
+    const platform = fakePlatform();
+    platform.setToken!("wrong");
+    const connection = fakeConnection(platform, { requireToken: "s3cret" });
+    dispose = render(() => <SentinelApp platform={platform} connection={connection} views={views(4)} />, container);
+    await vi.waitFor(() => expect($('[data-screen="auth"] input')).not.toBeNull());
+    expect(FakeWebSocket.instances).toHaveLength(0);
+  });
+});
+
+describe("<SentinelApp> when the daemon restarts", () => {
+  test("follows it to its new address and token, refetches, and clears the protocol banner", async () => {
+    const d = mountRestartable({ protocolVersion: 0, sessions: [session("a")] });
+    await vi.waitFor(() => expect($('[data-banner="protocol"]')).not.toBeNull());
+    const first = await openStream("ws://a.test/ws?token=t1");
+    expect(sessionCount()).toBe("1");
+
+    d.restart("http://b.test", "t2", { sessions: [session("a"), session("b")] });
+    first.drop();
+    await vi.waitFor(() => expect($('[data-banner="offline"]')?.textContent).toContain("Reconnecting…"));
+    await openStream("ws://b.test/ws?token=t2");
+
+    await vi.waitFor(() => expect(sessionCount()).toBe("2"));
+    await vi.waitFor(() => expect($('[data-banner="protocol"]')).toBeNull());
+    await vi.waitFor(() => expect($('[data-banner="offline"]')).toBeNull());
+    expect($('[data-screen="auth"]')).toBeNull();
+    expect(FakeWebSocket.instances.filter((ws) => ws.readyState !== FakeWebSocket.CLOSED)).toHaveLength(1);
+  });
+
+  test("a 401 from a rotated token re-resolves instead of asking for one", async () => {
+    const d = mountRestartable({ sessions: [session("a")] });
+    await openStream("ws://a.test/ws?token=t1");
+    await vi.waitFor(() => expect(sessionCount()).toBe("1"));
+
+    d.restart("http://a.test", "t2", { sessions: [session("a"), session("b")] });
+    await d.connection.api.listPrs().catch(() => {});
+    await openStream("ws://a.test/ws?token=t2");
+
+    await vi.waitFor(() => expect(sessionCount()).toBe("2"));
+    expect($('[data-screen="auth"]')).toBeNull();
+  });
+
+  test("offers to start a stopped daemon and reconnects once it runs", async () => {
+    let starts = 0;
+    let d: ReturnType<typeof mountRestartable> | undefined;
+    d = mountRestartable(
+      { sessions: [session("a")] },
+      {
+        startDaemon: async () => {
+          starts++;
+          d!.restart("http://b.test", "t2", { sessions: [session("a"), session("b")] });
+        },
+      },
+    );
+    const first = await openStream("ws://a.test/ws?token=t1");
+
+    d.stop();
+    first.drop();
+    const banner = await vi.waitFor(() => {
+      const el = $('[data-banner="offline"]');
+      expect(el?.getAttribute("data-state")).toBe("daemon_down");
+      return el!;
+    });
+    expect(banner.textContent).toContain("Daemon not running · retrying");
+    const start = [...banner.querySelectorAll("button")].find((b) => b.textContent === "Start daemon");
+    expect(start).toBeDefined();
+    start!.click();
+
+    await vi.waitFor(() => expect(starts).toBe(1));
+    await openStream("ws://b.test/ws?token=t2");
+    await vi.waitFor(() => expect(sessionCount()).toBe("2"));
+    await vi.waitFor(() => expect($('[data-banner="offline"]')).toBeNull());
+  });
+
+  test("no Start button where the platform can't start the daemon", async () => {
+    const d = mountRestartable({});
+    const first = await openStream("ws://a.test/ws?token=t1");
+    d.stop();
+    first.drop();
+    await vi.waitFor(() =>
+      expect($('[data-banner="offline"]')?.getAttribute("data-state")).toBe("daemon_down"),
+    );
+    expect($('[data-banner="offline"] button')).toBeNull();
   });
 });

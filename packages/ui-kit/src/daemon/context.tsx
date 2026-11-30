@@ -4,6 +4,7 @@ import { usePlatform } from "../platform";
 import { createDaemonConnection, type DaemonConnection } from "./connection";
 import { openEventStream, type EventStream } from "./events";
 import type { PendingApproval, QueuedPrompt, SessionSummary, TimelineItem } from "./generated/protocol";
+import { createLocalRecovery, type DaemonLinkState } from "./recovery";
 import { createDaemonStore, type DaemonNotification, type DaemonStore } from "./store";
 
 export type DaemonReadiness = "pending" | "ready" | "error";
@@ -12,10 +13,15 @@ export type DaemonContextValue = DaemonStore & {
   connection: DaemonConnection;
   api: DaemonConnection["api"];
   localApi: DaemonConnection["localApi"];
-  /** Whether the local daemon's address is known yet (desktop: the shell hands it over). */
+  /** Whether the local daemon has answered yet; "error" until it does, while retrying. */
   readiness: Accessor<DaemonReadiness>;
   readinessError: Accessor<string | null>;
+  /** "connected" also while the first connect is still under way; the UI only flags losses. */
+  connectionState: Accessor<DaemonLinkState>;
+  /** Looks for the local daemon again now instead of waiting for the next backoff step. */
   retry(): void;
+  /** Present when the platform can start the local daemon. Failures go to `onError`. */
+  startDaemon?: () => Promise<void>;
   /** Stores a token for the local daemon, checks it against `/api/status`, and reconnects. */
   submitToken(token: string): Promise<void>;
 };
@@ -27,8 +33,6 @@ export interface DaemonProviderProps {
   connection?: DaemonConnection;
   onError?: (message: string) => void;
   onNotification?: (notification: DaemonNotification) => void;
-  /** Event stream reconnect delay. */
-  retryMs?: number;
   children?: JSX.Element;
 }
 
@@ -49,23 +53,36 @@ export function DaemonProvider(props: DaemonProviderProps): JSX.Element {
   const [readinessError, setReadinessError] = createSignal<string | null>(null);
   let stream: EventStream | null = null;
 
-  const resolve = () => {
-    if (readiness() !== "pending") setReadiness("pending");
-    conn.resolveLocal().then(
-      () => {
-        setReadinessError(null);
-        setReadiness("ready");
-        void store.refreshRemotes();
-      },
-      (err: unknown) => {
-        setReadinessError(err instanceof Error ? err.message : String(err));
-        setReadiness("error");
-      },
-    );
+  const markReady = () => {
+    if (readiness() === "ready") return;
+    setReadinessError(null);
+    setReadiness("ready");
+    void store.refreshRemotes();
   };
-  resolve();
+  const recovery = createLocalRecovery(conn, {
+    onReconnected() {
+      markReady();
+      store.reconnect();
+    },
+    onUnauthorized() {
+      markReady();
+      store.setAuthRequired(true);
+    },
+    onDown(error) {
+      // Once the app has shown data it stays up, with the offline banner, while the daemon is gone.
+      if (readiness() === "ready") return;
+      setReadinessError(error);
+      setReadiness("error");
+    },
+  });
+  recovery.start();
+  onCleanup(() => recovery.dispose());
 
-  onCleanup(conn.onUnauthorized(() => store.setAuthRequired(true)));
+  onCleanup(
+    conn.onLocalFailure(() => {
+      if (!store.authRequired()) recovery.recover();
+    }),
+  );
 
   // The stream follows the active host and the token; it stays closed while the daemon wants a
   // token, and a submitted token reopens it.
@@ -79,15 +96,25 @@ export function DaemonProvider(props: DaemonProviderProps): JSX.Element {
     ({ ready, auth }) => {
       store.setEventStream("connecting");
       if (!ready || auth) return;
+      // The local daemon's stream leaves reconnecting to `recovery`, which re-resolves the
+      // address first; a remote host's address is fixed, so its stream retries by itself.
+      const local = conn.isLocal();
+      if (!local) recovery.stop();
       void store.refreshAll();
       const s = openEventStream(
         conn.client,
         {
           onEvent: store.applyEvent,
-          onOpen: () => void store.refreshAll(),
-          onConnectionChange: (up) => store.setEventStream(up ? "open" : "offline"),
+          onOpen: () => {
+            if (local) recovery.stop();
+            void store.refreshAll();
+          },
+          onConnectionChange: (up) => {
+            store.setEventStream(up ? "open" : "offline");
+            if (!up && local) recovery.recover();
+          },
         },
-        props.retryMs,
+        { retry: !local },
       );
       stream = s;
       return () => {
@@ -101,10 +128,17 @@ export function DaemonProvider(props: DaemonProviderProps): JSX.Element {
   onSettled(() => {
     const resume = () => {
       if (document.visibilityState === "hidden") return;
+      if (recovery.recovering()) {
+        recovery.recover(true);
+        return;
+      }
       stream?.reconnect();
       if (readiness() === "ready" && !store.authRequired()) void store.refreshAll();
     };
-    const onFocus = () => stream?.reconnect();
+    const onFocus = () => {
+      if (recovery.recovering()) recovery.recover(true);
+      else stream?.reconnect();
+    };
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("online", resume);
     window.addEventListener("focus", onFocus);
@@ -122,7 +156,18 @@ export function DaemonProvider(props: DaemonProviderProps): JSX.Element {
     localApi: conn.localApi,
     readiness,
     readinessError,
-    retry: resolve,
+    connectionState: recovery.state,
+    retry: () => recovery.recover(true),
+    startDaemon: platform.startDaemon
+      ? async () => {
+          try {
+            await platform.startDaemon?.();
+          } catch (err) {
+            props.onError?.(err instanceof Error ? err.message : String(err));
+          }
+          recovery.recover(true);
+        }
+      : undefined,
     async submitToken(token) {
       await conn.setToken(token);
       await conn.api.status();
@@ -197,6 +242,7 @@ export function useConnectionState() {
   const daemon = useDaemon();
   return {
     eventStream: daemon.eventStream,
+    state: daemon.connectionState,
     authRequired: daemon.authRequired,
     protocol: daemon.protocol,
     activeHost: daemon.activeHost,
