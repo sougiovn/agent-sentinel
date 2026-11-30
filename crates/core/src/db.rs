@@ -5,9 +5,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
-    ActivityItem, AgentKind, DraftRequest, HumanCommentRow, PendingApproval, PermissionMode,
-    PrEventRow, PrListEntry, PrRow, RoutineRunRow, RuntimeKind, SessionStatus, SessionSummary,
-    SessionUsage, TicketRow, TimelineItem,
+    ActivityItem, AgentKind, BotProfile, DraftRequest, HumanCommentRow, PendingApproval,
+    PermissionMode, PrEventRow, PrListEntry, PrRow, PromptImage, RoomConcurrencyMode, RoomMessage,
+    RoomSenderKind, RoutineRunRow, RuntimeKind, SessionConfigOptionInfo, SessionStatus,
+    SessionSummary, SessionUsage, TicketRow, TimelineItem,
 };
 
 pub const EVENTS_PER_PR: usize = 50;
@@ -224,7 +225,95 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN usage_json TEXT;
     "#,
+    // 14 — Multi-Agent Rooms, Bot Personas & Persisted ACP Config Options
+    r#"
+    ALTER TABLE sessions ADD COLUMN config_options_json TEXT;
+
+    CREATE TABLE bots (
+      id TEXT PRIMARY KEY,
+      slug TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      avatar TEXT NOT NULL DEFAULT '🤖',
+      color TEXT NOT NULL DEFAULT 'emerald',
+      agent TEXT NOT NULL,
+      model TEXT,
+      effort TEXT,
+      permission_mode TEXT NOT NULL DEFAULT 'ask',
+      role TEXT NOT NULL DEFAULT '',
+      can_edit INTEGER NOT NULL DEFAULT 1,
+      instructions_md TEXT NOT NULL DEFAULT '',
+      instructions_path TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE rooms (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      cwd TEXT NOT NULL,
+      worktree_path TEXT,
+      worktree_branch TEXT,
+      concurrency_mode TEXT NOT NULL DEFAULT 'serial',
+      max_bot_hops INTEGER NOT NULL DEFAULT 6,
+      paused INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE room_members (
+      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      bot_id TEXT NOT NULL REFERENCES bots(id),
+      handle TEXT NOT NULL,
+      session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+      last_seen_seq INTEGER NOT NULL DEFAULT 0,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (room_id, handle)
+    );
+    CREATE UNIQUE INDEX room_members_session ON room_members(session_id);
+
+    CREATE TABLE room_messages (
+      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      seq INTEGER NOT NULL,
+      id TEXT NOT NULL UNIQUE,
+      sender_kind TEXT NOT NULL,
+      sender_handle TEXT,
+      sender_name TEXT,
+      sender_session_id TEXT,
+      reply_to_msg_id TEXT,
+      mentions_json TEXT NOT NULL DEFAULT '[]',
+      text TEXT NOT NULL,
+      images_json TEXT NOT NULL DEFAULT '[]',
+      hop_count INTEGER NOT NULL DEFAULT 0,
+      ts_ms INTEGER NOT NULL,
+      PRIMARY KEY (room_id, seq)
+    );
+    CREATE INDEX room_messages_room_ts ON room_messages(room_id, ts_ms);
+    "#,
 ];
+
+#[derive(Debug, Clone)]
+pub struct RoomDbRow {
+    pub id: String,
+    pub title: String,
+    pub cwd: String,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub concurrency_mode: RoomConcurrencyMode,
+    pub max_bot_hops: u32,
+    pub paused: bool,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoomMemberDbRow {
+    pub room_id: String,
+    pub bot_id: String,
+    pub handle: String,
+    pub session_id: String,
+    pub last_seen_seq: i64,
+    pub joined_at_ms: i64,
+}
 
 #[derive(Debug, Clone)]
 pub struct PushSubscriptionRow {
@@ -450,6 +539,21 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_session_config_options(
+        &self,
+        session_id: &str,
+        opts: &[SessionConfigOptionInfo],
+        now_ms: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let payload = serde_json::to_string(opts)?;
+        conn.execute(
+            "UPDATE sessions SET config_options_json = ?2, updated_at = ?3 WHERE session_id = ?1",
+            params![session_id, payload, now_ms],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM acp_events WHERE session_id = ?1", params![session_id])?;
@@ -468,7 +572,8 @@ impl Store {
               s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
-              s.usage_json
+              s.usage_json,
+              s.config_options_json
             FROM sessions s
             ORDER BY COALESCE(s.updated_at, s.created_at, 0) DESC, s.session_id ASC
             "#,
@@ -491,7 +596,8 @@ impl Store {
               s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
-              s.usage_json
+              s.usage_json,
+              s.config_options_json
             FROM sessions s
             WHERE s.session_id = ?1
             "#,
@@ -1362,6 +1468,11 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         .as_deref()
         .and_then(|raw| serde_json::from_str::<SessionUsage>(raw).ok())
         .filter(|u| !u.is_empty());
+    let config_options_json: Option<String> = r.get(20)?;
+    let config_options = config_options_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Vec<SessionConfigOptionInfo>>(raw).ok())
+        .unwrap_or_default();
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
     let status = match state_str.as_str() {
@@ -1396,7 +1507,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         pending_approvals: pending_approvals.max(0) as usize,
         queued_prompts: 0,
         usage,
-        config_options: Vec::new(),
+        config_options,
     })
 }
 
@@ -1488,6 +1599,462 @@ impl Store {
         let n: i64 = conn.query_row("SELECT COUNT(*) FROM push_subscriptions", [], |r| r.get(0))?;
         Ok(n.max(0) as usize)
     }
+
+    // --------------------------------------------------------
+    // Bots (Personas & AGENT.md Specs)
+    // --------------------------------------------------------
+
+    pub fn list_bots(&self) -> Result<Vec<BotProfile>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, slug, name, avatar, color, agent, model, effort, permission_mode,
+                    role, can_edit, instructions_md, instructions_path, created_at, updated_at
+             FROM bots ORDER BY name COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt
+            .query_map([], map_bot_profile)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_bot(&self, id: &str) -> Result<Option<BotProfile>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, slug, name, avatar, color, agent, model, effort, permission_mode,
+                    role, can_edit, instructions_md, instructions_path, created_at, updated_at
+             FROM bots WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![id], map_bot_profile).optional()?)
+    }
+
+    pub fn get_bot_by_slug(&self, slug: &str) -> Result<Option<BotProfile>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, slug, name, avatar, color, agent, model, effort, permission_mode,
+                    role, can_edit, instructions_md, instructions_path, created_at, updated_at
+             FROM bots WHERE slug = ?1",
+        )?;
+        Ok(stmt.query_row(params![slug], map_bot_profile).optional()?)
+    }
+
+    pub fn upsert_bot(&self, bot: &BotProfile) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO bots (
+                id, slug, name, avatar, color, agent, model, effort, permission_mode,
+                role, can_edit, instructions_md, instructions_path, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             ON CONFLICT(id) DO UPDATE SET
+                slug = excluded.slug,
+                name = excluded.name,
+                avatar = excluded.avatar,
+                color = excluded.color,
+                agent = excluded.agent,
+                model = excluded.model,
+                effort = excluded.effort,
+                permission_mode = excluded.permission_mode,
+                role = excluded.role,
+                can_edit = excluded.can_edit,
+                instructions_md = excluded.instructions_md,
+                instructions_path = excluded.instructions_path,
+                updated_at = excluded.updated_at",
+            params![
+                bot.id,
+                bot.slug,
+                bot.name,
+                bot.avatar,
+                bot.color,
+                bot.agent.as_str(),
+                bot.model,
+                bot.effort,
+                bot.permission_mode.as_str(),
+                bot.role,
+                if bot.can_edit { 1 } else { 0 },
+                bot.instructions_md,
+                bot.instructions_path,
+                bot.created_at_ms,
+                bot.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_bot(&self, id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let in_use: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM room_members WHERE bot_id = ?1",
+            params![id],
+            |r| r.get(0),
+        )?;
+        if in_use > 0 {
+            anyhow::bail!("bot is currently a member of {in_use} room(s); remove it from rooms first");
+        }
+        let n = conn.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    // --------------------------------------------------------
+    // Rooms, Members & Ordered Room Messages
+    // --------------------------------------------------------
+
+    pub fn list_rooms(&self) -> Result<Vec<RoomDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, cwd, worktree_path, worktree_branch, concurrency_mode,
+                    max_bot_hops, paused, created_at, updated_at
+             FROM rooms ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], map_room_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_room(&self, id: &str) -> Result<Option<RoomDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, cwd, worktree_path, worktree_branch, concurrency_mode,
+                    max_bot_hops, paused, created_at, updated_at
+             FROM rooms WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![id], map_room_row).optional()?)
+    }
+
+    pub fn upsert_room(&self, room: &RoomDbRow) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO rooms (
+                id, title, cwd, worktree_path, worktree_branch, concurrency_mode,
+                max_bot_hops, paused, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                cwd = excluded.cwd,
+                worktree_path = excluded.worktree_path,
+                worktree_branch = excluded.worktree_branch,
+                concurrency_mode = excluded.concurrency_mode,
+                max_bot_hops = excluded.max_bot_hops,
+                paused = excluded.paused,
+                updated_at = excluded.updated_at",
+            params![
+                room.id,
+                room.title,
+                room.cwd,
+                room.worktree_path,
+                room.worktree_branch,
+                room.concurrency_mode.as_str(),
+                room.max_bot_hops as i64,
+                if room.paused { 1 } else { 0 },
+                room.created_at_ms,
+                room.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn touch_room(&self, room_id: &str, now_ms: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE rooms SET updated_at = ?2 WHERE id = ?1",
+            params![room_id, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_room(&self, room_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM rooms WHERE id = ?1", params![room_id])?;
+        Ok(n > 0)
+    }
+
+    pub fn list_room_members(&self, room_id: &str) -> Result<Vec<RoomMemberDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT room_id, bot_id, handle, session_id, last_seen_seq, joined_at
+             FROM room_members WHERE room_id = ?1 ORDER BY joined_at ASC, handle ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![room_id], map_room_member_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_room_member_by_session(&self, session_id: &str) -> Result<Option<RoomMemberDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT room_id, bot_id, handle, session_id, last_seen_seq, joined_at
+             FROM room_members WHERE session_id = ?1",
+        )?;
+        Ok(stmt
+            .query_row(params![session_id], map_room_member_row)
+            .optional()?)
+    }
+
+    pub fn list_all_room_member_session_ids(&self) -> Result<HashSet<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT session_id FROM room_members")?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn add_room_member(&self, member: &RoomMemberDbRow) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO room_members (room_id, bot_id, handle, session_id, last_seen_seq, joined_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                member.room_id,
+                member.bot_id,
+                member.handle,
+                member.session_id,
+                member.last_seen_seq,
+                member.joined_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_room_member_cursor(
+        &self,
+        room_id: &str,
+        handle: &str,
+        last_seen_seq: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE room_members SET last_seen_seq = ?3 WHERE room_id = ?1 AND handle = ?2",
+            params![room_id, handle, last_seen_seq],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_room_member(&self, room_id: &str, handle: &str) -> Result<Option<RoomMemberDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let existing = conn
+            .prepare(
+                "SELECT room_id, bot_id, handle, session_id, last_seen_seq, joined_at
+                 FROM room_members WHERE room_id = ?1 AND handle = ?2",
+            )?
+            .query_row(params![room_id, handle], map_room_member_row)
+            .optional()?;
+        if existing.is_some() {
+            conn.execute(
+                "DELETE FROM room_members WHERE room_id = ?1 AND handle = ?2",
+                params![room_id, handle],
+            )?;
+        }
+        Ok(existing)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_room_message(
+        &self,
+        room_id: &str,
+        id: &str,
+        sender_kind: RoomSenderKind,
+        sender_handle: Option<&str>,
+        sender_name: Option<&str>,
+        sender_session_id: Option<&str>,
+        reply_to_msg_id: Option<&str>,
+        mentions: &[String],
+        text: &str,
+        images: &[PromptImage],
+        hop_count: i64,
+        ts_ms: i64,
+    ) -> Result<RoomMessage> {
+        let conn = self.conn.lock().unwrap();
+        let next_seq: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM room_messages WHERE room_id = ?1",
+            params![room_id],
+            |r| r.get(0),
+        )?;
+        let mentions_json = serde_json::to_string(mentions)?;
+        let images_json = serde_json::to_string(images)?;
+        conn.execute(
+            "INSERT INTO room_messages (
+                room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
+                reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                room_id,
+                next_seq,
+                id,
+                sender_kind.as_str(),
+                sender_handle,
+                sender_name,
+                sender_session_id,
+                reply_to_msg_id,
+                mentions_json,
+                text,
+                images_json,
+                hop_count,
+                ts_ms,
+            ],
+        )?;
+        conn.execute(
+            "UPDATE rooms SET updated_at = ?2 WHERE id = ?1",
+            params![room_id, ts_ms],
+        )?;
+        Ok(RoomMessage {
+            room_id: room_id.to_string(),
+            seq: next_seq,
+            id: id.to_string(),
+            sender_kind,
+            sender_handle: sender_handle.map(ToString::to_string),
+            sender_name: sender_name.map(ToString::to_string),
+            sender_session_id: sender_session_id.map(ToString::to_string),
+            reply_to_msg_id: reply_to_msg_id.map(ToString::to_string),
+            mentions: mentions.to_vec(),
+            text: text.to_string(),
+            images: images.to_vec(),
+            hop_count,
+            ts_ms,
+        })
+    }
+
+    pub fn list_room_messages(&self, room_id: &str) -> Result<Vec<RoomMessage>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
+                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+             FROM room_messages WHERE room_id = ?1 ORDER BY seq ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![room_id], map_room_message)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_room_messages_between(
+        &self,
+        room_id: &str,
+        after_seq: i64,
+        before_seq: i64,
+    ) -> Result<Vec<RoomMessage>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
+                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+             FROM room_messages
+             WHERE room_id = ?1 AND seq > ?2 AND seq < ?3
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![room_id, after_seq, before_seq], map_room_message)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn get_room_message_by_seq(
+        &self,
+        room_id: &str,
+        seq: i64,
+    ) -> Result<Option<RoomMessage>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
+                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+             FROM room_messages WHERE room_id = ?1 AND seq = ?2",
+        )?;
+        Ok(stmt
+            .query_row(params![room_id, seq], map_room_message)
+            .optional()?)
+    }
+
+    pub fn get_room_message_by_id(&self, id: &str) -> Result<Option<RoomMessage>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
+                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+             FROM room_messages WHERE id = ?1",
+        )?;
+        Ok(stmt.query_row(params![id], map_room_message).optional()?)
+    }
+
+    pub fn get_last_room_message(&self, room_id: &str) -> Result<Option<RoomMessage>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
+                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+             FROM room_messages WHERE room_id = ?1 ORDER BY seq DESC LIMIT 1",
+        )?;
+        Ok(stmt
+            .query_row(params![room_id], map_room_message)
+            .optional()?)
+    }
+}
+
+fn map_bot_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotProfile> {
+    let agent_s: String = r.get(5)?;
+    let perm_s: String = r.get(8)?;
+    Ok(BotProfile {
+        id: r.get(0)?,
+        slug: r.get(1)?,
+        name: r.get(2)?,
+        avatar: r.get(3)?,
+        color: r.get(4)?,
+        agent: AgentKind::from_str_loose(&agent_s).unwrap_or(AgentKind::Agy),
+        model: r.get(6)?,
+        effort: r.get(7)?,
+        permission_mode: PermissionMode::from_str_loose(&perm_s),
+        role: r.get(9)?,
+        can_edit: r.get::<_, i64>(10)? != 0,
+        instructions_md: r.get(11)?,
+        instructions_path: r.get(12)?,
+        created_at_ms: r.get(13)?,
+        updated_at_ms: r.get(14)?,
+    })
+}
+
+fn map_room_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoomDbRow> {
+    let conc_s: String = r.get(5)?;
+    let max_hops: i64 = r.get(6)?;
+    Ok(RoomDbRow {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        cwd: r.get(2)?,
+        worktree_path: r.get(3)?,
+        worktree_branch: r.get(4)?,
+        concurrency_mode: RoomConcurrencyMode::from_str_loose(&conc_s),
+        max_bot_hops: max_hops.clamp(1, 50) as u32,
+        paused: r.get::<_, i64>(7)? != 0,
+        created_at_ms: r.get(8)?,
+        updated_at_ms: r.get(9)?,
+    })
+}
+
+fn map_room_member_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoomMemberDbRow> {
+    Ok(RoomMemberDbRow {
+        room_id: r.get(0)?,
+        bot_id: r.get(1)?,
+        handle: r.get(2)?,
+        session_id: r.get(3)?,
+        last_seen_seq: r.get(4)?,
+        joined_at_ms: r.get(5)?,
+    })
+}
+
+fn map_room_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoomMessage> {
+    let kind_s: String = r.get(3)?;
+    let mentions_s: String = r.get(8)?;
+    let images_s: String = r.get(10)?;
+    Ok(RoomMessage {
+        room_id: r.get(0)?,
+        seq: r.get(1)?,
+        id: r.get(2)?,
+        sender_kind: RoomSenderKind::from_str_loose(&kind_s),
+        sender_handle: r.get(4)?,
+        sender_name: r.get(5)?,
+        sender_session_id: r.get(6)?,
+        reply_to_msg_id: r.get(7)?,
+        mentions: serde_json::from_str(&mentions_s).unwrap_or_default(),
+        text: r.get(9)?,
+        images: serde_json::from_str(&images_s).unwrap_or_default(),
+        hop_count: r.get(11)?,
+        ts_ms: r.get(12)?,
+    })
 }
 
 #[cfg(test)]
@@ -1521,7 +2088,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 13);
+        assert_eq!(store.schema_version().unwrap(), 14);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -1556,8 +2123,25 @@ mod tests {
             cached_write_tokens: Some(2_000),
         };
         store.update_session_usage("manual-1", &usage, 2500).unwrap();
+        let cfg_opts = vec![SessionConfigOptionInfo {
+            id: "model".into(),
+            name: "Model".into(),
+            description: None,
+            category: Some("model".into()),
+            current_value: "gemini-4-neon".into(),
+            options: vec![sentinel_protocol::SessionConfigChoice {
+                value: "gemini-4-neon".into(),
+                name: "Gemini 4 Neon".into(),
+                description: None,
+                group: None,
+            }],
+        }];
+        store
+            .update_session_config_options("manual-1", &cfg_opts, 2600)
+            .unwrap();
         let loaded = store.get_session("manual-1").unwrap().unwrap();
         assert_eq!(loaded.usage.as_ref(), Some(&usage));
+        assert_eq!(loaded.config_options, cfg_opts);
 
         store.delete_pr("github.com/a/b#1").unwrap();
         assert!(store.get_session("manual-1").unwrap().is_some());
@@ -1570,5 +2154,139 @@ mod tests {
         assert_eq!(store.count_push_subscriptions().unwrap(), 1);
         assert!(store.delete_push_subscription("https://push.example/1").unwrap());
         assert_eq!(store.count_push_subscriptions().unwrap(), 0);
+    }
+
+    #[test]
+    fn persists_bots_rooms_members_and_ordered_messages() {
+        let conn = Connection::open_in_memory().unwrap();
+        let store = Store::init(conn).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 14);
+
+        let bot = BotProfile {
+            id: "bot-1".into(),
+            slug: "architect".into(),
+            name: "Architect".into(),
+            avatar: "🏗️".into(),
+            color: "sky".into(),
+            agent: AgentKind::Agy,
+            model: Some("gemini-4-neon".into()),
+            effort: Some("high".into()),
+            permission_mode: PermissionMode::Ask,
+            role: "System architecture and design".into(),
+            can_edit: false,
+            instructions_md: "Design clean systems.".into(),
+            instructions_path: None,
+            created_at_ms: 1000,
+            updated_at_ms: 1000,
+        };
+        store.upsert_bot(&bot).unwrap();
+        assert_eq!(store.list_bots().unwrap().len(), 1);
+        assert_eq!(store.get_bot_by_slug("architect").unwrap().unwrap().id, "bot-1");
+
+        store
+            .upsert_session(
+                "sess-bot-1",
+                AgentKind::Agy,
+                RuntimeKind::Acp,
+                "/tmp/proj",
+                Some("Architect"),
+                PermissionMode::Ask,
+                Some("gemini-4-neon"),
+                Some("high"),
+                None,
+                None,
+                true,
+                1000,
+            )
+            .unwrap();
+
+        let room = RoomDbRow {
+            id: "room-1".into(),
+            title: "Design Room".into(),
+            cwd: "/tmp/proj".into(),
+            worktree_path: None,
+            worktree_branch: None,
+            concurrency_mode: RoomConcurrencyMode::Serial,
+            max_bot_hops: 6,
+            paused: false,
+            created_at_ms: 1000,
+            updated_at_ms: 1000,
+        };
+        store.upsert_room(&room).unwrap();
+        store
+            .add_room_member(&RoomMemberDbRow {
+                room_id: "room-1".into(),
+                bot_id: "bot-1".into(),
+                handle: "architect".into(),
+                session_id: "sess-bot-1".into(),
+                last_seen_seq: 0,
+                joined_at_ms: 1000,
+            })
+            .unwrap();
+
+        // Bot cannot be deleted while active in a room
+        assert!(store.delete_bot("bot-1").is_err());
+
+        let m1 = store
+            .append_room_message(
+                "room-1",
+                "msg-1",
+                RoomSenderKind::Human,
+                None,
+                Some("User"),
+                None,
+                None,
+                &["architect".into()],
+                "@architect hello",
+                &[],
+                0,
+                1100,
+            )
+            .unwrap();
+        let m2 = store
+            .append_room_message(
+                "room-1",
+                "msg-2",
+                RoomSenderKind::Bot,
+                Some("architect"),
+                Some("Architect"),
+                Some("sess-bot-1"),
+                Some("msg-1"),
+                &[],
+                "Hi there!",
+                &[],
+                0,
+                1200,
+            )
+            .unwrap();
+        let m3 = store
+            .append_room_message(
+                "room-1",
+                "msg-3",
+                RoomSenderKind::Human,
+                None,
+                Some("User"),
+                None,
+                None,
+                &[],
+                "Passive note",
+                &[],
+                0,
+                1300,
+            )
+            .unwrap();
+
+        assert_eq!((m1.seq, m2.seq, m3.seq), (1, 2, 3));
+        store.update_room_member_cursor("room-1", "architect", 2).unwrap();
+        assert_eq!(store.list_room_members("room-1").unwrap()[0].last_seen_seq, 2);
+
+        let delta = store.list_room_messages_between("room-1", 0, 3).unwrap();
+        assert_eq!(delta.len(), 2);
+        assert_eq!(delta[0].seq, 1);
+        assert_eq!(delta[1].seq, 2);
+
+        assert!(store.delete_room("room-1").unwrap());
+        assert!(store.list_room_messages("room-1").unwrap().is_empty());
+        assert!(store.delete_bot("bot-1").unwrap());
     }
 }

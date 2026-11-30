@@ -7,12 +7,17 @@ import {
   sessionStatusVariant,
   statusDotClass,
 } from "../lib/format";
-import type { SessionSummary } from "../lib/types";
+import type { RoomSummary, SessionSummary } from "../lib/types";
+import { botColorStyle } from "../lib/mentions";
 import { Badge, BottomSheet, INPUT_CLS, UiButton } from "../components/ui/primitives";
+
+type UnifiedListItem =
+  | { kind: "room"; id: string; cwd: string; updatedAt: number; room: RoomSummary }
+  | { kind: "session"; id: string; cwd: string; updatedAt: number; session: SessionSummary };
 
 interface RepoGroup {
   folder: string;
-  sessions: SessionSummary[];
+  items: UnifiedListItem[];
 }
 
 function TrashIcon() {
@@ -114,27 +119,140 @@ function SessionCard(props: {
   );
 }
 
+function RoomCard(props: {
+  room: RoomSummary;
+  onSelect: (roomId: string) => void;
+  onDelete: (room: RoomSummary) => void;
+}) {
+  const isRunning = () => Boolean(props.room.active_handle);
+  const dotClass = () =>
+    props.room.pending_approvals > 0
+      ? "bg-amber-400"
+      : isRunning()
+        ? "bg-sky-400 animate-pulse"
+        : props.room.paused
+          ? "bg-amber-400"
+          : "bg-emerald-400";
+
+  return (
+    <div
+      data-room-id={props.room.id}
+      class="flex items-stretch overflow-hidden rounded-xl border border-emerald-500/25 bg-card transition-colors"
+    >
+      <button
+        type="button"
+        onClick={() => props.onSelect(props.room.id)}
+        class="min-w-0 flex-1 p-3.5 text-left transition-colors active:bg-accent cursor-pointer touch-manipulation"
+      >
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${dotClass()}`} />
+            <span class="truncate text-sm font-semibold text-foreground">
+              {props.room.title || folderName(props.room.cwd)}
+            </span>
+          </div>
+          <span class="text-[11px] text-muted-foreground shrink-0">
+            {formatRelativeTime(props.room.last_message_ts_ms ?? props.room.updated_at_ms)}
+          </span>
+        </div>
+
+        <Show when={props.room.last_message_preview}>
+          {(preview) => (
+            <div class="mt-1.5 truncate text-xs text-muted-foreground">
+              <Show when={props.room.last_message_sender}>
+                {(sender) => (
+                  <span class="font-mono text-zinc-300 mr-1">{sender()}:</span>
+                )}
+              </Show>
+              {preview()}
+            </div>
+          )}
+        </Show>
+
+        <div class="mt-2 flex flex-wrap items-center gap-1.5">
+          <Badge variant="success">
+            Room · {props.room.members.length} bot{props.room.members.length === 1 ? "" : "s"}
+          </Badge>
+          <Show when={props.room.active_handle}>
+            {(h) => (
+              <Badge variant="info" class="font-mono">
+                @{h()} running
+              </Badge>
+            )}
+          </Show>
+          <Show when={props.room.handoff_paused}>
+            <Badge variant="warning">handoff paused</Badge>
+          </Show>
+          <Show when={props.room.paused}>
+            <Badge variant="warning">paused</Badge>
+          </Show>
+          <Show when={props.room.pending_approvals > 0}>
+            <Badge variant="warning">
+              {props.room.pending_approvals} approval
+              {props.room.pending_approvals === 1 ? "" : "s"}
+            </Badge>
+          </Show>
+          <For each={props.room.members.slice(0, 4)} keyed={(m) => m.handle}>
+            {(member) => (
+              <span
+                class={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] ${botColorStyle(member().color).badge}`}
+              >
+                <span>{member().avatar}</span>
+                <span>@{member().handle}</span>
+              </span>
+            )}
+          </For>
+          <Show when={props.room.members.length > 4}>
+            <span class="text-[10px] text-muted-foreground">
+              +{props.room.members.length - 4}
+            </span>
+          </Show>
+        </div>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => props.onDelete(props.room)}
+        aria-label={`Delete room ${props.room.title || folderName(props.room.cwd)}`}
+        title="Delete room"
+        class="flex w-11 shrink-0 items-center justify-center border-l border-border/60 text-muted-foreground transition-colors hover:bg-red-950/40 hover:text-red-400 active:bg-red-950/70 active:text-red-300 cursor-pointer touch-manipulation"
+      >
+        <TrashIcon />
+      </button>
+    </div>
+  );
+}
+
 export function SessionsTab(props: {
   sessions: SessionSummary[];
+  rooms: RoomSummary[];
+  botsCount: number;
   approvalsBySession: Record<string, number>;
   activeHostName: string;
   wsConnected: boolean;
   onSelectSession: (sessionId: string) => void;
+  onSelectRoom: (roomId: string) => void;
   onDeleteSession: (sessionId: string, opts?: { cleanupWorktree?: boolean }) => Promise<void>;
+  onDeleteRoom: (roomId: string) => Promise<void>;
   onNewSession: () => void;
+  onOpenBots: () => void;
   onRefresh: () => void;
 }) {
   const [query, setQuery] = createSignal("");
   const [doneExpanded, setDoneExpanded] = createSignal(false);
   const [pendingDeleteId, setPendingDeleteId] = createSignal<string | null>(null);
+  const [pendingDeleteRoomId, setPendingDeleteRoomId] = createSignal<string | null>(null);
   const [removeWorktree, setRemoveWorktree] = createSignal(false);
   const [deleting, setDeleting] = createSignal(false);
 
   const pendingDelete = createMemo(
     () => props.sessions.find((s) => s.id === pendingDeleteId()) ?? null,
   );
+  const pendingDeleteRoom = createMemo(
+    () => props.rooms.find((r) => r.id === pendingDeleteRoomId()) ?? null,
+  );
 
-  const filtered = createMemo(() => {
+  const filteredSessions = createMemo(() => {
     const q = query().trim().toLowerCase();
     const sorted = [...props.sessions].sort((a, b) => b.updated_at_ms - a.updated_at_ms);
     if (!q) return sorted;
@@ -147,26 +265,64 @@ export function SessionsTab(props: {
     );
   });
 
+  const filteredRooms = createMemo(() => {
+    const q = query().trim().toLowerCase();
+    const sorted = [...props.rooms].sort(
+      (a, b) => (b.last_message_ts_ms ?? b.updated_at_ms) - (a.last_message_ts_ms ?? a.updated_at_ms),
+    );
+    if (!q) return sorted;
+    return sorted.filter(
+      (r) =>
+        r.title.toLowerCase().includes(q) ||
+        r.cwd.toLowerCase().includes(q) ||
+        r.members.some(
+          (m) => m.handle.toLowerCase().includes(q) || m.name.toLowerCase().includes(q),
+        ),
+    );
+  });
+
   const activeGroups = createMemo<RepoGroup[]>(() => {
-    const map = new Map<string, SessionSummary[]>();
-    for (const s of filtered()) {
-      if (s.status === "exited") continue;
-      const key = folderName(s.cwd);
+    const combined: UnifiedListItem[] = [
+      ...filteredRooms().map((room) => ({
+        kind: "room" as const,
+        id: `room:${room.id}`,
+        cwd: room.cwd,
+        updatedAt: room.last_message_ts_ms ?? room.updated_at_ms,
+        room,
+      })),
+      ...filteredSessions()
+        .filter((s) => s.status !== "exited")
+        .map((session) => ({
+          kind: "session" as const,
+          id: `session:${session.id}`,
+          cwd: session.cwd,
+          updatedAt: session.updated_at_ms,
+          session,
+        })),
+    ].sort((a, b) => b.updatedAt - a.updatedAt);
+
+    const map = new Map<string, UnifiedListItem[]>();
+    for (const item of combined) {
+      const key = folderName(item.cwd);
       const list = map.get(key) ?? [];
-      list.push(s);
+      list.push(item);
       map.set(key, list);
     }
-    return Array.from(map.entries()).map(([folder, sessions]) => ({
+    return Array.from(map.entries()).map(([folder, items]) => ({
       folder,
-      sessions,
+      items,
     }));
   });
 
-  const doneSessions = createMemo(() => filtered().filter((s) => s.status === "exited"));
+  const doneSessions = createMemo(() => filteredSessions().filter((s) => s.status === "exited"));
 
   function openDeleteConfirm(s: SessionSummary) {
     setRemoveWorktree(false);
     setPendingDeleteId(s.id);
+  }
+
+  function openDeleteRoomConfirm(r: RoomSummary) {
+    setPendingDeleteRoomId(r.id);
   }
 
   async function confirmDelete() {
@@ -185,6 +341,20 @@ export function SessionsTab(props: {
     }
   }
 
+  async function confirmDeleteRoom() {
+    const target = pendingDeleteRoom();
+    if (!target || deleting()) return;
+    setDeleting(true);
+    try {
+      await props.onDeleteRoom(target.id);
+      setPendingDeleteRoomId(null);
+    } catch {
+      // Error banner is handled by parent
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   return (
     <div class="flex h-full min-h-0 flex-col">
       {/* Header */}
@@ -192,7 +362,7 @@ export function SessionsTab(props: {
         <div class="flex items-center justify-between gap-2">
           <div class="min-w-0">
             <div class="flex items-center gap-2">
-              <h1 class="text-lg font-bold tracking-tight text-foreground">Sessions</h1>
+              <h1 class="text-lg font-bold tracking-tight text-foreground">Chats</h1>
               <span
                 class={[
                   "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
@@ -210,6 +380,14 @@ export function SessionsTab(props: {
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
+            <UiButton
+              variant="secondary"
+              size="sm"
+              onClick={() => props.onOpenBots()}
+              title="Manage Bots & Personas"
+            >
+              🤖 {props.botsCount > 0 ? props.botsCount : "Bots"}
+            </UiButton>
             <UiButton variant="secondary" size="sm" onClick={() => props.onRefresh()}>
               ↻
             </UiButton>
@@ -224,26 +402,30 @@ export function SessionsTab(props: {
             type="search"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
-            placeholder="Search sessions, repos, branches…"
+            placeholder="Search rooms, sessions, bots, repos…"
             class={INPUT_CLS}
           />
         </div>
       </header>
 
-      {/* Session List */}
+      {/* Unified Rooms & Sessions List */}
       <div class="flex-1 min-h-0 overflow-y-auto scroll-touch px-3.5 py-3 space-y-4">
         <Show
           when={activeGroups().length > 0 || doneSessions().length > 0}
           fallback={
             <div class="flex flex-col items-center justify-center gap-3 py-14 text-center">
-              <div class="text-sm font-semibold text-foreground">No active sessions</div>
+              <div class="text-sm font-semibold text-foreground">No active chats or rooms</div>
               <div class="max-w-xs text-xs text-muted-foreground">
-                Launch Antigravity (agy), OpenCode, Codex, or Claude Code to start chatting from
-                your phone.
+                Start a 1:1 ACP session or create a Multi-Bot Room with custom personas.
               </div>
-              <UiButton size="lg" onClick={() => props.onNewSession()}>
-                + New Agent Session
-              </UiButton>
+              <div class="flex items-center gap-2">
+                <UiButton variant="secondary" size="lg" onClick={() => props.onOpenBots()}>
+                  🤖 Manage Bots
+                </UiButton>
+                <UiButton size="lg" onClick={() => props.onNewSession()}>
+                  + New Chat / Room
+                </UiButton>
+              </div>
             </div>
           }
         >
@@ -255,18 +437,33 @@ export function SessionsTab(props: {
                     {group().folder}
                   </h2>
                   <span class="text-[11px] text-muted-foreground">
-                    {group().sessions.length}
+                    {group().items.length}
                   </span>
                 </div>
                 <div class="space-y-2">
-                  <For each={group().sessions} keyed={(s) => s.id}>
-                    {(sess) => (
-                      <SessionCard
-                        session={sess()}
-                        approvalsCount={props.approvalsBySession[sess().id] ?? 0}
-                        onSelect={props.onSelectSession}
-                        onDelete={openDeleteConfirm}
-                      />
+                  <For each={group().items} keyed={(item) => item.id}>
+                    {(entry) => (
+                      <Show
+                        when={entry().kind === "room"}
+                        fallback={
+                          <SessionCard
+                            session={(entry() as Extract<UnifiedListItem, { kind: "session" }>).session}
+                            approvalsCount={
+                              props.approvalsBySession[
+                                (entry() as Extract<UnifiedListItem, { kind: "session" }>).session.id
+                              ] ?? 0
+                            }
+                            onSelect={props.onSelectSession}
+                            onDelete={openDeleteConfirm}
+                          />
+                        }
+                      >
+                        <RoomCard
+                          room={(entry() as Extract<UnifiedListItem, { kind: "room" }>).room}
+                          onSelect={props.onSelectRoom}
+                          onDelete={openDeleteRoomConfirm}
+                        />
+                      </Show>
                     )}
                   </For>
                 </div>
@@ -377,6 +574,59 @@ export function SessionsTab(props: {
                   onClick={() => void confirmDelete()}
                 >
                   {deleting() ? "Deleting…" : "Delete Session"}
+                </UiButton>
+              </div>
+            </div>
+          )}
+        </Show>
+      </BottomSheet>
+
+      {/* Delete Room Confirmation Sheet */}
+      <BottomSheet
+        open={pendingDeleteRoom() !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting()) setPendingDeleteRoomId(null);
+        }}
+        title="Delete Room"
+        description={
+          pendingDeleteRoom()
+            ? `${pendingDeleteRoom()!.members.length} bot(s)`
+            : undefined
+        }
+      >
+        <Show when={pendingDeleteRoom()}>
+          {(rm) => (
+            <div class="space-y-4 pb-2">
+              <div class="rounded-xl border border-border bg-background p-3 space-y-1">
+                <div class="text-sm font-semibold text-foreground break-words">
+                  {rm().title || folderName(rm().cwd)}
+                </div>
+                <div class="font-mono text-[11px] text-muted-foreground break-all">
+                  {rm().cwd}
+                </div>
+              </div>
+              <p class="text-xs leading-relaxed text-muted-foreground">
+                This stops all active bots in this room and permanently deletes the room and its
+                shared message log. Reusable bot personas are kept.
+              </p>
+              <div class="flex gap-2">
+                <UiButton
+                  variant="secondary"
+                  size="lg"
+                  class="flex-1"
+                  disabled={deleting()}
+                  onClick={() => setPendingDeleteRoomId(null)}
+                >
+                  Cancel
+                </UiButton>
+                <UiButton
+                  variant="destructive"
+                  size="lg"
+                  class="flex-1"
+                  disabled={deleting()}
+                  onClick={() => void confirmDeleteRoom()}
+                >
+                  {deleting() ? "Deleting…" : "Delete Room"}
                 </UiButton>
               </div>
             </div>
