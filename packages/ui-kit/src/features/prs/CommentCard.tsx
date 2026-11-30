@@ -4,10 +4,8 @@ import { CopyButton, ExternalLink } from "../../components/links";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { HumanCommentRow } from "../../daemon/generated/protocol";
-import { formatRelativeTime } from "../../lib/format";
+import { errorMessage, formatRelativeTime } from "../../lib/format";
 import { isCommentResolved } from "./grouping";
-import { errorMessage } from "./work";
-
 /**
  * A human review comment with its draft. Agents leave drafts via `sentinel draft`; the user edits
  * them here, copies the reply to post it on GitHub, and marks the comment resolved.

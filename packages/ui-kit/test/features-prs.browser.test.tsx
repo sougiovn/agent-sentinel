@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import type { PrListEntry, WatchPrResult } from "../src/daemon/generated/protocol";
 import { filterMyPrs, groupPrsByRepo, watchRefs } from "../src/features/prs/grouping";
-import { itemIdFromLink, prHash } from "../src/features/prs/work";
+import { itemIdFromLink, prHash } from "../src/app/route-selection";
 import { parseDeepLink } from "../src/app/deep-link";
 import { session } from "./fixtures";
 import {

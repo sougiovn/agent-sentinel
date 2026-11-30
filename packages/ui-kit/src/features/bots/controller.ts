@@ -9,8 +9,8 @@ export interface BotsManagerController {
 }
 
 /**
- * Apps create it next to their feature slots so `slots.rooms.openBotsManager` and the
- * `<BotsManagerProvider>` share one open state.
+ * `SentinelFeatures` creates one and hands it to both `slots.rooms.openBotsManager` and the
+ * `<BotsManagerProvider>`, so they share one open state.
  */
 export function createBotsManagerController(): BotsManagerController {
   const [isOpen, setIsOpen] = createSignal(false);

@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal, untrack } from "solid-js";
+import { For, Show, children, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { DaemonConnection } from "../daemon/connection";
 import { DaemonProvider, useDaemon } from "../daemon/context";
@@ -173,6 +173,10 @@ export function SentinelShell(props: SentinelShellProps) {
   const daemon = useDaemon();
   const [moreOpen, setMoreOpen] = createSignal(false);
   const chrome = createShellChrome();
+  // Resolved once: reading a JSX prop creates its elements again, and these are read in a
+  // condition and again in the markup.
+  const actions = children(() => props.actions);
+  const hostSwitcher = children(() => props.hostSwitcher);
 
   const views = createMemo(() => props.views);
   const activeId = createMemo(() => {
@@ -216,14 +220,14 @@ export function SentinelShell(props: SentinelShellProps) {
             {(view) => <SidebarItem view={view} active={activeId() === view.id} onSelect={() => select(view)} />}
           </For>
         </nav>
-        <Show when={props.hostSwitcher}>
-          <div class="shrink-0 border-t border-border p-2">{props.hostSwitcher}</div>
+        <Show when={hostSwitcher()}>
+          <div class="shrink-0 border-t border-border p-2">{hostSwitcher()}</div>
         </Show>
       </aside>
       <div class="flex min-w-0 flex-1 flex-col">
-        <Show when={props.actions}>
+        <Show when={actions()}>
           <header class="flex h-11 shrink-0 items-center justify-end gap-1.5 border-b border-border bg-card px-3">
-            {props.actions}
+            {actions()}
           </header>
         </Show>
         <ProtocolBanner />
@@ -234,10 +238,10 @@ export function SentinelShell(props: SentinelShellProps) {
 
   const narrow = () => (
     <div data-layout="narrow" class="flex min-h-0 flex-1 flex-col">
-      <Show when={(props.actions || props.hostSwitcher) && !chrome.immersive()}>
+      <Show when={(actions() || hostSwitcher()) && !chrome.immersive()}>
         <header class="safe-top-header no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-card px-2.5 pb-2">
-          {props.hostSwitcher}
-          <div class="ml-auto flex shrink-0 items-center gap-1.5">{props.actions}</div>
+          {hostSwitcher()}
+          <div class="ml-auto flex shrink-0 items-center gap-1.5">{actions()}</div>
         </header>
       </Show>
       <main class="flex min-h-0 flex-1 flex-col overflow-hidden">{main()}</main>

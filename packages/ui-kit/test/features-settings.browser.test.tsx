@@ -124,16 +124,28 @@ describe("settings", () => {
     expect((sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig).remotes).toEqual([remote]);
   });
 
-  test("Web Push is offered only when the platform has push", async () => {
+  test("Web Push subscribes the browser and registers it with the local daemon", async () => {
+    const body = { endpoint: "https://push.test/1", p256dh: "p", auth: "a", label: "test" };
+    let on = false;
     const push = {
       supported: () => true,
-      subscribed: vi.fn(async () => false),
-      subscribe: vi.fn(async () => {}),
-      unsubscribe: vi.fn(async () => {}),
+      subscribed: vi.fn(async () => on),
+      subscribe: vi.fn(async () => {
+        on = true;
+        return body;
+      }),
+      unsubscribe: vi.fn(async () => {
+        on = false;
+        return body.endpoint;
+      }),
     };
-    mountSettings({
+    const { requests } = mountSettings({
       platform: { push },
-      routes: { "GET /api/push/vapid-key": { enabled: true, public_key: "k", subscription_count: 0 } },
+      routes: {
+        "GET /api/push/vapid-key": { enabled: true, public_key: "k", subscription_count: 0 },
+        "POST /api/push/subscribe": { subscription_count: 1 },
+        "POST /api/push/unsubscribe": { removed: true },
+      },
     });
     await loaded();
     tap($('[data-settings-group="device"]')!);
@@ -144,9 +156,14 @@ describe("settings", () => {
     });
     await waitFor(() => expect(button("Enable push notifications", card).disabled).toBe(false));
     tap(button("Enable push notifications", card));
-    await waitFor(() => expect(push.subscribe).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(push.subscribe).toHaveBeenCalledWith("k"));
+    await waitFor(() => expect(sent("POST", "/api/push/subscribe", requests)[0]?.body).toEqual(body));
     await waitFor(() => expect(button("Send test push", card)).toBeDefined());
     expect($('[data-settings-card="token"]')).not.toBeNull();
+
+    tap(button("Unsubscribe", card));
+    await waitFor(() => expect(sent("POST", "/api/push/unsubscribe", requests)[0]?.body).toEqual({ endpoint: body.endpoint }));
+    await waitFor(() => expect(button("Enable push notifications", card)).toBeDefined());
   });
 
   test("without push the device group has no push section", async () => {

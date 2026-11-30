@@ -1,5 +1,6 @@
 import { createContext, useContext } from "solid-js";
 import type { DaemonTarget } from "./daemon/client";
+import type { PushSubscribeRequest } from "./daemon/generated/protocol";
 
 /**
  * What differs between the desktop app (Tauri) and the PWA. Shared code asks the platform
@@ -34,12 +35,17 @@ export interface Platform {
   /** OS-level notification for events the user should see while the window is in the background. */
   notify?(title: string, body: string): void;
 
-  /** Present when the platform can receive pushes with the window closed (PWA Web Push). */
+  /**
+   * Present when the platform can receive pushes with the window closed (PWA Web Push). It only
+   * talks to the browser; ui-kit registers the subscription with the local daemon.
+   */
   push?: {
     supported(): boolean;
     subscribed(): Promise<boolean>;
-    subscribe(): Promise<void>;
-    unsubscribe(): Promise<void>;
+    /** Asks for permission and subscribes this browser with the daemon's VAPID key. */
+    subscribe(vapidPublicKey: string): Promise<PushSubscribeRequest>;
+    /** Drops this browser's subscription; the endpoint it had, or null when there was none. */
+    unsubscribe(): Promise<string | null>;
   };
 }
 

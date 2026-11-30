@@ -3,8 +3,8 @@ import type { JSX } from "@solidjs/web";
 import type { RuntimeKind, SessionSummary, TerminalSummary } from "../daemon/generated/protocol";
 
 /**
- * Pieces the shared features render but that still live in each app: the diff viewer, the
- * terminal and the rooms chat move into ui-kit next, and then these slots go away.
+ * Pieces the features render through a seam rather than directly. `SentinelFeatures` fills them
+ * with the real diff viewer, terminal and rooms; tests swap in lighter stand-ins.
  */
 export interface FeatureSlots {
   renderDiff(props: { session: SessionSummary; prId: string | null; refreshTick: number }): JSX.Element;

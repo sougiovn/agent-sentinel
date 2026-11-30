@@ -53,7 +53,7 @@ function historyState(): { sentinelNav?: string } | null {
 
 function writeHash(hash: string, push = false): void {
   try {
-    // replaceState keeps history.state, which the PWA uses for its other pushed screens.
+    // replaceState keeps history.state, which the other pushed screens (terminal, list details) use.
     if (push) window.history.pushState({ sentinelNav: DETAIL_STATE }, "", hash);
     else window.history.replaceState(window.history.state, "", hash);
   } catch {

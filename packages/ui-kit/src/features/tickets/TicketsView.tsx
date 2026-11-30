@@ -7,21 +7,10 @@ import { SplitView } from "../../components/SplitView";
 import { useDaemon, useTickets } from "../../daemon/context";
 import type { TicketRow } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
-import { formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
-import {
-  DetailHeader,
-  EmptyState,
-  LIST_ROW_CLS,
-  ListHeader,
-  Notice,
-  PrChip,
-  SessionChip,
-  createRouteSelection,
-  errorMessage,
-  listRowState,
-  type RouteSelection,
-} from "../prs/work";
-
+import { errorMessage, formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
+import { PrChip, SessionChip } from "../../app/chips";
+import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
+import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState } from "../../components/panes";
 export type TicketFilter = "all" | "active" | "done";
 
 export const isTicketDone = (t: Pick<TicketRow, "last_status">) => t.last_status.toLowerCase() === "done";

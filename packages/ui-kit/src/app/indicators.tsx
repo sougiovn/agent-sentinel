@@ -107,7 +107,7 @@ export function OfflineBanner() {
   );
 }
 
-/** The active host, for the shell's host-switcher slot. Opening the remotes UI is up to the app. */
+/** The active host, for the shell's host-switcher slot; `RemotesHostSwitcher` wires it to the hosts manager. */
 export function HostSwitcherButton(props: { onClick: () => void; class?: string }) {
   const daemon = useDaemon();
   const isLocal = () => daemon.activeHost().id === "local";

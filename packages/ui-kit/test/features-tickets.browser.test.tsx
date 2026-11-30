@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import type { DaemonStatus } from "../src/daemon/generated/protocol";
-import { prHash } from "../src/features/prs/work";
+import { prHash } from "../src/app/route-selection";
 import { filterTickets } from "../src/features/tickets/TicketsView";
 import { session } from "./fixtures";
 import { $, $$, button, detail, expectLayout, find, prEntry, tap, ticketRow, useWorkHarness, wide } from "./helpers-work";

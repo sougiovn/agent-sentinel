@@ -1,0 +1,130 @@
+import { Show, createMemo } from "solid-js";
+import { useNavigation } from "../app/navigation";
+import { SentinelProviders, SentinelShell, type ShellView } from "../app/SentinelApp";
+import { UiButton } from "../components/primitives";
+import type { DaemonConnection } from "../daemon/connection";
+import { useDaemon } from "../daemon/context";
+import { useBreakpoint } from "../hooks/useBreakpoint";
+import type { Platform } from "../platform";
+import { agentsShellView } from "./agents/AgentsView";
+import { approvalsShellView } from "./approvals/Approvals";
+import { useNewSession } from "./context";
+import { CommandPaletteProvider, PaletteButton } from "./palette/CommandPalette";
+import { usePrPaletteCommands } from "./prs/commands";
+import { prsShellView } from "./prs/PrsView";
+import { RemotesHostSwitcher, remotesShellView } from "./remotes/RemotesManager";
+import { reposShellView } from "./repos/ReposView";
+import { routinesShellView } from "./routines/RoutinesView";
+import { SentinelFeatures } from "./SentinelFeatures";
+import { sessionsShellView } from "./sessions/SessionsView";
+import { settingsShellView } from "./settings/SettingsView";
+import { useTerminalPaletteCommands } from "./terminal/commands";
+import { useTerminalDrawer } from "./terminal/controller";
+import { TerminalDrawer } from "./terminal/TerminalDrawer";
+import { ticketsShellView } from "./tickets/TicketsView";
+
+export interface SentinelUiProps {
+  platform: Platform;
+  /** Built from the platform when omitted. */
+  connection?: DaemonConnection;
+  /** Bottom tabs on narrow screens before the rest move into "More". */
+  maxTabs?: number;
+}
+
+/**
+ * Every view, in one order for both apps. "Hosts" is last: wide screens drop it, since they
+ * switch hosts from the sidebar.
+ */
+export function sentinelShellViews(): ShellView[] {
+  return [
+    sessionsShellView(),
+    approvalsShellView(),
+    prsShellView(),
+    ticketsShellView(),
+    routinesShellView(),
+    reposShellView(),
+    agentsShellView(),
+    settingsShellView(),
+    remotesShellView(),
+  ];
+}
+
+function HeaderActions() {
+  const daemon = useDaemon();
+  const nav = useNavigation();
+  const drawer = useTerminalDrawer();
+  const newSession = useNewSession();
+  const approvals = () => daemon.approvalCount();
+  return (
+    <>
+      <Show when={approvals() > 0}>
+        <button
+          type="button"
+          data-header-approvals=""
+          onClick={() => nav.navigate("approvals")}
+          title="Open the approvals inbox"
+          class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/25"
+        >
+          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+          <span>
+            {approvals()} {approvals() === 1 ? "Approval" : "Approvals"}
+          </span>
+        </button>
+      </Show>
+      <PaletteButton />
+      <UiButton variant="outline" size="sm" data-header-terminal="" onClick={() => drawer.toggle()}>
+        {drawer.isOpen() ? "Hide Terminal" : "Terminal"} ({drawer.terminals().length})
+      </UiButton>
+      <UiButton variant="secondary" size="sm" onClick={() => void drawer.spawn()}>
+        + Shell
+      </UiButton>
+      <UiButton variant="default" size="sm" onClick={() => newSession.open()}>
+        + New Session
+      </UiButton>
+    </>
+  );
+}
+
+function FeatureCommands() {
+  useTerminalPaletteCommands();
+  usePrPaletteCommands();
+  return null;
+}
+
+function SentinelUiShell(props: { maxTabs?: number }) {
+  const bp = useBreakpoint();
+  const all = sentinelShellViews();
+  const views = createMemo(() => (bp.isWide() ? all.filter((v) => v.id !== "remotes") : all));
+  // Narrow screens get no header bar: each view has its own, and "Hosts" sits under More.
+  return (
+    <CommandPaletteProvider views={views()}>
+      <FeatureCommands />
+      <SentinelShell
+        views={views()}
+        maxTabs={props.maxTabs}
+        actions={
+          <Show when={bp.isWide()}>
+            <HeaderActions />
+          </Show>
+        }
+        hostSwitcher={
+          <Show when={bp.isWide()}>
+            <RemotesHostSwitcher class="w-full" />
+          </Show>
+        }
+        renderMain={(content) => <TerminalDrawer>{content}</TerminalDrawer>}
+      />
+    </CommandPaletteProvider>
+  );
+}
+
+/** The whole app: providers, features and the shell with every view. Each app passes its platform. */
+export function SentinelUi(props: SentinelUiProps) {
+  return (
+    <SentinelProviders platform={props.platform} connection={props.connection}>
+      <SentinelFeatures>
+        <SentinelUiShell maxTabs={props.maxTabs} />
+      </SentinelFeatures>
+    </SentinelProviders>
+  );
+}

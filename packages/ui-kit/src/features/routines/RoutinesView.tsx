@@ -6,20 +6,10 @@ import { SplitView } from "../../components/SplitView";
 import { useDaemon, useRoutines } from "../../daemon/context";
 import type { RoutineListEntry, RoutineRunRow } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
-import { formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
-import {
-  DetailHeader,
-  EmptyState,
-  LIST_ROW_CLS,
-  ListHeader,
-  Notice,
-  SessionChip,
-  createRouteSelection,
-  errorMessage,
-  listRowState,
-  type RouteSelection,
-} from "../prs/work";
-
+import { errorMessage, formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
+import { SessionChip } from "../../app/chips";
+import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
+import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState } from "../../components/panes";
 /** Invalid routines first (they need fixing), then by name. */
 export function sortRoutines(list: RoutineListEntry[]): RoutineListEntry[] {
   return [...list].sort((a, b) => Number(a.valid) - Number(b.valid) || a.name.localeCompare(b.name));

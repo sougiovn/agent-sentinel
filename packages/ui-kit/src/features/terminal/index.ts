@@ -1,3 +1,4 @@
+export { useTerminalPaletteCommands } from "./commands";
 export {
   TerminalDrawerContext,
   TerminalDrawerProvider,

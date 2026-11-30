@@ -16,7 +16,7 @@ export interface PaletteCommand {
 }
 
 /** Groups listed in this order; any other group follows, in the order it first appears. */
-export const PALETTE_GROUP_ORDER = ["Actions", "Views", "Sessions", "Rooms", "Hosts"];
+export const PALETTE_GROUP_ORDER = ["Actions", "Views", "Sessions", "Rooms", "Terminals", "Hosts"];
 
 /** Every whitespace-separated term must appear in the group, title, subtitle or keywords. */
 export function filterCommands(commands: PaletteCommand[], query: string): PaletteCommand[] {
@@ -53,13 +53,7 @@ export interface CommandPaletteController {
 export function createCommandPalette(): CommandPaletteController {
   const [isOpen, setIsOpen] = createSignal(false);
   const [sources, setSources] = createSignal<Array<() => PaletteCommand[]>>([]);
-  // The latest registration of an id wins: a component mounted twice (e.g. a JSX prop read twice)
-  // leaves the earlier copy registered, and the later one is the one on screen.
-  const commands = createMemo(() => {
-    const byId = new Map<string, PaletteCommand>();
-    for (const source of sources()) for (const cmd of source()) byId.set(cmd.id, cmd);
-    return [...byId.values()];
-  });
+  const commands = createMemo(() => sources().flatMap((source) => source()));
   return {
     isOpen,
     open: () => void setIsOpen(true),

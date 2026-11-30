@@ -18,6 +18,7 @@ import {
 import { groupTimelineItems, type ActivityGroupEntry } from "../../lib/timeline";
 import { ApprovalCard } from "../approvals/ApprovalCard";
 import { useFeatures } from "../context";
+import { PromoteRoomOverlay } from "../rooms/PromoteRoomOverlay";
 import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
 import { Composer } from "./Composer";
 import { attachDrawerSwipe } from "./drawer-swipe";
@@ -112,6 +113,7 @@ function LoadedSessionChat(props: {
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [actionsOpen, setActionsOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
+  const [promoteOpen, setPromoteOpen] = createSignal(false);
   const [drawerDrag, setDrawerDrag] = createSignal<{ progress: number | null; settling: boolean }>({
     progress: null,
     settling: false,
@@ -515,7 +517,13 @@ function LoadedSessionChat(props: {
 
       <ImageLightbox url={lightboxUrl()} onClose={() => setLightboxUrl(null)} />
 
-      <SessionInfoOverlay session={session()} open={infoOpen()} onOpenChange={setInfoOpen} onDelete={() => setDeleteOpen(true)} />
+      <SessionInfoOverlay
+        session={session()}
+        open={infoOpen()}
+        onOpenChange={setInfoOpen}
+        onDelete={() => setDeleteOpen(true)}
+        onPromote={() => setPromoteOpen(true)}
+      />
 
       <SideDrawer
         open={actionsOpen()}
@@ -591,6 +599,9 @@ function LoadedSessionChat(props: {
       </SideDrawer>
 
       <DeleteSessionOverlay session={deleteOpen() ? session() : null} onClose={() => setDeleteOpen(false)} />
+      <Show when={slots.rooms}>
+        <PromoteRoomOverlay session={promoteOpen() ? session() : null} onClose={() => setPromoteOpen(false)} />
+      </Show>
       <StepsOverlay group={openGroup()} onClose={() => setOpenGroupId(null)} />
     </div>
   );

@@ -483,7 +483,8 @@ export function useRemotesPaletteCommands(openManager: () => void) {
 
 /** The shell's host-switcher slot: the active host, opening the hosts manager. */
 export function RemotesHostSwitcher(props: { class?: string }) {
-  const [open, setOpen] = createSignal(false);  useRemotesPaletteCommands(() => setOpen(true));
+  const [open, setOpen] = createSignal(false);
+  useRemotesPaletteCommands(() => setOpen(true));
   return (
     <>
       <HostSwitcherButton class={props.class} onClick={() => setOpen(true)} />
@@ -497,7 +498,7 @@ export function remotesShellView(): ShellView {
   return {
     id: "remotes",
     label: "Hosts",
-    icon: "⇄",
+    icon: "⌂",
     badge: () => hosts.remotes().filter((r) => r.error).length,
     badgeTone: "destructive",
     render: () => (

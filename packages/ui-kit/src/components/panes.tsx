@@ -1,0 +1,97 @@
+import { Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+
+// Building blocks of the list/detail views (PRs, tickets, routines, repos).
+
+const NOTICE_TONES = {
+  info: "border-sky-500/30 bg-sky-500/10 text-sky-300",
+  success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+  warning: "border-amber-500/30 bg-amber-500/10 text-amber-300",
+  error: "border-red-500/30 bg-red-500/10 text-red-300",
+} as const;
+
+export type NoticeTone = keyof typeof NOTICE_TONES;
+
+export function Notice(props: { tone: NoticeTone; onDismiss?: () => void; children?: JSX.Element }) {
+  return (
+    <div
+      data-notice={props.tone}
+      class={["flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-1.5 text-xs", NOTICE_TONES[props.tone]].join(" ")}
+    >
+      <div class="flex min-w-0 flex-wrap items-center gap-2">{props.children}</div>
+      <Show when={props.onDismiss}>
+        <button type="button" onClick={() => props.onDismiss?.()} class="shrink-0 cursor-pointer underline opacity-80 hover:opacity-100">
+          dismiss
+        </button>
+      </Show>
+    </div>
+  );
+}
+
+/** The list pane's title bar. */
+export function ListHeader(props: { title: string; count?: number; badges?: JSX.Element; actions?: JSX.Element; children?: JSX.Element }) {
+  return (
+    <header class="safe-top-header shrink-0 border-b border-border bg-card px-3.5 pb-3 pointer-fine:px-3 pointer-fine:pb-2.5">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex min-w-0 flex-wrap items-center gap-2">
+          <h1 class="text-lg font-bold tracking-tight text-foreground pointer-fine:text-sm">{props.title}</h1>
+          <Show when={props.count !== undefined}>
+            <span class="font-mono text-[11px] text-muted-foreground">{props.count}</span>
+          </Show>
+          {props.badges}
+        </div>
+        <div class="flex shrink-0 items-center gap-1.5">{props.actions}</div>
+      </div>
+      {props.children}
+    </header>
+  );
+}
+
+/** The detail pane's title bar; `onBack` is set while the detail is pushed over the list. */
+export function DetailHeader(props: {
+  onBack?: () => void;
+  eyebrow?: JSX.Element;
+  title: JSX.Element;
+  actions?: JSX.Element;
+  children?: JSX.Element;
+}) {
+  return (
+    <header class="safe-top-header shrink-0 space-y-2 border-b border-border bg-card px-3.5 pb-3 pointer-fine:pb-2.5">
+      <div class="flex items-center gap-2">
+        <Show when={props.onBack}>
+          <button
+            type="button"
+            onClick={() => props.onBack?.()}
+            class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground hover:bg-accent active:bg-accent"
+            aria-label="Back"
+          >
+            ←
+          </button>
+        </Show>
+        <div class="min-w-0 flex-1">
+          <Show when={props.eyebrow}>
+            <div class="truncate font-mono text-[11px] text-muted-foreground">{props.eyebrow}</div>
+          </Show>
+          <div class="text-sm font-semibold break-words text-foreground">{props.title}</div>
+        </div>
+      </div>
+      <Show when={props.actions}>
+        <div class="flex flex-wrap items-center gap-1.5">{props.actions}</div>
+      </Show>
+      {props.children}
+    </header>
+  );
+}
+
+export function EmptyState(props: { children?: JSX.Element }) {
+  return (
+    <div class="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">{props.children}</div>
+  );
+}
+
+export const LIST_ROW_CLS =
+  "w-full cursor-pointer touch-manipulation rounded-xl border p-2.5 text-left text-xs transition-colors pointer-coarse:p-3.5";
+
+export function listRowState(selected: boolean): string {
+  return selected ? "border-ring bg-accent text-foreground" : "border-border/80 bg-card hover:bg-muted/60 active:bg-accent";
+}

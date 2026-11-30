@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import type { RepoView } from "../src/daemon/generated/protocol";
-import { prHash } from "../src/features/prs/work";
+import { prHash } from "../src/app/route-selection";
 import { filterRepos } from "../src/features/repos/ReposView";
 import { $, $$, button, detail, expectLayout, find, prEntry, repoEntry, tap, ticketRow, typeInto, useWorkHarness, wide, worktree } from "./helpers-work";
 

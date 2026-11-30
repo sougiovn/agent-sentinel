@@ -5,9 +5,9 @@ import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentKind, MyPr, NewWatchConfig, WatchPrResult } from "../../daemon/generated/protocol";
-import { agentDisplayName, folderName } from "../../lib/format";
+import { agentDisplayName, errorMessage, folderName } from "../../lib/format";
 import { filterMyPrs, watchRefs } from "./grouping";
-import { errorMessage, prHash } from "./work";
+import { prHash } from "../../app/route-selection";
 
 const FALLBACK_AGENTS: AgentKind[] = ["claude", "codex", "opencode", "agy"];
 const NEW_SESSION = "";

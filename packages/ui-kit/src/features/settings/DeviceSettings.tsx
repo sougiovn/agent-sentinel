@@ -132,7 +132,9 @@ export function PushSettings() {
                     disabled={busy() || !supported() || !info()?.enabled}
                     onClick={() =>
                       void run(async () => {
-                        await p().subscribe();
+                        const key = info()?.public_key;
+                        if (!key) throw new Error("Web Push is not enabled on the daemon (no VAPID key).");
+                        await daemon.localApi.pushSubscribe(await p().subscribe(key));
                         setSubscribed(true);
                         await load();
                         return "Push notifications are on for this device.";
@@ -163,7 +165,9 @@ export function PushSettings() {
                   disabled={busy()}
                   onClick={() =>
                     void run(async () => {
-                      await p().unsubscribe();
+                      const endpoint = await p().unsubscribe();
+                      // The daemon may have pruned it already; the browser side is gone either way.
+                      if (endpoint) await daemon.localApi.pushUnsubscribe({ endpoint }).catch(() => {});
                       setSubscribed(false);
                       await load();
                       return "This device no longer gets push notifications.";

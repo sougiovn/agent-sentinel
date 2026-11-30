@@ -7,23 +7,13 @@ import { useDaemon } from "../../daemon/context";
 import type { RepoEntry, WorktreeEntry } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
-import { folderName } from "../../lib/format";
+import { errorMessage, folderName } from "../../lib/format";
 import { Overlay } from "../../components/Overlay";
 import { useFeatures, useNewSession } from "../context";
 import { DiffView } from "../diff/DiffView";
-import {
-  DetailHeader,
-  EmptyState,
-  LIST_ROW_CLS,
-  ListHeader,
-  PrChip,
-  TicketChip,
-  createRouteSelection,
-  errorMessage,
-  listRowState,
-  type RouteSelection,
-} from "../prs/work";
-
+import { PrChip, TicketChip } from "../../app/chips";
+import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
+import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, listRowState } from "../../components/panes";
 export function worktreeLabel(wt: Pick<WorktreeEntry, "branch" | "head">): string {
   return wt.branch ?? `detached ${wt.head?.slice(0, 8) ?? ""}`.trim();
 }

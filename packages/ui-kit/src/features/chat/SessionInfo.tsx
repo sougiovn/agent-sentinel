@@ -4,9 +4,8 @@ import { Overlay } from "../../components/Overlay";
 import { UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { PermissionMode, SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
-import { removeSession, upsertRoom, upsertSession } from "../../daemon/state";
+import { upsertSession } from "../../daemon/state";
 import { usePlatform } from "../../platform";
-import { useNavigation } from "../../app/navigation";
 import { useFeatures } from "../context";
 import {
   agentShortName,
@@ -163,11 +162,12 @@ export function SessionInfoOverlay(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDelete: () => void;
+  /** "Convert to room": the caller opens the `PromoteRoomOverlay`. */
+  onPromote: () => void;
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const platform = usePlatform();
-  const nav = useNavigation();
   const features = useFeatures();
   const [pickerOpen, setPickerOpen] = createSignal(false);
   const [configBusyId, setConfigBusyId] = createSignal<string | null>(null);
@@ -224,17 +224,6 @@ export function SessionInfoOverlay(props: {
     } catch {
       // The clipboard can be unavailable on restricted origins.
     }
-  }
-
-  async function promoteToRoom() {
-    const sessionId = props.session.id;
-    const promoted = await daemon.api.promoteSessionToRoom(sessionId, { additional_bot_ids: [] });
-    daemon.update((d) => {
-      removeSession(d, sessionId);
-      upsertRoom(d, promoted);
-    });
-    void daemon.refreshBots();
-    nav.select({ kind: "room", id: promoted.id }, { replace: true });
   }
 
   return (
@@ -467,7 +456,16 @@ export function SessionInfoOverlay(props: {
           <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Session actions</div>
           <div class="space-y-2">
             <Show when={features.slots.rooms}>
-              <UiButton variant="secondary" size="lg" class="w-full" disabled={actionBusy()} onClick={() => action(promoteToRoom)}>
+              <UiButton
+                variant="secondary"
+                size="lg"
+                class="w-full"
+                disabled={actionBusy()}
+                onClick={() => {
+                  props.onOpenChange(false);
+                  props.onPromote();
+                }}
+              >
                 + Add bots (convert to room)
               </UiButton>
             </Show>

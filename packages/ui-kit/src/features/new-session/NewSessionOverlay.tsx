@@ -6,10 +6,11 @@ import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import { isTerminalSummary } from "../../daemon/endpoints";
 import type { AgentAvailability, AgentKind, PermissionMode } from "../../daemon/generated/protocol";
-import { upsertRoom, upsertSession, upsertTerminal } from "../../daemon/state";
-import { agentDisplayName, agentShortName, folderName } from "../../lib/format";
-import { botColorStyle } from "../../lib/mentions";
+import { upsertSession, upsertTerminal } from "../../daemon/state";
+import { agentDisplayName, folderName } from "../../lib/format";
 import { useFeatures } from "../context";
+import { BotPicker, useCreateRoom } from "../rooms/CreateRoomOverlay";
+import { ROOM_HOP_CHOICES } from "../rooms/RoomInfo";
 
 export type CreateMode = "acp" | "room" | "pty_tui";
 
@@ -32,7 +33,6 @@ const MODES: Array<{ id: CreateMode; label: string; desc: string }> = [
   { id: "pty_tui", label: "PTY TUI", desc: "Ghostty shell" },
 ];
 
-const HOPS = [3, 6, 10, 15];
 
 const choiceCls = (active: boolean) =>
   [
@@ -46,6 +46,7 @@ export function NewSessionOverlay() {
   const toasts = useToasts();
   const nav = useNavigation();
   const { slots, newSession } = useFeatures();
+  const createRoom = useCreateRoom();
   const s = daemon.state;
 
   const [mode, setMode] = createSignal<CreateMode>("acp");
@@ -105,20 +106,15 @@ export function NewSessionOverlay() {
     setSubmitting(true);
     try {
       if (mode() === "room") {
-        const room = await daemon.api.createRoom({
+        await createRoom({
           title: title().trim() || undefined,
           cwd: dir,
           bot_ids: botIds(),
           concurrency_mode: "serial",
           max_bot_hops: maxHops(),
         });
-        daemon.update((d) => {
-          upsertRoom(d, room);
-          d.roomDetails[room.id] = { room, messages: [], approvals: [] };
-        });
         newSession.close();
         reset();
-        nav.select({ kind: "room", id: room.id }, { replace: nav.selection() !== null });
         return;
       }
       const acp = mode() === "acp";
@@ -222,40 +218,7 @@ export function NewSessionOverlay() {
                   </div>
                 }
               >
-                <div class="scroll-touch max-h-48 space-y-1.5 overflow-y-auto">
-                  <For each={s.bots} keyed={(b) => b.id}>
-                    {(bot) => {
-                      const selected = () => botIds().includes(bot().id);
-                      const style = () => botColorStyle(bot().color);
-                      return (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBotIds((prev) => (prev.includes(bot().id) ? prev.filter((id) => id !== bot().id) : [...prev, bot().id]))
-                          }
-                          class={[
-                            "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors",
-                            selected() ? "border-emerald-500/50 bg-emerald-500/10" : "border-border bg-background",
-                          ].join(" ")}
-                        >
-                          <div class="flex min-w-0 items-center gap-2">
-                            <span class={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border text-sm ${style().badge}`}>
-                              {bot().avatar}
-                            </span>
-                            <div class="min-w-0">
-                              <div class="flex items-center gap-1.5 text-xs">
-                                <span class="truncate font-semibold text-foreground">{bot().name}</span>
-                                <span class={`font-mono ${style().text}`}>@{bot().slug}</span>
-                              </div>
-                              <div class="truncate text-[11px] text-muted-foreground">{bot().role || agentShortName(bot().agent)}</div>
-                            </div>
-                          </div>
-                          <span class="shrink-0 text-xs font-bold text-emerald-400">{selected() ? "✓" : "+"}</span>
-                        </button>
-                      );
-                    }}
-                  </For>
-                </div>
+                <BotPicker bots={s.bots} selected={botIds()} onChange={setBotIds} />
               </Show>
               <div class="flex items-center justify-between gap-2 rounded-xl border border-border bg-background px-3 py-2">
                 <div class="text-xs">
@@ -263,7 +226,7 @@ export function NewSessionOverlay() {
                   <div class="text-[10px] text-muted-foreground">Pauses automatic bot handoffs after N turns</div>
                 </div>
                 <div class="flex items-center gap-1">
-                  <For each={HOPS}>
+                  <For each={ROOM_HOP_CHOICES}>
                     {(n) => (
                       <button
                         type="button"

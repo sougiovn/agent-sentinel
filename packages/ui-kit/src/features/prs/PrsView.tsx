@@ -7,25 +7,13 @@ import { SplitView } from "../../components/SplitView";
 import { useDaemon, usePrs } from "../../daemon/context";
 import type { HumanCommentRow, PrEventRow, PrListEntry } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
-import { formatRelativeTime, formatTimestamp, formatUsd, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
+import { errorMessage, formatRelativeTime, formatTimestamp, formatUsd, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
 import { CommentCard } from "./CommentCard";
 import { groupPrsByRepo, hasMergeConflict, isCommentResolved } from "./grouping";
 import { WatchPrOverlay } from "./WatchPrOverlay";
-import {
-  DetailHeader,
-  EmptyState,
-  LIST_ROW_CLS,
-  ListHeader,
-  Notice,
-  SessionChip,
-  TicketChip,
-  createRouteSelection,
-  errorMessage,
-  listRowState,
-  type NoticeTone,
-  type RouteSelection,
-} from "./work";
-
+import { SessionChip, TicketChip } from "../../app/chips";
+import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
+import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState, type NoticeTone } from "../../components/panes";
 function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void }) {
   return (
     <button
