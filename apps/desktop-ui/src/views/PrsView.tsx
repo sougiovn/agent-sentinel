@@ -243,8 +243,8 @@ export function PrsView(props: {
   const [myPrFilter, setMyPrFilter] = createSignal("");
   const [selectedUrls, setSelectedUrls] = createSignal<string[]>([]);
   const [manualPrInput, setManualPrInput] = createSignal("");
-  const [watchAgent, setWatchAgent] = createSignal<AgentKind>("agy");
-  const [watchCwd, setWatchCwd] = createSignal("/home/user/repos");
+  const [watchAgent, setWatchAgent] = createSignal<AgentKind>("claude");
+  const [watchCwd, setWatchCwd] = createSignal("~");
   const [watchIncludeExisting, setWatchIncludeExisting] = createSignal(true);
   const [watchStartNow, setWatchStartNow] = createSignal(true);
   const [watching, setWatching] = createSignal(false);
@@ -414,7 +414,7 @@ export function PrsView(props: {
       const results = await api.watchPrs({
         prs: allRefs,
         agent: watchAgent(),
-        cwd: watchCwd().trim() || "/home/user/repos",
+        cwd: watchCwd().trim() || "~",
         include_existing: watchIncludeExisting(),
         start_now: watchStartNow(),
       });

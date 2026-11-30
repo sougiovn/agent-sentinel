@@ -537,14 +537,14 @@ export function App() {
   }
 
   function openNewSessionDialog(cwd?: string, runtime?: RuntimeKind) {
-    setNewSessionInitialCwd(cwd ?? selectedSession()?.cwd ?? "/home/user/repos/agent-sentinel");
+    setNewSessionInitialCwd(cwd ?? selectedSession()?.cwd ?? "~");
     setNewSessionInitialRuntime(runtime ?? "acp");
     setNewSessionOpen(true);
   }
 
   async function handleSpawnTerminal(cwd?: string, command?: string[], title?: string) {
     try {
-      const targetCwd = cwd ?? selectedSession()?.cwd ?? "/home/user/repos/agent-sentinel";
+      const targetCwd = cwd ?? selectedSession()?.cwd ?? "~";
       const term = await api.createTerminal({
         cwd: targetCwd,
         session_id: selectedSessionId() ?? undefined,

@@ -864,7 +864,7 @@ pub struct RemoteHostConfig {
     /// Direct HTTP/HTTPS URL (e.g. Tailscale Serve URL or loopback URL) for `http` transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// SSH destination (e.g. `dev@my-server`) for `ssh_tunnel` transport.
+    /// SSH destination (e.g. `me@my-server`) for `ssh_tunnel` transport.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh_target: Option<String>,
     /// Remote loopback port on the SSH host (default 47821).

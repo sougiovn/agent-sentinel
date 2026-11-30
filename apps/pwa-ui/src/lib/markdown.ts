@@ -100,7 +100,7 @@ export function classifyHref(rawHref: string): ClassifiedHref {
 
   // Same-origin hash or app route link
   if (trimmed.startsWith("#") || (trimmed.startsWith("/") && !trimmed.startsWith("//"))) {
-    // Absolute filesystem paths (e.g. /home/user/... or /Users/...) are file references, not web routes
+    // Absolute filesystem paths (e.g. /home/... or /Users/...) are file references, not web routes
     if (/^\/(?:home|Users|tmp|var|etc|opt|usr|root)\//.test(trimmed)) {
       const { path, lineRef } = extractFilePathAndLine(trimmed);
       return { kind: "file", path, lineRef, rawHref: trimmed };

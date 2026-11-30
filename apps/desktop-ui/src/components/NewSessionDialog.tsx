@@ -42,10 +42,10 @@ export function NewSessionDialog(props: {
   onCreatedTerminal: (terminal: TerminalSummary) => void;
   onError: (msg: string) => void;
 }) {
-  const [agent, setAgent] = createSignal<AgentKind>("agy");
+  const [agent, setAgent] = createSignal<AgentKind>("claude");
   const [runtimeKind, setRuntimeKind] = createSignal<RuntimeKind>("acp");
   const [permissionMode, setPermissionMode] = createSignal<PermissionMode>("ask");
-  const [cwd, setCwd] = createSignal("/home/user/repos/agent-sentinel");
+  const [cwd, setCwd] = createSignal("~");
   const [title, setTitle] = createSignal("");
   const [model, setModel] = createSignal("");
   const [effort, setEffort] = createSignal("");

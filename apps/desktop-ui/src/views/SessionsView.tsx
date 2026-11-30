@@ -421,7 +421,7 @@ export function SessionsView(props: {
           when={selectedSession()}
           fallback={
             <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-              <h2 class="text-base font-semibold">Agent Sentinel v2 — Sessions</h2>
+              <h2 class="text-base font-semibold">Sessions</h2>
               <p class="max-w-md text-xs text-muted-foreground">
                 Start an ACP session (Antigravity, OpenCode, Codex, or Claude Code) for structured
                 chat, tool calls, and inline approvals — or launch a Pure TUI agent directly inside

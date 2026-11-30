@@ -44,7 +44,7 @@ export function NewSessionSheet(props: {
   onOpenBotsManager: () => void;
   onError: (msg: string) => void;
 }) {
-  const [agent, setAgent] = createSignal<AgentKind>("agy");
+  const [agent, setAgent] = createSignal<AgentKind>("claude");
   const [createMode, setCreateMode] = createSignal<CreateMode>("acp");
   const [selectedBotIds, setSelectedBotIds] = createSignal<string[]>([]);
   const [maxBotHops, setMaxBotHops] = createSignal(6);

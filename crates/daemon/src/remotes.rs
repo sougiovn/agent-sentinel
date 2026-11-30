@@ -324,7 +324,7 @@ impl RemoteHostManager {
             }
             RemoteTransport::SshTunnel => {
                 if host.ssh_target.as_deref().unwrap_or("").trim().is_empty() {
-                    bail!("ssh_tunnel transport requires sshTarget (e.g. dev@my-server)");
+                    bail!("ssh_tunnel transport requires sshTarget (e.g. me@my-server)");
                 }
             }
         }

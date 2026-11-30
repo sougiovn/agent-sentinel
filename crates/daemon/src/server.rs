@@ -14,7 +14,7 @@ use futures::{SinkExt, StreamExt};
 use sentinel_core::config::SentinelConfig;
 use sentinel_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_file};
 use sentinel_core::pr_ref::parse_pr_ref;
-use sentinel_core::worktrees::{create_isolated_worktree, remove_isolated_worktree};
+use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_isolated_worktree};
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
     CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus,
@@ -607,11 +607,12 @@ async fn create_session(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
-    Json(req): Json<CreateSessionRequest>,
+    Json(mut req): Json<CreateSessionRequest>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
+    req.cwd = expand_home(&req.cwd);
 
     let (effective_cwd, wt_path, wt_branch) = if req.isolate_worktree {
         let wt_root = state.engine.sentinel_home.join("worktrees");
@@ -1439,11 +1440,12 @@ async fn watch_prs(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
-    Json(req): Json<WatchPrRequest>,
+    Json(mut req): Json<WatchPrRequest>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
+    req.cwd = expand_home(&req.cwd);
     Json(state.engine.watch_prs(req).await).into_response()
 }
 
