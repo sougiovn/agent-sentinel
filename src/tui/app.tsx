@@ -1,4 +1,4 @@
-import { render, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid";
+import { render, useKeyboard, useRenderer, useSelectionHandler, useTerminalDimensions } from "@opentui/solid";
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -270,6 +270,29 @@ export function App(props: AppProps) {
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => setFlash(null), 5000);
   };
+
+  /** Falls back to OSC 52 so copying still works where no clipboard tool runs, such as over SSH. */
+  const copyText = (text: string) => {
+    if (props.copy) return props.copy(text);
+    try {
+      copyToClipboard(text);
+    } catch (e) {
+      if (!renderer.copyToClipboardOSC52(text)) throw e;
+    }
+  };
+
+  // Fires on mouse-up; the highlight stays until the user clicks elsewhere.
+  useSelectionHandler((selection) => {
+    if (!(config()?.copyOnSelect ?? true)) return;
+    const text = selection.getSelectedText();
+    if (!text) return;
+    try {
+      copyText(text);
+      notify(`Copied ${text.length} character${text.length === 1 ? "" : "s"}`);
+    } catch (e) {
+      notify(`Could not copy: ${(e as Error).message}`, true);
+    }
+  });
 
   /** Opens the session in the multiplexer and focuses it, so the user can talk to the agent in its worktree. */
   const goToAgent = async (sessionId: string | undefined, what: string) => {
@@ -1107,7 +1130,7 @@ export function App(props: AppProps) {
           return;
         }
         try {
-          (props.copy ?? copyToClipboard)(c.draft_reply);
+          copyText(c.draft_reply);
           notify(`Copied the reply to @${c.author ?? "reviewer"}`);
         } catch (e) {
           notify(`Could not copy: ${(e as Error).message}`, true);

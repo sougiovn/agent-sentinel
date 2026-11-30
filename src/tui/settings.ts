@@ -42,6 +42,7 @@ export const FIELDS: Field[] = [
     f("setup.trustPrompts", "Trust prompts folder", "action", () => "", () => {}),
     f("multiplexer", "Multiplexer", "enum", (c) => c.multiplexer, (c, v) => (c.multiplexer = v), ["rex", "herdr"]),
     f("pollIntervalSec", "Poll interval (s)", "int", (c) => c.pollIntervalSec, (c, v) => (c.pollIntervalSec = v)),
+    bool("copyOnSelect", "Copy on select", (c) => c.copyOnSelect, (c, v) => (c.copyOnSelect = v)),
   ]),
   ...under("General", "Agents", [
     f("agents.claude.command", "Claude command", "string", (c) => c.agents.claude.command, (c, v) => (c.agents.claude.command = v)),

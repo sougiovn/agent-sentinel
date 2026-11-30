@@ -69,6 +69,8 @@ export const ROUTINE_OVERLAP_MODES = ["skip", "queue"] as const;
 export const ConfigSchema = z.object({
   multiplexer: z.enum(["rex", "herdr"]).default("rex"),
   pollIntervalSec: z.number().int().min(30).default(300),
+  /** Text highlighted with the mouse in the dashboard goes to the clipboard. */
+  copyOnSelect: z.boolean().default(true),
   evaluator: z
     .object({
       model: z.string().min(1).default("sonnet"),
