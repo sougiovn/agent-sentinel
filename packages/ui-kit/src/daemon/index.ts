@@ -1,6 +1,11 @@
 export * from "./client";
+export * from "./connection";
+export * from "./context";
 export * from "./endpoints";
 export * from "./events";
+export * from "./reducer";
+export * from "./state";
+export * from "./store";
 export * from "./version";
 export type * from "./generated/protocol";
 export { PROTOCOL_VERSION } from "./generated/protocol";

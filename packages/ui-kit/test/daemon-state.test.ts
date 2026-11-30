@@ -1,0 +1,86 @@
+import { describe, expect, test } from "vitest";
+import type { DaemonStatus, RepoView } from "../src/daemon/generated/protocol";
+import {
+  allApprovals,
+  applyRoomDetail,
+  applySessionDetail,
+  applySnapshot,
+  initialDaemonState,
+  pendingApprovalCount,
+  resetDaemonState,
+  upsertSession,
+  upsertTerminal,
+} from "../src/daemon/state";
+import { approval, room, session, terminal } from "./fixtures";
+
+describe("daemon state", () => {
+  test("a snapshot replaces the lists and groups approvals by session", () => {
+    const s = initialDaemonState();
+    s.timelines.a = [];
+    applySnapshot(s, {
+      status: { pid: 1 } as DaemonStatus,
+      sessions: [session("a")],
+      approvals: [approval("a", "r1"), approval("b", "r2"), approval("a", "r3")],
+      terminals: [terminal("t")],
+      prs: [],
+      tickets: [],
+      routines: [],
+      repoView: {} as RepoView,
+      rooms: [room("r")],
+      bots: [],
+    });
+    expect(Object.keys(s.approvals).sort()).toEqual(["a", "b"]);
+    expect(s.approvals.a!.map((x) => x.request_id)).toEqual(["r1", "r3"]);
+    // Loaded timelines survive a snapshot; only details refetch them.
+    expect(s.timelines.a).toEqual([]);
+  });
+
+  test("session detail fills timeline, approvals, queue and marks it loaded", () => {
+    const s = initialDaemonState();
+    applySessionDetail(s, {
+      session: session("a", { title: "t" }),
+      timeline: [{ type: "turn_finished", stop_reason: "end_turn", ts_ms: 0 }],
+      approvals: [approval("a", "r1")],
+      queued_prompts: [],
+    });
+    expect(s.sessions).toHaveLength(1);
+    expect(s.loadedSessions.a).toBe(true);
+    expect(s.timelines.a).toHaveLength(1);
+    expect(s.approvals.a).toHaveLength(1);
+    expect(s.queues.a).toEqual([]);
+  });
+
+  test("upserts can prepend", () => {
+    const s = initialDaemonState();
+    upsertSession(s, session("a"));
+    upsertSession(s, session("b"), "start");
+    upsertTerminal(s, terminal("t1"));
+    upsertTerminal(s, terminal("t2"), "start");
+    expect(s.sessions.map((x) => x.id)).toEqual(["b", "a"]);
+    expect(s.terminals.map((x) => x.id)).toEqual(["t2", "t1"]);
+  });
+
+  test("room detail upserts the room too", () => {
+    const s = initialDaemonState();
+    applyRoomDetail(s, { room: room("r"), messages: [], approvals: [] });
+    expect(s.rooms.map((r) => r.id)).toEqual(["r"]);
+    expect(s.roomDetails.r).toBeDefined();
+  });
+
+  test("approvals: oldest first, and the badge count takes the larger source", () => {
+    const s = initialDaemonState();
+    s.approvals = { a: [approval("a", "late", 20)], b: [approval("b", "early", 10)] };
+    expect(allApprovals(s).map((x) => x.request_id)).toEqual(["early", "late"]);
+    expect(pendingApprovalCount(s)).toBe(2);
+    s.sessions = [session("a", { pending_approvals: 3 })];
+    expect(pendingApprovalCount(s)).toBe(3);
+  });
+
+  test("reset clears everything for a host switch", () => {
+    const s = initialDaemonState();
+    s.sessions = [session("a")];
+    s.roomStreams.r = null;
+    resetDaemonState(s);
+    expect(s).toEqual(initialDaemonState());
+  });
+});

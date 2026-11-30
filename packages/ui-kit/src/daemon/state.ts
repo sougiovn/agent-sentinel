@@ -1,0 +1,182 @@
+import type {
+  BotProfile,
+  DaemonStatus,
+  PendingApproval,
+  PrListEntry,
+  QueuedPrompt,
+  RepoView,
+  RoomDetail,
+  RoomSummary,
+  RoutineListEntry,
+  SessionDetail,
+  SessionSummary,
+  TerminalSummary,
+  TicketRow,
+  TimelineItem,
+} from "./generated/protocol";
+
+/** What a room's active bot is saying right now, before its reply lands as a room message. */
+export interface LiveRoomBotStream {
+  handle: string;
+  sessionId: string;
+  messageId: string;
+  text: string;
+  thought: string;
+  latestToolTitle: string | null;
+  tsMs: number;
+}
+
+/**
+ * Everything the UI mirrors from the active host. The helpers below mutate it in place, so they
+ * work on a Solid store draft and on a plain object in tests.
+ */
+export interface DaemonState {
+  status: DaemonStatus | null;
+  sessions: SessionSummary[];
+  /** Filled by session detail loads and by streamed timeline events. */
+  timelines: Record<string, TimelineItem[]>;
+  /** Sessions whose full detail has been fetched at least once. */
+  loadedSessions: Record<string, boolean>;
+  queues: Record<string, QueuedPrompt[]>;
+  approvals: Record<string, PendingApproval[]>;
+  terminals: TerminalSummary[];
+  prs: PrListEntry[];
+  tickets: TicketRow[];
+  routines: RoutineListEntry[];
+  repoView: RepoView | null;
+  rooms: RoomSummary[];
+  roomDetails: Record<string, RoomDetail>;
+  roomStreams: Record<string, LiveRoomBotStream | null>;
+  bots: BotProfile[];
+}
+
+export function initialDaemonState(): DaemonState {
+  return {
+    status: null,
+    sessions: [],
+    timelines: {},
+    loadedSessions: {},
+    queues: {},
+    approvals: {},
+    terminals: [],
+    prs: [],
+    tickets: [],
+    routines: [],
+    repoView: null,
+    rooms: [],
+    roomDetails: {},
+    roomStreams: {},
+    bots: [],
+  };
+}
+
+/** Clears everything that belongs to a host, in place (switching hosts). */
+export function resetDaemonState(s: DaemonState): void {
+  Object.assign(s, initialDaemonState());
+}
+
+export interface DaemonSnapshot {
+  status: DaemonStatus;
+  sessions: SessionSummary[];
+  approvals: PendingApproval[];
+  terminals: TerminalSummary[];
+  prs: PrListEntry[];
+  tickets: TicketRow[];
+  routines: RoutineListEntry[];
+  repoView: RepoView;
+  rooms: RoomSummary[];
+  bots: BotProfile[];
+}
+
+export function groupApprovals(list: PendingApproval[]): Record<string, PendingApproval[]> {
+  const bySession: Record<string, PendingApproval[]> = {};
+  for (const a of list) (bySession[a.session_id] ??= []).push(a);
+  return bySession;
+}
+
+export function applySnapshot(s: DaemonState, snap: DaemonSnapshot): void {
+  s.status = snap.status;
+  s.sessions = snap.sessions;
+  s.approvals = groupApprovals(snap.approvals);
+  s.terminals = snap.terminals;
+  s.prs = snap.prs;
+  s.tickets = snap.tickets;
+  s.routines = snap.routines;
+  s.repoView = snap.repoView;
+  s.rooms = snap.rooms;
+  s.bots = snap.bots;
+}
+
+export function upsertSession(s: DaemonState, session: SessionSummary, where: "start" | "end" = "end"): void {
+  const idx = s.sessions.findIndex((x) => x.id === session.id);
+  if (idx >= 0) s.sessions[idx] = session;
+  else if (where === "start") s.sessions.unshift(session);
+  else s.sessions.push(session);
+}
+
+export function removeSession(s: DaemonState, sessionId: string): void {
+  s.sessions = s.sessions.filter((x) => x.id !== sessionId);
+  delete s.timelines[sessionId];
+  delete s.loadedSessions[sessionId];
+  delete s.approvals[sessionId];
+  delete s.queues[sessionId];
+}
+
+export function applySessionDetail(s: DaemonState, detail: SessionDetail): void {
+  const sid = detail.session.id;
+  upsertSession(s, detail.session);
+  s.timelines[sid] = detail.timeline;
+  s.loadedSessions[sid] = true;
+  s.approvals[sid] = detail.approvals;
+  s.queues[sid] = detail.queued_prompts ?? [];
+}
+
+export function upsertTerminal(s: DaemonState, terminal: TerminalSummary, where: "start" | "end" = "end"): void {
+  const idx = s.terminals.findIndex((t) => t.id === terminal.id);
+  if (idx >= 0) s.terminals[idx] = terminal;
+  else if (where === "start") s.terminals.unshift(terminal);
+  else s.terminals.push(terminal);
+}
+
+export function removeTerminal(s: DaemonState, terminalId: string): void {
+  s.terminals = s.terminals.filter((t) => t.id !== terminalId);
+}
+
+/** New rooms go first, matching the daemon's newest-first list. */
+export function upsertRoom(s: DaemonState, room: RoomSummary): void {
+  const idx = s.rooms.findIndex((r) => r.id === room.id);
+  if (idx >= 0) s.rooms[idx] = room;
+  else s.rooms.unshift(room);
+  const detail = s.roomDetails[room.id];
+  if (detail) detail.room = room;
+}
+
+export function removeRoom(s: DaemonState, roomId: string): void {
+  s.rooms = s.rooms.filter((r) => r.id !== roomId);
+  delete s.roomDetails[roomId];
+  s.roomStreams[roomId] = null;
+}
+
+export function applyRoomDetail(s: DaemonState, detail: RoomDetail): void {
+  upsertRoom(s, detail.room);
+  s.roomDetails[detail.room.id] = detail;
+}
+
+/** Every pending approval, oldest first. */
+export function allApprovals(s: Pick<DaemonState, "approvals">): PendingApproval[] {
+  const list: PendingApproval[] = [];
+  for (const arr of Object.values(s.approvals)) if (arr) list.push(...arr);
+  list.sort((a, b) => a.created_at_ms - b.created_at_ms);
+  return list;
+}
+
+/**
+ * The approval count to badge. Session summaries can count approvals the UI has not loaded yet
+ * (e.g. on room members), so take the larger of the two.
+ */
+export function pendingApprovalCount(s: Pick<DaemonState, "approvals" | "sessions">): number {
+  let loaded = 0;
+  for (const arr of Object.values(s.approvals)) loaded += arr?.length ?? 0;
+  const summarized = s.sessions.reduce((acc, x) => acc + x.pending_approvals, 0);
+  return Math.max(loaded, summarized);
+}

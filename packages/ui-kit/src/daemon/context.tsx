@@ -1,0 +1,280 @@
+import { createContext, createEffect, createMemo, createSignal, onCleanup, onSettled, useContext, type Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { usePlatform } from "../platform";
+import { createDaemonConnection, type DaemonConnection } from "./connection";
+import { openEventStream, type EventStream } from "./events";
+import type { PendingApproval, QueuedPrompt, SessionSummary, TimelineItem } from "./generated/protocol";
+import { createDaemonStore, type DaemonNotification, type DaemonStore } from "./store";
+
+export type DaemonReadiness = "pending" | "ready" | "error";
+
+export type DaemonContextValue = DaemonStore & {
+  connection: DaemonConnection;
+  api: DaemonConnection["api"];
+  localApi: DaemonConnection["localApi"];
+  /** Whether the local daemon's address is known yet (desktop: the shell hands it over). */
+  readiness: Accessor<DaemonReadiness>;
+  readinessError: Accessor<string | null>;
+  retry(): void;
+  /** Stores a token for the local daemon, checks it against `/api/status`, and reconnects. */
+  submitToken(token: string): Promise<void>;
+};
+
+const DaemonContext = createContext<DaemonContextValue>();
+
+export interface DaemonProviderProps {
+  /** Defaults to one built from the platform; apps pass their module-level one. */
+  connection?: DaemonConnection;
+  onError?: (message: string) => void;
+  onNotification?: (notification: DaemonNotification) => void;
+  /** Event stream reconnect delay. */
+  retryMs?: number;
+  children?: JSX.Element;
+}
+
+export function DaemonProvider(props: DaemonProviderProps): JSX.Element {
+  const platform = usePlatform();
+  const conn = props.connection ?? createDaemonConnection(platform);
+  const store = createDaemonStore(conn, {
+    onError: (msg) => props.onError?.(msg),
+    onNotification: (n) => {
+      // The OS notification covers the window being in the background; the toast covers the rest.
+      if (typeof document !== "undefined" && (document.hidden || !document.hasFocus())) {
+        platform.notify?.(n.title, n.body);
+      }
+      props.onNotification?.(n);
+    },
+  });
+  const [readiness, setReadiness] = createSignal<DaemonReadiness>("pending");
+  const [readinessError, setReadinessError] = createSignal<string | null>(null);
+  let stream: EventStream | null = null;
+
+  const resolve = () => {
+    if (readiness() !== "pending") setReadiness("pending");
+    conn.resolveLocal().then(
+      () => {
+        setReadinessError(null);
+        setReadiness("ready");
+        void store.refreshRemotes();
+      },
+      (err: unknown) => {
+        setReadinessError(err instanceof Error ? err.message : String(err));
+        setReadiness("error");
+      },
+    );
+  };
+  resolve();
+
+  onCleanup(conn.onUnauthorized(() => store.setAuthRequired(true)));
+
+  // The stream follows the active host and the token; it stays closed while the daemon wants a
+  // token, and a submitted token reopens it.
+  createEffect(
+    () => ({
+      ready: readiness() === "ready",
+      host: store.activeHost(),
+      epoch: store.epoch(),
+      auth: store.authRequired(),
+    }),
+    ({ ready, auth }) => {
+      store.setEventStream("connecting");
+      if (!ready || auth) return;
+      void store.refreshAll();
+      const s = openEventStream(
+        conn.client,
+        {
+          onEvent: store.applyEvent,
+          onOpen: () => void store.refreshAll(),
+          onConnectionChange: (up) => store.setEventStream(up ? "open" : "offline"),
+        },
+        props.retryMs,
+      );
+      stream = s;
+      return () => {
+        s.close();
+        if (stream === s) stream = null;
+      };
+    },
+  );
+
+  // A backgrounded tab or a suspended iOS PWA misses events, so resume refetches.
+  onSettled(() => {
+    const resume = () => {
+      if (document.visibilityState === "hidden") return;
+      stream?.reconnect();
+      if (readiness() === "ready" && !store.authRequired()) void store.refreshAll();
+    };
+    const onFocus = () => stream?.reconnect();
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("online", resume);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("online", resume);
+      window.removeEventListener("focus", onFocus);
+    };
+  });
+
+  const value: DaemonContextValue = {
+    ...store,
+    connection: conn,
+    api: conn.api,
+    localApi: conn.localApi,
+    readiness,
+    readinessError,
+    retry: resolve,
+    async submitToken(token) {
+      await conn.setToken(token);
+      await conn.api.status();
+      store.setAuthRequired(false);
+      store.reconnect();
+    },
+  };
+
+  return <DaemonContext value={value}>{props.children}</DaemonContext>;
+}
+
+export function useDaemon(): DaemonContextValue {
+  return useContext(DaemonContext);
+}
+
+export function useSessions(): Accessor<SessionSummary[]> {
+  const daemon = useDaemon();
+  return () => daemon.state.sessions;
+}
+
+export function useApprovals() {
+  const daemon = useDaemon();
+  return {
+    /** Every pending approval, oldest first. */
+    all: daemon.approvals,
+    bySession: () => daemon.state.approvals,
+    count: daemon.approvalCount,
+  };
+}
+
+export function usePrs() {
+  const daemon = useDaemon();
+  return () => daemon.state.prs;
+}
+
+export function useTickets() {
+  const daemon = useDaemon();
+  return () => daemon.state.tickets;
+}
+
+export function useRoutines() {
+  const daemon = useDaemon();
+  return () => daemon.state.routines;
+}
+
+export function useTerminals() {
+  const daemon = useDaemon();
+  return () => daemon.state.terminals;
+}
+
+export function useRooms() {
+  const daemon = useDaemon();
+  return () => daemon.state.rooms;
+}
+
+export function useBots() {
+  const daemon = useDaemon();
+  return () => daemon.state.bots;
+}
+
+export function useRemotes() {
+  const daemon = useDaemon();
+  return daemon.remotes;
+}
+
+export function useDaemonStatus() {
+  const daemon = useDaemon();
+  return () => daemon.state.status;
+}
+
+export function useConnectionState() {
+  const daemon = useDaemon();
+  return {
+    eventStream: daemon.eventStream,
+    authRequired: daemon.authRequired,
+    protocol: daemon.protocol,
+    activeHost: daemon.activeHost,
+  };
+}
+
+export interface SessionDetailView {
+  session: Accessor<SessionSummary | null>;
+  timeline: Accessor<TimelineItem[]>;
+  approvals: Accessor<PendingApproval[]>;
+  queue: Accessor<QueuedPrompt[]>;
+  /** True until the first detail fetch for the session lands (and not after it failed). */
+  loading: Accessor<boolean>;
+  error: Accessor<string | null>;
+  reload(): void;
+}
+
+/** Loads `id`'s detail while it is selected and keeps it fresh across reconnects. */
+export function useSessionDetail(id: Accessor<string | null | undefined>): SessionDetailView {
+  const daemon = useDaemon();
+  createEffect(id, (sid) => (sid ? daemon.watchSession(sid) : undefined));
+  const s = daemon.state;
+  return {
+    session: createMemo(() => {
+      const sid = id();
+      return sid ? (s.sessions.find((x) => x.id === sid) ?? null) : null;
+    }),
+    timeline: () => {
+      const sid = id();
+      return sid ? (s.timelines[sid] ?? []) : [];
+    },
+    approvals: () => {
+      const sid = id();
+      return sid ? (s.approvals[sid] ?? []) : [];
+    },
+    queue: () => {
+      const sid = id();
+      return sid ? (s.queues[sid] ?? []) : [];
+    },
+    loading: () => {
+      const sid = id();
+      if (!sid) return false;
+      const load = daemon.sessionLoad(sid);
+      if (load?.error) return false;
+      return Boolean(load?.loading) || !s.loadedSessions[sid];
+    },
+    error: () => {
+      const sid = id();
+      return sid ? (daemon.sessionLoad(sid)?.error ?? null) : null;
+    },
+    reload: () => {
+      const sid = id();
+      if (sid) void daemon.loadSession(sid);
+    },
+  };
+}
+
+/** Loads a room's detail (messages, approvals) while it is selected. */
+export function useRoomDetail(id: Accessor<string | null | undefined>) {
+  const daemon = useDaemon();
+  createEffect(id, (rid) => (rid ? daemon.watchRoom(rid) : undefined));
+  const s = daemon.state;
+  return {
+    room: () => {
+      const rid = id();
+      return rid ? (s.rooms.find((r) => r.id === rid) ?? null) : null;
+    },
+    detail: () => {
+      const rid = id();
+      return rid ? (s.roomDetails[rid] ?? null) : null;
+    },
+    liveStream: () => {
+      const rid = id();
+      return rid ? (s.roomStreams[rid] ?? null) : null;
+    },
+    reload: () => {
+      const rid = id();
+      return rid ? daemon.loadRoom(rid) : Promise.resolve();
+    },
+  };
+}

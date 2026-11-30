@@ -4,3 +4,4 @@ target/
 *.log
 SPEC.md
 crates/desktop/gen/
+.vitest/

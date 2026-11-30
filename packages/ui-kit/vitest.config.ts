@@ -7,6 +7,10 @@ import tailwindcss from "@tailwindcss/vite";
 // there is one runner and one environment.
 export default defineConfig({
   plugins: [solid(), tailwindcss()],
+  // @ui-sdk/solid ships JSX under its "solid" export condition. Vite's dependency pre-bundling
+  // (Rolldown + Oxc) compiles that JSX with Oxc's React default ("React is not defined"), so
+  // keep it out of pre-bundling and let the Solid plugin compile it.
+  optimizeDeps: { exclude: ["@ui-sdk/solid"] },
   test: {
     include: ["test/**/*.test.{ts,tsx}"],
     browser: {

@@ -1,3 +1,4 @@
+export * from "./device";
 export * from "./format";
 export * from "./image";
 export * from "./markdown";

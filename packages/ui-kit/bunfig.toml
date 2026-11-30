@@ -1,0 +1,3 @@
+# `bun test ./test` runs the logic tests; component tests need a real browser (`bun run test`).
+[test]
+pathIgnorePatterns = ["**/*.browser.test.tsx"]

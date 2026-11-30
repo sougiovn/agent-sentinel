@@ -5,7 +5,10 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./app": "./src/app/index.ts",
+    "./components": "./src/components/index.ts",
     "./daemon": "./src/daemon/index.ts",
+    "./hooks": "./src/hooks/index.ts",
     "./lib": "./src/lib/index.ts",
     "./platform": "./src/platform.ts",
     "./theme.css": "./src/theme.css",

@@ -15,10 +15,16 @@ export interface Platform {
   localDaemon(): Promise<DaemonTarget>;
   /** Prefix for relative daemon URLs (the PWA's base path); "" when targets carry full URLs. */
   basePath: string;
-  /** Called when the daemon answers 401; the PWA asks for a token, the desktop can't recover. */
-  onUnauthorized?(): void;
-  /** Store a token the user entered (PWA). */
+  /**
+   * Store a token the user entered; `localDaemon()` returns it from then on. Without it the
+   * auth screen can't offer a token form (the desktop gets its token from the shell).
+   */
   setToken?(token: string | null): void;
+  /**
+   * Navigation requests from outside the page, e.g. a tapped push notification while the PWA
+   * is open. `url` uses the deep-link format of `#/session/{id}`, `#/{view}`.
+   */
+  onNavigate?(handler: (url: string, sessionId: string | null) => void): () => void;
 
   openExternal(url: string): void;
   copyText(text: string): Promise<void>;
