@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parseDeepLink, viewHash } from "../src/app/deep-link";
+import { parseDeepLink, selectionHash, viewHash } from "../src/app/deep-link";
 
 describe("parseDeepLink", () => {
   test("push notification targets", () => {
@@ -29,5 +29,11 @@ describe("parseDeepLink", () => {
   test("viewHash round-trips", () => {
     expect(viewHash("prs")).toBe("#/prs");
     expect(parseDeepLink(viewHash("agents"))).toEqual({ kind: "view", view: "agents", rest: [] });
+  });
+
+  test("selectionHash round-trips", () => {
+    expect(selectionHash({ kind: "session", id: "a b" })).toBe("#/session/a%20b");
+    expect(parseDeepLink(selectionHash({ kind: "session", id: "a b" }))).toEqual({ kind: "session", sessionId: "a b" });
+    expect(parseDeepLink(selectionHash({ kind: "room", id: "r1" }))).toEqual({ kind: "room", roomId: "r1" });
   });
 });

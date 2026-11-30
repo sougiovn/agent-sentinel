@@ -1,0 +1,512 @@
+import { For, Show, createMemo, createSignal } from "solid-js";
+import { useToasts } from "../../app/toasts";
+import { Overlay } from "../../components/Overlay";
+import { UiButton } from "../../components/primitives";
+import { useDaemon } from "../../daemon/context";
+import type { PermissionMode, SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
+import { removeSession, upsertRoom, upsertSession } from "../../daemon/state";
+import { usePlatform } from "../../platform";
+import { useNavigation } from "../../app/navigation";
+import { useFeatures } from "../context";
+import {
+  agentShortName,
+  contextUsagePercent,
+  folderName,
+  formatCost,
+  formatTokenCount,
+  permissionModeLabel,
+} from "../../lib/format";
+
+export const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function findOption(options: SessionConfigOptionInfo[], key: string): SessionConfigOptionInfo | null {
+  return options.find((o) => o.category?.toLowerCase() === key || o.id.toLowerCase() === key) ?? null;
+}
+
+function currentChoiceName(opt: SessionConfigOptionInfo | null): string | null {
+  if (!opt) return null;
+  return opt.options.find((c) => c.value === opt.current_value)?.name || opt.current_value;
+}
+
+/** The ACP model / thinking-level options the agent exposes, and what is selected. */
+export function sessionModel(session: () => SessionSummary) {
+  const options = createMemo(() => session().config_options ?? []);
+  const model = createMemo(() => findOption(options(), "model"));
+  const effort = createMemo(() => findOption(options(), "thought_level"));
+  return {
+    model,
+    effort,
+    modelName: () => currentChoiceName(model()) ?? session().model ?? null,
+    modelId: () => model()?.current_value ?? session().model ?? null,
+    effortName: () => currentChoiceName(effort()) ?? session().effort ?? null,
+  };
+}
+
+export function contextStrokeColor(percent: number | null): string {
+  if (percent === null) return "transparent";
+  if (percent >= 90) return "#ef4444";
+  if (percent >= 70) return "#f59e0b";
+  return "#fafafa";
+}
+
+/** Opens the actions drawer; its ring shows how full the context window is. */
+export function DrawerTriggerButton(props: { percent: number | null; onClick: () => void }) {
+  const radius = 16.75;
+  const circumference = 2 * Math.PI * radius;
+  const ratio = () => (props.percent === null ? 0 : Math.max(0, Math.min(1, props.percent / 100)));
+  const label = () =>
+    props.percent !== null ? `Open actions (${Math.round(props.percent)}% context used)` : "Open actions";
+  return (
+    <button
+      type="button"
+      onClick={() => props.onClick()}
+      aria-label={label()}
+      title={label()}
+      data-session-drawer-trigger="true"
+      class="relative flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-zinc-800/90 text-foreground transition-colors hover:bg-zinc-700 active:bg-zinc-700"
+    >
+      <svg viewBox="0 0 36 36" class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
+        <circle cx="18" cy="18" r={radius} fill="none" stroke="rgba(255, 255, 255, 0.16)" stroke-width="1.8" />
+        <Show when={ratio() > 0}>
+          <circle
+            cx="18"
+            cy="18"
+            r={radius}
+            fill="none"
+            stroke={contextStrokeColor(props.percent)}
+            stroke-width="2.1"
+            stroke-dasharray={`${circumference}`}
+            stroke-dashoffset={`${circumference * (1 - ratio())}`}
+            transform="rotate(-90 18 18)"
+            class="transition-[stroke-dashoffset,stroke] duration-300 ease-out"
+          />
+        </Show>
+        <path d="M20.5 12h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3V12Z" fill="rgba(250, 250, 250, 0.28)" />
+        <rect x="10.5" y="12" width="15" height="12" rx="2" fill="none" stroke="#fafafa" stroke-width="1.5" />
+        <line x1="20.5" y1="12" x2="20.5" y2="24" stroke="#fafafa" stroke-width="1.5" />
+      </svg>
+    </button>
+  );
+}
+
+export function PermissionModePicker(props: { session: SessionSummary; compact?: boolean }) {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const [busy, setBusy] = createSignal(false);
+  async function pick(mode: PermissionMode) {
+    if (props.session.permission_mode === mode) return;
+    setBusy(true);
+    try {
+      await daemon.api.setPermissionMode(props.session.id, { permission_mode: mode });
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div
+      role="group"
+      aria-label="Permission mode"
+      class={props.compact ? "inline-flex items-center rounded-md border border-border bg-background p-0.5" : "grid grid-cols-3 gap-1.5"}
+    >
+      <For each={PERMISSION_MODES}>
+        {(mode) => (
+          <button
+            type="button"
+            data-permission-mode={mode}
+            aria-pressed={props.session.permission_mode === mode ? "true" : "false"}
+            disabled={busy() || props.session.status === "exited"}
+            onClick={() => void pick(mode)}
+            class={[
+              "cursor-pointer touch-manipulation font-semibold transition-colors disabled:opacity-50",
+              props.compact ? "rounded px-1.5 py-0.5 font-mono text-[10px]" : "rounded-xl border py-2.5 text-xs",
+              props.session.permission_mode === mode
+                ? props.compact
+                  ? mode === "auto_all"
+                    ? "bg-amber-500/20 text-amber-300"
+                    : mode === "auto_edit"
+                      ? "bg-sky-500/20 text-sky-300"
+                      : "bg-accent text-foreground"
+                  : "border-primary bg-accent text-foreground"
+                : props.compact
+                  ? "text-muted-foreground hover:text-foreground"
+                  : "border-border bg-background text-muted-foreground hover:text-foreground active:text-foreground",
+            ].join(" ")}
+          >
+            {props.compact ? mode : permissionModeLabel(mode)}
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
+
+function TokenCell(props: { label: string; value: number | null | undefined; class?: string }) {
+  return (
+    <div class="rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5">
+      <div class="text-[10px] uppercase tracking-wide text-muted-foreground">{props.label}</div>
+      <div class={["mt-0.5 font-mono text-xs font-semibold", props.class ?? "text-foreground"].join(" ")} title={String(props.value ?? "")}>
+        {formatTokenCount(props.value)}
+      </div>
+    </div>
+  );
+}
+
+/** Model and thinking level, context and token usage, metadata and session actions. */
+export function SessionInfoOverlay(props: {
+  session: SessionSummary;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDelete: () => void;
+}) {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const platform = usePlatform();
+  const nav = useNavigation();
+  const features = useFeatures();
+  const [pickerOpen, setPickerOpen] = createSignal(false);
+  const [configBusyId, setConfigBusyId] = createSignal<string | null>(null);
+  const [actionBusy, setActionBusy] = createSignal(false);
+  const [copied, setCopied] = createSignal(false);
+  const model = sessionModel(() => props.session);
+  const usage = () => props.session.usage ?? null;
+  const percent = createMemo(() => contextUsagePercent(usage()));
+  const hasBreakdown = createMemo(() => {
+    const u = usage();
+    return Boolean(
+      u &&
+        (u.input_tokens != null ||
+          u.output_tokens != null ||
+          u.cached_read_tokens != null ||
+          u.cached_write_tokens != null ||
+          u.thought_tokens != null ||
+          u.total_tokens != null),
+    );
+  });
+  const meterClass = (p: number) => (p >= 90 ? "red" : p >= 70 ? "amber" : "plain");
+
+  async function selectConfig(configId: string, value: string, closePicker = false) {
+    if (configBusyId()) return;
+    setConfigBusyId(configId);
+    try {
+      const updated = await daemon.api.setSessionConfigOption(props.session.id, { config_id: configId, value });
+      daemon.update((d) => upsertSession(d, updated));
+      if (closePicker) setPickerOpen(false);
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setConfigBusyId(null);
+    }
+  }
+
+  async function action(run: () => Promise<unknown>, close = true) {
+    setActionBusy(true);
+    try {
+      await run();
+      if (close) props.onOpenChange(false);
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function copyCwd() {
+    try {
+      await platform.copyText(props.session.cwd);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // The clipboard can be unavailable on restricted origins.
+    }
+  }
+
+  async function promoteToRoom() {
+    const sessionId = props.session.id;
+    const promoted = await daemon.api.promoteSessionToRoom(sessionId, { additional_bot_ids: [] });
+    daemon.update((d) => {
+      removeSession(d, sessionId);
+      upsertRoom(d, promoted);
+    });
+    void daemon.refreshBots();
+    nav.select({ kind: "room", id: promoted.id }, { replace: true });
+  }
+
+  return (
+    <Overlay
+      open={props.open}
+      onOpenChange={(open) => {
+        props.onOpenChange(open);
+        if (!open) setPickerOpen(false);
+      }}
+      title={props.session.title || folderName(props.session.cwd)}
+      description={`${agentShortName(props.session.agent)} · ${props.session.status}`}
+      size="md"
+      tall
+    >
+      <div class="space-y-4 pb-2" data-session-metadata-sheet="true">
+        <div class="space-y-3 rounded-xl border border-border bg-background p-3">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">AI model</div>
+              <div class="mt-0.5 break-words text-sm font-semibold text-foreground" data-active-model-name="true">
+                {model.modelName() ?? "Default (agent-managed)"}
+              </div>
+              <Show when={model.modelId() && model.modelId() !== model.modelName() ? model.modelId() : null}>
+                {(mid) => <div class="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{mid()}</div>}
+              </Show>
+            </div>
+            <Show when={(model.model()?.options.length ?? 0) > 1}>
+              <button
+                type="button"
+                disabled={configBusyId() !== null}
+                onClick={() => setPickerOpen((v) => !v)}
+                data-toggle-model-picker="true"
+                class="shrink-0 cursor-pointer touch-manipulation rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-45"
+              >
+                {configBusyId() === model.model()?.id ? "Switching…" : pickerOpen() ? "Done" : "Change"}
+              </button>
+            </Show>
+          </div>
+
+          <Show when={pickerOpen() ? model.model() : null}>
+            {(opt) => (
+              <div class="scroll-touch max-h-60 space-y-1.5 overflow-y-auto border-t border-border/70 pt-2.5" data-model-picker-list="true">
+                <For each={opt().options} keyed={(c) => c.value}>
+                  {(choice) => {
+                    const selected = () => opt().current_value === choice().value;
+                    return (
+                      <button
+                        type="button"
+                        disabled={configBusyId() !== null}
+                        data-model-option={choice().value}
+                        onClick={() => (selected() ? setPickerOpen(false) : void selectConfig(opt().id, choice().value, true))}
+                        class={[
+                          "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-foreground transition-colors disabled:opacity-50",
+                          selected() ? "border-emerald-500/50 bg-emerald-500/10" : "border-border/70 bg-card/60 hover:bg-accent active:bg-accent",
+                        ].join(" ")}
+                      >
+                        <div class="min-w-0">
+                          <div class="truncate text-xs font-semibold">{choice().name}</div>
+                          <Show when={choice().value !== choice().name}>
+                            <div class="truncate font-mono text-[10px] text-muted-foreground">{choice().value}</div>
+                          </Show>
+                          <Show when={choice().description}>
+                            {(desc) => <div class="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{desc()}</div>}
+                          </Show>
+                        </div>
+                        <Show when={selected()}>
+                          <span class="shrink-0 text-xs font-bold text-emerald-400">✓</span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            )}
+          </Show>
+
+          <Show when={(model.effort()?.options.length ?? 0) > 0 ? model.effort() : null}>
+            {(opt) => (
+              <div class="space-y-1.5 border-t border-border/70 pt-2.5">
+                <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                  <span class="font-medium">{opt().name || "Thinking level"}</span>
+                  <Show when={configBusyId() === opt().id}>
+                    <span class="font-mono text-[10px] text-sky-400">Updating…</span>
+                  </Show>
+                </div>
+                <div class="flex flex-wrap gap-1.5">
+                  <For each={opt().options} keyed={(c) => c.value}>
+                    {(choice) => {
+                      const selected = () => opt().current_value === choice().value;
+                      return (
+                        <button
+                          type="button"
+                          disabled={configBusyId() !== null}
+                          data-effort-option={choice().value}
+                          onClick={() => {
+                            if (!selected()) void selectConfig(opt().id, choice().value);
+                          }}
+                          class={[
+                            "min-w-[64px] flex-1 cursor-pointer touch-manipulation rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50",
+                            selected()
+                              ? "border-primary bg-accent text-foreground"
+                              : "border-border/70 bg-card/60 text-muted-foreground hover:text-foreground active:text-foreground",
+                          ].join(" ")}
+                        >
+                          {choice().name}
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </div>
+            )}
+          </Show>
+
+          <Show when={!model.model()}>
+            <div class="text-[11px] text-muted-foreground">
+              Live model switching appears when the agent session exposes ACP model options.
+            </div>
+          </Show>
+        </div>
+
+        <div class="space-y-1.5 rounded-xl border border-border bg-background p-3">
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="font-medium text-muted-foreground">Context window</span>
+            <Show when={percent() !== null ? percent() : null} keyed fallback={<span class="font-mono text-muted-foreground">—</span>}>
+              {(p: number) => (
+                <span
+                  class={[
+                    "font-mono font-semibold",
+                    { red: "text-red-400", amber: "text-amber-400", plain: "text-foreground" }[meterClass(p)],
+                  ].join(" ")}
+                >
+                  {p >= 10 ? `${Math.round(p)}%` : `${p.toFixed(1)}%`}
+                </span>
+              )}
+            </Show>
+          </div>
+          <div class="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div
+              class={[
+                "h-full rounded-full transition-[width,background-color] duration-300 ease-out",
+                { red: "bg-red-500", amber: "bg-amber-500", plain: "bg-zinc-100" }[meterClass(percent() ?? 0)],
+              ].join(" ")}
+              style={{ width: `${percent() ?? 0}%` }}
+            />
+          </div>
+          <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <Show
+              when={usage()?.context_used != null && (usage()?.context_size ?? 0) > 0}
+              fallback={<span>Waiting for agent context metrics</span>}
+            >
+              <span class="font-mono">
+                {formatTokenCount(usage()?.context_used)} / {formatTokenCount(usage()?.context_size)} tokens
+              </span>
+            </Show>
+            <Show when={usage()?.cost_amount != null || props.session.eval_cost_usd > 0}>
+              <span class="font-mono text-emerald-400" title={`${props.session.eval_count} evaluations`}>
+                {usage()?.cost_amount != null
+                  ? formatCost(usage()?.cost_amount, usage()?.cost_currency)
+                  : formatCost(props.session.eval_cost_usd, "USD")}
+              </span>
+            </Show>
+          </div>
+          <Show when={hasBreakdown()}>
+            <div class="grid grid-cols-3 gap-1.5 border-t border-border/70 pt-2.5">
+              <TokenCell label="Input" value={usage()?.input_tokens} />
+              <TokenCell label="Output" value={usage()?.output_tokens} />
+              <TokenCell label="Total" value={usage()?.total_tokens} />
+              <TokenCell label="Cache read" value={usage()?.cached_read_tokens} class="text-sky-300" />
+              <TokenCell label="Cache write" value={usage()?.cached_write_tokens} class="text-amber-300" />
+              <TokenCell label="Reasoning" value={usage()?.thought_tokens} class="text-zinc-300" />
+            </div>
+          </Show>
+        </div>
+
+        <div class="space-y-2 rounded-xl border border-border bg-background p-3 text-xs">
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-muted-foreground">Working directory</span>
+              <button
+                type="button"
+                onClick={() => void copyCwd()}
+                class="cursor-pointer rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent active:bg-accent"
+              >
+                {copied() ? "Copied ✓" : "Copy"}
+              </button>
+            </div>
+            <div class="mt-1 break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-zinc-200">
+              {props.session.cwd}
+            </div>
+          </div>
+          <div class="space-y-1.5 border-t border-border/70 pt-2">
+            <div class="flex justify-between gap-2">
+              <span class="text-muted-foreground">Agent</span>
+              <span class="font-mono text-foreground">{props.session.agent}</span>
+            </div>
+            <div class="flex justify-between gap-2">
+              <span class="text-muted-foreground">Runtime</span>
+              <span class="font-mono text-foreground">{props.session.runtime_kind}</span>
+            </div>
+            <Show when={props.session.worktree_branch}>
+              {(br) => (
+                <div class="flex justify-between gap-2">
+                  <span class="text-muted-foreground">Worktree branch</span>
+                  <span class="truncate font-mono text-emerald-400">{br()}</span>
+                </div>
+              )}
+            </Show>
+            <Show when={props.session.worktree_path && props.session.worktree_path !== props.session.cwd}>
+              <div class="space-y-0.5">
+                <div class="text-muted-foreground">Worktree path</div>
+                <div class="break-all font-mono text-[11px] text-zinc-300">{props.session.worktree_path}</div>
+              </div>
+            </Show>
+            <Show when={props.session.native_session_id}>
+              {(nsid) => (
+                <div class="flex justify-between gap-2">
+                  <span class="shrink-0 text-muted-foreground">Native ID</span>
+                  <span class="truncate font-mono text-[11px] text-muted-foreground">{nsid()}</span>
+                </div>
+              )}
+            </Show>
+            <Show when={props.session.last_error}>
+              {(err) => <div class="break-words pt-1 text-red-400">Error: {err()}</div>}
+            </Show>
+          </div>
+        </div>
+
+        <div data-session-controls="true">
+          <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Session actions</div>
+          <div class="space-y-2">
+            <Show when={features.slots.rooms}>
+              <UiButton variant="secondary" size="lg" class="w-full" disabled={actionBusy()} onClick={() => action(promoteToRoom)}>
+                + Add bots (convert to room)
+              </UiButton>
+            </Show>
+            <UiButton
+              variant="secondary"
+              size="lg"
+              class="w-full"
+              disabled={actionBusy()}
+              onClick={() => action(() => daemon.api.pauseSession(props.session.id, !props.session.paused))}
+            >
+              {props.session.paused ? "Resume session" : "Pause session"}
+            </UiButton>
+            <Show when={props.session.worktree_path || props.session.worktree_branch}>
+              <UiButton
+                variant="outline"
+                size="lg"
+                class="w-full"
+                disabled={actionBusy()}
+                title={props.session.worktree_path ? `Remove isolated worktree at ${props.session.worktree_path}` : undefined}
+                onClick={() => action(() => daemon.api.cleanupWorktree(props.session.id))}
+              >
+                Cleanup worktree
+              </UiButton>
+            </Show>
+            <UiButton
+              variant="destructive"
+              size="lg"
+              class="w-full"
+              disabled={actionBusy()}
+              onClick={() => {
+                props.onOpenChange(false);
+                props.onDelete();
+              }}
+            >
+              Delete session
+            </UiButton>
+          </div>
+        </div>
+      </div>
+    </Overlay>
+  );
+}

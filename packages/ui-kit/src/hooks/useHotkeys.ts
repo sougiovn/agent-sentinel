@@ -10,6 +10,8 @@ export interface HotkeyBinding {
   allowInEditable?: boolean;
   /** Defaults to true. */
   preventDefault?: boolean;
+  /** Only handle (and swallow) the event when this holds, e.g. focus is in one field. */
+  when?: (event: KeyboardEvent) => boolean;
 }
 
 export function useHotkeys(bindings: HotkeyBinding[], target: Window | HTMLElement = window): void {
@@ -22,6 +24,7 @@ export function useHotkeys(bindings: HotkeyBinding[], target: Window | HTMLEleme
     for (const b of parsed) {
       if (editable && !b.allowInEditable) continue;
       if (!matchesHotkey(e, b.hotkey, apple)) continue;
+      if (b.when && !b.when(e)) continue;
       if (b.preventDefault !== false) e.preventDefault();
       b.handler(e);
       return;

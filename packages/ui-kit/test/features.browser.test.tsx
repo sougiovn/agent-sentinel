@@ -1,0 +1,362 @@
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { render } from "@solidjs/web";
+import { flush } from "solid-js";
+import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
+import type { PendingApproval, SessionSummary } from "../src/daemon/generated/protocol";
+import { approvalsShellView } from "../src/features/approvals/Approvals";
+import type { FeatureSlots } from "../src/features/context";
+import { SentinelFeatures } from "../src/features/SentinelFeatures";
+import { sessionsShellView } from "../src/features/sessions/SessionsView";
+import { isApplePlatform } from "../src/lib/device";
+import type { Platform } from "../src/platform";
+import { FakeWebSocket, fakeConnection, fakePlatform, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
+import { approval, session } from "./fixtures";
+
+// The suite runs once per viewport instance in vitest.config.ts.
+const wide = window.innerWidth >= 1024;
+
+const slots: FeatureSlots = {
+  renderDiff: (p) => <p data-testid="diff">{p.session.id}</p>,
+  renderTerminal: (p) => <p data-testid="terminal">{p.terminalId}</p>,
+};
+
+function TestShell() {
+  const views = [sessionsShellView(), approvalsShellView()];
+  return <SentinelShell views={views} />;
+}
+
+let container: HTMLDivElement;
+let dispose: (() => void) | undefined;
+let requests: FakeRequest[];
+
+function mount(options: FakeDaemonOptions = {}, platformOverrides: Partial<Platform> = {}) {
+  requests = [];
+  const platform = fakePlatform(platformOverrides);
+  const connection = fakeConnection(platform, { requests, ...options });
+  dispose = render(
+    () => (
+      <SentinelProviders platform={platform} connection={connection}>
+        <SentinelFeatures slots={slots}>
+          <TestShell />
+        </SentinelFeatures>
+      </SentinelProviders>
+    ),
+    container,
+  );
+}
+
+const $ = (selector: string, root: ParentNode = document) => root.querySelector<HTMLElement>(selector);
+const $$ = (selector: string, root: ParentNode = document) => [...root.querySelectorAll<HTMLElement>(selector)];
+
+function buttons(label: string | RegExp, root: ParentNode = document): HTMLButtonElement[] {
+  return [...root.querySelectorAll<HTMLButtonElement>("button")].filter((b) => {
+    const text = (b.textContent ?? "").trim();
+    return typeof label === "string" ? text === label : label.test(text);
+  });
+}
+
+function button(label: string | RegExp, root: ParentNode = document): HTMLButtonElement {
+  const found = buttons(label, root);
+  if (found.length === 0) throw new Error(`no button "${label}"`);
+  return found[0]!;
+}
+
+// Signal writes commit on the next flush; a user's next keystroke or tap always comes after it.
+function typeInto(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  el.value = value;
+  el.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  flush();
+}
+
+function tap(el: HTMLElement) {
+  el.click();
+  flush();
+}
+
+const sent = (method: string, path: string) => requests.filter((r) => r.method === method && r.path === path);
+
+async function chatFor(id: string): Promise<HTMLElement> {
+  return vi.waitFor(() => {
+    const chat = $(`[data-split-detail] [data-session-chat="${id}"] [data-prompt-input]`);
+    expect(chat).not.toBeNull();
+    return $(`[data-session-chat="${id}"]`)!;
+  });
+}
+
+async function openStream(): Promise<FakeWebSocket> {
+  const ws = await vi.waitFor(() => {
+    const latest = FakeWebSocket.latest();
+    expect(latest).toBeDefined();
+    return latest!;
+  });
+  ws.open();
+  return ws;
+}
+
+const SESSIONS: SessionSummary[] = [
+  session("s1", { title: "Alpha one", cwd: "/work/alpha", status: "running", agent: "claude", updated_at_ms: 400 }),
+  session("s2", { title: "Alpha two", cwd: "/work/alpha", agent: "codex", updated_at_ms: 300 }),
+  session("s3", { title: "Beta", cwd: "/work/beta", agent: "claude", updated_at_ms: 200 }),
+  session("s4", { title: "Finished", cwd: "/work/beta", status: "exited", agent: "claude", updated_at_ms: 100 }),
+];
+
+beforeEach(() => {
+  FakeWebSocket.instances = [];
+  vi.stubGlobal("WebSocket", FakeWebSocket);
+  container = document.createElement("div");
+  container.style.height = "100vh";
+  document.body.appendChild(container);
+});
+
+afterEach(() => {
+  dispose?.();
+  dispose = undefined;
+  container.remove();
+  vi.unstubAllGlobals();
+  history.replaceState(null, "", location.pathname + location.search);
+});
+
+describe("sessions", () => {
+  test("lists sessions grouped by folder, most recent first, with finished ones under Done", async () => {
+    mount({ sessions: SESSIONS });
+    await vi.waitFor(() => expect($$("[data-session-list] [data-session-id]")).toHaveLength(3));
+
+    const groups = $$("[data-session-list] [data-session-group]").map((g) => g.dataset.sessionGroup);
+    expect(groups).toEqual(["/work/alpha", "/work/beta", "done"]);
+    const alpha = $('[data-session-group="/work/alpha"]')!;
+    expect($$("[data-session-id]", alpha).map((r) => r.dataset.sessionId)).toEqual(["s1", "s2"]);
+
+    const done = $('[data-session-group="done"]')!;
+    expect(done.textContent).toContain("Done (1)");
+    button(/Done \(1\)/, done).click();
+    await vi.waitFor(() => expect($('[data-session-id="s4"]', done)).not.toBeNull());
+  });
+
+  test("the filter matches title, folder and agent", async () => {
+    mount({ sessions: SESSIONS });
+    await vi.waitFor(() => expect($$("[data-session-list] [data-session-id]")).toHaveLength(3));
+    typeInto($('[data-session-list] input[type="search"]') as HTMLInputElement, "codex");
+    await vi.waitFor(() =>
+      expect($$("[data-session-list] [data-session-id]").map((r) => r.dataset.sessionId)).toEqual(["s2"]),
+    );
+  });
+
+  test(wide ? "selecting a session shows its chat beside the list" : "selecting a session pushes its chat", async () => {
+    mount({ sessions: SESSIONS });
+    await vi.waitFor(() => expect($('[data-session-id="s3"]')).not.toBeNull());
+
+    if (wide) {
+      // Wide screens open the latest session rather than an empty pane.
+      await chatFor("s1");
+      expect(location.hash).toBe("#/session/s1");
+    }
+
+    button(/^Beta/, $('[data-session-id="s3"]')!).click();
+    await chatFor("s3");
+    expect(location.hash).toBe("#/session/s3");
+
+    if (wide) {
+      expect($('[data-split="side-by-side"]')).not.toBeNull();
+      expect($("[data-session-list]")?.closest("[aria-hidden]")).toBeNull();
+      expect($('[data-nav="sidebar"]')).not.toBeNull();
+    } else {
+      expect($('[data-split="stacked"]')).not.toBeNull();
+      // The list stays mounted under the pushed chat, and the tabs make room for the composer.
+      expect($("[data-session-list]")?.closest('[aria-hidden="true"]')).not.toBeNull();
+      expect($('[data-nav="tabs"]')?.hidden).toBe(true);
+
+      button("←", $('[data-session-chat="s3"]')!).click();
+      await vi.waitFor(() => expect($("[data-session-chat]")).toBeNull());
+      // Back popped the entry the chat pushed.
+      expect(location.hash).not.toContain("session/");
+      expect($('[data-nav="tabs"]')?.hidden).toBe(false);
+    }
+  });
+
+  test("a deep link opens the session, also after the app started", async () => {
+    history.replaceState(null, "", "#/session/s2");
+    mount({ sessions: SESSIONS });
+    await chatFor("s2");
+
+    location.hash = "#/session/s3";
+    await chatFor("s3");
+  });
+
+  test("a tapped push notification opens its session", async () => {
+    let navigate: ((url: string, sessionId: string | null) => void) | undefined;
+    mount({ sessions: SESSIONS }, { onNavigate: (handler) => ((navigate = handler), () => {}) });
+    await vi.waitFor(() => expect($('[data-session-id="s2"]')).not.toBeNull());
+    navigate!("#/session/s2", "s2");
+    await chatFor("s2");
+    expect(location.hash).toBe("#/session/s2");
+  });
+
+  test("an unknown session shows the load error", async () => {
+    history.replaceState(null, "", "#/session/missing");
+    mount({ sessions: SESSIONS });
+    await vi.waitFor(() => expect($('[data-session-chat="missing"]')?.textContent).toContain("session not found"));
+  });
+});
+
+describe("chat", () => {
+  async function tinyPng(): Promise<File> {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 2;
+    canvas.getContext("2d")!.fillRect(0, 0, 2, 2);
+    const blob = await new Promise<Blob>((resolve) => canvas.toBlob((b) => resolve(b!), "image/png"));
+    return new File([blob], "shot.png", { type: "image/png" });
+  }
+
+  test("sending a prompt posts the text and images, then shows it queued", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "POST" && req.path === "/api/sessions/s1/prompt"
+          ? { ok: true, queued: true, queue_id: "q1", queued_prompts: 1 }
+          : undefined,
+    });
+    const ws = await openStream();
+    const chat = await chatFor("s1");
+
+    const input = $('input[type="file"][data-attach-input]', chat) as HTMLInputElement;
+    const files = new DataTransfer();
+    files.items.add(await tinyPng());
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.waitFor(() => expect($('[aria-label="Remove image"]', chat)).not.toBeNull());
+
+    typeInto($("[data-prompt-input]", chat) as HTMLTextAreaElement, "  fix the tests  ");
+    // The session is running, so the prompt is queued behind the current turn.
+    button("Queue", chat).click();
+
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions/s1/prompt")).toHaveLength(1));
+    const body = sent("POST", "/api/sessions/s1/prompt")[0]!.body as { text: string; images: Array<{ mime_type: string; data_b64: string }> };
+    expect(body.text).toBe("fix the tests");
+    expect(body.images).toHaveLength(1);
+    expect(body.images[0]!.mime_type).toBe("image/png");
+    expect(body.images[0]!.data_b64.length).toBeGreaterThan(0);
+    expect(($("[data-prompt-input]", chat) as HTMLTextAreaElement).value).toBe("");
+
+    ws.emit({
+      type: "queue_updated",
+      session_id: "s1",
+      queue: [{ id: "q1", text: "fix the tests", images: [], created_at_ms: 1 }],
+    } as never);
+    await vi.waitFor(() => expect($("[data-queue-label]", chat)?.textContent).toBe("Queued (1)"));
+    expect($('[data-queued-prompt="q1"]', chat)?.textContent).toContain("fix the tests");
+  });
+
+  test("Cmd/Ctrl+Enter in the prompt box sends", async () => {
+    history.replaceState(null, "", "#/session/s2");
+    mount({ sessions: SESSIONS });
+    const chat = await chatFor("s2");
+    const box = $("[data-prompt-input]", chat) as HTMLTextAreaElement;
+    typeInto(box, "hello");
+    const apple = isApplePlatform();
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: apple, ctrlKey: !apple, bubbles: true }));
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(1));
+    expect((sent("POST", "/api/sessions/s2/prompt")[0]!.body as { text: string }).text).toBe("hello");
+  });
+});
+
+function withOptions(a: PendingApproval, options: PendingApproval["options"], title = a.title): PendingApproval {
+  return { ...a, options, title };
+}
+
+describe("approvals", () => {
+  const offered = withOptions(approval("s1", "r1"), [
+    { option_id: "allow-1", name: "Allow once", kind: "allowonce" },
+    { option_id: "reject-1", name: "Reject", kind: "rejectonce" },
+  ]);
+  const allowOnly = withOptions(approval("s2", "r2", 1), [{ option_id: "allow-2", name: "Allow", kind: "allowonce" }]);
+  const none = withOptions(approval("s3", "r3", 2), []);
+
+  async function openApprovals(list: PendingApproval[]) {
+    history.replaceState(null, "", "#/approvals");
+    mount({ sessions: SESSIONS, approvals: list });
+    await vi.waitFor(() => expect($$("[data-approval]")).toHaveLength(list.length));
+  }
+
+  const resolved = () =>
+    requests.filter((r) => r.method === "POST" && /\/approvals\//.test(r.path)).map((r) => [r.path, r.body]);
+
+  test("uses the agent's own reject option instead of adding a Deny", async () => {
+    await openApprovals([offered]);
+    const card = $('[data-approval="r1"]')!;
+    expect(buttons(/./, card).map((b) => b.textContent?.trim())).not.toContain("Deny");
+
+    button("Reject", card).click();
+    await vi.waitFor(() => expect(resolved()).toEqual([["/api/sessions/s1/approvals/r1", { option_id: "reject-1" }]]));
+    // The card stays until the daemon's approval_resolved event; it can be answered again meanwhile.
+    await vi.waitFor(() => expect(button("Allow once", card).disabled).toBe(false));
+    button("Allow once", card).click();
+    await vi.waitFor(() => expect(resolved()).toHaveLength(2));
+    expect(resolved()[1]).toEqual(["/api/sessions/s1/approvals/r1", { option_id: "allow-1" }]);
+  });
+
+  test("adds a Deny that cancels when the agent offers no reject option", async () => {
+    await openApprovals([allowOnly]);
+    const card = $('[data-approval="r2"]')!;
+    button("Deny", card).click();
+    await vi.waitFor(() => expect(resolved()).toEqual([["/api/sessions/s2/approvals/r2", { option_id: null }]]));
+  });
+
+  test("without options it only offers to decline, which cancels the request", async () => {
+    await openApprovals([none]);
+    const card = $('[data-approval="r3"]')!;
+    expect(buttons("Allow", card)).toHaveLength(0);
+    button("Deny", card).click();
+    await vi.waitFor(() => expect(resolved()).toEqual([["/api/sessions/s3/approvals/r3", { option_id: null }]]));
+  });
+
+  test("shows the session's pending approvals inline in its chat", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({ sessions: SESSIONS, approvals: [offered] });
+    const chat = await chatFor("s1");
+    await vi.waitFor(() => expect($('[data-approval="r1"]', chat)).not.toBeNull());
+    button("Allow once", chat).click();
+    await vi.waitFor(() => expect(resolved()).toEqual([["/api/sessions/s1/approvals/r1", { option_id: "allow-1" }]]));
+  });
+
+  test("Open chat goes to the session", async () => {
+    await openApprovals([offered]);
+    button(/Open chat/, $('[data-approval="r1"]')!).click();
+    await chatFor("s1");
+    expect(location.hash).toBe("#/session/s1");
+  });
+});
+
+describe("new session", () => {
+  test("the overlay creates a session and opens it", async () => {
+    const created = session("s9", { title: "Fresh", cwd: "/work/new", agent: "codex", updated_at_ms: 999 });
+    mount({
+      sessions: SESSIONS,
+      handle: (req) => (req.method === "POST" && req.path === "/api/sessions" ? created : undefined),
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+
+    button("+ New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect($(wide ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')).not.toBeNull();
+
+    tap($('[data-agent="codex"]', form)!);
+    typeInto($("#new-session-cwd", form) as HTMLInputElement, "/work/new");
+    button("Start ACP session").click();
+
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions")).toHaveLength(1));
+    expect(sent("POST", "/api/sessions")[0]!.body).toMatchObject({
+      agent: "codex",
+      cwd: "/work/new",
+      runtime_kind: "acp",
+      permission_mode: "ask",
+    });
+    await chatFor("s9");
+    expect(location.hash).toBe("#/session/s9");
+    await vi.waitFor(() => expect($("[data-new-session]")).toBeNull());
+  });
+});

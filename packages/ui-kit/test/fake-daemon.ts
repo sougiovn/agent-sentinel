@@ -1,6 +1,6 @@
 import { createDaemonConnection } from "../src/daemon/connection";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
-import type { DaemonEvent, DaemonStatus, SessionSummary } from "../src/daemon/generated/protocol";
+import type { DaemonEvent, DaemonStatus, PendingApproval, SessionSummary } from "../src/daemon/generated/protocol";
 import type { Platform } from "../src/platform";
 
 /** A WebSocket the tests drive by hand; `install()` swaps it in for the global one. */
@@ -54,6 +54,17 @@ export interface FakeDaemonOptions {
   /** Requests without this token get 401. */
   requireToken?: string;
   sessions?: SessionSummary[];
+  approvals?: PendingApproval[];
+  /** Every request, with its parsed JSON body. */
+  requests?: FakeRequest[];
+  /** Answers a request before the defaults; `undefined` falls through to them. */
+  handle?: (req: FakeRequest) => unknown;
+}
+
+export interface FakeRequest {
+  method: string;
+  path: string;
+  body: unknown;
 }
 
 export function fakeStatus(protocolVersion: number | null): DaemonStatus {
@@ -76,11 +87,33 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
       const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
       if (auth !== `Bearer ${options.requireToken}`) return json(401, { error: "unauthorized" });
     }
+    const req: FakeRequest = {
+      method: init?.method ?? "GET",
+      path: url.pathname,
+      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+    };
+    options.requests?.push(req);
+    const custom = options.handle?.(req);
+    if (custom !== undefined) return custom instanceof Response ? custom : json(200, custom);
+    const detail = req.method === "GET" ? /^\/api\/sessions\/([^/]+)$/.exec(url.pathname) : null;
+    if (detail) {
+      const id = decodeURIComponent(detail[1]!);
+      const session = options.sessions?.find((s) => s.id === id);
+      if (!session) return json(404, { error: `session not found: ${id}` });
+      return json(200, {
+        session,
+        timeline: [],
+        approvals: options.approvals?.filter((a) => a.session_id === id) ?? [],
+        queued_prompts: [],
+      });
+    }
     switch (url.pathname) {
       case "/api/status":
         return json(200, fakeStatus(options.protocolVersion === undefined ? PROTOCOL_VERSION : options.protocolVersion));
       case "/api/sessions":
         return json(200, options.sessions ?? []);
+      case "/api/approvals":
+        return json(200, options.approvals ?? []);
       case "/api/repos":
         return json(200, { repos: [], worktrees: [] });
       default:

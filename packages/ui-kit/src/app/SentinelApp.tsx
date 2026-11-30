@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import type { DaemonConnection } from "../daemon/connection";
 import { DaemonProvider, useDaemon } from "../daemon/context";
 import { BottomSheet } from "../components/BottomSheet";
+import { ShellChromeContext, createShellChrome } from "../components/chrome";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { useVisualViewport } from "../hooks/useVisualViewport";
 import { PlatformProvider, type Platform } from "../platform";
@@ -171,6 +172,7 @@ export function SentinelShell(props: SentinelShellProps) {
   const nav = useNavigation();
   const daemon = useDaemon();
   const [moreOpen, setMoreOpen] = createSignal(false);
+  const chrome = createShellChrome();
 
   const views = createMemo(() => props.views);
   const activeId = createMemo(() => {
@@ -232,14 +234,14 @@ export function SentinelShell(props: SentinelShellProps) {
 
   const narrow = () => (
     <div data-layout="narrow" class="flex min-h-0 flex-1 flex-col">
-      <Show when={props.actions || props.hostSwitcher}>
+      <Show when={(props.actions || props.hostSwitcher) && !chrome.immersive()}>
         <header class="safe-top-header no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-card px-2.5 pb-2">
           {props.hostSwitcher}
           <div class="ml-auto flex shrink-0 items-center gap-1.5">{props.actions}</div>
         </header>
       </Show>
       <main class="flex min-h-0 flex-1 flex-col overflow-hidden">{main()}</main>
-      <nav data-nav="tabs" class="safe-bottom shrink-0 border-t border-border bg-card">
+      <nav data-nav="tabs" hidden={chrome.immersive()} class="safe-bottom shrink-0 border-t border-border bg-card">
         <div
           class="grid"
           style={{ "grid-template-columns": `repeat(${tabs().length + (overflow().length ? 1 : 0)}, minmax(0, 1fr))` }}
@@ -301,42 +303,41 @@ export function SentinelShell(props: SentinelShellProps) {
   );
 
   return (
-    <div
-      data-shell=""
-      class="relative flex h-full w-full flex-col overflow-hidden bg-background text-foreground"
-    >
-      <Show when={!daemon.authRequired()} fallback={<AuthScreen />}>
-        <div
-          ref={(el) => props.baseRef?.(el)}
-          aria-hidden={props.obscured ? "true" : undefined}
-          class={["flex min-h-0 flex-1 flex-col", props.obscured ? "pointer-events-none select-none" : ""].join(" ")}
-        >
-          <Show when={bp.isWide()} fallback={narrow()}>
-            {wide()}
-          </Show>
-        </div>
-        {props.children}
-      </Show>
+    <ShellChromeContext value={chrome}>
+      <div data-shell="" class="relative flex h-full w-full flex-col overflow-hidden bg-background text-foreground">
+        <Show when={!daemon.authRequired()} fallback={<AuthScreen />}>
+          <div
+            ref={(el) => props.baseRef?.(el)}
+            aria-hidden={props.obscured ? "true" : undefined}
+            class={["flex min-h-0 flex-1 flex-col", props.obscured ? "pointer-events-none select-none" : ""].join(" ")}
+          >
+            <Show when={bp.isWide()} fallback={narrow()}>
+              {wide()}
+            </Show>
+          </div>
+          {props.children}
+        </Show>
 
-      <Show
-        when={bp.isWide()}
-        fallback={
-          <div class="safe-top pointer-events-none absolute inset-x-3 top-2 z-50 mx-auto flex max-w-md flex-col gap-2">
-            <ProtocolBanner floating />
+        <Show
+          when={bp.isWide()}
+          fallback={
+            <div class="safe-top pointer-events-none absolute inset-x-3 top-2 z-50 mx-auto flex max-w-md flex-col gap-2">
+              <ProtocolBanner floating />
+              <OfflineBanner />
+              <ToastList />
+            </div>
+          }
+        >
+          <div
+            aria-live="polite"
+            class="pointer-events-none fixed right-4 bottom-4 z-50 flex w-84 max-w-[calc(100vw-2rem)] flex-col gap-2"
+          >
             <OfflineBanner />
             <ToastList />
           </div>
-        }
-      >
-        <div
-          aria-live="polite"
-          class="pointer-events-none fixed right-4 bottom-4 z-50 flex w-84 max-w-[calc(100vw-2rem)] flex-col gap-2"
-        >
-          <OfflineBanner />
-          <ToastList />
-        </div>
-      </Show>
-    </div>
+        </Show>
+      </div>
+    </ShellChromeContext>
   );
 }
 

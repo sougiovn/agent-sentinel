@@ -33,3 +33,7 @@ export function parseDeepLink(raw: string | null | undefined): DeepLink | null {
 export function viewHash(viewId: string): string {
   return `#/${encodeURIComponent(viewId)}`;
 }
+
+export function selectionHash(selection: { kind: "session" | "room"; id: string }): string {
+  return `#/${selection.kind}/${encodeURIComponent(selection.id)}`;
+}

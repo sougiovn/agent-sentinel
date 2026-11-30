@@ -38,6 +38,10 @@ export function isUnauthorized(err: unknown): boolean {
   return err instanceof DaemonError && err.status === 401;
 }
 
+export function isNotFound(err: unknown): boolean {
+  return err instanceof DaemonError && err.status === 404;
+}
+
 export function isUnreachable(err: unknown): boolean {
   return err instanceof DaemonUnreachableError;
 }

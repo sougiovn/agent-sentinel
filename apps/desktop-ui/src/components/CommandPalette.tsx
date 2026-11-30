@@ -123,6 +123,14 @@ export function CommandPalette(props: {
         run: () => props.onNavigate("sessions"),
       },
       {
+        id: "view:approvals",
+        group: "Views",
+        title: "Go to Approvals",
+        subtitle: "Pending tool permission requests across all sessions",
+        keywords: "view approvals permissions pending allow deny",
+        run: () => props.onNavigate("approvals"),
+      },
+      {
         id: "view:prs",
         group: "Views",
         title: "Go to PRs",

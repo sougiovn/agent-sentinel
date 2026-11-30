@@ -1,0 +1,55 @@
+import { createContext, createSignal, useContext, type Accessor } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import type { RuntimeKind, SessionSummary, TerminalSummary } from "../daemon/generated/protocol";
+
+/**
+ * Pieces the shared features render but that still live in each app: the diff viewer, the
+ * terminal and the rooms chat move into ui-kit next, and then these slots go away.
+ */
+export interface FeatureSlots {
+  renderDiff(props: { session: SessionSummary; prId: string | null; refreshTick: number }): JSX.Element;
+  renderTerminal(props: { terminalId: string }): JSX.Element;
+  /** Without it rooms are neither listed nor offered in the new-session overlay. */
+  rooms?: {
+    renderDetail(props: { roomId: string; onBack: () => void; setSwipeBack: (enabled: boolean) => void }): JSX.Element;
+    openBotsManager(): void;
+  };
+  /** A PTY session (`runtime_kind: "pty_tui"`) starts a terminal rather than a session. */
+  onTerminalCreated?(terminal: TerminalSummary): void;
+}
+
+export interface NewSessionRequest {
+  cwd?: string;
+  runtime?: RuntimeKind;
+}
+
+export interface NewSessionController {
+  request: Accessor<NewSessionRequest | null>;
+  open(request?: NewSessionRequest): void;
+  close(): void;
+}
+
+export function createNewSessionController(): NewSessionController {
+  const [request, setRequest] = createSignal<NewSessionRequest | null>(null);
+  return {
+    request,
+    open: (req = {}) => void setRequest({ ...req }),
+    close: () => void setRequest(null),
+  };
+}
+
+export interface FeatureContextValue {
+  slots: FeatureSlots;
+  newSession: NewSessionController;
+}
+
+export const FeatureContext = createContext<FeatureContextValue>();
+
+export function useFeatures(): FeatureContextValue {
+  return useContext(FeatureContext);
+}
+
+/** Opens the new-session overlay, optionally for a folder or runtime. */
+export function useNewSession(): NewSessionController {
+  return useFeatures().newSession;
+}

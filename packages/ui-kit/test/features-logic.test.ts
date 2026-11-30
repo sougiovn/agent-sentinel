@@ -1,0 +1,71 @@
+import { describe, expect, test } from "vitest";
+import type { PrListEntry, TicketRow } from "../src/daemon/generated/protocol";
+import { approvalChoices } from "../src/features/approvals/choices";
+import { firstSessionId, groupSessions, isSessionDone, linksBySession } from "../src/features/sessions/grouping";
+import { room, session } from "./fixtures";
+
+const opt = (option_id: string, kind: string) => ({ option_id, name: option_id, kind });
+
+describe("approvalChoices", () => {
+  test("keeps the agent's options and adds no Deny when one rejects", () => {
+    const choices = approvalChoices({ options: [opt("a", "allowonce"), opt("aa", "allowalways"), opt("r", "rejectonce")] });
+    expect(choices.map((c) => [c.optionId, c.tone])).toEqual([
+      ["a", "allow"],
+      ["aa", "allow"],
+      ["r", "reject"],
+    ]);
+  });
+
+  test("adds a cancelling Deny when no option rejects", () => {
+    const choices = approvalChoices({ options: [opt("a", "allowonce")] });
+    expect(choices.at(-1)).toMatchObject({ label: "Deny", optionId: null, tone: "reject" });
+  });
+
+  test("never invents an option id: without options only the cancel remains", () => {
+    expect(approvalChoices({ options: [] })).toEqual([{ key: "cancel", label: "Deny", optionId: null, tone: "reject" }]);
+  });
+});
+
+describe("groupSessions", () => {
+  const pr = (session_id: string) => ({ id: "o/r#1", session_id, human_open: 0 }) as PrListEntry;
+  const ticket = (session_id: string, last_status: string) => ({ key: "T-1", session_id, last_status }) as TicketRow;
+
+  test("a session is done when exited, or when all its tickets are done and no PR is watched", () => {
+    const none = linksBySession([], []);
+    expect(isSessionDone(session("a", { status: "exited" }), none)).toBe(true);
+    expect(isSessionDone(session("a"), none)).toBe(false);
+    expect(isSessionDone(session("a"), linksBySession([], [ticket("a", "Done")]))).toBe(true);
+    expect(isSessionDone(session("a"), linksBySession([pr("a")], [ticket("a", "Done")]))).toBe(false);
+    expect(isSessionDone(session("a"), linksBySession([], [ticket("a", "Done"), ticket("a", "In Progress")]))).toBe(false);
+  });
+
+  test("groups by folder with rooms, ordered by latest activity", () => {
+    const grouped = groupSessions({
+      sessions: [
+        session("old", { cwd: "/a", updated_at_ms: 1 }),
+        session("new", { cwd: "/b", updated_at_ms: 5 }),
+        session("mid", { cwd: "/a", updated_at_ms: 3 }),
+        session("gone", { cwd: "/a", status: "exited", updated_at_ms: 9 }),
+      ],
+      rooms: [room("r", { cwd: "/a", updated_at_ms: 4 })],
+      links: linksBySession([], []),
+    });
+    expect(grouped.groups.map((g) => [g.cwd, g.items.map((i) => i.key)])).toEqual([
+      ["/b", ["session:new"]],
+      ["/a", ["room:r", "session:mid", "session:old"]],
+    ]);
+    expect(grouped.done.map((s) => s.id)).toEqual(["gone"]);
+    expect(firstSessionId(grouped)).toBe("new");
+  });
+
+  test("filters on title, folder, agent and branch", () => {
+    const sessions = [
+      session("a", { title: "Fix login", agent: "claude", updated_at_ms: 1 }),
+      session("b", { title: "Other", agent: "codex", worktree_branch: "feat/login", updated_at_ms: 2 }),
+    ];
+    const ids = (query: string) =>
+      groupSessions({ sessions, links: linksBySession([], []), query }).groups.flatMap((g) => g.items.map((i) => i.key));
+    expect(ids("login")).toEqual(["session:b", "session:a"]);
+    expect(ids("CODEX")).toEqual(["session:b"]);
+  });
+});

@@ -8,16 +8,21 @@ import {
   useToasts,
   type ShellView,
 } from "@sentinel/ui-kit/app";
-import { useDaemon, useSessionDetail, upsertTerminal, type HostTarget } from "@sentinel/ui-kit/daemon";
+import { useDaemon, upsertTerminal, type HostTarget } from "@sentinel/ui-kit/daemon";
+import {
+  ApprovalsOverlay,
+  SentinelFeatures,
+  approvalsShellView,
+  sessionsShellView,
+  useNewSession,
+  type FeatureSlots,
+} from "@sentinel/ui-kit/features";
 import { useHotkeys } from "@sentinel/ui-kit/hooks";
-import type { RuntimeKind } from "@sentinel/ui-kit/daemon";
 import { UiButton } from "./components/ui/primitives";
+import { DiffViewer } from "./components/DiffViewer";
 import { TerminalPane } from "./components/TerminalPane";
-import { NewSessionDialog } from "./components/NewSessionDialog";
-import { ApprovalsInbox } from "./components/ApprovalsInbox";
 import { CommandPalette } from "./components/CommandPalette";
 import { RemotesDialog } from "./components/RemotesDialog";
-import { SessionsView } from "./views/SessionsView";
 import { PrsView } from "./views/PrsView";
 import { TicketsView } from "./views/TicketsView";
 import { RoutinesView } from "./views/RoutinesView";
@@ -33,29 +38,22 @@ export function App() {
   const s = daemon.state;
   const api = daemon.api;
 
-  const [selectedSessionId, setSelectedSessionId] = createSignal<string | null>(null);
   const [selectedPrId, setSelectedPrId] = createSignal<string | null>(null);
   const [selectedTerminalId, setSelectedTerminalId] = createSignal<string | null>(null);
   const [showTerminalDrawer, setShowTerminalDrawer] = createSignal(false);
-  const [approvalsInboxOpen, setApprovalsInboxOpen] = createSignal(false);
+  const [approvalsOpen, setApprovalsOpen] = createSignal(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = createSignal(false);
   const [remotesOpen, setRemotesOpen] = createSignal(false);
-  const [newSessionOpen, setNewSessionOpen] = createSignal(false);
-  const [newSessionInitialCwd, setNewSessionInitialCwd] = createSignal<string | undefined>(undefined);
-  const [newSessionInitialRuntime, setNewSessionInitialRuntime] = createSignal<RuntimeKind | undefined>(undefined);
 
-  const detail = useSessionDetail(selectedSessionId);
   const totalOpenHumanComments = createMemo(() => s.prs.reduce((acc, p) => acc + p.human_open, 0));
   const invalidRoutinesCount = createMemo(() => s.routines.filter((r) => !r.valid).length);
   const activeTerminalId = () => selectedTerminalId() ?? s.terminals[0]?.id ?? null;
+  const selectedSession = createMemo(() => {
+    const sel = nav.selection();
+    return sel?.kind === "session" ? (s.sessions.find((x) => x.id === sel.id) ?? null) : null;
+  });
 
-  // Pick the first item whenever nothing is selected (first load, removal, host switch).
-  createEffect(
-    () => ({ first: s.sessions[0]?.id ?? null, sel: selectedSessionId() }),
-    ({ first, sel }) => {
-      if (!sel && first) setSelectedSessionId(first);
-    },
-  );
+  // Pick the first PR whenever nothing is selected (first load, removal, host switch).
   createEffect(
     () => ({ first: s.prs[0]?.id ?? null, sel: selectedPrId() }),
     ({ first, sel }) => {
@@ -65,15 +63,14 @@ export function App() {
 
   onCleanup(
     daemon.onEvent((ev) => {
-      if (ev.type === "session_removed" && selectedSessionId() === ev.session_id) setSelectedSessionId(null);
       if (ev.type === "terminal_removed" && selectedTerminalId() === ev.terminal_id) setSelectedTerminalId(null);
     }),
   );
 
   onCleanup(
     nav.onDeepLink((link) => {
-      if (link.kind !== "session") return false;
-      jumpToSession(link.sessionId);
+      if (link.kind !== "view" || link.view !== "prs" || !link.rest[0]) return false;
+      jumpToPr(link.rest[0]);
       return true;
     }),
   );
@@ -86,22 +83,16 @@ export function App() {
 
   function handleSelectHost(host: HostTarget) {
     daemon.setActiveHost(host);
-    setSelectedSessionId(null);
+    nav.select(null, { replace: true });
     setSelectedPrId(null);
     setSelectedTerminalId(null);
-  }
-
-  function openNewSessionDialog(cwd?: string, runtime?: RuntimeKind) {
-    setNewSessionInitialCwd(cwd ?? detail.session()?.cwd ?? "~");
-    setNewSessionInitialRuntime(runtime ?? "acp");
-    setNewSessionOpen(true);
   }
 
   async function handleSpawnTerminal(cwd?: string, command?: string[], title?: string) {
     try {
       const term = await api.createTerminal({
-        cwd: cwd ?? detail.session()?.cwd ?? "~",
-        session_id: selectedSessionId() ?? undefined,
+        cwd: cwd ?? selectedSession()?.cwd ?? "~",
+        session_id: selectedSession()?.id,
         command,
         title,
       });
@@ -113,8 +104,7 @@ export function App() {
   }
 
   function jumpToSession(sessionId: string) {
-    setSelectedSessionId(sessionId);
-    navigate("sessions");
+    nav.select({ kind: "session", id: sessionId });
   }
 
   function jumpToPr(prId: string) {
@@ -146,167 +136,16 @@ export function App() {
     }
   }
 
-  const views: ShellView[] = [
-    {
-      id: "sessions",
-      label: "Sessions",
-      icon: "◈",
-      badge: daemon.approvalCount,
-      render: () => (
-        <SessionsView
-          sessions={s.sessions}
-          terminals={s.terminals}
-          prs={s.prs}
-          tickets={s.tickets}
-          selectedSessionId={selectedSessionId()}
-          selectedTerminalId={selectedTerminalId()}
-          selectedTimeline={detail.timeline()}
-          selectedApprovals={detail.approvals()}
-          onSelectSession={(id) => setSelectedSessionId(id)}
-          onSelectTerminal={showTerminal}
-          onOpenNewSession={(cwd) => openNewSessionDialog(cwd, "acp")}
-          onSpawnTerminal={(cwd, cmd, title) => handleSpawnTerminal(cwd, cmd, title)}
-          onJumpToPr={jumpToPr}
-          onJumpToTickets={() => navigate("tickets")}
-          onError={toasts.error}
-        />
-      ),
-    },
-    {
-      id: "prs",
-      label: "PRs",
-      icon: "⎇",
-      badge: totalOpenHumanComments,
-      render: () => (
-        <PrsView
-          prs={s.prs}
-          selectedPrId={selectedPrId()}
-          onSelectPr={(id) => setSelectedPrId(id)}
-          onRefreshData={async () => {
-            await Promise.all([daemon.refreshPrs(), daemon.refreshStatus()]);
-          }}
-          onJumpToSession={jumpToSession}
-          onError={toasts.error}
-        />
-      ),
-    },
-    {
-      id: "tickets",
-      label: "Tickets",
-      icon: "✎",
-      badge: () => s.tickets.length,
-      badgeTone: "muted",
-      render: () => (
-        <TicketsView
-          tickets={s.tickets}
-          jiraStatus={s.status?.jira ?? null}
-          onRefreshData={async () => {
-            await Promise.all([daemon.refreshTickets(), daemon.refreshStatus()]);
-          }}
-          onJumpToSession={jumpToSession}
-          onJumpToPr={jumpToPr}
-          onError={toasts.error}
-        />
-      ),
-    },
-    {
-      id: "routines",
-      label: "Routines",
-      icon: "↻",
-      badge: invalidRoutinesCount,
-      badgeTone: "destructive",
-      render: () => (
-        <RoutinesView
-          routines={s.routines}
-          routinesStatus={s.status?.routines ?? null}
-          onRefreshData={async () => {
-            await Promise.all([daemon.refreshRoutines(), daemon.refreshStatus()]);
-          }}
-          onJumpToSession={jumpToSession}
-          onError={toasts.error}
-        />
-      ),
-    },
-    {
-      id: "repos",
-      label: "Repos",
-      icon: "▦",
-      render: () => (
-        <ReposView
-          repoView={s.repoView}
-          onRescan={daemon.refreshRepos}
-          onStartAcpSession={(cwd) => openNewSessionDialog(cwd, "acp")}
-          onSpawnShell={(cwd, title) => handleSpawnTerminal(cwd, undefined, title)}
-          onJumpToPr={jumpToPr}
-          onJumpToTickets={() => navigate("tickets")}
-          onError={toasts.error}
-        />
-      ),
-    },
-    {
-      id: "agents",
-      label: "Agents & Mux",
-      icon: "◉",
-      render: () => (
-        <AgentsView
-          onAttachedTerminal={(term) => {
-            daemon.update((d) => upsertTerminal(d, term));
-            showTerminal(term.id);
-          }}
-          onConfigUpdated={daemon.refreshStatus}
-          onError={toasts.error}
-        />
-      ),
-    },
-    {
-      id: "settings",
-      label: "Settings",
-      icon: "⚙",
-      render: () => (
-        <SettingsView
-          configError={s.status?.config_error ?? null}
-          onConfigSaved={async () => {
-            await Promise.all([daemon.refreshStatus(), daemon.refreshRepos(), daemon.refreshRoutines()]);
-          }}
-        />
-      ),
-    },
-  ];
-
-  const actions = (
-    <>
-      <Show when={daemon.approvalCount() > 0}>
-        <button
-          type="button"
-          onClick={() => setApprovalsInboxOpen(true)}
-          title="Open Global Approvals Inbox"
-          class="inline-flex h-7 items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/25 cursor-pointer"
-        >
-          <span class="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
-          <span>
-            {daemon.approvalCount()} {daemon.approvalCount() === 1 ? "Approval" : "Approvals"}
-          </span>
-        </button>
+  const slots: FeatureSlots = {
+    // The desktop viewer reloads by remounting.
+    renderDiff: (p) => (
+      <Show when={`tick-${p.refreshTick}`} keyed>
+        {(_tick: string) => <DiffViewer sessionId={p.session.id} cwd={p.session.cwd} prId={p.prId} onError={toasts.error} />}
       </Show>
-      <button
-        type="button"
-        title="Command Palette (Cmd/Ctrl+K)"
-        onClick={() => setCommandPaletteOpen(true)}
-        class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/70 px-2 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
-      >
-        <span>⌘K</span>
-      </button>
-      <UiButton variant="outline" size="sm" onClick={() => setShowTerminalDrawer((v) => !v)}>
-        {showTerminalDrawer() ? `Hide Terminal (${s.terminals.length})` : `Terminal (${s.terminals.length})`}
-      </UiButton>
-      <UiButton variant="secondary" size="sm" onClick={() => handleSpawnTerminal()}>
-        + Shell
-      </UiButton>
-      <UiButton variant="default" size="sm" onClick={() => openNewSessionDialog()}>
-        + New Session
-      </UiButton>
-    </>
-  );
+    ),
+    renderTerminal: (p) => <TerminalPane terminalId={p.terminalId} />,
+    onTerminalCreated: (term) => showTerminal(term.id),
+  };
 
   const withTerminalDrawer = (content: JSX.Element) => (
     <Resizable orientation="vertical" class="flex h-full flex-col">
@@ -376,61 +215,193 @@ export function App() {
     </Resizable>
   );
 
+  function Shell() {
+    const newSession = useNewSession();
+    const openNewSession = (cwd?: string) => newSession.open({ cwd, runtime: "acp" });
+
+    const views: ShellView[] = [
+      sessionsShellView(),
+      approvalsShellView(),
+      {
+        id: "prs",
+        label: "PRs",
+        icon: "⎇",
+        badge: totalOpenHumanComments,
+        render: () => (
+          <PrsView
+            prs={s.prs}
+            selectedPrId={selectedPrId()}
+            onSelectPr={(id) => setSelectedPrId(id)}
+            onRefreshData={async () => {
+              await Promise.all([daemon.refreshPrs(), daemon.refreshStatus()]);
+            }}
+            onJumpToSession={jumpToSession}
+            onError={toasts.error}
+          />
+        ),
+      },
+      {
+        id: "tickets",
+        label: "Tickets",
+        icon: "✎",
+        badge: () => s.tickets.length,
+        badgeTone: "muted",
+        render: () => (
+          <TicketsView
+            tickets={s.tickets}
+            jiraStatus={s.status?.jira ?? null}
+            onRefreshData={async () => {
+              await Promise.all([daemon.refreshTickets(), daemon.refreshStatus()]);
+            }}
+            onJumpToSession={jumpToSession}
+            onJumpToPr={jumpToPr}
+            onError={toasts.error}
+          />
+        ),
+      },
+      {
+        id: "routines",
+        label: "Routines",
+        icon: "↻",
+        badge: invalidRoutinesCount,
+        badgeTone: "destructive",
+        render: () => (
+          <RoutinesView
+            routines={s.routines}
+            routinesStatus={s.status?.routines ?? null}
+            onRefreshData={async () => {
+              await Promise.all([daemon.refreshRoutines(), daemon.refreshStatus()]);
+            }}
+            onJumpToSession={jumpToSession}
+            onError={toasts.error}
+          />
+        ),
+      },
+      {
+        id: "repos",
+        label: "Repos",
+        icon: "▦",
+        render: () => (
+          <ReposView
+            repoView={s.repoView}
+            onRescan={daemon.refreshRepos}
+            onStartAcpSession={(cwd) => openNewSession(cwd)}
+            onSpawnShell={(cwd, title) => handleSpawnTerminal(cwd, undefined, title)}
+            onJumpToPr={jumpToPr}
+            onJumpToTickets={() => navigate("tickets")}
+            onError={toasts.error}
+          />
+        ),
+      },
+      {
+        id: "agents",
+        label: "Agents & Mux",
+        icon: "◉",
+        render: () => (
+          <AgentsView
+            onAttachedTerminal={(term) => {
+              daemon.update((d) => upsertTerminal(d, term));
+              showTerminal(term.id);
+            }}
+            onConfigUpdated={daemon.refreshStatus}
+            onError={toasts.error}
+          />
+        ),
+      },
+      {
+        id: "settings",
+        label: "Settings",
+        icon: "⚙",
+        render: () => (
+          <SettingsView
+            configError={s.status?.config_error ?? null}
+            onConfigSaved={async () => {
+              await Promise.all([daemon.refreshStatus(), daemon.refreshRepos(), daemon.refreshRoutines()]);
+            }}
+          />
+        ),
+      },
+    ];
+
+    const actions = (
+      <>
+        <Show when={daemon.approvalCount() > 0}>
+          <button
+            type="button"
+            onClick={() => setApprovalsOpen(true)}
+            title="Open the approvals inbox"
+            class="inline-flex h-7 items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/25 cursor-pointer"
+          >
+            <span class="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
+            <span>
+              {daemon.approvalCount()} {daemon.approvalCount() === 1 ? "Approval" : "Approvals"}
+            </span>
+          </button>
+        </Show>
+        <button
+          type="button"
+          title="Command Palette (Cmd/Ctrl+K)"
+          onClick={() => setCommandPaletteOpen(true)}
+          class="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background/70 px-2 font-mono text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer"
+        >
+          <span>⌘K</span>
+        </button>
+        <UiButton variant="outline" size="sm" onClick={() => setShowTerminalDrawer((v) => !v)}>
+          {showTerminalDrawer() ? `Hide Terminal (${s.terminals.length})` : `Terminal (${s.terminals.length})`}
+        </UiButton>
+        <UiButton variant="secondary" size="sm" onClick={() => handleSpawnTerminal()}>
+          + Shell
+        </UiButton>
+        <UiButton variant="default" size="sm" onClick={() => openNewSession()}>
+          + New Session
+        </UiButton>
+      </>
+    );
+
+    return (
+      <SentinelShell
+        views={views}
+        actions={actions}
+        hostSwitcher={<HostSwitcherButton class="w-full" onClick={() => setRemotesOpen(true)} />}
+        renderMain={withTerminalDrawer}
+      >
+        <ApprovalsOverlay open={approvalsOpen()} onOpenChange={setApprovalsOpen} />
+
+        <CommandPalette
+          open={commandPaletteOpen()}
+          onOpenChange={(o) => setCommandPaletteOpen(o)}
+          sessions={s.sessions}
+          terminals={s.terminals}
+          showTerminalDrawer={showTerminalDrawer()}
+          pendingApprovalsCount={daemon.approvalCount()}
+          onNavigate={navigate}
+          onSelectSession={jumpToSession}
+          onSelectTerminal={showTerminal}
+          onNewAcpSession={() => openNewSession()}
+          onNewShell={() => void handleSpawnTerminal()}
+          onRefreshAllPrs={() => void handleRefreshAllPrs()}
+          onToggleTerminalDrawer={() => setShowTerminalDrawer((v) => !v)}
+          onOpenApprovalsInbox={() => setApprovalsOpen(true)}
+          onOpenRemotes={() => setRemotesOpen(true)}
+          activeHostName={daemon.activeHost().name}
+        />
+
+        <RemotesDialog
+          open={remotesOpen()}
+          onOpenChange={(o) => setRemotesOpen(o)}
+          activeHostId={daemon.activeHost().id}
+          remotes={daemon.remotes()}
+          onRemotesChanged={daemon.setRemotes}
+          onSelectHost={handleSelectHost}
+          onError={toasts.error}
+        />
+      </SentinelShell>
+    );
+  }
+
   return (
-    <SentinelShell
-      views={views}
-      actions={actions}
-      hostSwitcher={<HostSwitcherButton class="w-full" onClick={() => setRemotesOpen(true)} />}
-      renderMain={withTerminalDrawer}
-    >
-      <NewSessionDialog
-        open={newSessionOpen()}
-        onOpenChange={(o) => setNewSessionOpen(o)}
-        availableAgents={s.status?.available_agents ?? []}
-        initialCwd={newSessionInitialCwd()}
-        initialRuntime={newSessionInitialRuntime()}
-        onCreatedSession={(created) => jumpToSession(created.id)}
-        onCreatedTerminal={(term) => showTerminal(term.id)}
-        onError={toasts.error}
-      />
-
-      <ApprovalsInbox
-        open={approvalsInboxOpen()}
-        onOpenChange={(o) => setApprovalsInboxOpen(o)}
-        approvals={daemon.approvals()}
-        sessions={s.sessions}
-        onJumpToSession={jumpToSession}
-        onError={toasts.error}
-      />
-
-      <CommandPalette
-        open={commandPaletteOpen()}
-        onOpenChange={(o) => setCommandPaletteOpen(o)}
-        sessions={s.sessions}
-        terminals={s.terminals}
-        showTerminalDrawer={showTerminalDrawer()}
-        pendingApprovalsCount={daemon.approvalCount()}
-        onNavigate={navigate}
-        onSelectSession={jumpToSession}
-        onSelectTerminal={showTerminal}
-        onNewAcpSession={() => openNewSessionDialog(undefined, "acp")}
-        onNewShell={() => void handleSpawnTerminal()}
-        onRefreshAllPrs={() => void handleRefreshAllPrs()}
-        onToggleTerminalDrawer={() => setShowTerminalDrawer((v) => !v)}
-        onOpenApprovalsInbox={() => setApprovalsInboxOpen(true)}
-        onOpenRemotes={() => setRemotesOpen(true)}
-        activeHostName={daemon.activeHost().name}
-      />
-
-      <RemotesDialog
-        open={remotesOpen()}
-        onOpenChange={(o) => setRemotesOpen(o)}
-        activeHostId={daemon.activeHost().id}
-        remotes={daemon.remotes()}
-        onRemotesChanged={daemon.setRemotes}
-        onSelectHost={handleSelectHost}
-        onError={toasts.error}
-      />
-    </SentinelShell>
+    <SentinelFeatures slots={slots}>
+      <Shell />
+    </SentinelFeatures>
   );
 }

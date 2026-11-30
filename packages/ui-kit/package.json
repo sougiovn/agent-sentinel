@@ -8,6 +8,7 @@
     "./app": "./src/app/index.ts",
     "./components": "./src/components/index.ts",
     "./daemon": "./src/daemon/index.ts",
+    "./features": "./src/features/index.ts",
     "./hooks": "./src/hooks/index.ts",
     "./lib": "./src/lib/index.ts",
     "./platform": "./src/platform.ts",

@@ -1,0 +1,597 @@
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { useNavigation } from "../../app/navigation";
+import { useToasts } from "../../app/toasts";
+import { Badge, UiButton } from "../../components/primitives";
+import { SideDrawer } from "../../components/SideDrawer";
+import { useDaemon, useSessionDetail } from "../../daemon/context";
+import type { SessionSummary } from "../../daemon/generated/protocol";
+import { upsertTerminal } from "../../daemon/state";
+import { useBreakpoint } from "../../hooks/useBreakpoint";
+import {
+  agentShortName,
+  contextUsagePercent,
+  folderName,
+  permissionModeLabel,
+  repoGroupFromPrId,
+  statusDotClass,
+} from "../../lib/format";
+import { groupTimelineItems, type ActivityGroupEntry } from "../../lib/timeline";
+import { ApprovalCard } from "../approvals/ApprovalCard";
+import { useFeatures } from "../context";
+import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
+import { Composer } from "./Composer";
+import { attachDrawerSwipe } from "./drawer-swipe";
+import { DrawerTriggerButton, PermissionModePicker, SessionInfoOverlay, sessionModel } from "./SessionInfo";
+import { ChatTimelineSkeleton, ImageLightbox, StepsOverlay, TimelineEntries } from "./timeline";
+
+export type ChatSegment = "chat" | "diff" | "term";
+
+const SEGMENTS: Array<{ id: ChatSegment; label: string }> = [
+  { id: "chat", label: "Chat" },
+  { id: "diff", label: "Diff" },
+  { id: "term", label: "Term" },
+];
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** A session's chat with its diff and terminal one tap away; reads everything from the store. */
+export function SessionChat(props: {
+  sessionId: string;
+  /** Back to the list; shown on narrow screens, where the chat is pushed over it. */
+  onBack?: () => void;
+  /** The diff and terminal own horizontal swipes, so a parent swipe-back should stand down. */
+  onSegmentChange?: (segment: ChatSegment) => void;
+}) {
+  const detail = useSessionDetail(() => props.sessionId);
+  return (
+    <Show
+      when={detail.session()}
+      fallback={
+        <div data-session-chat={props.sessionId} class="flex h-full min-h-0 flex-col bg-background">
+          <header class="safe-top flex shrink-0 items-center gap-2 border-b border-border bg-card px-2.5 py-2">
+            <Show when={props.onBack}>
+              <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
+            </Show>
+            <span class="text-sm font-semibold text-muted-foreground">Session</span>
+          </header>
+          <div class="flex-1 px-3 py-3">
+            <Show
+              when={detail.error()}
+              fallback={<ChatTimelineSkeleton />}
+            >
+              {(err) => (
+                <div class="space-y-2 rounded-xl border border-red-500/40 bg-red-950/35 p-3">
+                  <div class="text-xs font-semibold text-red-300">Failed to load session</div>
+                  <div class="whitespace-pre-wrap break-words text-xs text-red-200/90">{err()}</div>
+                  <UiButton variant="secondary" size="sm" onClick={() => detail.reload()}>
+                    Retry
+                  </UiButton>
+                </div>
+              )}
+            </Show>
+          </div>
+        </div>
+      }
+    >
+      {(session) => <LoadedSessionChat session={session()} detail={detail} onBack={props.onBack} onSegmentChange={props.onSegmentChange} />}
+    </Show>
+  );
+}
+
+function BackButton(props: { onClick: () => void; label: string }) {
+  return (
+    <button
+      type="button"
+      onClick={() => props.onClick()}
+      class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground hover:bg-accent active:bg-accent"
+      aria-label={props.label}
+    >
+      ←
+    </button>
+  );
+}
+
+function LoadedSessionChat(props: {
+  session: SessionSummary;
+  detail: ReturnType<typeof useSessionDetail>;
+  onBack?: () => void;
+  onSegmentChange?: (segment: ChatSegment) => void;
+}) {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const nav = useNavigation();
+  const bp = useBreakpoint();
+  const { slots } = useFeatures();
+
+  const [segment, setSegment] = createSignal<ChatSegment>("chat");
+  const [diffMounted, setDiffMounted] = createSignal(false);
+  const [diffTick, setDiffTick] = createSignal(0);
+  const [termMounted, setTermMounted] = createSignal(false);
+  const [infoOpen, setInfoOpen] = createSignal(false);
+  const [actionsOpen, setActionsOpen] = createSignal(false);
+  const [deleteOpen, setDeleteOpen] = createSignal(false);
+  const [drawerDrag, setDrawerDrag] = createSignal<{ progress: number | null; settling: boolean }>({
+    progress: null,
+    settling: false,
+  });
+  const [openGroupId, setOpenGroupId] = createSignal<string | null>(null);
+  const [lightboxUrl, setLightboxUrl] = createSignal<string | null>(null);
+  const [pinned, setPinned] = createSignal(true);
+  const [creatingTerm, setCreatingTerm] = createSignal(false);
+  const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
+
+  let rootEl: HTMLDivElement | undefined;
+  let scrollEl: HTMLDivElement | undefined;
+  let lastClientHeight = 0;
+  let cancelDrawerSwipe: (() => void) | undefined;
+
+  const session = () => props.session;
+  const model = sessionModel(session);
+  const contextPercent = createMemo(() => contextUsagePercent(session().usage ?? null));
+  const entries = createMemo(() => groupTimelineItems(props.detail.timeline()));
+  const openGroup = createMemo<ActivityGroupEntry | null>(() => {
+    const id = openGroupId();
+    if (!id) return null;
+    const found = entries().find((e) => e.type === "activity_group" && e.id === id);
+    return (found as ActivityGroupEntry | undefined) ?? null;
+  });
+  const linkedPrs = createMemo(() => daemon.state.prs.filter((p) => p.session_id === session().id));
+  const linkedTickets = createMemo(() => daemon.state.tickets.filter((t) => t.session_id === session().id));
+  const activeTerminalId = createMemo(
+    () =>
+      localTerminalId() ??
+      session().terminal_id ??
+      daemon.state.terminals.find((t) => t.session_id === session().id)?.id ??
+      null,
+  );
+  const title = () => session().title || folderName(session().cwd);
+
+  function selectSegment(next: ChatSegment) {
+    if (next === "diff") {
+      if (diffMounted()) setDiffTick((n) => n + 1);
+      else setDiffMounted(true);
+    }
+    if (next === "term") setTermMounted(true);
+    setSegment(next);
+  }
+
+  createEffect(segment, (seg) => void props.onSegmentChange?.(seg));
+
+  function scrollToBottom(smooth = true) {
+    if (!scrollEl) return;
+    scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    setPinned(true);
+  }
+
+  function onScroll() {
+    if (!scrollEl) return;
+    // A resize (the iOS keyboard) is not the user scrolling away.
+    if (lastClientHeight > 0 && scrollEl.clientHeight !== lastClientHeight) {
+      if (pinned()) scrollEl.scrollTop = scrollEl.scrollHeight;
+      lastClientHeight = scrollEl.clientHeight;
+      return;
+    }
+    setPinned(scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 72);
+  }
+
+  const scrollSignature = createMemo(() => {
+    const items = props.detail.timeline();
+    const last = items[items.length - 1];
+    const lastLen = last && "text" in last && typeof last.text === "string" ? last.text.length : 0;
+    return `${items.length}:${lastLen}:${props.detail.approvals().length}`;
+  });
+
+  createEffect(
+    () => ({ sig: scrollSignature(), seg: segment() }),
+    ({ seg }) => {
+      if (seg === "chat" && pinned()) queueMicrotask(() => scrollToBottom(false));
+    },
+  );
+
+  // Keeps the chat on its last message while the container resizes (keyboard open/close).
+  createEffect(segment, (seg) => {
+    if (seg !== "chat" || !scrollEl || typeof ResizeObserver === "undefined") return;
+    const el = scrollEl;
+    lastClientHeight = el.clientHeight;
+    if (pinned()) el.scrollTop = el.scrollHeight;
+    const ro = new ResizeObserver(() => {
+      if (el.clientHeight === lastClientHeight) return;
+      lastClientHeight = el.clientHeight;
+      if (pinned()) el.scrollTop = el.scrollHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  onSettled(() => {
+    if (!rootEl) return;
+    const swipe = attachDrawerSwipe(rootEl, {
+      enabled: () =>
+        !actionsOpen() && !infoOpen() && !deleteOpen() && openGroupId() === null && lightboxUrl() === null,
+      onProgress: (progress, settling) => setDrawerDrag({ progress, settling }),
+      onOpen: () => setActionsOpen(true),
+    });
+    cancelDrawerSwipe = swipe.cancel;
+    return () => {
+      cancelDrawerSwipe = undefined;
+      swipe.dispose();
+    };
+  });
+
+  async function openShell() {
+    setCreatingTerm(true);
+    try {
+      const term = await daemon.api.createTerminal({
+        cwd: session().cwd,
+        session_id: session().id,
+        title: `${folderName(session().cwd)} shell`,
+      });
+      daemon.update((d) => upsertTerminal(d, term));
+      setLocalTerminalId(term.id);
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setCreatingTerm(false);
+    }
+  }
+
+  const panelClass = (id: ChatSegment) =>
+    segment() === id ? "relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden" : "hidden";
+
+  return (
+    <div ref={rootEl} data-session-chat={session().id} class="flex h-full min-h-0 flex-col bg-background">
+      <header class="safe-top shrink-0 border-b border-border bg-card">
+        <div class="flex items-center gap-2 px-2.5 py-2">
+          <Show when={props.onBack || segment() !== "chat"}>
+            <BackButton
+              onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
+              label={segment() === "chat" ? "Back to sessions" : "Back to chat"}
+            />
+          </Show>
+
+          <button
+            type="button"
+            onClick={() => setInfoOpen(true)}
+            aria-label="Open session details, model settings and actions"
+            data-session-title-trigger="true"
+            class="group min-w-0 flex-1 cursor-pointer touch-manipulation rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-accent/50 active:bg-accent/70"
+          >
+            <div class="flex min-w-0 items-center gap-1.5">
+              <span class={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(session().status)}`} />
+              <h1 class="truncate text-sm font-semibold text-foreground">{title()}</h1>
+              <span class="shrink-0 text-[10px] text-muted-foreground" aria-hidden="true">
+                ▾
+              </span>
+            </div>
+            <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+              <span class="shrink-0 font-mono text-zinc-300">{agentShortName(session().agent)}</span>
+              <span class="shrink-0">·</span>
+              <span class="shrink-0">{session().status}</span>
+              <Show when={model.modelName()}>
+                {(name) => (
+                  <>
+                    <span class="shrink-0">·</span>
+                    <span class="truncate text-zinc-300" data-header-model="true">
+                      {name()}
+                      <Show when={model.effortName()}>{(eff) => <> ({eff()})</>}</Show>
+                    </span>
+                  </>
+                )}
+              </Show>
+              <Show when={session().worktree_branch}>
+                {(branch) => (
+                  <span class="hidden truncate font-mono text-sky-300 lg:inline" title={session().worktree_path ?? undefined}>
+                    · ⎇ {branch()}
+                  </span>
+                )}
+              </Show>
+              <Show when={session().paused}>
+                <Badge variant="warning">paused</Badge>
+              </Show>
+            </div>
+          </button>
+
+          <Show when={bp.isWide()}>
+            <PermissionModePicker session={session()} compact />
+            <div role="tablist" aria-label="Session pane" class="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+              <For each={SEGMENTS}>
+                {(seg) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    data-segment-tab={seg.id}
+                    aria-selected={segment() === seg.id ? "true" : "false"}
+                    onClick={() => selectSegment(seg.id)}
+                    class={[
+                      "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                      segment() === seg.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+                    ].join(" ")}
+                  >
+                    {seg.label}
+                  </button>
+                )}
+              </For>
+            </div>
+          </Show>
+
+          <DrawerTriggerButton percent={contextPercent()} onClick={() => setActionsOpen(true)} />
+        </div>
+
+        <Show when={linkedPrs().length > 0 || linkedTickets().length > 0}>
+          <div data-linked-bar="" class="no-scrollbar flex items-center gap-2 overflow-x-auto border-t border-border/60 bg-muted/30 px-3 py-1.5 text-[11px]">
+            <span class="shrink-0 text-muted-foreground">Linked:</span>
+            <For each={linkedPrs()}>
+              {(pr) => (
+                <button
+                  type="button"
+                  onClick={() => nav.open({ kind: "view", view: "prs", rest: [pr.id] })}
+                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20 active:bg-sky-500/20"
+                >
+                  <span>PR {repoGroupFromPrId(pr.id).number || pr.id}</span>
+                  <Show when={pr.human_open > 0}>
+                    <span class="text-amber-300">({pr.human_open} human)</span>
+                  </Show>
+                </button>
+              )}
+            </For>
+            <For each={linkedTickets()}>
+              {(t) => (
+                <button
+                  type="button"
+                  onClick={() => nav.open({ kind: "view", view: "tickets", rest: [t.key] })}
+                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border bg-secondary px-2 py-0.5 text-foreground hover:bg-accent active:bg-accent"
+                >
+                  <span class="font-mono">{t.key}</span>
+                  <span class="text-muted-foreground">· {t.last_status}</span>
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        <Show when={segment() !== "chat" && !bp.isWide()}>
+          <div
+            data-subview-banner={segment()}
+            class="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-3 py-1.5"
+          >
+            <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
+              <span class="font-mono text-[11px] text-emerald-400">{segment() === "diff" ? "±" : ">_"}</span>
+              <span>{segment() === "diff" ? "Diff" : "Terminal"}</span>
+            </div>
+            <button
+              type="button"
+              data-back-to-chat="true"
+              onClick={() => selectSegment("chat")}
+              class="cursor-pointer touch-manipulation rounded-md border border-border bg-secondary px-2.5 py-1 text-[11px] font-semibold text-foreground active:bg-accent"
+            >
+              Back to chat
+            </button>
+          </div>
+        </Show>
+      </header>
+
+      <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div data-segment-panel="chat" aria-hidden={segment() !== "chat" ? "true" : undefined} class={panelClass("chat")}>
+          <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+            <div ref={scrollEl} onScroll={onScroll} class="scroll-touch min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+              <div class="mx-auto max-w-4xl space-y-3">
+                <Show when={props.detail.error() || session().status === "error"}>
+                  <div class="space-y-2 rounded-xl border border-red-500/40 bg-red-950/35 p-3">
+                    <div class="text-xs font-semibold text-red-300">
+                      {props.detail.error() ? "Failed to load session" : "Session is in an error state"}
+                    </div>
+                    <div class="whitespace-pre-wrap break-words text-xs text-red-200/90">
+                      {props.detail.error() ||
+                        session().last_error ||
+                        "This session encountered an error and may no longer be usable."}
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                      <Show when={props.detail.error()}>
+                        <UiButton variant="secondary" size="sm" onClick={() => props.detail.reload()}>
+                          Retry
+                        </UiButton>
+                      </Show>
+                      <UiButton variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                        Delete session
+                      </UiButton>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={!props.detail.error() && session().status !== "error" ? session().last_error : null}>
+                  {(err) => (
+                    <div class="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300">
+                      Last error: {err()}
+                    </div>
+                  )}
+                </Show>
+
+                <Show
+                  when={entries().length > 0}
+                  fallback={
+                    <Show when={!props.detail.loading()} fallback={<ChatTimelineSkeleton />}>
+                      <Show when={!props.detail.error()}>
+                        <div data-chat-empty="" class="flex flex-col items-center justify-center gap-2 py-12 text-center">
+                          <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-emerald-400">
+                            {agentShortName(session().agent)} · {permissionModeLabel(session().permission_mode)}
+                          </div>
+                          <div class="text-sm font-medium text-foreground">Ready for your prompt</div>
+                          <div class="max-w-xs break-all font-mono text-[11px] text-muted-foreground">{session().cwd}</div>
+                        </div>
+                      </Show>
+                    </Show>
+                  }
+                >
+                  <TimelineEntries
+                    entries={entries()}
+                    running={session().status === "running"}
+                    onOpenGroup={setOpenGroupId}
+                    onOpenImage={setLightboxUrl}
+                  />
+                </Show>
+
+                <Show when={session().status === "running"}>
+                  <div class="flex items-center gap-2 px-1 text-xs text-sky-400">
+                    <span class="h-2 w-2 animate-ping rounded-full bg-sky-400" />
+                    <span>Agent is working…</span>
+                  </div>
+                </Show>
+              </div>
+            </div>
+
+            <Show when={!pinned()}>
+              <button
+                type="button"
+                onClick={() => scrollToBottom(true)}
+                class="absolute bottom-3 right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
+              >
+                ↓ Latest
+              </button>
+            </Show>
+          </div>
+
+          <Show when={props.detail.approvals().length > 0}>
+            <div class="scroll-touch max-h-60 shrink-0 space-y-2 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
+              <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
+                {(approval) => <ApprovalCard approval={approval()} />}
+              </For>
+            </div>
+          </Show>
+
+          <Composer
+            session={session()}
+            queue={props.detail.queue()}
+            onOpenImage={setLightboxUrl}
+            onSend={() => {
+              setPinned(true);
+              queueMicrotask(() => scrollToBottom(true));
+            }}
+            onFocus={() => {
+              if (pinned()) queueMicrotask(() => scrollToBottom(false));
+            }}
+          />
+        </div>
+
+        <div data-segment-panel="diff" aria-hidden={segment() !== "diff" ? "true" : undefined} class={panelClass("diff")}>
+          <Show when={diffMounted()}>
+            {slots.renderDiff({
+              get session() {
+                return session();
+              },
+              get prId() {
+                return linkedPrs()[0]?.id ?? null;
+              },
+              get refreshTick() {
+                return diffTick();
+              },
+            })}
+          </Show>
+        </div>
+
+        {/* Kept mounted after the first visit so the PTY stays attached. */}
+        <div data-segment-panel="term" aria-hidden={segment() !== "term" ? "true" : undefined} class={panelClass("term")}>
+          <Show when={termMounted()}>
+            <Show
+              when={activeTerminalId()}
+              fallback={
+                <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                  <div class="text-sm font-semibold text-foreground">No shell attached</div>
+                  <div class="max-w-xs text-xs text-muted-foreground">
+                    Start an interactive shell inside <span class="font-mono text-zinc-300">{folderName(session().cwd)}</span> to
+                    run tests, inspect logs, or use git.
+                  </div>
+                  <UiButton size="lg" disabled={creatingTerm()} onClick={() => void openShell()}>
+                    {creatingTerm() ? "Opening shell…" : "+ Open shell here"}
+                  </UiButton>
+                </div>
+              }
+            >
+              {(tid) => slots.renderTerminal({ get terminalId() { return tid(); } })}
+            </Show>
+          </Show>
+        </div>
+      </div>
+
+      <ImageLightbox url={lightboxUrl()} onClose={() => setLightboxUrl(null)} />
+
+      <SessionInfoOverlay session={session()} open={infoOpen()} onOpenChange={setInfoOpen} onDelete={() => setDeleteOpen(true)} />
+
+      <SideDrawer
+        open={actionsOpen()}
+        onOpenChange={(open) => {
+          setActionsOpen(open);
+          if (!open) cancelDrawerSwipe?.();
+        }}
+        title="Actions"
+        description={title()}
+        dragOpenProgress={drawerDrag().progress}
+        dragOpenSettling={drawerDrag().settling}
+      >
+        <div class="space-y-5 pb-3" data-session-actions-drawer="true">
+          <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
+            <div class="space-y-1.5">
+              <For each={SEGMENTS}>
+                {(seg) => (
+                  <Show when={seg.id !== "chat" || segment() !== "chat"}>
+                    <button
+                      type="button"
+                      data-drawer-action={seg.id}
+                      onClick={() => {
+                        selectSegment(seg.id);
+                        setActionsOpen(false);
+                      }}
+                      class={[
+                        "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
+                        segment() === seg.id && seg.id !== "chat"
+                          ? "border-emerald-500/50 bg-emerald-500/10"
+                          : "border-border/80 bg-background hover:bg-accent active:bg-accent",
+                      ].join(" ")}
+                    >
+                      <div class="flex min-w-0 items-center gap-2.5">
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary font-mono text-xs font-semibold text-emerald-400">
+                          {seg.id === "chat" ? "💬" : seg.id === "diff" ? "±" : ">_"}
+                        </span>
+                        <div class="min-w-0">
+                          <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                            {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
+                            <Show when={seg.id === "term" && activeTerminalId()}>
+                              <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" title="Shell running" />
+                            </Show>
+                          </div>
+                          <div class="truncate text-[11px] text-muted-foreground">
+                            {seg.id === "chat"
+                              ? "Return to the agent conversation"
+                              : seg.id === "diff"
+                                ? "Inspect git changes & PR diff"
+                                : activeTerminalId()
+                                  ? "Live shell attached"
+                                  : "Open an interactive shell"}
+                          </div>
+                        </div>
+                      </div>
+                      <Show
+                        when={segment() === seg.id && seg.id !== "chat"}
+                        fallback={<span class="shrink-0 text-sm text-muted-foreground">›</span>}
+                      >
+                        <Badge variant="success">Open</Badge>
+                      </Show>
+                    </button>
+                  </Show>
+                )}
+              </For>
+            </div>
+          </div>
+          <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Permission mode</div>
+            <PermissionModePicker session={session()} />
+          </div>
+        </div>
+      </SideDrawer>
+
+      <DeleteSessionOverlay session={deleteOpen() ? session() : null} onClose={() => setDeleteOpen(false)} />
+      <StepsOverlay group={openGroup()} onClose={() => setOpenGroupId(null)} />
+    </div>
+  );
+}

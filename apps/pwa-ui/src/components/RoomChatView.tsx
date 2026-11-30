@@ -26,10 +26,9 @@ import type {
   TerminalSummary,
   TimelineItem,
 } from "@sentinel/ui-kit/daemon";
-import { MarkdownText } from "./MarkdownText";
+import { MarkdownText, type ChatSegment } from "@sentinel/ui-kit/features";
 import { MobileDiffViewer } from "./MobileDiffViewer";
 import { MobileTerminalPane } from "./MobileTerminalPane";
-import type { ChatSegment } from "./SessionChatView";
 import { Badge, BottomSheet, SideDrawer, UiButton } from "./ui/primitives";
 
 const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];

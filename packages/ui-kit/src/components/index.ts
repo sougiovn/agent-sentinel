@@ -6,3 +6,4 @@ export * from "./SideDrawer";
 export * from "./SplitView";
 export * from "./SwipeBackView";
 export * from "./SwipeTabPager";
+export * from "./chrome";

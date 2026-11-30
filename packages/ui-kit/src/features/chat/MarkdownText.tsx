@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
-import { parseMarkdown, type InlineToken } from "@sentinel/ui-kit/lib";
-import { usePlatform } from "@sentinel/ui-kit/platform";
+import { parseMarkdown, type InlineToken } from "../../lib/markdown";
+import { usePlatform } from "../../platform";
 
 function plainTextFromTokens(tokens: InlineToken[]): string {
   let out = "";
