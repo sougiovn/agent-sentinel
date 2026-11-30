@@ -4,9 +4,9 @@
   "version": "0.2.0-alpha.0",
   "identifier": "dev.sentinel.agent",
   "build": {
-    "beforeDevCommand": "cargo build -p sentinel-daemon && bun --cwd ../../apps/desktop-ui run dev",
+    "beforeDevCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build -p sentinel-daemon && cd apps/desktop-ui && bun run dev",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "cargo build --release -p sentinel-daemon && bun --cwd ../../apps/desktop-ui run build",
+    "beforeBuildCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build --release -p sentinel-daemon && cd apps/desktop-ui && bun run build",
     "frontendDist": "../../apps/desktop-ui/dist"
   },
   "app": {
