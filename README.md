@@ -1,52 +1,81 @@
 # Agent Sentinel
 
-A background daemon that watches GitHub PRs handed off by AI agent sessions (Claude Code, Codex), or picked from its dashboard. It polls for new review comments, failing checks and merge conflicts with the base branch, asks a cheap Claude model whether the comments and checks need work, and resumes the agent session in your multiplexer ([Rex](https://www.superlogical.com/rex/docs/automate/cli) or [Herdr](https://herdr.dev/)) to fix them. For PRs picked in the dashboard, Sentinel starts a new Claude session. It can also watch Jira: label a ticket assigned to you, and Sentinel starts a Claude session that works the ticket.
+A background daemon that runs and watches AI coding agents (Claude Code, Codex, OpenCode, Antigravity). Hand it a GitHub PR from an agent session and it polls for new review comments, failing checks and merge conflicts, asks a cheap Claude model whether they need work, and sends the agent a prompt to fix them. It can also pick up labelled Jira tickets and run scheduled routines, each in an agent session of its own.
 
-See [docs/features.md](docs/features.md) for a full description of what's implemented and how each part behaves.
+Sentinel talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so it owns their sessions: it starts them, resumes them, queues prompts and holds their permission requests until you answer. You follow and steer them from:
 
-## Install
+- the **desktop app** (Tauri, macOS and Linux): sessions, PRs, tickets, routines, repos and worktrees, a diff viewer, embedded terminals and an approvals inbox;
+- the **mobile PWA**, served by the daemon, for when the daemon runs on a server you reach over Tailscale;
+- the **`sentinel` CLI**, which agents use to hand off PRs.
+
+The daemon keeps running when the app is closed, so agents and pollers don't stop with the window.
+
+See [docs/features.md](docs/features.md) for how each part behaves, [docs/deployment.md](docs/deployment.md) for running the daemon on a server, and [docs/architecture.md](docs/architecture.md) for how the code is laid out.
+
+## Install (macOS)
+
+Requirements: Xcode command-line tools (`xcode-select --install`) and [mise](https://mise.jdx.dev). `mise` installs Rust, Bun, `gh` and Zig. The first build downloads a prebuilt `libghostty-vt` for the embedded terminal from `release.files.ghostty.org`; Zig is only used when building it from source (`GHOSTTY_VT_FROM_SOURCE=1`), and `GHOSTTY_RELEASE_DIR` points the build at a downloaded copy for offline builds.
 
 ```sh
-mise trust && mise install   # bun and gh, pinned in mise.toml
-bun install
-bun run build            # → dist/sentinel (single binary)
-ln -s "$PWD/dist/sentinel" ~/.local/bin/sentinel
-sentinel skill install   # teaches Claude Code / Codex how to hand off PRs
+mise trust && mise install
+(cd apps/desktop-ui && bun install)
+(cd apps/pwa-ui && bun install)
+cargo build --release                      # → target/release/sentinel, target/release/sentinel-daemon
+ln -s "$PWD/target/release/sentinel" "$PWD/target/release/sentinel-daemon" ~/.local/bin/
+sentinel skill install                     # teaches Claude Code, Codex, OpenCode and Antigravity to hand off PRs
+gh auth login                              # if gh isn't authenticated yet
 ```
 
-Jira tickets also need the [Atlassian CLI](https://developer.atlassian.com/cloud/acli/) (`acli jira auth login`). Requires `gh` (authenticated), `claude`, and `rex` or `herdr` on `PATH`. `mise` installs `bun` and `gh`; install `claude`, `codex`, Rex and Herdr with their own installers. Herdr's server must already be running; Sentinel doesn't start it.
+Agents need their CLI and, for Claude and Codex, an ACP adapter:
 
-If you run Claude Code with its sandbox on, add `~/.config/sentinel/sentinel.sock` to `sandbox.network.allowUnixSockets` in `~/.claude/settings.json`, or `sentinel watch` from your own sessions can't reach the daemon. Sessions Sentinel launches get this allowance automatically.
+| Agent | Needs |
+| --- | --- |
+| Claude Code | `claude`, plus `claude-agent-acp` on `PATH` or `npx` (Sentinel then runs `npx -y @agentclientprotocol/claude-agent-acp`) |
+| Codex | `codex`, plus `codex-acp` on `PATH` or `npx` |
+| OpenCode | `opencode` (`opencode acp`) |
+| Antigravity | `agy` (`agy acp`) |
 
-Sentinel starts Claude with `--add-dir ~/.config/sentinel/prompts`. Until Claude Code trusts that folder, every session Sentinel starts stops at a trust question and waits. The first time you open the dashboard, it offers to fix this: press `y` and it opens Claude in that folder, where you answer yes once and quit with `/exit`. If you skip it, it's under Settings › General › Trust prompts folder.
+`sentinel agents` shows what the daemon finds. Jira tickets also need the [Atlassian CLI](https://developer.atlassian.com/cloud/acli/) (`acli jira auth login`). Rex, Herdr, `hc` and tmux are optional: Sentinel can attach their sessions inside its own terminals.
+
+If you run Claude Code with its sandbox on, add `~/.config/sentinel/sentinel.sock` to `sandbox.network.allowUnixSockets` in `~/.claude/settings.json`, or `sentinel watch` from your sessions can't reach the daemon.
+
+### Desktop app
+
+Install the Tauri CLI once with `cargo install tauri-cli --version "^2" --locked`. Then:
+
+```sh
+cd crates/desktop
+cargo tauri dev        # development: builds the daemon, starts the UI dev server and opens the app
+cargo tauri build      # → target/release/bundle/macos/Agent Sentinel.app and a .dmg
+```
+
+The bundled app carries its own `sentinel-daemon`. On launch it attaches to the daemon already running for `~/.config/sentinel` (started by the CLI or a previous launch), or starts one in the background. Apps opened from Finder don't get your shell's `PATH`, so the app reads it from your login shell before starting the daemon; if `sentinel agents` in the app shows an agent as missing that works in your terminal, that's where to look.
 
 ## Usage
 
 ```sh
-sentinel                     # open the dashboard (starts the daemon if needed)
-sentinel start               # start the daemon in the background, no dashboard
-sentinel watch <pr>...       # from inside an agent session: hand off PRs
+sentinel start                 # start the daemon in the background
+sentinel watch <pr>...         # from inside an agent session: hand off PRs
 sentinel list | status | check [<pr>] | unwatch <pr> | reload | stop | restart
-sentinel tickets [check | dismiss <key>]   # Jira tickets Sentinel picked up
-sentinel routines [run <id> | check]       # scheduled routines
-sentinel comments <pr>       # human comments on a PR and the agent's drafts
+sentinel comments <pr>         # human comments on a PR and the agent's drafts
 sentinel draft <pr> <item> --summary … --change … --reply …   # from inside an agent session
+sentinel tickets [check | dismiss <key>]
+sentinel routines [run <id> | check]
+sentinel repos | agents | mux | remotes | diff [<dir>]
+sentinel --host <remote-id|url> <command>                    # run against a remote daemon
 ```
 
-Or press `n` in the dashboard to watch one of your open PRs without an agent session. Pick a PR, choose the model, effort and local clone, and Sentinel starts a new Claude session for it, either right away or when the first feedback arrives.
+`watch` detects the agent from `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID` and uses the current directory as the place to resume in. Override with `--agent`, `--session` and `--cwd`. Activity that already exists when a PR is registered counts as seen; pass `--include-existing` to evaluate it. The full CLI reference is in [docs/features.md](docs/features.md#cli-reference).
+
+Bash completion: `sentinel completion bash > ~/.local/share/bash-completion/completions/sentinel`.
 
 ### Jira tickets
 
-Set `jira.enabled` (in `config.json`, or Tickets › Jira › Pick up tickets in settings), then assign yourself a ticket in To Do or In Progress and add the label `sentinel` (`jira.label`). On the next Jira poll (every `jira.pollIntervalSec`, 600s by default) Sentinel starts a new Claude session in `~/work` with the ticket. The agent works out the repository from the ticket and asks you if it isn't sure. Sentinel then moves the ticket to In Progress. Each ticket gets one session, ever. `jira.mode` sets how far the agent goes:
-- `pr-watch` (default): implement, open a PR, and hand it to Sentinel with `sentinel watch`. Sentinel then moves the ticket to In Review (`jira.reviewStatus`). When that PR is merged, the ticket moves to Done (`jira.mergedStatus`); when it's closed without merging, back to In Progress (`jira.closedStatus`). A ticket you move to a final status yourself (`jira.finalStatuses`, Done or CANCELED by default) is marked done on the next Jira poll, and its PR is no longer watched.
-- `pr`: implement and open a PR.
-- `plan`: write a plan and wait.
-
-`jira.promptTemplate` is the instruction text it starts with. `sentinel tickets` lists the picked-up tickets.
+Set `jira.enabled`, then assign yourself a ticket in To Do or In Progress and add the label `sentinel` (`jira.label`). On the next Jira poll Sentinel starts an agent session in `jira.cwd` with the ticket and moves it to In Progress. `jira.mode` sets how far the agent goes: `pr-watch` (default: implement, open a PR and hand it back with `sentinel watch`; the ticket then follows the PR to In Review and Done), `pr`, or `plan`. See [Jira tickets](docs/features.md#jira-tickets).
 
 ### Routines
 
-Scheduled tasks, run in a new Claude session while the daemon is up. Each routine is a directory, `~/.config/sentinel/routines/<id>/` (the id is the directory name, lower kebab-case), with a `ROUTINE.md` and any scripts or files it uses:
+Scheduled tasks, each a directory `~/.config/sentinel/routines/<id>/` with a `ROUTINE.md`:
 
 ```md
 ---
@@ -58,142 +87,62 @@ model: sonnet             # optional; also effort, cwd, enabled
 List the PRs where my review is requested and summarise each one.
 ```
 
-A time missed while the computer was off still runs later that day, once; times from earlier days are skipped. `sentinel routines` lists them, `sentinel routines run <id>` (or `t`, then `x`, in the dashboard) runs one now, and settings has a Routines tab. See [Routines](docs/features.md#routines).
+A time missed while the machine was off still runs later that day, once. See [Routines](docs/features.md#routines).
 
-`watch` detects the agent from `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`, and uses the current directory as the place to resume in. Override with `--agent`, `--session` and `--cwd`. Activity that already exists when a PR is registered counts as seen; pass `--include-existing` to evaluate it.
+### Phone access
 
-### Bash completion
-
-```sh
-# Install it for future shells (requires the bash-completion package)
-mkdir -p ~/.local/share/bash-completion/completions
-sentinel completion bash > ~/.local/share/bash-completion/completions/sentinel
-
-# Or load it in the current shell only
-source <(sentinel completion bash)
-```
-
-Completion covers commands, options, the PRs Sentinel is already watching (`watch`, `unwatch`, `check`) and Jira ticket keys (`tickets dismiss`).
-
-### Notifications
-
-The daemon sends macOS notifications when an agent hands off a PR, a Jira ticket is picked up, moved or finished, and when a poll finds a merge conflict, feedback for the agent or new human comments. Install `terminal-notifier` (`brew install terminal-notifier`) so clicking one opens its PR or ticket. Without it, Sentinel uses `osascript`, whose notifications appear only once Script Editor is allowed in System Settings → Notifications. Check with `sentinel notify test`. Each event can be turned off under `notifications` in the config.
-
-### SwiftBar menu bar plugin
-
-```sh
-sentinel swiftbar install ~/swiftbar-plugins   # writes ~/swiftbar-plugins/sentinel.30s.sh
-```
-
-The path is SwiftBar's plugin folder (the file is named `sentinel.30s.sh`, so the menu refreshes every 30s) or a `.sh` file. The menu lists agent sessions by repo with their PRs and Jira tickets. Click a session to go to its agent in Rex or herdr, a PR or ticket to open it in the browser. It also has Refresh now (with the dashboard's 30s cooldown), Open dashboard and Edit settings (`$EDITOR` on `config.json`, then a reload), which open in a new tab of Sentinel's Rex session or herdr workspace. The plugin keeps the `PATH` of the shell you installed it from. Rerun the command after moving Sentinel or changing `PATH`.
-
-### TUI keys
-
-The main view lists every agent session grouped by repo, with its PRs and tickets under it. `↑/↓` select a session, PR or ticket · `/` filter · `enter` expand the session's details (evaluator spend, PRs, tickets and history) · `h` a PR's full history and human comments · `o` open the PR or ticket in the browser · `n` watch one of your PRs · `g` repos and worktrees · `c` check a PR now · `r` refresh all PRs now · `d` unwatch a PR or dismiss a ticket · `p` pause/resume the session's deliveries · `A` go to the agent (focus its pane, or reopen it in a new tab) · `s` settings · `R` reload config and theme · `S` retry starting the daemon · `?` list every shortcut for the current screen (`/` filters it) · `q` quit. The footer shows as many shortcuts as fit and always ends with `? help`; `?` works everywhere, even while typing in a filter. A manual refresh resets the poll countdown; it is refused while another poll is running and for 30 seconds after the previous one. The daemon keeps running after you quit the dashboard; stop it with `sentinel stop`, or run `sentinel restart` after upgrading Sentinel.
-In the repos view (`g`): every git repo found two levels under `newWatch.repoRoots`, with all of its worktrees. Under each worktree are the watched PRs whose session works in it and the Jira tickets tied to it: the ticket's handed-off PR, a branch or directory name containing the ticket key (`CP-123-fix`, `feat/CP-123`), or else the ticket session's directory. `↑/↓` select a worktree, `/` filters by repo, branch, path, PR or ticket (every word must match), `o` opens its PR (or ticket), `r` rescans, `esc` goes back. See [docs/features.md](docs/features.md#repos-view) for the details.
-In PR details: the PR's human comments that need you. Agents never answer human comments. Instead they record what each comment asks, what they changed and a proposed reply (`sentinel draft`). `↑/↓` select a comment, `y` copies the reply, `e` edits it in `$EDITOR`, `x` marks the comment resolved (or reopens it), `o` opens it on GitHub. Inline review comments close when their thread is resolved on GitHub. Conversation comments and review bodies stay open until you mark them resolved. See [docs/features.md](docs/features.md#human-comments).
-Settings are split into tabs: General, Pull requests and Tickets (Jira is the only ticket source for now). In settings: `tab`/`shift+tab` switch tabs, `/` filters the current tab by name, `enter` edits a field, `←`/`→` pick an enum option (every option is shown), and `e` opens a prompt template in `$EDITOR`.
-In the PR picker: type to filter by org, repo, `#number` or title, `↑/↓` to move, `enter` to pick. In the form: `←/→` or `space` changes a value (the selected choice shows `‹ ›`), `e` types a custom model or path, and `enter` on `[ Watch ]` starts the watch.
-
-### Theme
-
-The dashboard's colours live in `theme.json`, created with the defaults when the dashboard first runs. Every key is optional, so you only need the colours you want to change.
-
-```jsonc
-{
-  "text": "#ecf0f1",              // default text, and statuses with no colour
-  "textSecondary": "#bdc3c7",     // PR titles, reasons, event details
-  "textMuted": "#7f8c8d",         // hints, labels, table headers, footer
-  "accent": "#2ecc71",            // title and focused borders
-  "info": "#3498db",              // repo headings, timestamps
-  "success": "#2ecc71",           // success messages
-  "warning": "#e67e22",           // warnings, like the daemon being offline
-  "error": "#e74c3c",             // errors and invalid config
-  "pending": "#f1c40f",           // work-in-progress messages
-  "selectionBackground": "#2c3e50",
-  "modalBackground": "#1e272e",
-  "statuses": {                   // per-status colours, keyed by last_status
-    "no_changes": "#7f8c8d", "no_action": "#95a5a6", "pending": "#7f8c8d",
-    "fix_spawned": "#3498db", "fix_running": "#f1c40f", "spawn_failed": "#e74c3c",
-    "error": "#e74c3c", "queued": "#3498db", "started": "#f1c40f",
-    "in_review": "#2ecc71", "done": "#27ae60", "transition_failed": "#e67e22"
-  }
-}
-```
-
-Colours are `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, a CSS colour name or `transparent`. The dashboard watches the file and applies edits immediately. Invalid JSON or colours show a banner and keep the last good theme; delete the file to go back to the defaults.
+Run the daemon on a machine that stays on, put `tailscale serve` in front of it, and install the PWA from Safari or Chrome. [docs/deployment.md](docs/deployment.md) walks through it, including the token and Web Push.
 
 ## How it works
 
-1. **Poll** (every `pollIntervalSec`, PRs one at a time). Sentinel reads `gh pr view` for state, title, body, checks and mergeability (whether the PR conflicts with its base branch), `gh api` for inline comments, conversation comments and reviews, and `gh api graphql` for whether each review thread is resolved. It keeps `user.login` and `user.type` for every author, and updates the list of human comments that are still open (see [Human comments](docs/features.md#human-comments)).
-2. **Diff** against `seen_items` in SQLite. New comments and reviews count, except from `ignoredAuthors` (by default `@me`, the authenticated `gh` user). Checks count only with a conclusion listed in `failingConclusions`. A merge conflict counts once per head commit; GitHub's `UNKNOWN` (still computing) is ignored (see [Detecting new activity](docs/features.md#detecting-new-activity)).
-3. **Evaluate** the whole batch in one `claude -p --model <evaluator.model>` call with a JSON schema and no tools, run from `~/.config/sentinel/eval`. Failed checks include the tail of `gh run view --log-failed`. Merge conflicts skip the evaluator and are always queued.
-   - On success, every item in the batch is marked seen.
-   - On error, nothing is marked seen and the next poll retries.
-4. **Queue**: flagged items queue per **agent session**, one fix at a time per session. Sessions run in parallel, limited by `spawn.maxConcurrent` (0 = unlimited).
-5. **Deliver** into a pane Sentinel owns. With the default `spawn.layout: "sentinel-tab"`, there is one session/workspace named `spawn.sessionName`, holding one pane per agent session, with up to `maxPanesPerTab` panes before another tab opens.
-   - New pane, or the agent has exited: Sentinel waits for the new pane's shell prompt, then types `claude --resume <id> --settings <hooks> … -- "<prompt>"` (or `codex resume <id> …`) into the pane. A session started from the dashboard uses `--session-id <id>` on its first launch, plus its `--model`/`--effort`.
-   - Agent still running and idle: Sentinel types a one-line pointer to the prompt file.
-6. **Track state**: agent hooks call `sentinel hook idle|busy|exit`, which marks the session busy or idle. `spawn.busyTimeoutMin` frees a session if no idle signal arrives. If no signal at all arrives within `spawn.startTimeoutSec` of a delivery, the agent never started: the PR shows `spawn_failed`, its items are rolled back, and the next delivery uses a new pane. If the agent was given human comments and tries to stop without recording a draft for each one (`sentinel draft`), the `Stop` hook sends it back once to record them.
-7. **Clean up**: closed or merged PRs are deleted from the database and no longer watched.
+1. **Poll** (every `pollIntervalSec`). For each watched PR, Sentinel reads state, checks and mergeability with `gh pr view`, comments and reviews with `gh api`, and review-thread resolution with `gh api graphql`.
+2. **Diff** against the items it has already seen. Comments from `ignoredAuthors` (by default you) don't count; checks count only with a conclusion in `failingConclusions`; a merge conflict counts once per head commit.
+3. **Evaluate** the new batch in one `claude -p --model <evaluator.model>` call with a JSON schema. Merge conflicts skip the evaluator. On an error nothing is marked seen and the next poll retries.
+4. **Queue** flagged items per agent session, one fix at a time per session, at most `spawn.maxConcurrent` sessions at once.
+5. **Deliver** the fix prompt to the session over ACP. If the agent isn't running, Sentinel starts its adapter and resumes the session (`session/load`) in the session's directory. The conversation, tool calls and permission requests show up live in the desktop app and the PWA.
+6. **Clean up**: merged or closed PRs stop being watched.
 
-If the multiplexer can't be reached, the PR shows `spawn_failed` and its items are un-marked, so the next poll re-evaluates them together with any newer activity.
+Human comments are for you: agents never answer them, and record a proposed reply with `sentinel draft` instead.
 
 ## Files (`~/.config/sentinel`, override with `SENTINEL_HOME`)
 
 | File | Purpose |
 | --- | --- |
-| `config.json` | Settings. Watched by the daemon; invalid edits are logged and the last good config is kept. |
-| `theme.json` | Dashboard colours. Watched by the TUI; invalid edits keep the last good theme. |
-| `sentinel.db` | SQLite: `prs`, `seen_items`, `pending_items`, `sessions`, `events` (last 50 per PR), `tickets`, `human_comments` |
-| `sentinel.sock`, `sentinel.pid`, `sentinel.log` | Daemon socket, pidfile and log |
-| `prompts/` | Fix prompts delivered to agents (pruned after 7 days) |
-| `hooks/claude-settings.json` | Settings passed to Claude sessions Sentinel launches: state hooks, and the daemon socket in the sandbox allowlist |
-| `eval/` | Evaluator working directory |
-| `setup.json` | First-run answers, such as a dismissed prompts-folder trust alert |
+| `config.json` | Settings, created with defaults on first start. Edit it in the app's Settings view or by hand, then `sentinel reload`. |
+| `sentinel.db` | SQLite: PRs, seen and pending items, sessions and their timelines, tickets, human comments, rooms, bots, push subscriptions |
+| `sentinel.sock`, `sentinel.pid`, `sentinel.log` | Daemon socket (`0600`), pidfile and log |
+| `daemon-connection.json` | URL and token of the daemon's loopback HTTP/WS listener (`0600`), used by the desktop app |
+| `vapid.json` | Web Push keys (`0600`) |
+| `routines/` | Routine definitions |
+| `worktrees/` | Isolated git worktrees for sessions started with worktree isolation |
 
-## Config
+The config reference is in [docs/features.md](docs/features.md#configuration).
 
-```jsonc
-{
-  "multiplexer": "rex",                 // or "herdr"
-  "pollIntervalSec": 300,
-  "evaluator": { "model": "sonnet", "maxBudgetUsd": 0, "failedLogLines": 150 },  // budget 0 = no cap
-  "ignoredAuthors": ["@me"],
-  "failingConclusions": ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"],
-  "agents": {
-    "claude": { "command": "claude", "args": [] },   // e.g. ["--permission-mode", "acceptEdits"]
-    "codex":  { "command": "codex",  "args": [] }    // e.g. ["-s", "workspace-write", "-a", "on-request"]
-  },
-  "spawn": { "layout": "sentinel-tab", "maxPanesPerTab": 4, "maxConcurrent": 0, "busyTimeoutMin": 60, "startTimeoutSec": 300, "sessionName": "sentinel" },
-  "fixPromptTemplate": "… {{prUrl}} … {{reason}} … {{items}} …",
-  "newWatch": {                          // defaults for PRs picked in the dashboard (n)
-    "onlyMine": true,                    // false = any open PR involving you
-    "repoRoots": ["~/work"],             // scanned two levels deep for local clones
-    "model": "default", "models": ["default", "opus", "sonnet", "haiku"],
-    "effort": "default", "efforts": ["default", "low", "medium", "high", "xhigh", "max"],
-    "startNow": true, "includeExisting": true
-  },
-  "introPromptTemplate": "… {{prUrl}} … {{title}} … {{repo}} … {{number}} … {{cwd}} …",
-  "jira": {                              // start agents for labelled Jira tickets (via acli)
-    "enabled": false, "command": "acli", "pollIntervalSec": 600,
-    "label": "sentinel", "statuses": ["To Do", "In Progress"],   // + assignee = currentUser()
-    "cwd": "~/work", "model": "default", "effort": "default",
-    "mode": "pr-watch",                  // "pr-watch" | "pr" | "plan"
-    "transitionTo": "In Progress",       // when the agent starts; "" = don't
-    "reviewStatus": "In Review",         // when the ticket's session hands off its PR; "" = don't
-    "mergedStatus": "Done",              // when that PR is merged; "" = don't
-    "closedStatus": "In Progress",       // when that PR is closed without merging; "" = don't
-    "finalStatuses": ["Done", "CANCELED"],  // a tracked ticket in one of these is marked done
-    "promptTemplate": "… {{key}} … {{url}} … {{summary}} … {{description}} … {{cwd}} … {{modeInstructions}} …"
-  }
-}
-```
+## Upgrading from v1 (the Bun TUI)
+
+v2 replaces the TypeScript daemon and the terminal dashboard. It reads the same `~/.config/sentinel/config.json` and `sentinel.db`: watched PRs, sessions, tickets and drafts carry over, and the database gains new tables.
+
+1. Stop the old daemon with the old binary: `sentinel stop`. A v2 daemon refuses to start while another daemon answers on `sentinel.sock`.
+2. Replace the binary: remove the old `~/.local/bin/sentinel` link (it pointed at `dist/sentinel`) and link `target/release/sentinel` and `target/release/sentinel-daemon` as in [Install](#install-macos).
+3. Run `sentinel skill install` again; the skill now describes v2.
+4. `sentinel start`, then `sentinel list` to check your PRs are there.
+
+What changes:
+
+- **Fixes no longer go into a multiplexer pane.** Sentinel resumes the agent session itself over ACP and you follow it in the desktop app or PWA. If you still have that session open in a terminal, close it before Sentinel resumes it, or two processes work on the same session. `multiplexer`, `spawn.layout`, `spawn.maxPanesPerTab` and `spawn.sessionName` stay in the config for compatibility but no longer decide where fixes run.
+- **Gone:** the terminal dashboard and `theme.json`, the SwiftBar plugin, `sentinel notify test`, prompt files under `prompts/` and `hooks/claude-settings.json`.
+- **Config keys v2 doesn't know are dropped** the next time the config is saved from the app (for example v1's `copyOnSelect`).
+- Downgrading still works: v1 ignores the tables v2 adds. Stop the v2 daemon first.
 
 ## Development
 
 ```sh
-bun test              # unit + flow tests with fake gh/evaluator/multiplexer
-bun run typecheck
-bun run dev -- tui    # run from source
+cargo test                                  # Rust crates (protocol, core, daemon, cli)
+cargo clippy --all-targets
+(cd apps/pwa-ui && bun test && bun run typecheck)
+(cd apps/desktop-ui && bun run typecheck)
+
+# Daemon against a throwaway home, with the desktop UI in a browser
+SENTINEL_HOME=/tmp/sentinel-dev cargo run -p sentinel-daemon -- --listen 127.0.0.1:47821 --token dev-secret
+(cd apps/desktop-ui && SENTINEL_DAEMON_URL=http://127.0.0.1:47821 bun run dev)   # open http://127.0.0.1:5173/?token=dev-secret
 ```

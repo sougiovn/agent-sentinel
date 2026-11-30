@@ -1,3 +1,5 @@
+> Research notes written while designing v2. They record the options considered; the current behaviour is in docs/features.md and docs/architecture.md.
+
 # Research & Architecture: Agent Sentinel v2 Multi-Agent Rooms ("Bots")
 
 **Date:** 2026-11-29  
@@ -9,7 +11,7 @@
 ## Executive Summary (TL;DR)
 
 1. **Yes — Sentinel v2's existing Rust + ACP + SQLite + SolidJS stack is an ideal foundation for Multi-Agent Rooms.** You do **not** need an LLM router to coordinate the room; deterministic control-plane orchestration in `sentinel-daemon` is faster, cheaper, predictable, and immune to routing hallucinations.
-2. **Primary-source ACP probes on this VPS (`agy acp` v1.5.18 & `opencode acp` v2.2.5) confirmed three game-changing capabilities:**
+2. **Primary-source ACP probes on the dev host (`agy acp` v1.5.18 & `opencode acp` v2.2.5) confirmed three game-changing capabilities:**
    - **Multi-session multiplexing in one process:** Both `agy acp` and `opencode acp` natively serve multiple distinct `session/new` sessions over a single stdio process. Eight `agy` bots can share **1 process (~600 MB RAM)** instead of 8 processes (~4.8 GB RAM).
    - **Session resumption (`loadSession: true`):** Both advertise `loadSession: true` + `session/resume`, so bots can resume their native ACP sessions across daemon restarts.
    - **Rich prompt context (`embeddedContext: true`, `image: true`):** Both accept `ContentBlock::Resource` and `ContentBlock::Image` alongside `Text`. `agy` also advertises `_meta.antigravity.systemPrompt.append: true`, while `opencode` advertises `mcpCapabilities.http: true`.
@@ -23,7 +25,7 @@
 
 ## 1. Primary-Source Verification of Current Stack & ACP Capabilities
 
-### 1.1 Live ACP Agent Probes (verified on `my-server`, 2026-11-29)
+### 1.1 Live ACP Agent Probes (verified on the dev host, 2026-11-29)
 
 Direct JSON-RPC `initialize` + dual `session/new` probes against the installed binaries:
 
@@ -165,7 +167,7 @@ Users should be able to define reusable **Bot Profiles** once and add them to an
 
 ## 5. ACP Process Multiplexing (Scaling to 4–8 Bots)
 
-Today `AcpRuntimeManager` spawns 1 child process per `session_id`. On `my-server` (`15 GiB` RAM, `~12 GiB` available), 1 `agy acp` process with its 4 MCP servers uses ~600 MB:
+Today `AcpRuntimeManager` spawns 1 child process per `session_id`. On the dev host (`15 GiB` RAM, `~12 GiB` available), 1 `agy acp` process with its 4 MCP servers uses ~600 MB:
 - **Phase 1 (MVP with 2–4 bots):** Existing 1-process-per-session runtime works **immediately** with lazy spawning (only bots actually tagged ever spawn a process!).
 - **Phase 2 (Scaling to 6–8+ bots):** Upgrade `AcpRuntimeManager` to pool one shared `AcpConnection` per `(AgentKind, env_profile)` and route `SessionNotification` / `RequestPermissionRequest` by `native_session_id`. Both `agy acp` and `opencode acp` already passed our live multi-session multiplexing probe (`distinct: true`). Also wire `session/load` on worker wake so daemon restarts preserve native ACP history instead of calling `session/new`!
 

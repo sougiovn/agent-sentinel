@@ -1,95 +1,210 @@
 # Agent Sentinel features
 
-This page describes what Sentinel does today and how each part behaves. The [README](../README.md) has install steps and a quick overview.
+This page describes what Sentinel does today and how each part behaves. The [README](../README.md) has install steps and a quick overview, [architecture.md](architecture.md) explains how the crates and processes fit together, and [deployment.md](deployment.md) covers running the daemon behind a reverse proxy for remote access.
 
-- [The flow end to end](#the-flow-end-to-end)
+- [How it fits together](#how-it-fits-together)
+- [The PR flow end to end](#the-pr-flow-end-to-end)
 - [Handing off PRs](#handing-off-prs)
-- [Jira tickets](#jira-tickets)
-- [Routines](#routines)
 - [Polling](#polling)
 - [Detecting new activity](#detecting-new-activity)
-- [Human comments](#human-comments)
+- [Human comments and drafts](#human-comments-and-drafts)
 - [Evaluation](#evaluation)
 - [Queueing and delivery](#queueing-and-delivery)
-- [Agent state hooks](#agent-state-hooks)
 - [PR statuses](#pr-statuses)
 - [Closed and merged PRs](#closed-and-merged-prs)
+- [Jira tickets](#jira-tickets)
+- [Routines](#routines)
+- [Agent sessions (ACP)](#agent-sessions-acp)
+- [Multi-agent rooms and bots](#multi-agent-rooms-and-bots)
+- [Worktree isolation](#worktree-isolation)
+- [Git diff](#git-diff)
+- [Embedded terminals](#embedded-terminals)
+- [Multiplexer power-ups](#multiplexer-power-ups)
+- [Remote hosts](#remote-hosts)
+- [Notifications](#notifications)
+- [Web Push](#web-push)
+- [Agent diagnostics](#agent-diagnostics)
 - [The daemon](#the-daemon)
+- [HTTP API](#http-api)
 - [CLI reference](#cli-reference)
-- [TUI](#tui)
 - [Configuration](#configuration)
 - [Data on disk](#data-on-disk)
 - [Agent skill](#agent-skill)
-- [Verification status and known limits](#verification-status-and-known-limits)
+- [Known limits](#known-limits)
 
-## The flow end to end
+## How it fits together
 
-1. An agent runs `sentinel watch <pr>` from its working directory. Sentinel records the PR, the agent kind, the session ID and the directory, and treats everything already on the PR as seen. Alternatively, you pick one of your PRs in the dashboard and Sentinel creates a new Claude session for it (see [Watching a PR from the TUI](#watching-a-pr-from-the-tui-new-sessions)).
-2. Every poll interval, the daemon fetches each PR's comments, reviews and checks with `gh`.
-3. Anything new is batched per PR and sent to one `claude -p` call, which decides whether the agent needs to act.
-4. Flagged items go into a per-session queue. When the session is free, Sentinel opens (or reuses) a pane in its own multiplexer session and resumes the agent with a prompt describing the work.
-5. Hooks in the resumed agent tell Sentinel when it's busy, idle or has exited, so the next batch is delivered only once the agent is done.
-   - For human comments, the agent records a draft reply with `sentinel draft` instead of answering on GitHub. The dashboard shows which human comments are still open (see [Human comments](#human-comments)).
-6. When the PR is closed or merged, Sentinel deletes everything it stored about it.
+- **`sentinel-daemon`** does all the work: it polls GitHub and Jira, runs routines, talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), hosts embedded terminals, and is the only process that writes to the database.
+- **`sentinel`** is the CLI. Agents use it to hand off PRs (`sentinel watch`) and to record draft replies (`sentinel draft`); you use it to inspect and control the daemon. It talks to the local daemon over a Unix socket, or to a remote one over HTTP (`--host`).
+- **The desktop app** (Tauri) and **the PWA** are the user interfaces. They talk to the daemon over its loopback HTTP and WebSocket listener.
 
-Code map: `src/daemon/sentinel.ts` (steps 1–4), `src/spawn/dispatcher.ts` (steps 4–5), `src/github/` (step 2), `src/evaluator/` (step 3), `src/mux/` (panes).
+**Sessions are the core entity.** Every piece of work runs in an agent session: a PR watch, a Jira ticket and a routine run each own one, and you can start sessions by hand. A session is an ACP conversation with one agent (Claude, Codex, Antigravity or OpenCode) in one directory.
+
+Everything Sentinel stores lives in `$SENTINEL_HOME`, by default `~/.config/sentinel` (see [Data on disk](#data-on-disk)).
+
+## The PR flow end to end
+
+1. An agent runs `sentinel watch <pr>` from its working directory, or you watch a PR from the desktop app. Sentinel records the PR, the agent kind, the session ID and the directory, and treats everything already on the PR as seen.
+2. Every poll interval, the daemon fetches each PR's comments, reviews, review threads and checks with `gh`.
+3. Anything new is batched per PR and sent to one headless `claude -p` call, the evaluator, which decides whether the agent needs to act.
+4. Flagged items go into a queue per session. When the session isn't busy, Sentinel renders them into one prompt and sends it to the session's ACP agent, starting the agent if it isn't running.
+   - For human comments, the prompt tells the agent to record a draft reply with `sentinel draft` instead of answering on GitHub.
+5. When the PR is closed or merged, Sentinel deletes everything it stored about it.
+
+Code map: `crates/daemon/src/engine.rs` (steps 1, 3 to 5), `crates/core/src/github.rs` (step 2), `crates/core/src/evaluator.rs` (step 3), `crates/daemon/src/acp.rs` (step 4).
 
 ## Handing off PRs
 
 ```sh
-sentinel watch <pr> [<pr>...] [--agent claude|codex] [--session <id>] [--cwd <dir>] [--include-existing]
+sentinel watch <pr> [<pr>...] [--agent claude|codex|agy|opencode] [--session <id>] [--cwd <dir>] [--include-existing]
 ```
 
-- **PR formats:** a PR URL (`https://github.com/owner/repo/pull/123`, trailing paths and query strings allowed), `owner/repo#123`, or `host/owner/repo#123` for GitHub Enterprise. Hosts are lowercased. Internally a PR is identified as `host/owner/repo#123`.
-- **Agent detection** (`src/cli/detect.ts`):
-  - `$CLAUDE_CODE_SESSION_ID` set → agent `claude` with that session.
-  - Otherwise `$CODEX_THREAD_ID` set → agent `codex` with that session.
-  - The current directory becomes the directory the agent is resumed in.
-  - `--agent`, `--session` and `--cwd` override what was detected. If the agent or session can't be determined, `watch` exits with an error.
-- **Baseline:** comments, reviews and checks that exist at registration are marked seen, so only later activity triggers anything. The PR's status starts as `no_changes` with the reason "Baseline recorded". With `--include-existing`, nothing is marked seen and the PR is checked immediately.
-- **Re-registering** a PR that's already watched replaces its owner (agent, session, directory). Fixes already queued for it move to the new session. A session that no longer owns any PR is removed.
-- **Rejected:** PRs that are closed or merged at registration time, and references that don't parse. Each PR in a multi-PR `watch` is reported separately (`✓` or `✗`), and the command exits non-zero if any failed.
-- **Starts the daemon:** if it isn't running, `watch` starts it first.
+- **PR formats:** a PR URL (`https://github.com/owner/repo/pull/123`, trailing paths, query strings and fragments allowed), `owner/repo#123`, or `host/owner/repo#123` for GitHub Enterprise. Hosts are lowercased. Internally a PR is identified as `host/owner/repo#123`.
+- **Agent and session detection:**
+  - Without `--agent`: `$CLAUDE_CODE_SESSION_ID` set → agent `claude` with that session. Otherwise `$CODEX_THREAD_ID` → `codex`. Otherwise `$SENTINEL_SESSION_ID` (set inside Sentinel's [embedded terminals](#embedded-terminals)) → `agy`.
+  - With `--agent` (`claude`/`claude-code`, `codex`, `agy`/`antigravity`, `opencode`): the session comes from `--session`, else the first of `$SENTINEL_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID`, `$CODEX_THREAD_ID`.
+  - `--session` overrides the detected session. If neither can be determined, `watch` exits with an error.
+  - The current directory, or `--cwd`, becomes the session's directory.
+- **The session ID is Sentinel's, and the conversation carries over.** The ID becomes the Sentinel session that owns the PR, and is also recorded as the agent's native session id. The first delivery asks the adapter to `session/load` it in that directory, so the agent continues the conversation you ran `watch` from. If the adapter doesn't know the id, Sentinel starts a new ACP session instead. Close the terminal session before the first fix arrives, or two processes work on the same conversation.
+- **Baseline:** comments, reviews, checks and a current merge conflict that exist at registration are marked seen, so only later activity triggers anything. Human comments already on the PR are recorded (see [Human comments](#human-comments-and-drafts)). The PR's status starts as `no_changes` with the reason "Baseline recorded". With `--include-existing`, nothing is marked seen and the PR is checked immediately.
+- **Re-registering** a PR that's already watched replaces its owner (agent, session, directory), and items already queued for it move to the new session. A session that no longer owns a PR, ticket or routine is removed, unless you started it by hand.
+- **Rejected:** PRs that are closed or merged at registration time, PRs `gh` can't read, and references that don't parse. Each PR in a multi-PR `watch` is reported separately (`✓` or `✗`), and the command exits non-zero if any failed.
+- **Starts the daemon:** if it isn't running, `watch` starts it first (local daemon only).
+- **Ticket sessions:** when the session belongs to a Jira ticket that hasn't handed off a PR yet, the PR is attached to the ticket and the ticket is moved to review (see [Jira tickets](#jira-tickets)).
 
-### Watching a PR from the TUI (new sessions)
+### Watching with a new session
 
-Press `n` in the dashboard to watch a PR that no agent session owns yet. Sentinel creates a new Claude session for it.
+The desktop app can watch one of your PRs with a new session. It lists your open PRs with `gh search prs --author=@me --state=open` (up to 200; `newWatch.onlyMine: false` uses `--involves=@me`), marking those Sentinel already watches. The request carries the agent, directory, model and effort, and two switches:
 
-1. **Pick a PR.** Sentinel lists your open PRs with `gh search prs --author=@me --state=open` (up to 200, most recently updated first). Set `newWatch.onlyMine: false` to list any open PR involving you (`--involves=@me`). Type to filter: every space-separated word must match the org, repo, `#number` or title (case-insensitive). PRs Sentinel already watches are marked `watched`; picking one moves it to the new session.
-2. **Fill the form.**
-   - **Agent:** Claude only. Codex can't be given a session id up front, so it isn't offered yet.
-   - **Model / Effort:** `←`/`→` or `space` cycle through `newWatch.models` / `newWatch.efforts` (the selected choice is shown as `‹ value ›`; so are Start session and Existing feedback), or press `e` to type any model. `default` omits the flag. The choice is stored on the session and passed (`--model`, `--effort`) on every launch, including resumes.
-   - **Directory:** prefilled with a local clone. A watched PR in the same repo supplies its directory first. Otherwise Sentinel scans `newWatch.repoRoots` (default `~/work`, two levels deep) for a git clone whose `origin` is the PR's repo, preferring a directory named after the repo. `enter` edits it, and `~` is expanded. On submit the path must exist and be a git repo. If its `origin` is a different repo, Sentinel warns you and a second `enter` goes ahead anyway.
-   - **Start session:** `now` (default `newWatch.startNow`) or `on first feedback`.
-   - **Existing feedback:** act on comments and failing checks already on the PR (default `newWatch.includeExisting`: on), or baseline them like `sentinel watch` does. An existing merge conflict is delivered either way.
-3. **Start.** Sentinel generates a session UUID and registers the PR with it.
-   - The first launch runs `claude --session-id <uuid> …` instead of `--resume`, so the hook signals match from the start. Later launches resume it.
-   - With **Existing feedback** on, existing items are evaluated right away, and if any need work they become the first prompt.
-   - With **Start session: now** and nothing to fix, Sentinel launches the session with `introPromptTemplate`, which tells the agent to check out the PR branch, read the change and wait. The PR's history records `session_started`.
-   - With **on first feedback**, nothing launches until a later poll finds something to fix.
+- **Start now:** Sentinel creates the ACP session right away (permission mode `ask`, titled `repo#number`) and sends it `introPromptTemplate`, which tells the agent to check out the PR branch, read the change and wait. The PR's history records `session_started`. Without it, nothing starts until a poll finds something to fix.
+- **Include existing:** the same as `--include-existing`.
+
+## Polling
+
+- One global interval, `pollIntervalSec` (default 300, minimum 30). The first poll runs about 3 seconds after the daemon starts; each later one is scheduled after the previous pass finishes, and the interval is read again every cycle.
+- **Manual refresh** (`POST /api/prs/refresh`, the refresh button in the apps): a full pass over every watched PR, followed by a Jira poll when Jira is on. It is refused while a poll is running and for 30 seconds after the previous accepted refresh; the response says how long to wait. It doesn't restart the countdown to the next scheduled poll.
+- `sentinel check [<pr>]` polls one PR, or all of them, immediately.
+- PRs are checked one at a time. Scheduled polls, checks, refreshes, registrations and Jira polls share one lock, so they never overlap.
+- After every pass, Sentinel tries to deliver anything still queued.
+- Per PR, Sentinel fetches, in parallel:
+  - `gh pr view --json state,title,body,headRefOid,mergeable,baseRefName,statusCheckRollup`
+  - `gh api repos/{owner}/{repo}/pulls/{n}/comments` (inline review comments)
+  - `gh api repos/{owner}/{repo}/issues/{n}/comments` (conversation comments)
+  - `gh api repos/{owner}/{repo}/pulls/{n}/reviews` (review summaries)
+  - `reviewThreads { isResolved }` through `gh api graphql`, since REST has no resolved state
+- The API calls are paginated, use `--hostname` for the PR's host, and keep each author's `user.login` and `user.type`.
+- If any fetch fails, the PR's status becomes `error` with the message, and the next poll tries again.
+
+## Detecting new activity
+
+Everything fetched is turned into items with stable IDs, and new items are those whose ID isn't in the PR's seen set.
+
+| Source | Item ID | Included when |
+| --- | --- | --- |
+| Inline review comment | `inline:<id>` | Always |
+| Conversation comment | `issue:<id>` | Always |
+| Review summary | `review:<id>` | The review has a non-empty body and isn't `PENDING`. The body is prefixed with the review state, e.g. `[CHANGES_REQUESTED]` |
+| Check run | `check:<workflow> / <name>:<details URL>` | The run is completed and its conclusion is in `failingConclusions` |
+| Commit status | `status:<context>:<head SHA>` | Its state is in `failingConclusions` |
+| Merge conflict | `conflict:<head SHA>` | GitHub reports `mergeable: CONFLICTING` |
+
+- **Ignored authors:** comments and reviews from anyone in `ignoredAuthors` are skipped (case-insensitive). `@me` is resolved to the authenticated `gh` user for the PR's host, so the agent's own replies don't trigger another round.
+- **Checks:** passing, skipped and in-progress checks are never items. A re-run produces a new details URL and therefore a new item; a commit status is keyed by head SHA, so each new commit can fail again.
+- **Merge conflicts** skip the evaluator, since they always need the agent, and are queued with whatever else the evaluator flags. The prompt names the base branch and asks the agent to bring it into the PR branch, resolve the conflicts, run the tests and push. The item is keyed by head SHA, so it's delivered once per head commit.
+- **Edits are ignored:** an edited comment keeps its ID, so it's never re-evaluated.
+- **Failed-run logs:** for failed check runs that have an Actions run ID, Sentinel attaches the last `evaluator.failedLogLines` lines (default 150) of `gh run view <run> --log-failed`, for at most 5 checks per batch. Set `failedLogLines` to 0 to skip this.
+
+## Human comments and drafts
+
+Agents never reply to, react to, or resolve comments written by humans; you do. Sentinel tracks those comments so you can see which ones still need you, and gets a draft answer for each one from the agent.
+
+**Tracking** (`human_comments` table, updated on every poll and at registration):
+- A human comment is an inline review comment, conversation comment or review body whose author isn't a bot (`user.type` `Bot` or a login ending in `[bot]`) and isn't in `ignoredAuthors`. An author that can't be identified counts as human.
+- Tracking doesn't depend on the evaluator or on the seen set: baselined comments, and comments the evaluator found nothing to change for (a question for you, say), are tracked too.
+- **Inline review comments** follow their GitHub review thread: the comment counts as resolved while its thread is resolved on GitHub.
+- **Conversation comments and review bodies** have no resolved state on GitHub. They stay open until you mark them resolved (`POST /api/pr-resolve-comment`, or the apps), even after someone replies. Marking one resolved can be undone the same way.
+
+**Drafts from the agent:**
+- The fix prompt tells the agent to run `sentinel draft <pr> <item-id> --summary … --change … --reply …` for every human comment it was given: what the comment asks, what it changed (or why nothing), and a reply you can post. Fields left out keep their previous value. The draft is stored with `by: agent`.
+- Drafts are accepted only for tracked human comments; anything else is "comment not found".
+- Sentinel never posts anything to GitHub.
+
+`sentinel comments <pr>` lists them with a state of `open`, `drafted` or `resolved`.
+
+## Evaluation
+
+All new items for one PR, except merge conflicts, go to a single headless Claude call (`crates/core/src/evaluator.rs`):
+
+```sh
+<agents.claude.command> -p --model <evaluator.model> --output-format json --json-schema <schema> \
+  --tools "" --no-session-persistence --strict-mcp-config --disable-slash-commands \
+  [--max-budget-usd <evaluator.maxBudgetUsd>]
+```
+
+- **Input:** the PR URL, title and description, plus each item's ID, type, author (`user.login`, `user.type`, bot or human), file and line, URL, body and log tail. The diff is not sent. Descriptions and bodies are cut at 4,000 characters. The prompt is passed on stdin.
+- **Output:** `{ shouldFix, reason, items }`, read from the CLI's `structured_output` field. `items` lists the IDs that need action.
+- **Isolation:** the call runs in `$SENTINEL_HOME/eval/`, so it doesn't load a project's `CLAUDE.md`. No tools, MCP servers or slash commands are loaded, and no session is saved. Variables that identify the agent session the daemon was started from (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_PID`, `CODEX_THREAD_ID`, `CODEX_TOOL_CALL_ID`) are removed; authentication variables are kept.
+- **Cost tracking:** the `total_cost_usd` Claude reports is added to the PR's and its session's totals in the database. The session total survives the PR being merged or unwatched.
+- **Budget:** `evaluator.maxBudgetUsd` defaults to 0, which means no `--max-budget-usd` flag. Any positive value is passed through, and Claude stops the call at that limit.
+- **Results:**
+  - `shouldFix: false` → every item is marked seen and the status becomes `no_action` with the evaluator's reason (unless a merge conflict was found too).
+  - `shouldFix: true` → every item is marked seen, and the flagged ones (all of them, if `items` is empty or matches none) are queued for the PR's session with the reason.
+  - Error or invalid output → nothing is marked seen, the status becomes `error`, and the same items are evaluated again next poll together with anything newer.
+
+## Queueing and delivery
+
+Queued items wait in SQLite (`pending_items`) until their session can take them.
+
+- **One delivery at a time per session.** A session that is starting, running a turn or waiting for an approval gets nothing new; flagged items pile up and go out together in the next delivery, even if they come from different PRs owned by the same session.
+- **Sessions run in parallel.** `spawn.maxConcurrent` caps how many sessions can be starting or running at once, counting every session the daemon knows; the default 0 means unlimited.
+- **Pause:** a paused session (`POST /api/sessions/{id}/pause`) keeps queueing but receives no PR deliveries until it's resumed. Prompts you send it yourself still go through.
+- **Prompt:** items are grouped by PR, and each group is rendered with `fixPromptTemplate`, which supports `{{prUrl}}`, `{{reason}}` and `{{items}}`. Groups are joined with `---`. The default template asks the agent to fix, commit and push, to reply only to bot comments, never to reply to or resolve human comments, and to record a draft for each human comment.
+- **Sending:** the prompt goes into the session's [prompt queue](#prompts-and-the-queue). If the session's ACP agent isn't running, Sentinel starts it first. On success the queued items are cleared, each PR's status becomes `fix_running` with "Fix delivered via ACP", and its history gets `fix_delivered`.
+- **When sending fails** (for example the session row is gone or its worker can't be reached): the queued items are dropped and un-marked as seen, and each PR becomes `spawn_failed` with the error. The next poll sees them as new again and evaluates them together with anything newer, so nothing is lost.
+- A failure that happens later inside the session (the adapter can't start, the agent returns an error) shows on the session as `error`, not on the PR.
+
+## PR statuses
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | Registered, not checked yet |
+| `no_changes` | Last poll found nothing new, or the baseline was just recorded |
+| `no_action` | New items were found and the evaluator said no work is needed |
+| `fix_spawned` | Flagged items are queued, waiting for the session |
+| `fix_running` | A fix prompt was handed to the session |
+| `spawn_failed` | The prompt couldn't be handed to the session; items will be re-evaluated on the next poll |
+| `error` | The GitHub fetch or the evaluation failed; retried on the next poll |
+
+A poll that finds nothing new keeps `fix_spawned` and `fix_running` as they are, instead of overwriting them with `no_changes`.
+
+PR history (`GET /api/pr-history`) keeps the newest 50 events per PR: `registered`, `reassigned`, `session_started`, `new_items`, `evaluated` (verdict, reason, cost), `fix_delivered`, `error`.
+
+## Closed and merged PRs
+
+When a poll finds a PR in `CLOSED` or `MERGED` state, Sentinel deletes the PR row and, through cascading deletes, its seen items, queued items, human comments and history. The owning session is removed if it no longer owns a PR, ticket or routine and wasn't started by hand. The PR is no longer polled. Draft PRs keep being watched. `sentinel unwatch <pr>` deletes a PR the same way.
 
 ## Jira tickets
 
-Sentinel can also start work for you. Write a Jira ticket, assign it to yourself, add the configured label (`jira.label`, default `sentinel`), and on the next Jira poll Sentinel starts a new Claude session for it. This is off until you set `jira.enabled` (`src/daemon/tickets.ts`, `src/jira/acli.ts`).
+Sentinel can also start work for you. Write a Jira ticket, assign it to yourself, add the configured label (`jira.label`, default `sentinel`), and on the next Jira poll Sentinel starts a new Claude session for it. This is off until you set `jira.enabled` (`crates/core/src/jira.rs`, `crates/daemon/src/engine.rs`).
 
-- **Reading Jira:** through the Atlassian CLI, which must be logged in (`acli jira auth login`). Each poll runs `acli jira workitem search --json` with `assignee = currentUser() AND labels = "<label>" AND status IN (<jira.statuses>)`, by default `"To Do", "In Progress"`. A second search, `key IN (...)`, reads the current status of tracked tickets that the first one didn't return (see **Final statuses** below).
-- **Own interval:** `jira.pollIntervalSec` (default 600s, minimum 60), separate from the PR poll. The first Jira poll runs about 5 seconds after the daemon starts. `r` in the dashboard and `sentinel tickets check` poll Jira now too. Jira polls share the PR poll's queue, so they never run at the same time.
-- **One session per ticket:** a new ticket gets a row in `tickets` and a new Claude session that starts in `jira.cwd` (default `~/work`), with `jira.model` and `jira.effort`. That row means Sentinel never starts a second session for the ticket, even though an In Progress ticket still matches the query. Dismissing a ticket only hides it.
-- **The prompt:** `jira.promptTemplate`, with placeholders `{{key}}`, `{{url}}`, `{{summary}}`, `{{description}}`, `{{cwd}}` and `{{modeInstructions}}`. The default tells the agent to work out the repository from the ticket and to ask you if it isn't sure or the repository isn't available locally.
+- **Reading Jira:** through the Atlassian CLI (`jira.command`, default `acli`), which must be logged in (`acli jira auth login`). Each poll runs `acli jira workitem search --json --paginate` with `assignee = currentUser() AND labels = "<label>" AND status IN (<jira.statuses>) ORDER BY created ASC`, by default `"To Do", "In Progress"`. Ticket URLs use the site from `acli jira auth status`. Descriptions in Atlassian Document Format are flattened to text, keeping links, cards, mentions and lists.
+- **Own interval:** `jira.pollIntervalSec` (default 600s, minimum 60), separate from the PR poll. The first Jira poll runs about 5 seconds after the daemon starts. The loop keeps ticking while Jira is off, so turning it on takes effect within one interval. `sentinel tickets check` and the manual refresh poll Jira now.
+- **One session per ticket:** a new ticket gets a row in `tickets` and a new Claude session that starts in `jira.cwd` (default `~/work`), titled `KEY: summary`, with permission mode `ask` and `jira.model` / `jira.effort` (`default` leaves the agent's own). That row means Sentinel never starts a second session for the ticket, even though an In Progress ticket still matches the query. Dismissing a ticket only hides it.
+- **The prompt:** `jira.promptTemplate`, with placeholders `{{key}}`, `{{url}}`, `{{summary}}`, `{{description}}` (cut at 8,000 characters), `{{cwd}}`, `{{modeInstructions}}` and `{{sessionId}}` (Sentinel's id for the ticket session). The default tells the agent to work out the repository from the ticket and to ask you if it isn't sure or the repository isn't available locally.
 - **Modes (`jira.mode`):** `{{modeInstructions}}` depends on the mode.
-  - `pr-watch` (default): implement, open a PR, then run `sentinel watch <pr>` from the same session. The PR is attached to the ticket's session, whose directory becomes the repository, so review feedback resumes it there. Sentinel then moves the ticket to `jira.reviewStatus` (default `In Review`) and records the PR on the ticket's row. This happens once; a failure shows `transition_failed` and is retried the next time that session runs `sentinel watch`. The watch itself succeeds either way. Leave `jira.reviewStatus` empty to skip this transition. When the PR poll later finds that PR merged, Sentinel moves the ticket to `jira.mergedStatus` (default `Done`) and marks it `done`; when it finds the PR closed without merging, it moves the ticket back to `jira.closedStatus` (default `In Progress`) and marks it `started`, so a new handoff moves it to review again. Either way the PR stops being watched, so a failed transition shows `transition_failed` and isn't retried. Leave either field empty to skip that transition.
+  - `pr-watch` (default): implement, open a PR, then run `sentinel watch <pr> --session <id>` from the same session (the prompt names Sentinel's session id, since the agent's own id differs). The PR is attached to the ticket, and Sentinel moves the ticket to `jira.reviewStatus` (default `In Review`) and marks it `in_review`, or `transition_failed` if the move fails. This happens for the ticket's first PR only. Leave `jira.reviewStatus` empty to skip it. When a poll later finds that PR merged, Sentinel moves the ticket to `jira.mergedStatus` (default `Done`) and marks it `done`; when it finds the PR closed without merging, it moves the ticket to `jira.closedStatus` (default `In Progress`) and marks it `started`. Either way the PR stops being watched. Leave either field empty to skip that move.
   - `pr`: implement and open a PR, then stop.
   - `plan`: write a plan and wait for your approval.
-- **Writing to Jira:** the only writes are status transitions. Once the agent has started, Sentinel moves the ticket to `jira.transitionTo` (default `In Progress`) with `acli jira workitem transition`. A ticket already in that status isn't moved. Leave the field empty to skip this transition. The later transitions, to `jira.reviewStatus`, `jira.mergedStatus` and `jira.closedStatus`, are described under `pr-watch` above. Sentinel transitions only after the session starts, so a ticket whose launch failed stays where it was.
-- **Final statuses:** each Jira poll also looks up, by key, the tracked tickets that aren't `done` and didn't come back in the search. One found in a status listed in `jira.finalStatuses` (default `Done` and `CANCELED`, compared case-insensitively) is marked `done`, and the PR it handed off stops being watched. This catches tickets moved by hand or by Jira automation, and PRs that closed while an older daemon was running.
-- **Limits and retries:** a ticket waits as `queued` while `spawn.maxConcurrent` agents are busy. A failed launch, or an agent that doesn't start within `spawn.startTimeoutSec`, shows `spawn_failed` and is retried on the next poll. A failed transition shows `transition_failed`, and the agent keeps working. A failed search is shown in the dashboard and in `sentinel status`.
-- **Ticket statuses:** `queued`, `started`, `in_review` (PR handed off and the ticket moved to review), `done` (that PR was merged, or the ticket reached a final status), `spawn_failed`, `transition_failed`.
+- **Writing to Jira:** the only writes are status transitions (`acli jira workitem transition --key … --status … --yes`). Once the session is created, Sentinel moves the ticket to `jira.transitionTo` (default `In Progress`), unless it is already there or the field is empty. The later moves are described under `pr-watch` above.
+- **Final statuses:** each Jira poll also looks up, by key, the tracked tickets that aren't `done` and didn't come back in the search. One found in a status listed in `jira.finalStatuses` (default `Done` and `CANCELED`, compared case-insensitively) is marked `done`, and the PR it handed off stops being watched. This catches tickets moved by hand or by Jira automation.
+- **Failures:** a session that can't be created marks the ticket `spawn_failed`. A failed transition marks it `transition_failed`, and the agent keeps working. A failed search is reported in `sentinel status` and `GET /api/status`.
+- **Ticket statuses:** `queued` (just picked up), `started`, `in_review`, `done`, `spawn_failed`, `transition_failed`.
 
 ## Routines
 
-Scheduled tasks that Sentinel runs in a new Claude session on a cron schedule, while the daemon is running (`src/daemon/routines.ts`, `src/routines/`). They don't depend on PRs or Jira, and they are on by default (`routines.enabled`).
+Scheduled tasks that Sentinel runs in a new Claude session on a cron schedule, while the daemon is running (`crates/core/src/routines.rs`). They don't depend on PRs or Jira, and they are on by default (`routines.enabled`).
 
-- **One directory per routine:** `~/.config/sentinel/routines/<id>/ROUTINE.md`. The directory name is the routine's id and must be lower kebab-case (`morning-digest`). Put scripts or other files the routine needs next to `ROUTINE.md`; the prompt tells the agent where the directory is. Hidden directories and loose files are ignored.
+- **One directory per routine:** `$SENTINEL_HOME/routines/<id>/ROUTINE.md`. The directory name is the routine's id and must be lower kebab-case (`morning-digest`). Put scripts or other files the routine needs next to `ROUTINE.md`; the prompt tells the agent where the directory is. Hidden directories and loose files are ignored.
 - **ROUTINE.md:** YAML frontmatter, then the instructions for the agent.
 
   ```md
@@ -106,434 +221,751 @@ Scheduled tasks that Sentinel runs in a new Claude session on a cron schedule, w
   ```
 
   `name` and `schedule` are required, and so is a non-empty body.
-- **Schedules:** standard 5-field cron (minute, hour, day of month, month, day of week), in local time. Values, ranges, steps (`*/15`, `8-18/2`), lists, month and weekday names, `7` for Sunday, and `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`. When both day of month and day of week are set, a day matching either one counts, as in Vixie cron. Sentinel registers nothing with the system's cron; its own scheduler checks every `routines.tickSec` (default 30s).
-- **Catching up, same day only:** when a scheduled time passes while the daemon is down or the Mac is asleep, the routine runs as soon as Sentinel is up again, if that is still the same day. Times from earlier days are never run: a Thursday 10:00 routine isn't run when you come back on Monday. Several missed times (an hourly routine after a morning off) run once, for the latest one.
+- **Schedules:** standard 5-field cron (minute, hour, day of month, month, day of week), in local time. Values, ranges, steps (`*/15`, `8-18/2`), lists, month and weekday names, `7` for Sunday, and `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`/`@annually`. When both day of month and day of week are restricted, a day matching either one counts, as in Vixie cron. Sentinel registers nothing with the system's cron; its own scheduler checks every `routines.tickSec` (default 30s, 10 to 300), starting about 4 seconds after the daemon starts.
+- **Catching up, same day only:** on each tick Sentinel looks for the latest scheduled time earlier today. If it hasn't run yet, it runs now, so a time missed while the daemon was down or the Mac was asleep runs as soon as Sentinel is up again, if that is still the same day. Times from earlier days are never run, and several missed times run once, for the latest one.
 - **New routines:** only times after the routine was first seen count. A routine added at 09:00 with an 08:00 schedule waits for the next 08:00. Run it by hand to start it now.
-- **Running by hand:** `sentinel routines run <id>`, or `x` in the dashboard. A manual run doesn't change the schedule. It is refused while the routine's previous run is still going or every agent slot is busy.
-- **Sessions (`routines.session`):** `new` (default) starts a new Claude session for every run. `reuse` resumes the routine's previous session each time. A running agent gets one line, `Sentinel has a routine to run for you. Read the file <prompt file> and follow its instructions.`
-- **Overlap (`routines.overlap`):** while the previous run's session is still busy, a scheduled time is either skipped (`skip`, the default: it is recorded as a `skipped` run) or queued (`queue`: it starts once that run goes idle). A queued run that hasn't started by midnight is recorded as `missed`.
-- **The prompt:** `routines.promptTemplate`, with placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}` (the scheduled time, or "a manual run requested at …"), `{{dir}}`, `{{cwd}}` and `{{instructions}}` (the body of `ROUTINE.md`).
-- **Limits and retries:** a due run waits as `queued` while `spawn.maxConcurrent` agents are busy. A failed launch shows `spawn_failed` and is retried every 5 minutes, the same day. An agent that doesn't report in within `spawn.startTimeoutSec` makes the run `start_failed`; that one isn't retried.
-- **Invalid routines:** a bad directory name, a missing `ROUTINE.md`, bad YAML, a missing field or a bad cron expression shows the routine as `invalid` with the reason, in the dashboard, `sentinel routines` and the SwiftBar menu, and sends one `routineInvalid` notification per problem. The routine never runs until it is fixed. `sentinel routines check` validates every routine and exits 1 if any is invalid.
-- **Changes:** the folder is rescanned on every check and shortly after anything in it changes. Editing `ROUTINE.md` keeps the routine's history, so changing its schedule can't cause a second run for a time that already ran. A routine with `enabled: false` lets its times pass, so enabling it later doesn't run one from earlier today. Deleting a directory forgets the routine; the sessions of its past runs stay in the dashboard.
-- **Statuses:** `waiting` (nothing due), `queued`, `starting`, `started` (the agent got its prompt), `finished` (it went idle or exited), `skipped`, `missed`, `spawn_failed`, `start_failed`. The list also shows `invalid` and `disabled`.
+- **Running by hand:** `sentinel routines run <id>`. A manual run doesn't change the schedule.
+- **Sessions (`routines.session`):** `new` (default) uses a new Sentinel session for every run. `reuse` uses the routine's previous Sentinel session id.
+- **The prompt:** `routines.promptTemplate`, with placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}` (the scheduled time, or "a manual run requested at …"), `{{dir}}`, `{{cwd}}` and `{{instructions}}` (the body of `ROUTINE.md`). The session is titled `routine: <name>` and uses permission mode `ask`.
+- **Invalid routines:** a bad directory name, a missing `ROUTINE.md`, bad YAML, a missing field or a bad cron expression shows the routine as `invalid` with the reason in `sentinel routines` and the apps. The routine never runs until it is fixed. `sentinel routines check` validates every routine and exits 1 if any is invalid.
+- **Changes:** the folder is rescanned on every tick and every listing, so edits apply without a reload. Editing `ROUTINE.md` keeps the routine's history, so changing its schedule can't cause a second run for a time that already ran. Deleting a directory makes the routine disappear from the list.
+- **History:** the routine row keeps the latest run's session, status and reason; `routine_runs` keeps the newest 20 runs (the time it was for, manual or scheduled, session, status, reason).
+- **Statuses:** `waiting` (never run), `started` (the session was created and given its prompt), `spawn_failed` (the session couldn't be created). The list also shows `invalid` and `disabled`.
 
-## Polling
+## Agent sessions (ACP)
 
-- One global interval, `pollIntervalSec` (default 300, minimum 30). The first poll runs about 3 seconds after the daemon starts; each later one is scheduled after the previous pass finishes.
-- **Manual refresh:** `r` in the dashboard runs a full pass over every watched PR immediately and restarts the countdown for the next scheduled poll. It is refused while a poll is already running and for 30 seconds after the previous accepted manual refresh, so repeated presses can't cause a poll storm. The TUI shows the remaining cooldown. The same behavior is available over the API as the `refresh` method.
-- PRs are checked one at a time. Polls, `sentinel check`, the TUI's check-now key and registrations all go through one serial queue, so they never overlap.
-- After every pass, Sentinel tries to deliver anything still queued (for example, sessions whose busy timeout has expired).
-- Per PR, Sentinel fetches (`src/github/gh.ts`):
-  - `gh pr view --json state,title,body,headRefOid,mergeable,baseRefName,statusCheckRollup`
-  - `gh api repos/{owner}/{repo}/pulls/{n}/comments` (inline review comments)
-  - `gh api repos/{owner}/{repo}/issues/{n}/comments` (conversation comments)
-  - `gh api repos/{owner}/{repo}/pulls/{n}/reviews` (review summaries)
-- The API calls are paginated, use `--hostname` for the PR's host, and keep each author's `user.login` and `user.type`.
-- If any fetch fails, the PR's status becomes `error` with the message, and the next poll tries again.
+Every agent session runs through the Agent Client Protocol: Sentinel starts an ACP adapter process, speaks JSON-RPC to it over stdio, and turns its updates into a timeline that the apps render (`crates/daemon/src/acp.rs`).
 
-## Detecting new activity
+### Supported agents
 
-Everything fetched is turned into items with stable IDs (`src/github/snapshot.ts`), and new items are those whose ID isn't in the PR's seen set.
-
-| Source | Item ID | Included when |
+| Agent | `agent` value | ACP command, when `agents.<agent>.acpCommand` isn't set |
 | --- | --- | --- |
-| Inline review comment | `inline:<id>` | Always |
-| Conversation comment | `issue:<id>` | Always |
-| Review summary | `review:<id>` | The review has a non-empty body and isn't `PENDING`. The body is prefixed with the review state, e.g. `[CHANGES_REQUESTED]` |
-| Check run | `check:<workflow> / <name>:<details URL>` | The run is completed and its conclusion is in `failingConclusions` |
-| Commit status | `status:<context>:<head SHA>` | Its state is in `failingConclusions` |
-| Merge conflict | `conflict:<head SHA>` | GitHub reports `mergeable: CONFLICTING` |
+| Claude Code | `claude` | `claude-agent-acp` when it is on the daemon's `PATH`, else `npx -y @agentclientprotocol/claude-agent-acp` |
+| Codex | `codex` | `codex-acp` when it is on `PATH`, else `npx -y @agentclientprotocol/codex-acp` |
+| Antigravity | `agy` | `agy acp` |
+| OpenCode | `opencode` | `opencode acp` |
 
-- **Ignored authors:** comments and reviews from anyone in `ignoredAuthors` are skipped (case-insensitive). `@me` is resolved to the authenticated `gh` user for the PR's host, so the agent's own replies don't trigger another round.
-- **Checks:** passing, skipped and in-progress checks are never items. A re-run produces a new details URL and therefore a new item; a commit status is keyed by head SHA, so each new commit can fail again.
-- **Merge conflicts:** a conflict with the base branch skips the evaluator, since it always needs the agent, and is queued with whatever else the evaluator flags. The fix prompt names the base branch and asks the agent to bring it into the PR branch, resolve the conflicts, run the tests and push. The item is keyed by head SHA, so it's delivered once per head commit. The base moving on under an unchanged head doesn't repeat it, and a push that doesn't resolve the conflict gets it again. A conflict that exists when a PR is first watched is not baselined, so it's delivered on the first poll. GitHub works out `mergeable` in the background and returns `UNKNOWN` until it has, so Sentinel ignores `UNKNOWN` and keeps the last known value in `prs.mergeable` (with `prs.base_ref`). The `MERGE` column in the dashboard and `sentinel list` shows `conflict`, `ok` or `-`, and the PR details show a banner while a conflict is open.
-- **Edits are ignored:** an edited comment keeps its ID, so it's never re-evaluated.
-- **Failed-run logs:** for failed check runs that have an Actions run ID, Sentinel attaches the last `evaluator.failedLogLines` lines (default 150) of `gh run view <run> --log-failed`, for at most 5 checks per batch. Set `failedLogLines` to 0 to skip this.
+- `agents.<agent>.acpCommand` (an argument list, e.g. `["/opt/bin/claude-agent-acp", "--debug"]`) replaces the default. The adapter command is resolved when a session's worker starts.
+- **One process per adapter:** sessions with the same agent and command share one adapter process, multiplexed by ACP session id. This keeps rooms with several bots of the same agent cheap. If the process exits, its sessions go back to idle and the next prompt starts a new one.
+- Sentinel reads the adapter's capabilities on `initialize`: whether it accepts images in prompts, and whether it supports `session/load`.
 
-## Human comments
+### Starting and resuming
 
-Agents never reply to, react to, or resolve comments written by humans; you do. Sentinel tracks those comments so you can see which ones still need you, and gets a draft answer for each one from the agent.
+- **Creating a session** (`POST /api/sessions`, or a PR, ticket or routine) stores it in SQLite and starts its worker. The worker asks the adapter for `session/new` in the session's directory and stores the agent's own session id (`native_session_id`).
+- **Resuming:** a session restored from the database (after a daemon restart, or one whose worker stopped) gets a worker again the first time something needs it, such as a prompt or a config change. When it has a native session id and the adapter supports `session/load`, Sentinel loads that ACP session, so the agent keeps its context. Messages the agent replays while loading are ignored, since the timeline is already in SQLite. If loading fails, Sentinel falls back to `session/new`.
+- **Statuses:** `starting`, `idle`, `running`, `waiting_approval`, `error`, `exited`.
+- **Timeline:** user messages (with images), agent messages and thoughts (streamed as deltas), tool calls and their updates, permission requests, errors and turn ends. It is persisted in `acp_events` and survives restarts.
 
-**Tracking** (`human_comments` table, updated on every poll and at registration):
-- A human comment is an inline review comment, conversation comment or review body whose author isn't a bot (`user.type` `Bot` or a login ending in `[bot]`) and isn't in `ignoredAuthors`. An author that can't be identified counts as human.
-- Tracking doesn't depend on the evaluator or on the seen set. Comments that were baselined, or that the evaluator found nothing to change for (a question for you, say), are tracked too.
-- **Inline review comments** follow their GitHub review thread. Sentinel reads `reviewThreads { isResolved }` through `gh api graphql`, since REST has no resolved state, and the comment closes when its thread is resolved on GitHub.
-- **Conversation comments and review bodies** have no resolved state on GitHub. They stay open until you mark them resolved in the dashboard (`x`), even after someone replies.
-- Deleted comments are dropped. Edits update the stored body.
+### Prompts and the queue
 
-**Drafts from the agent:**
-- The fix prompt tells the agent to run `sentinel draft <pr> <item-id> --summary … --change … --reply …` for every human comment it was given: what the comment asks, what it changed (or why nothing), and a reply you can post. Fields left out keep their previous value. Drafts are accepted only for tracked human comments.
-- **Stop hook check:** when an agent session that was given human comments tries to stop without a draft for each one, `sentinel hook idle` answers the `Stop` hook with `{"decision":"block","reason":…}`. The reason lists the missing `sentinel draft` commands, so the agent keeps going and records them. The session stays busy meanwhile. Sentinel asks once per delivery, and never while the agent is already continuing because of a Stop hook (`stop_hook_active`). If the agent still stops without one, the comment shows `⚠ no draft`.
-- Sentinel never posts anything to GitHub. Posting from the dashboard is tracked in [#6](https://github.com/sougiovn/agent-sentinel/issues/6).
+- `POST /api/sessions/{id}/prompt` takes text and up to 8 images (PNG, JPEG, WebP or GIF, 15 MiB each, request body up to 25 MiB). An image prompt to an adapter that doesn't advertise image input fails with an error on the timeline.
+- Every prompt goes into the session's queue. If the session is idle, the queue starts draining at once; the response says whether the prompt was `queued` behind others. Queued prompts run one after another, each as one ACP turn.
+- The queue can be inspected in the session detail, a single prompt removed (`DELETE /api/sessions/{id}/queue/{queueId}`), the whole queue cleared (`DELETE /api/sessions/{id}/queue`), or a stalled queue restarted (`POST /api/sessions/{id}/queue/drain`).
+- After a turn that ends in an error, or a cancelled turn, the queue stops: the remaining prompts wait until you drain the queue or send another prompt.
+- The queue lives in memory; prompts still queued when the daemon stops are lost.
 
-**States** shown in the dashboard: `needs you` (open, never sent to the agent), `agent working` (sent, the agent is still busy), `draft ready`, `⚠ no draft` (sent, the agent stopped without one) and `✓ resolved`.
+### Cancel, pause and stop
 
-## Evaluation
+- **Cancel** (`POST /api/sessions/{id}/cancel`) sends ACP `session/cancel` for the running turn. The session goes back to idle and the queue stops.
+- **Pause** only holds back PR deliveries (see [Queueing and delivery](#queueing-and-delivery)).
+- **Stop** (`DELETE /api/sessions/{id}`) cancels the running turn, ends the worker, and deletes the session, its timeline and its approvals from the database. It doesn't remove an [isolated worktree](#worktree-isolation).
 
-All new items for one PR go to a single headless Claude call (`src/evaluator/evaluator.ts`):
+### Permission modes and approvals
 
-```sh
-claude -p --model <evaluator.model> --output-format json --json-schema <schema> \
-  --tools "" --no-session-persistence --strict-mcp-config --disable-slash-commands \
-  [--max-budget-usd <evaluator.maxBudgetUsd>]
-```
+Each session has a permission mode, set at creation and changeable at any time (`POST /api/sessions/{id}/permission-mode`). It decides what happens when the agent asks for permission to run a tool:
 
-- **Input:** the PR URL, title and description, plus each item's ID, type, author (`user.login`, `user.type`, bot or human), file and line, URL, body and log tail. The diff is not sent. Descriptions and bodies are cut at 4,000 characters. The prompt is passed on stdin.
-- **Output:** `{ shouldFix, reason, items }`, read from the CLI's `structured_output` field. `items` lists the IDs that need action.
-- **Isolation:** the call runs in `~/.config/sentinel/eval/`, so it doesn't load a project's `CLAUDE.md`. No tools, MCP servers or slash commands are loaded, and no session is saved. Variables that identify the agent session the daemon was started from (such as `CLAUDE_CODE_SESSION_ID` and `CODEX_THREAD_ID`) are removed; authentication variables are kept.
-- **Cost tracking:** the `total_cost_usd` Claude reports for each run, including a failed run that reports it, is added to the PR's and its session's totals in the database. The session total survives the PR being merged or unwatched. The sessions view's details show both.
-- **Budget:** `evaluator.maxBudgetUsd` defaults to 0, which means no `--max-budget-usd` flag. Any positive value is passed through, and Claude stops the call at that limit.
-- **Results:**
-  - `shouldFix: false` → every item is marked seen and the status becomes `no_action` with the evaluator's reason.
-  - `shouldFix: true` → every item is marked seen, and the flagged ones (all of them, if `items` is empty or matches none) are queued for the PR's session with the reason.
-  - Error, timeout (3 minutes) or invalid output → nothing is marked seen, the status becomes `error`, and the same items are evaluated again next poll together with anything newer.
-
-## Queueing and delivery
-
-Queued items wait in SQLite (`pending_items`) until their session can take them (`src/spawn/dispatcher.ts`).
-
-- **One fix at a time per agent session.** While a session is busy, new flagged items pile up and go out together in the next delivery, even if they come from different PRs owned by the same session.
-- **Sessions run in parallel.** `spawn.maxConcurrent` caps how many can be busy at once; the default 0 means unlimited. When a session frees up, sessions waiting for a slot are tried right away.
-- **Pause:** a paused session (TUI key `p`) keeps queueing but receives nothing until it's resumed. Resuming triggers a delivery attempt.
-- **Prompt:** items are grouped by PR, and each group is rendered with `fixPromptTemplate`, which supports `{{prUrl}}`, `{{reason}}` and `{{items}}`. Groups are joined with `---`. The default template asks the agent to fix, commit and push, to reply only to bot comments, and never to reply to or resolve human comments. The rendered prompt is saved to `~/.config/sentinel/prompts/<session>-<timestamp>.md`.
-
-### Going to the agent
-
-`A` (agent) on a PR or a Jira ticket takes you to its agent session, so you can talk to the agent in the right worktree:
-
-- If the agent is still running in its pane, Sentinel focuses that pane.
-- If the pane is there but the agent has exited, Sentinel resumes the agent in it, without a prompt.
-- If the pane is gone, Sentinel opens a new tab for it in its own session/workspace, named after the pane, resumes the agent there and focuses it.
-
-Rex also gets asked to show Sentinel's session (`rex do session.select`). That is a client action, so it only works with Remote Control on and one Rex app open. When it fails, the pane is still focused inside Sentinel's session, and the TUI shows why. A session Sentinel hasn't started yet (its first prompt is still queued) can't be gone to yet.
-
-### Panes
-
-Sentinel runs agents only in a multiplexer session (Rex) or workspace (Herdr) that it owns, named `spawn.sessionName` (default `sentinel`). Each agent session gets one pane, named after the work it handles: the Jira ticket key (`CP-7713`), or the repo and number of each PR it watches (`web#42`, comma-separated if there are several). A session with neither falls back to `<agent>:<first 8 chars of session ID>`. The pane's ID is stored so it can be reused, and the name is set once, when the pane is created.
-
-- `spawn.layout: "sentinel-tab"` (default): new panes go into an existing Sentinel tab that has fewer than `spawn.maxPanesPerTab` panes (default 4), alternating right and below splits. When every tab is full, Sentinel opens a new one.
-- `spawn.layout: "tab-per-session"`: every new pane gets its own tab, named like the pane. Shared tabs (`sentinel-tab`) keep numbered names: `sentinel-1`, `sentinel-2`, and so on.
-- Sentinel remembers its home session/workspace by id, so it keeps finding it after an agent inside renames it (Rex prompts Claude to label its session). It falls back to `spawn.sessionName` only when that id is gone.
-- With Rex, every prompt Sentinel delivers ends with a note telling the agent not to rename the shared Rex session. It mustn't rename its tab either: with `sentinel-tab` other agents share it, and with `tab-per-session` Sentinel has already named it after the ticket or PR.
-- Panes start as an interactive shell in the agent's directory, and Sentinel types commands into them. New panes and tabs don't take focus.
-- **Waiting for the shell:** before typing into a new pane, Sentinel reads its screen (`rex capture`, `herdr pane read`) every 250ms until the shell has drawn its prompt. A login shell often prints a banner (`Last login: …`) about a second before the prompt, so a screen that still shows only its first text must stay unchanged for 1.5s; once something new is drawn after it, two identical reads in a row are enough. Input typed while the shell is still starting can lose its first characters, and a launch line that loses an opening quote leaves the shell waiting for more input instead of running it. If no prompt shows up within about 10 seconds, Sentinel logs it and types anyway; the start check below catches a line that didn't run.
-- If the stored pane no longer exists (closed by the user, or the Sentinel session was killed), Sentinel creates a new one, and recreates the session or workspace if needed.
-- Changing `multiplexer` makes the next delivery open a new pane in the new multiplexer.
-
-### What gets typed
-
-- **New pane, or the agent has exited:** a launch command, e.g.
-
-  ```sh
-  cd '<cwd>' && 'claude' --resume '<session>' --settings '<hooks file>' \
-    --add-dir '~/.config/sentinel/prompts' <claude args> -- "$(cat '<prompt file>')"
-  ```
-
-  The `--` matters: `--add-dir` takes any number of directories, so without it Claude would read the prompt as another directory and start with no prompt.
-
-  `--add-dir` lets the agent read later prompt files without asking. Until Claude Code trusts the prompts folder, it asks about it at the start of every session, and the session waits for an answer. The TUI offers to set that up (see [Trusting the prompts folder](#trusting-the-prompts-folder)).
-
-  A session created from the TUI or for a Jira ticket uses `--session-id '<session>'` on its first launch. Its model and effort are added as `--model`/`--effort` (Codex: `-m`, `-c model_reasoning_effort=…`).
-
-  For Codex: `cd '<cwd>' && 'codex' resume -c hooks.Stop=… -c hooks.UserPromptSubmit=… <codex args> '<session>' "$(cat '<prompt file>')"`.
-- **Agent still running and idle:** one line, `Sentinel has new PR feedback for you. Read the file <prompt file> and follow its instructions.`, followed by Enter. Typing a pointer instead of the whole prompt avoids pasting multi-line text into the agent's input.
-
-After a successful delivery, the session is marked busy and its PRs' status becomes `fix_running`.
-
-**Start check:** typing a line only means the multiplexer accepted it, not that the agent ran it. Sentinel keeps what each delivery carried (`sessions.awaiting_ack`) until the agent's first hook signal arrives; for a launch with a prompt, that's the `busy` signal from `UserPromptSubmit`. Resuming a large session can take over a minute before that fires. If no signal arrives within `spawn.startTimeoutSec` (default 300), checked after every poll:
-
-- each PR of the delivery becomes `spawn_failed` with a reason naming the pane, and gets a `start_failed` event;
-- its items are un-marked as seen, so the next poll delivers them again (conflicts directly, comments and checks after a new evaluation);
-- the session is marked idle with no agent running, and a session that had never started gets `--session-id` again on its next launch. A Jira ticket whose session never started becomes `spawn_failed`, so the next ticket poll starts it again;
-- the pane is left as it is, so you can see what happened there, and the next delivery opens a new pane. Close the old one when you're done with it.
-
-### When delivery fails
-
-If the multiplexer can't be reached (Rex down, Herdr server not running) or a pane command fails:
-
-- each affected PR's status becomes `spawn_failed` with the error;
-- the queued items are dropped and un-marked as seen.
-
-The next poll then sees them as new again and evaluates them together with anything newer, so nothing is lost and the agent gets one combined prompt. Sentinel never starts the Herdr server itself.
-
-## Agent state hooks
-
-Resumed agents report their state back through `sentinel hook <signal>`. The hook reads `session_id` from the payload the agent sends on stdin (falling back to environment variables) and tells the daemon. It always exits successfully, so it can't break the agent.
-
-| Signal | Claude hook | Codex hook | Effect |
-| --- | --- | --- | --- |
-| `busy` | `UserPromptSubmit` | `UserPromptSubmit` | Session busy; nothing is delivered |
-| `idle` | `Stop` | `Stop` | Session idle; queued items are delivered by typing the pointer line. If human comments it was given have no draft yet, the hook blocks the stop once instead (see [Human comments](#human-comments)) |
-| `exit` | `SessionEnd` | none | Agent gone; the next delivery types the full launch command |
-
-- Claude receives the hooks through `--settings ~/.config/sentinel/hooks/claude-settings.json`, which Sentinel writes before each launch. The same file adds the daemon socket to `sandbox.network.allowUnixSockets`, so a sandboxed agent can still run `sentinel watch` and the other CLI commands (for example a Jira ticket session handing off its PR). Without it the CLI can't reach the daemon, reports it as not running and tries to start another one. Sessions you start yourself need the socket in your own settings: add `~/.config/sentinel/sentinel.sock` to `sandbox.network.allowUnixSockets` in `~/.claude/settings.json`.
-- Codex receives them as `-c` overrides.
-- Because the `busy` hook fires whenever someone submits a prompt, a user typing to the agent in a Sentinel pane holds deliveries until the agent stops again.
-- **Busy timeout:** a session that stays busy longer than `spawn.busyTimeoutMin` minutes (default 60) is treated as idle. This covers agents whose hooks don't fire.
-- On `idle` or `exit`, PRs of that session in `fix_running` change to `fix_spawned` with the reason "Agent finished" or "Agent exited".
-
-## PR statuses
-
-Shown in `sentinel list` and the TUI.
-
-| Status | Meaning |
+| Mode | Behaviour |
 | --- | --- |
-| `pending` | Registered, not checked yet (only seen briefly with `--include-existing`) |
-| `no_changes` | Last poll found nothing new, or the baseline was just recorded |
-| `no_action` | New items were found and the evaluator said no work is needed |
-| `fix_spawned` | A fix is queued waiting for the session, or was delivered and the agent has finished |
-| `fix_running` | A fix was delivered and the agent is working on it |
-| `spawn_failed` | Delivery failed, or the agent didn't start within `spawn.startTimeoutSec`; items will be re-evaluated on the next poll |
-| `error` | The GitHub fetch or the evaluation failed; retried on the next poll |
+| `ask` (default) | Every request becomes a pending approval for you to answer |
+| `auto_edit` | Requests for edit and read tools are allowed automatically; everything else asks |
+| `auto_all` | Every request is allowed automatically |
 
-A poll that finds nothing new keeps `fix_spawned` and `fix_running` as they are, instead of overwriting them with `no_changes`.
+Automatic approval picks the agent's "allow once" option, or "allow always" when that is the only allow option.
 
-## Closed and merged PRs
+A request that needs you:
+- is added to the timeline and to the pending approvals (`GET /api/approvals` lists them across all sessions), and the session's status becomes `waiting_approval`;
+- sends an `approvalNeeded` notification and a Web Push;
+- waits until you pick one of the agent's options (`POST /api/sessions/{id}/approvals/{requestId}` with `option_id`) or dismiss it (no option, which cancels the request).
 
-When a poll finds a PR in `CLOSED` or `MERGED` state, Sentinel deletes the PR row and, through cascading deletes, its seen items, queued items, human comments and event history. The owning agent session is removed if it has no other PRs. The PR is no longer polled. Draft PRs keep being watched.
+Pending approvals are held by the running worker; a daemon restart cancels them.
+
+PR, ticket and routine sessions start in `ask` mode, so an agent working in the background waits for you at its first tool request. Change the session's mode if you want it to run unattended.
+
+### Model, effort and other options
+
+Adapters advertise their settings as ACP config options (for example model, thinking level or mode). Sentinel stores them on the session and shows them in the apps.
+
+- `POST /api/sessions/{id}/config` with `config_id` and `value` changes one through `session/set_config_option`; the adapter's answer updates the session. This works while a turn is running.
+- A session created with a `model` or `effort` has it applied after `session/new` or `session/load`: Sentinel looks for the option in the `model` or `thought_level` category (or with that id) and picks the choice whose value or name matches, ignoring case. A value that matches no choice is ignored.
+- The session's `model` and `effort` show the selected choice's name.
+
+### Token usage and cost
+
+Sentinel keeps per-session usage from what the adapter reports: context used and context size, token counts per turn (total, input, output, thought, cached read, cached write, summed across turns), and the cost the adapter reports with its currency. It is stored on the session and survives restarts. The evaluator's cost is tracked separately (see [Evaluation](#evaluation)).
+
+## Multi-agent rooms and bots
+
+A room is a group chat in one directory where you talk to several agents, each in its own ACP session, and the agents can hand work to each other by @mention (`crates/daemon/src/rooms.rs`, `crates/core/src/bots.rs`).
+
+### Bots
+
+A bot is a reusable persona: handle (slug), display name, avatar, colour, agent, model, effort, permission mode, role and Markdown instructions.
+
+- **Handles** are lowercase, start with a letter, use letters, digits, `-` and `_`, are at most 24 characters, and must be unique. Spaces become `-`. `all`, `everyone`, `here`, `human`, `user` and `system` are reserved.
+- Bots are created and edited over the API (`/api/bots`) or from Markdown files:
+  - `$SENTINEL_HOME/bots/<slug>.md` for global bots;
+  - `<repo>/.sentinel/bots/<slug>.md` for a repository's bots.
+- **Bot files:** optional YAML frontmatter with `slug`, `name`, `avatar`, `color`, `agent`, `model`, `effort`, `permission_mode`, `role` and `can_edit`, then the instructions. The slug defaults to the file name, the name to the title-cased slug, the agent to `agy`, the permission mode to `ask`.
+
+  ```md
+  ---
+  name: System Architect
+  avatar: "🏗️"
+  agent: claude
+  role: Designs clean APIs and reviews tradeoffs
+  ---
+  Focus on boundaries and simplicity.
+  ```
+- **Syncing files:** the daemon imports the global bot files when it starts. `POST /api/bots/sync-files` imports again, also reading `<cwd>/.sentinel/bots/` when a `cwd` is given. New slugs are imported; existing ones are skipped unless `overwrite_existing` is set. Invalid files are skipped and logged.
+
+### Rooms and members
+
+- A room has a title (default `Room · <directory name>`), a directory, members, and a hop limit (`max_bot_hops`, default 6, 1 to 50).
+- Adding a bot makes it a member with its own handle (the bot's slug, or `slug-2`, `slug-3` … when it's taken in that room) and its own session in the room's directory, with the bot's agent, model, effort and permission mode. The session isn't started until the bot is first mentioned.
+- Removing a member stops and deletes its session; deleting a room stops and deletes all of them. Member sessions are hidden from the session list unless `include_room_members=true` is passed.
+- A paused room keeps messages but wakes no bot until it is unpaused.
+
+### Mentions and routing
+
+- `@handle` in a message wakes that member. Mentions inside code blocks or backticks, in email addresses, and of unknown handles are ignored. `@all` or `@everyone` from you wakes every member.
+- **Untagged messages:** in a room with one bot, they go to that bot. With two or more bots, they are posted as a passive note and wake nobody; the bots see them in their catch-up later.
+- The apps can also target members directly (reply to a bot's message).
+- **One bot at a time.** Woken bots queue and take their turns in order; a bot's turn starts when the previous one finishes.
+
+### What a bot receives
+
+Each turn's prompt has up to three parts:
+- `<room_context>` on the bot's first turn: the room, the directory, its handle, role and instructions, the roster, and the rules (only @mention a bot to hand it the next turn, wrap passive mentions in backticks, tag `@human` to hand back to you, never tag yourself);
+- `<room_catchup>`: the messages it missed since its last turn. Beyond 16,000 characters, all but the last 10 are shortened to one line of 180 characters;
+- `<room_message>`: the message that woke it, with the message it replies to.
+
+The bot's streamed reply is posted to the room when its turn ends. A turn that ends without text but with an error posts a system message with the error.
+
+### Hand-offs and the hop limit
+
+- When a bot's reply mentions other members, they are queued next. `@all` from a bot is ignored, so bots can't broadcast.
+- Each bot-to-bot hand-off counts as a hop. Your messages start at zero. When a hand-off would exceed `max_bot_hops`, Sentinel pauses it, posts a system message, and sends a `room_handoff_paused` notification. `POST /api/rooms/{id}/continue` resumes the paused hand-off with the count reset; a new message from you also clears the pause.
+- A reply that mentions `@human` sends a `room_human_mention` notification.
+- `POST /api/rooms/{id}/stop` cancels the running turn, clears the queue and every member's prompt queue, and drops a paused hand-off.
+- The turn queue and a paused hand-off live in memory and are lost when the daemon stops; messages and each member's read position are in SQLite.
+
+### Promoting a session to a room
+
+`POST /api/sessions/{id}/promote-room` turns a standalone session into a room. Its user and agent messages are imported as room history, and the session joins as the first member, already caught up, under a bot for its agent (created if needed, handle = the agent name, or `existing_bot_handle`). Other bots can be added in the same request. Promoting a session that is already a room member returns that room.
+
+## Worktree isolation
+
+A new session can get its own git worktree (`isolate_worktree` on `POST /api/sessions`), so parallel agents don't edit the same checkout (`crates/core/src/worktrees.rs`).
+
+- The directory must be inside a git repository. Sentinel creates a worktree under `$SENTINEL_HOME/worktrees/<repo>-<branch slug>-<8 hex>` on a new branch, `sentinel/<8 hex>` by default or `worktree_branch` if given. An existing branch of that name is checked out instead of created.
+- The session runs in the worktree, and stores its path and branch.
+- `POST /api/sessions/{id}/cleanup-worktree` removes it with `git worktree remove --force` (uncommitted changes are lost) and `git worktree prune`. The branch is kept.
+
+**Repos view** (`GET /api/repos`, `sentinel repos`): every git repo found two levels deep under `newWatch.repoRoots`, with all of its worktrees (from `git worktree list --porcelain`) and the watched PRs and tickets that belong to each one. A PR goes under the worktree containing its session's directory (the deepest one when worktrees are nested); a ticket under the worktree of the PR it handed off, every worktree whose branch or directory name contains the ticket key as a whole token, or else the worktree containing its session's directory.
+
+## Git diff
+
+The daemon serves structured git diffs for a session's directory or any directory (`crates/core/src/diff.rs`).
+
+- **Scopes:** `working` (unstaged changes plus untracked files), `staged`, and `branch` (`<base>...HEAD`). The base is `base` if given, else the first of `origin/main`, `main`, `origin/master`, `master` that exists.
+- **Summary:** branch, base, and per file its path (and old path for renames), status, staged/unstaged flags, additions, deletions and whether it is binary.
+- **File detail:** unified diff with three lines of context, parsed into hunks with old and new line numbers. Untracked files are shown as all-added. Binary files have no hunks. Output stops at 4,000 lines and says so.
+- **Staging:** `POST /api/git/stage` (`git add`) and `POST /api/git/unstage` (`git restore --staged`, falling back to `git rm --cached`) for one file.
+- `sentinel diff [<dir>] [--scope …]` prints the summary.
+
+## Embedded terminals
+
+The daemon hosts terminals itself (`crates/daemon/src/pty.rs`): a PTY per terminal, with a headless [libghostty-vt](https://ghostty.org) emulator keeping the screen and scrollback (up to 10 MiB) in memory even when nothing is attached.
+
+- `POST /api/terminals` starts one in a directory, running `$SHELL` (default `/bin/bash`) or a given command, at the given size (at least 20×5). It sets `TERM=xterm-256color`, `COLORTERM=truecolor`, `SENTINEL_TERMINAL_ID`, and `SENTINEL_SESSION_ID` when the terminal belongs to a session.
+- `GET /ws/terminals/{id}` attaches: it first sends a snapshot of the current screen, then output, title changes and the exit code as they happen. The client sends input (base64 text frames, or binary frames) and resizes.
+- A snapshot is also available over HTTP, and terminals can be resized, listed and killed.
+- Creating a session with `runtime_kind: pty_tui` starts the agent's own TUI (`claude`, `codex`, `agy` or `opencode`) in a 120×34 terminal instead of an ACP session.
+- Terminals live in the daemon's memory and end when it stops.
+
+## Multiplexer power-ups
+
+Sentinel can show sessions of a terminal multiplexer you already use, and open them inside an embedded terminal (`crates/daemon/src/mux.rs`, `sentinel mux`).
+
+| Name | Detects | Attach command |
+| --- | --- | --- |
+| `rex` | `rex ls --json` | `rex attach <target>`, or `rex` |
+| `herdr` | `herdr workspace list` | none: Herdr uses its own app |
+| `hc` | `hc ls --json` | `hc attach <address>`, or `hc run` |
+| `tmux` | `tmux list-sessions` | `tmux attach -t <target>`, or `tmux new-session -A -s sentinel` |
+
+`POST /api/multiplexers/{name}/attach` runs the attach command in a new 120×34 embedded terminal (titled `mux:<name>` or `mux:<name> · <target>`), in the given directory or your home directory.
+
+## Remote hosts
+
+The desktop app and the CLI can work with other Sentinel daemons (`crates/daemon/src/remotes.rs`, config `remotes`).
+
+- **Transports:** `http` connects to `url` directly (for example a Tailscale Serve URL). `ssh_tunnel` runs `ssh -N -L 127.0.0.1:<free port>:127.0.0.1:<remotePort> <sshTarget>` with `BatchMode=yes` and keep-alives, and uses `http://127.0.0.1:<free port>`. `remotePort` defaults to 47821.
+- **Token:** the value of the environment variable named in `tokenEnv` when it is set, else `token`.
+- **Status:** each host is probed with `GET /api/status` (3-second timeout) for its version and session, terminal and PR counts.
+- **Connect / disconnect:** connecting an SSH host opens its tunnel (waiting up to 3 seconds for it) and reuses one that is still alive. Tunnels close on disconnect and when the daemon stops. Adding or replacing a host over the API connects it straight away; deleting it disconnects it first.
+- **From the CLI:** `--host <url>` sends requests straight to that URL (with `--token`). `--host <id>` asks the local daemon to connect that remote host, then uses its URL and token.
+
+Running a daemon that others reach remotely is described in [deployment.md](deployment.md).
+
+## Notifications
+
+The daemon sends a notification event to connected apps over the WebSocket, and a native OS notification, when:
+
+| Event | When |
+| --- | --- |
+| `approvalNeeded` | A session needs you to answer a permission request |
+| `turnFinished` | A session's turn ends normally (not when cancelled, not while more prompts are queued) |
+
+Native notifications use `terminal-notifier` or `osascript` on macOS (`notifications.method`; `auto` picks terminal-notifier when it is on the daemon's `PATH`) and `notify-send` on Linux. They are off when `notifications.enabled` is false, and an event set to `false` under `notifications.events` is skipped. A notification that can't be sent is ignored.
+
+Rooms send `room_human_mention` and `room_handoff_paused` to the apps and as Web Push, but not as OS notifications.
+
+`osascript` notifications belong to Script Editor: macOS drops them silently until Script Editor is allowed in System Settings → Notifications.
+
+## Web Push
+
+PWA clients can subscribe to Web Push (`crates/daemon/src/push.rs`), so notifications reach a phone with the app closed.
+
+- On first start the daemon creates a VAPID key pair in `$SENTINEL_HOME/vapid.json` (mode 0600). `GET /api/push/vapid-key` returns the public key.
+- `POST /api/push/subscribe` stores a browser subscription; `POST /api/push/unsubscribe` removes it.
+- Every notification event (above, and the room ones) and every approval request is pushed to all subscriptions, with a title, body, tag and a link into the app (the session, or the room). Messages expire after an hour. Subscriptions the push service reports as gone are deleted.
+- `POST /api/push/test` sends a test push and reports how many were sent, failed and pruned.
+- Push doesn't follow `notifications.enabled` or `notifications.events`.
+
+## Agent diagnostics
+
+`sentinel agents` and `GET /api/agents/diagnostics` check each agent (`crates/daemon/src/diagnostics.rs`):
+
+- whether its CLI (`agents.<agent>.command`) is on the daemon's `PATH`, and its `--version` (4-second timeout);
+- the ACP command Sentinel would run;
+- for Claude and Codex, whether the adapter binary (`claude-agent-acp`, `codex-acp`) is installed;
+- whether ACP is ready: the CLI for Antigravity and OpenCode; the adapter, or the CLI plus `npx`, for Claude and Codex;
+- an install hint when something is missing.
+
+`POST /api/agents/{agent}/install-adapter` installs the Claude or Codex adapter globally with `npm install -g` (or `bun install -g` when npm is missing). Antigravity and OpenCode have ACP built in. `PUT /api/agents/{agent}/config` sets an agent's `command` and `acpCommand` in `config.json`.
 
 ## The daemon
 
-- `sentinel start` starts the daemon in the background as a detached `sentinel daemon --quiet` process, waits up to 5 seconds for it to answer, and prints its status. If it's already running, it just prints the status. `sentinel` (the dashboard) and `sentinel watch` start it the same way when it isn't running.
-- The daemon is independent of the dashboard: quitting the TUI leaves it running.
-- `sentinel daemon` runs it in the foreground and logs to stderr as well as `sentinel.log`. Startup failures are written to the log too.
-- **Single instance:** a second daemon refuses to start while one is answering on the socket. A leftover socket file from a crashed daemon is removed on start.
-- **API:** the CLI and TUI talk to the daemon over `~/.config/sentinel/sentinel.sock`, with JSON requests of the form `{ method, params }` (`src/daemon/protocol.ts`). Methods: `status`, `list`, `watch`, `unwatch`, `check`, `refresh`, `history`, `signal`, `pause`, `humanComments`, `draft`, `resolveComment`, `goToAgent`, `reload`, `stop`, `tickets`, `pollTickets`, `dismissTicket`, `routines`, `runRoutine`, `myPrs`, `newWatchDefaults`, `suggestCwd`, `validateCwd`, `repos`. `repos` returns the [repos view](#repos-view): the configured roots and each repo's worktrees with the PR ids and ticket keys tied to them. `refresh` is the manual full poll described under [Polling](#polling). The daemon is the only process that writes to SQLite.
-- **Stopping:** `sentinel stop` asks the daemon to exit; if it doesn't answer, Sentinel sends `SIGTERM` to the PID in `sentinel.pid`. `SIGINT` and `SIGTERM` shut it down cleanly, removing the socket and pidfile. It waits up to 5 seconds for the daemon to stop answering.
-- **Restarting:** `sentinel restart` stops the daemon the same way, then starts a new one in the background (or just starts one if none was running). Use it after upgrading Sentinel, since a daemon started from the old build keeps running until it's stopped.
-- Prompt files older than 7 days are deleted after each poll.
+- **Starting:** `sentinel start`, `sentinel restart` and `sentinel watch` start `sentinel-daemon` in the background when it isn't answering: the binary next to `sentinel`, else the one on `PATH`, detached into its own session, with `--listen 127.0.0.1:0`. The CLI waits up to about 5 seconds for it to answer. The desktop app starts it the same way.
+- **Single instance:** only one daemon runs per `$SENTINEL_HOME`. A daemon that finds the socket answering exits with an error; a leftover socket from a crashed daemon is removed.
+- **Listeners:** the Unix socket `$SENTINEL_HOME/sentinel.sock` (mode 0600) always; file permissions are its access control, so requests on it need no token. With `--listen`, also a loopback HTTP/WebSocket listener. Port 0 picks a free port, and the daemon writes the URL and token to `$SENTINEL_HOME/daemon-connection.json` (mode 0600), which the desktop app reads. A non-loopback `--listen` address is refused. Remote access goes through a reverse proxy; see [deployment.md](deployment.md).
+- **Token:** with `--listen`, every HTTP and WebSocket request needs the token. `--token` (or `SENTINEL_DAEMON_TOKEN`) sets it; otherwise the daemon generates one at each start, unless `--no-auth` is passed (for a reverse proxy that authenticates on its own).
+- **Logs:** to the terminal when run in one, else appended to `$SENTINEL_HOME/sentinel.log` (or `--log-file`). `RUST_LOG` overrides the default level (`sentinel_daemon=info,tower_http=info`).
+- **Config:** an invalid `config.json` at start is reported in `status`, and the daemon runs on the defaults. See [Configuration](#configuration) for reloading.
+- **Stopping:** `sentinel stop` (`POST /api/stop`), `SIGINT` or `SIGTERM` shut it down: SSH tunnels are closed and the socket, `sentinel.pid` and `daemon-connection.json` are removed.
+- **Restarting:** `sentinel restart` asks the daemon to stop, waits up to 5 seconds for the socket to go quiet, then starts a new one. Use it after upgrading, since a daemon started from the old build keeps running until it's stopped.
+
+`sentinel-daemon` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--sentinel-home <dir>` (`SENTINEL_HOME`) | `~/.config/sentinel` | State directory |
+| `--socket <path>` | `<home>/sentinel.sock` | Unix socket |
+| `--listen <addr>` | off | Loopback HTTP/WS address, e.g. `127.0.0.1:47821`; port 0 picks one |
+| `--token <token>` (`SENTINEL_DAEMON_TOKEN`) | generated with `--listen` | Bearer token for HTTP/WS |
+| `--no-auth` | off | Serve HTTP/WS without a token; can't be combined with `--token` |
+| `--log-file <path>` | `<home>/sentinel.log` | Log file when stdout isn't a terminal |
+| `--static-dir <dir>` (`SENTINEL_STATIC_DIR`) | off | Serve a built web app (e.g. `apps/pwa-ui/dist`) next to the API, with `index.html` as the fallback and `index.html`/`sw.js` sent uncached |
+| `--no-pollers` | off | Don't start the PR, Jira and routine loops |
+
+## HTTP API
+
+The CLI, the apps and remote clients all use the same HTTP API; the Unix socket and the loopback listener serve the same routes.
+
+**Auth:** on the loopback listener, when the daemon has a token, every route except `GET /api/health` needs it, either as `Authorization: Bearer <token>` or as a `?token=<token>` query parameter (browsers can't set headers on a WebSocket handshake). A wrong or missing token gets `401 {"error":"unauthorized"}`. CORS allows any origin; the token is the protection. Errors are JSON `{"error": "…"}`.
+
+| Group | Routes |
+| --- | --- |
+| Daemon | `GET /api/health`, `GET /api/status`, `GET`/`PUT /api/config`, `POST /api/reload`, `POST /api/stop`, `POST /api/hook` |
+| Sessions | `GET`/`POST /api/sessions` (`?include_room_members=true`), `GET`/`DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/prompt`, `DELETE /api/sessions/{id}/queue`, `POST /api/sessions/{id}/queue/drain`, `DELETE /api/sessions/{id}/queue/{queueId}`, `POST /api/sessions/{id}/cancel`, `POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/permission-mode`, `POST /api/sessions/{id}/config`, `POST /api/sessions/{id}/cleanup-worktree`, `POST /api/sessions/{id}/promote-room` |
+| Approvals | `GET /api/approvals`, `POST /api/sessions/{id}/approvals/{requestId}` |
+| Bots | `GET`/`POST /api/bots`, `POST /api/bots/sync-files`, `GET`/`PATCH`/`DELETE /api/bots/{id}` |
+| Rooms | `GET`/`POST /api/rooms`, `GET`/`PATCH`/`DELETE /api/rooms/{id}`, `POST /api/rooms/{id}/members`, `DELETE /api/rooms/{id}/members/{handle}`, `POST /api/rooms/{id}/messages`, `POST /api/rooms/{id}/stop`, `POST /api/rooms/{id}/continue` |
+| Agents | `GET /api/agents/diagnostics`, `PUT /api/agents/{agent}/config`, `POST /api/agents/{agent}/install-adapter` |
+| Multiplexers | `GET /api/multiplexers`, `POST /api/multiplexers/{name}/attach` |
+| Remote hosts | `GET`/`POST /api/remotes`, `DELETE /api/remotes/{id}`, `POST /api/remotes/{id}/connect`, `POST /api/remotes/{id}/disconnect`, `GET /api/remotes/{id}/token` |
+| Git | `GET /api/sessions/{id}/diff`, `GET /api/sessions/{id}/diff/file`, `GET /api/git/diff?cwd=…`, `GET /api/git/diff/file?cwd=…&path=…`, `POST /api/git/stage`, `POST /api/git/unstage` (diff routes take `scope` and `base`) |
+| Terminals | `GET`/`POST /api/terminals`, `GET`/`DELETE /api/terminals/{id}`, `GET /api/terminals/{id}/snapshot`, `POST /api/terminals/{id}/resize` |
+| PRs and comments | `GET`/`DELETE /api/prs` (`DELETE` takes `?pr=`), `POST /api/prs/watch`, `GET /api/prs/my`, `POST /api/prs/check` (optional `?pr=`), `POST /api/prs/refresh`, `GET /api/pr-history?pr=…`, `GET /api/pr-comments?pr=…`, `POST /api/pr-draft`, `POST /api/pr-resolve-comment?pr=…` |
+| Tickets | `GET /api/tickets`, `POST /api/tickets/check`, `POST /api/tickets/{key}/dismiss` |
+| Routines | `GET /api/routines`, `POST /api/routines/{id}/run` |
+| Repos | `GET /api/repos` |
+| Web Push | `GET /api/push/vapid-key`, `POST /api/push/subscribe`, `POST /api/push/unsubscribe`, `POST /api/push/test` |
+| WebSockets | `GET /ws` (event stream), `GET /ws/terminals/{id}` (one terminal) |
+
+- `PUT /api/config` validates and saves the whole config, then applies it.
+- `POST /api/hook` with `{session_id, signal}` sets a known session's stored state (`busy`, `exit`, anything else counts as idle). Sentinel doesn't install agent hooks that call it; it backs `sentinel hook`.
+- `GET /ws` sends a `hello` event, then every daemon event as one JSON text frame with a `type` tag: session, timeline, delta, approval, queue, terminal, room and notification events, plus `prs_changed`, `tickets_changed`, `routines_changed` and `bots_changed`, which mean "fetch again". A client that falls behind skips events, so it should refetch after reconnecting. [architecture.md](architecture.md) lists every event.
 
 ## CLI reference
 
+Global options go before the command (`sentinel --host dev status`):
+
+| Option | Meaning |
+| --- | --- |
+| `--sentinel-home <dir>` (`SENTINEL_HOME`) | State directory, default `~/.config/sentinel` |
+| `--host <url\|id>` (`SENTINEL_HOST`) | Send the command to a remote daemon: an `http(s)://` URL, or the id of a [remote host](#remote-hosts) the local daemon knows |
+| `--token <token>` (`SENTINEL_TOKEN`) | Bearer token for `--host`; with a host id, the configured token is used when this is unset |
+
 | Command | Description |
 | --- | --- |
-| `sentinel` | Open the dashboard, starting the daemon if it isn't running (`sentinel tui` is an alias) |
-| `sentinel start` | Start the daemon in the background without the dashboard, and print its status |
-| `sentinel watch <pr>...` | Hand off PRs (see [Handing off PRs](#handing-off-prs)) |
+| `sentinel start` | Start the daemon in the background if it isn't running, and print its PID, runtime and counts (local only) |
+| `sentinel stop` | Stop the daemon |
+| `sentinel restart` | Stop the daemon and start it again (local only) |
+| `sentinel status [--json]` | PID, home directory, runtime, sessions, terminals, PRs, tickets, routines, config error |
+| `sentinel reload` | Re-read `config.json` |
+| `sentinel watch <pr>... [--agent …] [--session <id>] [--cwd <dir>] [--include-existing]` | Hand off PRs (see [Handing off PRs](#handing-off-prs)) |
 | `sentinel unwatch <pr>` | Stop watching a PR and delete its data |
-| `sentinel list [--json]` | Table of watched PRs: ID, agent, session, last check, open human comments, status, reason |
-| `sentinel check [<pr>]` | Poll one PR, or all of them, now, then try to deliver queued fixes |
-| `sentinel comments <pr> [--json]` | The PR's human comments: ID, author, location, state, and the draft if there is one |
-| `sentinel draft <pr> <item-id> [--summary …] [--change …] [--reply …]` | Record a draft for a human comment. Run by agents; see [Human comments](#human-comments) |
-| `sentinel tickets [--json]` | Table of Jira tickets Sentinel picked up: key, summary, session, pick-up time, status, reason |
+| `sentinel list [--json]` | Watched PRs: ID, agent, status, open human comments, reason |
+| `sentinel check [<pr>]` | Poll one PR, or all of them, now, then deliver queued fixes |
+| `sentinel comments <pr> [--json]` | The PR's human comments: item ID, state, author, first line |
+| `sentinel draft <pr> <item-id> [--summary …] [--change …] [--reply …]` | Record a draft for a human comment. Run by agents; see [Human comments](#human-comments-and-drafts) |
+| `sentinel tickets [--json]` | Jira tickets Sentinel picked up: key, status, summary |
 | `sentinel tickets check` | Poll Jira now |
 | `sentinel tickets dismiss <key>` | Hide a ticket from the list; it still won't be picked up again |
-| `sentinel routines [--json]` | Table of routines: id, name, schedule, next run, last run, status, reason (or why it is invalid) |
+| `sentinel routines [--json]` | Routines: id, status, schedule (or why it is invalid) |
 | `sentinel routines run <id>` | Run a routine now, outside its schedule |
-| `sentinel routines check` | Validate every routine; exits 1 if any is invalid |
-| `sentinel status [--json]` | PID, home directory, multiplexer, interval, time until next poll, number of PRs, config error |
-| `sentinel reload` | Re-read `config.json` |
-| `sentinel stop` | Stop the daemon |
-| `sentinel restart` | Stop the daemon and start it again |
+| `sentinel routines check` | Validate every routine in `$SENTINEL_HOME/routines` locally; exits 1 if any is invalid |
+| `sentinel repos [--json]` | Repos under `newWatch.repoRoots` and their worktrees, with PR and ticket counts |
+| `sentinel agents [--json]` | [Agent diagnostics](#agent-diagnostics) |
+| `sentinel mux [--json]` | [Multiplexer power-ups](#multiplexer-power-ups) and their sessions |
+| `sentinel remotes [--json]` | Configured [remote hosts](#remote-hosts) and whether they answer |
+| `sentinel diff [<dir>] [--scope working\|staged\|branch] [--json]` | [Git diff](#git-diff) summary for a directory (default: the current one) |
 | `sentinel skill show` | Print the agent skill |
-| `sentinel skill install` | Install the skill to `~/.claude/skills/sentinel/` and `~/.codex/skills/sentinel/` |
-| `sentinel completion bash` | Print a bash completion script |
-| `sentinel notify test` | Send a test notification with the configured method; fails if the notifier can't run |
-| `sentinel swiftbar install <path> [--force]` | Write the [SwiftBar plugin](#swiftbar-plugin) to `<path>`: a directory (gets `sentinel.30s.sh`) or a `.sh` file. Refuses to replace a file it didn't write unless `--force` |
-| `sentinel swiftbar menu\|go\|refresh\|dashboard\|settings\|start` | Run by the plugin script; not meant to be run by hand |
-| `sentinel daemon [--quiet]` | Run the daemon in the foreground |
-| `sentinel hook idle\|busy\|exit` | Used by agent hooks; not meant to be run by hand |
+| `sentinel skill install` | Install the skill for Claude Code, Codex, OpenCode and Antigravity (see [Agent skill](#agent-skill)) |
+| `sentinel completion [bash]` | Print a bash completion script |
+| `sentinel hook <idle\|busy\|exit> [--session <id>]` | Report a session's state; the session comes from `--session`, `$SENTINEL_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`. Always succeeds |
 
-`unwatch`, `list`, `check`, `comments`, `draft`, `status` and `reload` need a running daemon and fail with "Sentinel daemon is not running" otherwise. `sentinel`, `sentinel start` and `watch` start it when needed.
+Commands other than `start`, `restart` and `watch` need a running daemon and fail with "Sentinel daemon is not running" otherwise. `start` and `restart` refuse `--host`. `--host <id>` needs the local daemon, which resolves the id.
 
-## TUI
+## Desktop app and PWA
 
-`sentinel` (`src/tui/app.tsx`) opens the dashboard. If the daemon isn't running, the TUI starts it on launch, then refreshes from it every 2 seconds.
+Sentinel has two graphical frontends. Both are SolidJS apps that talk to `sentinel-daemon` over HTTP (`/api/*`) and WebSocket (`/ws`, `/ws/terminals/{id}`). Neither replaces the daemon: closing the window or the browser tab does not stop agents, terminals or pollers.
 
-**Main view:** one list of agent sessions, each with the PRs and tickets it works on.
+| Frontend | Source | Shown in | Layout |
+| --- | --- | --- | --- |
+| Desktop app | `apps/desktop-ui`, shell in `crates/desktop` | Tauri window | Wide, one top bar with seven views and a terminal drawer |
+| PWA | `apps/pwa-ui` | Phone or tablet browser, or an installed home-screen app | Mobile-first, four bottom tabs and full-screen chat views |
 
-- **Header:** multiplexer, poll interval and countdown to the next poll.
-- **Table title:** the number of sessions shown, and the total of open human comments across all PRs.
-- **Groups:** a session goes under the `org/repo` of its PRs (the host is added for GitHub Enterprise). A session with PRs in more than one repo goes under **Multiple repositories** (its PR lines then show their repo), and one with only tickets goes under **No PR yet**. When every ticket of such a session is `done` (its merged PR is no longer watched), it goes under **Done** instead, so you can dismiss it (`d`). Repos are sorted alphabetically, followed by those two groups, then **Routines**, then **Done**. Inside a group, sessions are ordered by their oldest PR or ticket.
-- **Session line:** a dot coloured by state (busy, idle, paused, or muted when the agent isn't running in its pane), the short session id, agent and model, then the state and how many PRs and tickets it has.
-- **PR and ticket lines:** under their session, PRs first, with the columns `CHECKED`, `HUMAN`, `MERGE`, `STATUS`, `REASON`. A ticket's `CHECKED` is when it was picked up. A ticket whose session handed off a PR shows both under that session.
-- The list scrolls inside its box to keep the selection in view, and the selection stays on the same line across refreshes.
-- **Session details (`Enter`):** expands the details into the lower half of the page, with the list on the top half. It follows the selection, so `↑`/`↓` move through sessions and their lines while it stays open. It shows:
-  - the session id, agent, model, effort, pane, directory and state;
-  - **Evaluator spend:** what the evaluator (`evaluator.model`, Sonnet by default) has cost this session in total, and how many runs. The total includes failed runs that reported a cost, and keeps PRs that were merged or unwatched;
-  - **PRs · N:** each PR with its status, open human comments, its own evaluator cost and run count, and its last reason;
-  - **Tickets · N:** each ticket with its status, the PR it handed off and its last reason;
-  - **History:** a scrollable list of events, one per line, newest first. On a PR line it's that PR's history; on a ticket line, the history of the PR it handed off; otherwise every PR of the session, merged, with the PR number on each line. `J`/`K` (or `PgUp`/`PgDn`) scroll it, and `h` opens the PR's full-page history with its human comments.
-  The selected PR or ticket is marked `▸`. `Enter` or `Esc` closes it.
-- **Details panel:** under the list, for the selected line: a session's full id, model, effort, directory and pane; a PR's or ticket's URL, full session ID, directory, pane ID and agent state.
+The two apps are separate codebases and do not have the same features. [What only one of them has](#what-only-one-frontend-has) lists the differences.
 
-| Key | Action |
+### Connecting to the daemon
+
+The daemon accepts HTTP/WS clients only when started with `--listen <addr>`, and only on a loopback address (`127.0.0.1:47821`, or port `0` for a free port). It refuses anything else. Without `--token` (or `SENTINEL_DAEMON_TOKEN`) it generates a bearer token. It writes the URL and token to `<SENTINEL_HOME>/daemon-connection.json`. `--no-auth` turns the token check off, for a reverse proxy that authenticates on its own.
+
+Every request carries the token as `Authorization: Bearer <token>` and as a `?token=` query parameter. WebSockets carry it only in the query string.
+
+Desktop app:
+
+- The Tauri shell attaches to the daemon for its `SENTINEL_HOME` (default `~/.config/sentinel`). If none is running it starts `sentinel-daemon --listen 127.0.0.1:0` detached with `setsid`, waits up to 10 seconds, and reads `daemon-connection.json`.
+- Before starting the daemon it reads `PATH` from your login shell, since an app opened from Finder only gets `/usr/bin:/bin:/usr/sbin:/sbin` and the daemon would not find `gh`, `claude` or `npx`.
+- At startup the UI asks the shell for that URL and token and sends every local request straight to the daemon. If the shell couldn't reach or start the daemon, the window shows the reason (for example, a daemon started by an older CLI without an HTTP listener: run `sentinel restart`).
+- Opened in a plain browser instead (`bun run dev` in `apps/desktop-ui`, port 5173), the UI uses relative `/api/...` and `/ws` paths, proxied to `SENTINEL_DAEMON_URL` (default `http://127.0.0.1:47821`), and takes the token from a `?token=` query parameter or the `localStorage` key `sentinel_token`.
+
+PWA:
+
+- Serve the built bundle from the daemon: `sentinel-daemon --listen 127.0.0.1:47821 --static-dir apps/pwa-ui/dist` (or `SENTINEL_STATIC_DIR`). The daemon serves `index.html` for unknown paths, `sw.js` and the manifest without caching.
+- Because the daemon only binds loopback, a phone reaches it through something that forwards to that port, such as Tailscale Serve or a reverse proxy.
+- Token handling, in order:
+  1. If the page URL has `?token=<token>`, the PWA stores it in `localStorage` under `sentinel_pwa_token` and removes the parameter from the address bar.
+  2. Every request reads the token from `localStorage`.
+  3. If the daemon answers 401, the PWA shows a full-screen "enter your access token" form. The value you submit is stored and the connection is retried.
+  4. More › PWA & Push Settings has a field to replace or clear the stored token.
+- The token is not stored in the page URL, but it is in plain `localStorage` on that device.
+- The PWA reconnects its WebSocket and refreshes all data when the app returns to the foreground, regains focus, or the network comes back.
+
+#### Hosting under a subpath
+
+Build with `VITE_BASE_PATH` to serve the PWA from a subpath, for example `VITE_BASE_PATH=/apps/sentinel bun run build` inside `apps/pwa-ui`. The value gets a leading and a trailing slash. This changes:
+
+- asset URLs, the service worker scope, the manifest `id`, `start_url` and `scope`;
+- the paths the app calls: `<base>api/...` and `<base>ws`.
+
+The daemon serves everything at `/`, so the proxy in front of it must strip the prefix before forwarding. The Vite dev server does this itself (`SENTINEL_DAEMON_URL` selects the target). With the default base `/`, nothing needs stripping. More › PWA & Push Settings shows the base path the build was made with.
+
+### Desktop app
+
+#### Window layout
+
+A top bar and the active view fill the window. The top bar, left to right:
+
+- Connection badge: green with the daemon PID when the event WebSocket is up, red "offline" when it is down. The socket reconnects every 1.5 seconds.
+- Host switcher (see [Remote hosts](#remote-hosts)). It is amber when a remote host is active.
+- View tabs: Sessions, PRs, Tickets, Routines, Repos, Agents & Mux, Settings. Badges show counts: sessions plus pending approvals, watched PRs plus open human comments, tickets, and invalid routines.
+- On the right: an approvals button (shown only while approvals are pending), a bell button to enable desktop notifications (shown only while the browser permission is undecided), the command palette button, Terminal (show or hide the drawer, with the open terminal count), `+ Shell`, and `+ New Session`.
+
+An error banner appears under the top bar when a request fails, with a "dismiss" link. Daemon notifications appear as toasts in the bottom-right corner for 6.5 seconds (at most five at a time). If the browser permission is granted they also appear as system notifications. Clicking one jumps to its session or opens its URL.
+
+The first session and PR in each list are selected automatically on load.
+
+#### Sessions view
+
+The left column is the session list. It is grouped by working directory (folder name as the group label, full path on hover). Sessions whose linked tickets are all `done` and that have no linked PR move into a collapsible "Done" group. Each row shows the title, status, a paused badge, the agent, a pending approvals count, the worktree branch, linked PR numbers and ticket keys, and the evaluator spend. The `×` on a row stops and removes the session. The filter box matches title, path, agent and session ID. `+ New` opens the [new session dialog](#new-session-dialog).
+
+Under the sessions is a Terminals list with a `+ Shell` button. Click a terminal to open it in the drawer, and use `×` to kill it.
+
+The right pane shows the selected session:
+
+- Header: title, status, permission mode switch (`ask`, `auto_edit`, `auto_all`), worktree branch, model, evaluator cost, and the working directory.
+- Chat / Diff switch.
+- Buttons: Cleanup Worktree (only for isolated-worktree sessions), Pause or Resume, `+ Shell` (opens a shell in the session's directory), Cancel Turn (only while the session is running), and Stop (stops and removes the session).
+- Linked PRs and tickets as buttons that jump to the PR or the Tickets view.
+- The last error, if any.
+- Pending approvals for the session, each with its tool input and one button per option the agent offered, plus Deny.
+- Chat: the timeline as plain text. It shows your messages, the agent's messages, collapsed "Thought" blocks, tool calls (title, kind, status, raw input and a collapsible output), permission requests (pending, resolved with the chosen option, or denied), "Turn finished" lines, and errors. The composer is a text box with a Send button. Cmd/Ctrl+Enter also sends. Send is disabled while the session is starting or has exited.
+- Diff: the [diff viewer](#diff-viewer) for the session's directory.
+
+#### PRs view
+
+The toolbar shows the number of watched PRs and the total evaluator spend. **Refresh Now** asks the daemon to poll every watched PR and ticket. If the daemon refuses because of its cooldown, a banner shows the message and the retry delay.
+
+- The left list groups PRs by repository. Each entry shows the number, title, status, a Merge Conflict badge, the open human comment count, a paused badge, the agent, the evaluator cost and run count, and when it was last checked.
+- The right pane for the selected PR has a link to GitHub, status, merge state, open human comment count, base branch, evaluator cost, and last check time. Buttons: Jump to Session, Check Now (poll this PR only), and Unwatch.
+- **Human Comments & Drafts** lists the human review comments Sentinel tracks, with a "Show resolved" toggle. Each comment shows its kind, file and line, a link to GitHub and its resolved state. You can edit the draft summary, the change made and the draft reply, then Save Draft. You can also Copy Reply to the clipboard and Mark Resolved or Reopen the comment. Sentinel never posts these replies to GitHub. This matches [Human comments](#human-comments).
+- **Event History** lists the events logged for the PR with their JSON detail.
+- **+ Watch PR** opens a dialog. You pick PRs from your open GitHub PRs (with a filter box) and/or paste PR URLs or refs separated by commas or newlines. Then choose the agent, the working directory, and two checkboxes: include existing comments and checks, and start an agent session immediately. Results are listed per PR. The dialog closes only if every PR succeeded.
+
+#### Tickets view
+
+Lists the tickets Sentinel picked up from Jira. The header shows the count, whether Jira polling is enabled with its label, and when the next poll is due. A filter switches between all, active and done tickets (done means the last status is `done`).
+
+- **Poll Jira Now** polls immediately and reports the keys picked up.
+- Each ticket shows its key (linked to Jira), status, the PR it is linked to (click to jump to the PR), when it was picked up, its summary, the last reason, and its working directory.
+- Jump to Session opens the session working on the ticket. Dismiss stops tracking the ticket.
+- A Jira error from the last poll is shown in a banner.
+
+#### Routines view
+
+Lists routines from the daemon, with the routines status in the header. Each routine shows its ID, whether its file is valid, enabled or disabled, its current status, description, schedule (or "none"), directory, last and next run, and its config error if invalid. **Run Now** triggers it (disabled for an invalid routine). When a run starts, a notice offers "Open Session". Jump to Session opens the routine's current session. A Recent Runs table lists start time, manual or cron, status, reason, and the session of each run.
+
+#### Repos view
+
+Shows the repositories found under the configured repo roots, with the roots in the header. **Rescan** looks again. Each repository card shows its path, remote, scan error if any, and its worktrees. Each worktree shows the branch (or the detached head), badges for main, locked and prunable, and the PRs and tickets linked to it. Per worktree:
+
+- **Diff** opens the [diff viewer](#diff-viewer) for that worktree in a dialog.
+- **+ ACP Session** opens the new session dialog with that directory.
+- **+ Shell** opens a terminal in that directory.
+
+#### Agents & Mux view
+
+Two sections, with a Refresh Diagnostics button.
+
+- **Agents Diagnostics**, one card per agent (Antigravity, OpenCode, Codex, Claude Code): whether the CLI was found, its path and version, whether the ACP adapter is ready and installed, and an install hint. If the adapter can be installed automatically, **Install Adapter** runs the install and shows its output. Two fields override the CLI command and the ACP command. **Save Override** stores them. **Reset ACP** clears the ACP override.
+- **Multiplexer Power-Ups**: for each of Rex, Herdr, hc and tmux, whether it is available, whether it can be embedded, and its live external sessions. **Attach in Embedded Terminal** opens the multiplexer, or one of its sessions, as a terminal in the drawer. **Rescan Multiplexers** looks again.
+
+#### Settings view
+
+Edits the daemon config. Changes apply only after **Save Config**, which writes the config and applies it. **Reload** re-reads the file from disk. An "unsaved changes" badge and a "config error" badge show the state. Tabs and sections:
+
+| Tab | Sections |
 | --- | --- |
-| `↑`/`↓` or `k`/`j` | Select a session, PR or ticket line |
-| `/` | Filter sessions: every word must appear in the session id, agent, group, or one of its PRs (`org/repo`, `#number`, title, status) or tickets (key, summary, status). Matching sessions are shown with all their PRs and tickets. `Enter` keeps the filter and returns to the list, `Esc` clears it |
-| `Enter` | Expand or close the session details (lower half of the page) |
-| `J`/`K`, `PgUp`/`PgDn` | Scroll the details' history while it's open |
-| `h` | Full-page history and human comments of the selected PR (or the session's only PR) |
-| `Esc` | Close the session details, then clear the filter |
-| `A` | Go to the selected line's agent session (see [Going to the agent](#going-to-the-agent)) |
-| `p` | Pause or resume deliveries to the selected line's session |
-| On a PR | `o` open in the browser (`open`, or `xdg-open` on Linux), `c` check now, `d` then `y` unwatch |
-| On a ticket | `o` open in the browser, `d` then `y` dismiss |
-| On a routine | `x` run it now |
-| `t` | Routines (see below) |
-| `n` / `w` | Watch one of your PRs with a new Claude session (see [Watching a PR from the TUI](#watching-a-pr-from-the-tui-new-sessions)) |
-| `g` | Repos and worktrees (see [Repos view](#repos-view)) |
-| `r` | Refresh all watched PRs now and restart the poll countdown (single-flight, 30s cooldown) |
-| `s` | Settings |
-| `R` | Reload config and theme in the TUI and the daemon |
-| `S` | Retry starting the daemon (when it's offline) |
-| `?` | Show or hide every shortcut for the current screen |
-| `q` / `Ctrl+C` | Quit |
+| General | Runtime & Polling (runtime mode `embedded` or `mux`, legacy multiplexer, PR poll interval, at least 30 seconds); Evaluator (model, budget, failed CI log lines); Agents (command, extra args, ACP adapter override); Spawn & Concurrency; Notifications |
+| Pull Requests | Watcher Rules (ignored authors, failing CI conclusions); New Watch Defaults & Repo Roots; Prompt Templates |
+| Jira | Jira Integration: enabled, poll interval (at least 60 seconds), pick-up statuses, final statuses |
+| Routines | Routines Scheduler: enabled, tick interval (10 to 300 seconds) |
 
-- **Footer and `?`:** the footer lists the current screen's shortcuts, most used first, and keeps as many whole ones as fit the terminal width; a `…` marks the ones left out. `? help` is always shown at the right. `?` opens a dialog listing all of the current screen's shortcuts, plus the two that work everywhere (`?` and `Ctrl+C`). It works on every screen, including while a filter input or a value being edited has focus, so `?` can't be typed into those inputs. While the dialog is open other keys are ignored; `Esc`, `?` or `Enter` close it, and `↑`/`↓` scroll it when it doesn't fit. `/` filters the list: every word must appear in a shortcut's key or action. While typing, `Enter` keeps the filter and `Esc` clears it; with a filter kept, `Esc` clears it first and a second `Esc` closes the dialog. A filter input open under the dialog keeps its text and focus. A pending unwatch or dismiss confirmation is cancelled when `?` is pressed. Messages such as "Saved" replace the footer hints for 5 seconds but leave `? help` in place.
-- **Trusting the prompts folder:** see below.
-- **Daemon offline:** while the daemon is starting, the TUI shows "Starting Sentinel daemon…". If it fails to start or stops later, the TUI shows the error and offers `S` to try again.
-- **Config errors:** an invalid config file, or a daemon running on its last good config, is shown in a red banner.
-- **PR details (`h`):**
-  - **Human comments:** one line per comment, open ones first: state, author, file and line (or `conversation`/`review`), and the start of the comment. Below the list, the selected comment in full with the agent's draft: `About` (what it asks), `Change` (what the agent did) and the proposed reply. Keys: `↑`/`↓` select, `y` copies the reply to the clipboard (`pbcopy`, `wl-copy`, `xclip` or `xsel`), `e` edits the reply in `$EDITOR` (saved as your draft), `x` marks the comment resolved or reopens it, `o` opens the comment on GitHub, `Esc` goes back. A thread resolved on GitHub can only be reopened on GitHub.
-  - **History:** the last 50 events per PR, newest first: `registered`, `reassigned`, `session_started`, `new_items`, `evaluated` (with verdict, reason and cost), `merge_conflict`, `fix_delivered` (pane, items, prompt file), `agent_idle`, `agent_exit`, `spawn_failed`, `start_failed` (pane, items), `error`, `draft_recorded`, `comment_resolved`, `comment_reopened`.
+#### Command palette
 
-### Trusting the prompts folder
+Cmd/Ctrl+K opens it, and pressing the same keys again closes it. The search box matches every word you type against the item's group, title, subtitle and keywords. Arrow Up and Arrow Down move through the list (they wrap), Enter runs the highlighted item, Esc closes it. Mouse hover also highlights an item.
 
-Claude sessions Sentinel launches get `--add-dir ~/.config/sentinel/prompts` (see [What gets typed](#what-gets-typed)). Claude Code asks whether to trust an added folder at the start of every session until the folder is trusted, and a session started by Sentinel waits on that question. Trust given by starting Claude Code in a folder and answering yes is saved and covers everything below it.
-
-- **Check:** the TUI (`src/core/claude-trust.ts`) reads Claude Code's state file, `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`), and counts the folder as trusted when it or a parent folder has `hasTrustDialogAccepted: true`. A missing or unreadable file counts as not trusted.
-- **First start:** if the folder isn't trusted and the alert wasn't dismissed before, the TUI opens with an alert that explains this. Other keys are ignored while it's open.
-  - `y` asks the daemon to open Claude (`agents.claude.command`) in the prompts folder, in a new focused tab of Sentinel's Rex session or herdr workspace. You answer yes to the trust question and quit with `/exit`. This doesn't dismiss the alert, so it's shown again on the next start until the folder is trusted. With the daemon offline, the alert closes and the footer says to start it first.
-  - `Esc` or `n` dismisses it for good (`trustAlertDismissed` in `setup.json`).
-- **Settings › General › Trust prompts folder:** shows whether the folder is trusted (checked again each time settings opens), and `Enter` opens the same alert.
-
-### Routines view
-
-`t` lists every directory in the routines folder: id and name, schedule, next run, last run, status and reason. Invalid routines are shown in red with what is wrong. Below the list, the selected routine's description, directory, start directory, model and effort, and its last five runs (when, the time it was for or `manual`, status, session, reason).
-
-The session of a routine's latest run also shows in the sessions view, under **Routines**, with a `⏱ id - name` line.
-
-| Key | Action |
+| Group | Items |
 | --- | --- |
-| `↑`/`↓` or `k`/`j` | Select a routine |
-| `x` / `Enter` | Run it now |
-| `A` | Go to the last run's agent |
-| `e` | Edit its `ROUTINE.md` in `$VISUAL`/`$EDITOR` |
-| `r` | Rescan the folder |
-| `Esc` / `q` | Back |
+| Actions | New ACP Session, New libghostty Shell, Refresh All PRs (polls PRs and tickets), Show or Hide Terminal Drawer, Open Approvals Inbox (with the pending count), Switch Host / Manage Remote Hosts |
+| Views | Go to Sessions, PRs, Tickets, Routines, Repos, Agents & Mux, Settings |
+| Sessions | Every session, by title, with agent, directory, branch and status or approval count |
+| Terminals | Every terminal, with its directory and running or exited |
 
-### Repos view
+#### Approvals inbox
 
-`g` lists every git repo under `newWatch.repoRoots` with all of its worktrees, and shows which watched PRs and Jira tickets belong to each worktree.
+A panel on the right side of the window. Open it from the top bar button (shown only while approvals are pending) or from the palette. It lists the pending permission requests across all sessions, oldest first, with a pending count in its header ("All clear" when empty). Each entry shows the session title and agent, the age of the request, the tool title and its raw input as JSON. **Jump to Session** closes the panel and opens the session. One button per option the agent offered resolves the request. **Deny** cancels it. Buttons are disabled while the request is being resolved.
 
-- **Repos:** main checkouts found two levels deep under each root, sorted by path. A directory that is itself a linked worktree (its `.git` is a file) isn't listed as a repo; it appears under its repo instead. Worktrees are listed even when they live outside the roots (for example `~/.codex/worktrees/…` or `~/.gitbutler-worktrees/…`). The heading shows `owner/repo` from `origin` (with the host for GitHub Enterprise), or the directory name when there is no `origin`.
-- **Worktrees:** from `git worktree list --porcelain`, main checkout first. Each line shows the branch (or `detached <sha>`), the path, and tags for the main checkout, a locked worktree, and one whose directory is gone (`missing (prunable)`). If git can't list a repo's worktrees, its error is shown under the heading.
-- **PRs:** a watched PR is listed under the worktree that contains its directory. When worktrees are nested (a `.claude/worktrees/…` inside the main checkout), the deepest one wins.
-- **Jira tickets:** a ticket is listed under the worktree of the PR its session handed off, and under every worktree whose branch or directory name contains the ticket key as a whole token (`CP-123-fix`, `feat/CP-123` and `giovane/cp-123/x` match `CP-123`; `CP-1234` doesn't). If neither applies, it goes under the worktree containing its session's directory. Dismissed tickets aren't shown.
-- **Status:** PR and ticket lines show their current status and session, and update with the 2-second refresh. The worktree scan itself runs only when the view opens and on `r`, because it runs git once per repo.
-- **Summary line:** repo and worktree counts, how many worktrees have a watched PR or ticket, and how many are shown while a filter is on.
-- The list scrolls inside its box and keeps the selected worktree, its PRs and tickets, and (for a repo's first worktree) the repo heading in view.
+#### Diff viewer
 
-| Key | Action |
+Used in the Sessions view (Diff tab) and in the Repos view (dialog). It shows the changes in a directory.
+
+- Scope: working tree, staged, or branch (changes against the base branch).
+- View: unified or split.
+- A file list on the left with a filter box. Each file shows its status and, outside the branch scope, a Stage or Unstage button. Refresh reloads the list. Clean directories show a "Clean" badge. Binary files are not rendered.
+- When a PR is linked to the session or worktree, its human review comments are shown inline at their line, with their draft reply. Comments that are not tied to a line are shown at file level.
+- Keys `j` and `k` select the next and previous file when focus is not in a text field. See [Keyboard shortcuts](#keyboard-shortcuts).
+
+#### Terminal drawer
+
+A resizable panel at the bottom of the window. The Terminal button, `+ Shell`, the palette, attaching a multiplexer and creating a PTY session open it. It has one tab per terminal (title and a `×` to kill it), a `+ Tab` button that opens a new shell, and Hide. With no terminal open it offers "Launch Shell". Each tab is a terminal emulator connected to `/ws/terminals/{id}`, which sends your keystrokes and the pane size to the daemon. A new shell starts in the selected session's directory. Closing the drawer does not stop the shells.
+
+#### New session dialog
+
+Opened from `+ New Session`, the sidebar `+ New`, the palette, or a worktree's `+ ACP Session`. Fields:
+
+| Field | Behaviour |
 | --- | --- |
-| `↑`/`↓` or `k`/`j` | Select a worktree |
-| `/` | Filter: every word must appear in the repo name or path, the branch, the worktree path, or a linked PR (`#number`, title, status) or ticket (key, summary, status). Only matching worktrees are shown, and repos with none are hidden. `Enter` keeps the filter and returns to the list, `Esc` clears it |
-| `o` | Open the selected worktree's first PR in the browser, or its first ticket when it has no PR |
-| `r` | Rescan the repo roots; the selection stays on the same worktree |
-| `?` | Show or hide this view's shortcuts |
-| `Esc`/`q` | Back to the main view (`Esc` clears an active filter first) |
+| Runtime Mode | `acp` for a structured session with a timeline, tool calls and inline approvals. `pty_tui` runs the agent's own CLI in an embedded terminal (it appears in the drawer, not as a session) |
+| Agent | One of the agents the daemon reports. Each shows its command and "ready" or "missing" |
+| Permission Mode | `ask`, `auto_edit` or `auto_all`. ACP only |
+| Working Directory | Required |
+| Isolate in Git Worktree | Creates a fresh branch and git worktree for the session. The branch name is optional and defaults to `sentinel/<auto>` |
+| Title | Optional |
+| Model, Effort | Optional, ACP only. Blank means the agent's default |
 
-**Settings** open in a dialog over the sessions list, split into three tabs: **General** (trust prompts folder, multiplexer, poll interval, agents, spawning, notifications), **Pull requests** (feedback, evaluator, new watch defaults) and **Tickets** (the ticket agent, then one subheading per ticket source; Jira for now). Each tab groups its fields under subheadings, so labels don't repeat the group name. Each field shows its current value on one line (long values are cut short), and the list scrolls to keep the selection visible. Enums and on/off switches show every option, with the current one highlighted. The dialog is sized for the tallest tab, so it doesn't change size when switching.
+The dialog starts with the working directory of the selected session. When there is none, it starts with `~` (your home directory; the daemon expands `~`).
 
-| Key | Action |
+#### Remote hosts
+
+The host switcher in the top bar opens the Remote Hosts dialog. It lists the Local Daemon and every configured remote, and Refresh re-reads their state.
+
+- **Use** on a remote connects it if needed, fetches its token from the local daemon, and switches the whole app to it. All lists are cleared and loaded again, the event WebSocket reconnects, and the top bar shows the remote's name in amber. Switch back with the Local Daemon entry.
+- **Connect** and **Disconnect** open and close the remote's connection (disconnecting the active remote switches back to local). **Delete** removes the configuration.
+- Each remote shows connected or disconnected, whether it has a token, the remote daemon version, the effective URL, and for SSH tunnels the target and local tunnel port.
+- **Add Remote Host** takes an ID, a display name, and a transport. `http` needs a base URL (for example a Tailscale URL). `ssh_tunnel` needs an SSH target (`user@host`) and the remote port. Authentication is a token environment variable name (recommended) or an inline token.
+
+The local daemon stores and manages the remote definitions and opens SSH tunnels. The app then talks to the remote's URL directly with its token.
+
+#### Keyboard shortcuts
+
+These are all the shortcuts the desktop app defines.
+
+| Keys | Where | Action |
+| --- | --- | --- |
+| Cmd/Ctrl+K | Anywhere | Open or close the command palette |
+| Arrow Up / Arrow Down | Command palette | Move the selection, wrapping at the ends |
+| Enter | Command palette | Run the selected item |
+| Esc | Command palette | Close it |
+| Cmd/Ctrl+Enter | Session prompt box | Send the prompt |
+| `j` / `k` | Diff viewer (not in a text field, no Cmd/Ctrl/Alt) | Next or previous file in the filtered list |
+
+Other dialogs close with Esc through the UI library's dialog behaviour. There are no shortcuts for switching views.
+
+### PWA
+
+#### Installing it
+
+Open the daemon URL in the phone's browser first. Web Push needs HTTPS and a browser with service worker and push support.
+
+- iPhone or iPad: in Safari, tap Share, then Add to Home Screen, and open Sentinel from the home screen. iOS only allows Web Push for installed home-screen apps. When the app runs in a normal Safari tab, More › PWA & Push Settings shows this hint.
+- Android: use the browser's install or "Add to Home screen" action. The manifest names the app "Sentinel" and opens it standalone.
+
+The service worker (`sw.js`, scope `VITE_BASE_PATH` or `/`) only handles push notifications and notification clicks. It does not cache anything, so the app does not work offline.
+
+#### Bottom tabs
+
+| Tab | What it does |
 | --- | --- |
-| `Tab`/`Shift+Tab` | Next or previous tab (wraps around; also while filtering) |
-| `←`/`→` or `h`/`l` | Select the previous or next option of an enum or on/off field (wraps around) and save |
-| `Enter`/`Space` | Edit a text or number field inline; step an enum to its next option |
-| `Enter` (while editing) | Save |
-| `Esc` (while editing) | Cancel |
-| `/` | Filter the current tab's settings by name: every word must appear in the tab name, subheading, label or config key (`jira model`). The filter stays when switching tabs. `Enter` keeps the filter and returns to the list, `Esc` clears it |
-| `e` | Open the selected template (`fixPromptTemplate`, `introPromptTemplate`, `jira.promptTemplate`) in `$VISUAL` or `$EDITOR` (default `vi`) |
-| `r` | Reload config and theme (inside settings; the main view uses `R` for this) |
-| `?` | Show or hide the settings shortcuts (also while a value is being edited) |
-| `Esc`/`q` | Back to the main view (`Esc` clears an active filter first) |
+| Sessions | The session and room list, with search and the entry points to create sessions, rooms and bots |
+| Approvals | Pending permission requests across all sessions. A badge shows the count |
+| PRs | Watched PRs and their human review comments |
+| More | Repos, Tickets, Routines, Agents & Mux, Remote Hosts, PWA & Push Settings |
 
-- Lists (ignored authors, failing conclusions, agent args) are edited as comma-separated text.
-- Values are validated before saving; an invalid value shows an error naming the field by tab, subheading and label (`Tickets › Jira › Poll interval (s): must be an integer`) and leaves the file unchanged.
-- Every save writes `config.json` and tells the daemon to reload.
+Tapping the active More or PRs tab again returns to its list. The Android back button or browser back gesture closes, in order: a fullscreen terminal, an open session, an open room, a More sub-page, an open PR.
+
+#### Sessions tab
+
+Rooms and sessions are listed together, newest activity first, grouped by folder name. Exited sessions move into a collapsed "Done" group. The search box matches rooms, sessions, bots and repos. Each row has a delete button. Deleting a session stops its agent and removes it, and when it has an isolated worktree you can choose to remove the worktree too. Deleting a room stops its bots and removes it. A button in the header opens the [bots manager](#bots-and-rooms), and another starts a new session or room.
+
+The new session sheet has three modes: a 1:1 ACP session, a bot room, and a PTY terminal. The working directory is required. It can be picked from the repositories and worktrees the daemon found. ACP and PTY modes take an agent, a permission mode and an optional isolated worktree with a branch name. Room mode takes the bots to include and the maximum bot hops. The sheet has no model or effort field. The model is changed from inside the session.
+
+#### Approvals tab
+
+One card per pending request, oldest first. A card shows the agent, the session title, the tool title, the age, and the tool's raw input behind an "Inspect tool input" toggle. One button per option the agent offered resolves the request, and Deny cancels it. "Open Chat" jumps to the session.
+
+#### PRs tab
+
+Lists the watched PRs with number, title, status, open human comment count, merge state and last check time. **Refresh** polls all PRs. Tap a PR to open its detail as a full-screen page. It lists the human review comments, each with an "Edit Draft" box for the summary and reply (Save Draft) and Mark Resolved or Reopen. The "Chat" button opens the PR's session. The PWA cannot watch or unwatch PRs, poll a single PR, or show the event history.
+
+#### More tab
+
+- **Repos & Worktrees**: repositories and worktrees, with a Diff button (opens the diff viewer) and a button to start a session in that directory.
+- **Tickets**: active Jira tickets, with a Check button (polls Jira), Open Session and Dismiss.
+- **Routines**: routines with Run Now.
+- **Agents & Mux**: agent diagnostics with Install Adapter, and multiplexers with Attach, which opens the attached terminal full screen. There is no field for overriding agent commands.
+- **Remote Hosts**: lists remotes with Use, Connect, Disconnect and Delete, a Switch to Local button, and an Add Remote Host form (HTTP or SSH tunnel, URL or SSH target and port, token). Switching host clears all data and reconnects, like the desktop app.
+- **PWA & Push Settings**: see [Web Push](#web-push).
+
+Each sub-page opens full screen and closes with a right swipe or the back button.
+
+#### Session chat
+
+Tapping a session opens a full-screen chat. The header has a back arrow, the title (tap it for session details), the agent, status and active model with its effort, a paused badge, and a round button on the right that shows how full the context window is. That button opens the Actions drawer.
+
+Timeline:
+
+- Agent messages are rendered as markdown: headings, bold, italic, strikethrough, inline code, fenced code blocks with a copy button, ordered and unordered lists, block quotes, tables, horizontal rules, and links (opened in a new tab). File paths with a line reference are shown as chips that copy the path when tapped.
+- Consecutive thoughts, tool calls and permission requests are folded into one "activity group" line that summarises counts and the running or failed steps. Tapping it opens an "Agent Steps" sheet with each step, with an expand-all control.
+- Images you attached show as thumbnails that open in a lightbox.
+- A "Latest" button appears when you scroll up. New output keeps the view pinned to the bottom only while you are at the bottom.
+- While the session loads, a skeleton is shown. A failed load shows a retry button.
+
+Approvals: pending permission requests for the session are pinned above the composer, with a button per option the agent offered and a Deny button.
+
+Composer:
+
+- Type a message. The Enter key adds a new line, and Cmd/Ctrl+Enter sends. The send button reads "Send", or "Queue" while the agent is working.
+- Image attachments: the paperclip button, or pasting an image. At most eight images per message. PNG, JPEG, WebP and GIF are accepted. Before sending, images larger than 1600 pixels on the longest side or larger than 600 KB are resized and recompressed. GIFs up to 4 MB are sent unchanged. Each attachment has a preview and a remove button.
+- Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A tray above the composer lists queued messages with their image count. Per message you can remove it or move it back into the composer to edit it. Clear empties the queue. When the queue is paused (the agent is idle but messages remain), "Run next" starts it. The queue is held by the daemon.
+- While a turn is running, a stop button next to Queue cancels the current turn.
+
+Session details sheet (tap the title):
+
+- Model switcher and effort buttons. They appear only when the agent exposes model and thought-level options over ACP. Otherwise the sheet says that live model switching appears when the agent offers it.
+- Context window usage as a percentage bar (amber at 70%, red at 90%), and token counts: input, output, total, cache read, cache write and reasoning.
+- Working directory with a copy button, agent, runtime, worktree branch and path, native session ID, and the last error.
+- Session actions: **+ Add Bots (Convert to Room)** turns the session into a room, Pause or Resume Session, Cleanup Worktree (for isolated-worktree sessions), and Delete Session.
+
+Actions drawer (round button, or swipe left):
+
+- Workspace: **View Diff**, **Terminal**, and "Back to Chat" while one of those is open. A green dot on Terminal means a shell is already attached.
+- Permission mode: `ask`, `auto_edit`, `auto_all`.
+
+Diff and Terminal replace the chat and show a "Back to Chat" bar. The diff view has Working, Staged and Branch scopes, a changed-files picker, and a Stage or Unstage button per file. The terminal opens a shell in the session's directory, with an extra key row for Esc, Tab, Ctrl+C, the up and down arrows, and Enter. The diff and the terminal stay loaded when you switch back to chat.
+
+#### Swipe gestures
+
+The thresholds are in `apps/pwa-ui/src/lib/swipe.ts`.
+
+| Gesture | Where | Effect |
+| --- | --- | --- |
+| Swipe right | Session chat, room chat, PR detail, More sub-pages | Goes back. The page follows your finger. It completes after about 28% of the screen width (at least 64 px, at most 110 px), or on a fast flick |
+| Swipe right from the left edge (first 36 px) | Fullscreen terminal | Goes back. Only the edge starts it, because the terminal needs the rest of the screen |
+| Swipe left | Session chat | Opens the Actions drawer, which follows your finger |
+| Swipe right on a message | Room chat (not from the first 28 px) | Replies to that message and tags its sender |
+
+A swipe only counts as horizontal when it moves clearly more sideways than vertically, so scrolling is not hijacked. A swipe that starts in a text field, in the terminal, or in a horizontally scrolled area is left to that element, except when it starts in the 36 px edge zone. Swipes do nothing while a dialog or sheet is open. In a session or room chat the back swipe is only active on the Chat view, not on Diff or Terminal. The room chat has no swipe to open its drawer; use the drawer button.
+
+#### Bots and rooms
+
+A **room** puts several bots in one chat, working on one directory. A **bot** is a reusable persona.
+
+Bots manager (the robot button on the Sessions tab):
+
+- Lists the bots with avatar, handle and role.
+- **New** creates a bot. Fields: display name, handle (the `@tag`, lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the ACP agent, a default permission mode, an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
+- A bot can be edited or deleted.
+- **Import .md** imports the Markdown bot specs found in `~/.config/sentinel/bots/*.md`, without overwriting existing bots.
+
+Room chat:
+
+- Messages show the sender's avatar, handle and colour. Chips under a message show which bots it tagged. System messages are centred.
+- Type `@` in the composer to get an autocomplete list of the room's bots, filtered by handle or name. Picking one inserts `@handle `. A strip of quick buttons under the composer inserts a bot's handle in one tap, and `@all` addresses every bot. The `@` is ignored in the middle of a word, so email addresses are not treated as mentions.
+- A message with no mention stays a quiet room note. In a room with more than one bot, a message wakes only the bots it tags. The empty state says so.
+- Bots take turns one at a time (the room header reads "serial"). The room counts bot-to-bot hand-offs. When the count reaches the maximum (default 6, range 1 to 50), the room pauses auto-handoff and shows a "Continue (+N hops)" card. Tapping it allows another N bot turns. The maximum can be changed from the Room Actions drawer.
+- The same composer features as session chat: images (up to eight), paste, Cmd/Ctrl+Enter to send, and a reply preview with a cancel button.
+- Approvals from any bot in the room appear above the composer.
+- Room Actions drawer: View Diff and Terminal for the room's directory, the max-hops setting, Stop All Active Bots, and **Add / Manage Room Bots**. The roster shows each bot with its model and permission mode, which can be changed per bot, and a remove button. Pause Room and Resume Room pause the whole room (the header then reads "paused").
+
+#### Web Push
+
+More › PWA & Push Settings:
+
+- **Enable Push Notifications** asks for the notification permission, subscribes the browser using the daemon's VAPID public key, and registers the subscription with the daemon under a label (iOS PWA, Android PWA or Mobile Web). The button is disabled when the browser does not support push or when the daemon reports push as disabled.
+- When subscribed, the card shows "enabled" and offers **Send Test Push** (reports how many deliveries were sent, failed or pruned) and **Unsubscribe** (removes the subscription from the daemon and the browser).
+- The card shows whether daemon push is ready and how many devices are subscribed.
+- A notification shows the daemon's title and body. Tapping it focuses an open Sentinel window and navigates to the session, or opens the app at the notification's URL.
+
+The same page has the stored token field and a read-only block with the daemon version and PID, the base path and the display mode (browser or standalone).
+
+### What only one frontend has
+
+Checked against the code in `apps/desktop-ui` and `apps/pwa-ui`:
+
+| Feature | Desktop | PWA |
+| --- | --- | --- |
+| Command palette, global shortcuts | Yes | No |
+| Approvals inbox | Panel, opened on demand | Tab |
+| Watch, unwatch and check single PRs, PR event history | Yes | No |
+| Agent command overrides, Save Override | Yes | No |
+| Edit the daemon config (Settings view) | Yes | No |
+| Model and effort fields when creating a session | Yes | No (change the model in the session) |
+| Rooms, bots and @mentions | No | Yes |
+| Prompt queue | Not shown | Yes |
+| Image attachments in prompts | No | Yes |
+| Markdown rendering of agent messages | No (plain text) | Yes |
+| Context window and token usage | No | Yes |
+| Live model and effort switching | No | Yes (when the agent offers it) |
+| Web Push | No (uses browser notifications and toasts) | Yes |
+| Embedded multiplexer terminals | Drawer | Full-screen |
 
 ## Configuration
 
-`~/.config/sentinel/config.json` is created with defaults on first run (`src/core/config.ts`). Missing fields take their defaults, so a partial file is valid.
+`$SENTINEL_HOME/config.json` is created with defaults on first run (`crates/core/src/config.rs`). Keys are camelCase. Missing fields take their defaults, so a partial file is valid, and a v1 `config.json` loads unchanged.
 
-| Field | Default | Notes |
-| --- | --- | --- |
-| `multiplexer` | `"rex"` | `"rex"` or `"herdr"` |
-| `pollIntervalSec` | `300` | Minimum 30 |
-| `evaluator.model` | `"sonnet"` | Any `claude --model` value |
-| `evaluator.maxBudgetUsd` | `0` | 0 = no cap |
-| `evaluator.failedLogLines` | `150` | 0 disables log tails |
-| `ignoredAuthors` | `["@me"]` | Case-insensitive logins; `@me` = authenticated `gh` user |
-| `failingConclusions` | `FAILURE`, `ERROR`, `TIMED_OUT`, `CANCELLED`, `ACTION_REQUIRED`, `STARTUP_FAILURE` | Check conclusions and status states that count as failures |
-| `agents.claude.command` / `.args` | `"claude"` / `[]` | Extra arguments for every Claude launch, e.g. `["--permission-mode", "acceptEdits"]` |
-| `agents.codex.command` / `.args` | `"codex"` / `[]` | Extra arguments for resumed Codex sessions, e.g. `["-s", "workspace-write"]` |
-| `spawn.layout` | `"sentinel-tab"` | Or `"tab-per-session"` |
-| `spawn.maxPanesPerTab` | `4` | |
-| `spawn.maxConcurrent` | `0` | 0 = unlimited |
-| `spawn.startTimeoutSec` | `300` | Minimum 30. How long an agent gets to send its first hook signal after a delivery (see [Start check](#what-gets-typed)) |
-| `spawn.busyTimeoutMin` | `60` | |
-| `spawn.sessionName` | `"sentinel"` | Name of Sentinel's Rex session or Herdr workspace |
-| `fixPromptTemplate` | built-in | Placeholders `{{prUrl}}`, `{{reason}}`, `{{items}}` |
-| `introPromptTemplate` | built-in | First prompt for a TUI-started session with nothing to fix. Placeholders `{{prUrl}}`, `{{title}}`, `{{repo}}`, `{{number}}`, `{{cwd}}` |
-| `newWatch.onlyMine` | `true` | PR picker lists only PRs you authored; `false` = any open PR involving you |
-| `newWatch.repoRoots` | `["~/work"]` | Scanned two levels deep for local clones, and listed in the [repos view](#repos-view) |
-| `newWatch.model` / `.models` | `"default"` / `default, opus, sonnet, haiku` | Default and choices for the form; `default` omits `--model` |
-| `newWatch.effort` / `.efforts` | `"default"` / `default, low, medium, high, xhigh, max` | Default and choices for the form; `default` omits `--effort` |
-| `newWatch.startNow` | `true` | Form default for "Start session" |
-| `newWatch.includeExisting` | `true` | Form default for "Existing feedback" |
-| `jira.enabled` | `false` | Pick up Jira tickets (see [Jira tickets](#jira-tickets)) |
-| `jira.command` | `"acli"` | Atlassian CLI binary |
-| `jira.pollIntervalSec` | `600` | Minimum 60 |
-| `jira.label` | `"sentinel"` | Label a ticket needs to be picked up |
-| `jira.statuses` | `["To Do", "In Progress"]` | Ticket statuses picked up |
-| `jira.cwd` | `"~/work"` | Directory the ticket agent starts in |
-| `jira.model` / `jira.effort` | `"default"` / `"default"` | `default` omits `--model` / `--effort` |
-| `jira.mode` | `"pr-watch"` | `pr-watch`, `pr` or `plan` |
-| `jira.transitionTo` | `"In Progress"` | Status to move a ticket to once its agent starts; `""` = never |
-| `jira.reviewStatus` | `"In Review"` | Status to move a ticket to once its session hands off a PR (`pr-watch`); `""` = never |
-| `notifications.enabled` | `true` | macOS notifications from the daemon (see [Notifications](#notifications)) |
-| `notifications.method` | `"auto"` | `auto` (terminal-notifier when installed, else osascript), `terminal-notifier` or `osascript` |
-| `notifications.events.<event>` | `true` each | `prWatched`, `ticketFound`, `ticketTransitioned`, `ticketDone`, `mergeConflict`, `fixNeeded`, `humanComments`, `routineStarted`, `routineSkipped`, `routineFailed`, `routineInvalid` |
-| `routines.enabled` | `true` | Run [routines](#routines) on their schedules |
-| `routines.tickSec` | `30` | 10–300. How often the scheduler checks for due runs |
-| `routines.session` | `"new"` | `new`: a new session per run. `reuse`: resume the routine's previous session |
-| `routines.overlap` | `"skip"` | While the previous run is busy: `skip` the time, or `queue` it until that run finishes (same day only) |
-| `routines.model` / `routines.effort` | `"default"` / `"default"` | Used when `ROUTINE.md` sets none; `default` omits the flag |
-| `routines.promptTemplate` | built-in | Placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}`, `{{dir}}`, `{{cwd}}`, `{{instructions}}` |
-| `jira.promptTemplate` | built-in | Placeholders `{{key}}`, `{{url}}`, `{{summary}}`, `{{description}}`, `{{cwd}}`, `{{modeInstructions}}` |
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `runtime` | string | `"embedded"` | Reported in `status`; not otherwise used by the daemon yet |
+| `multiplexer` | string | `"rex"` | Legacy; not used by the daemon. See [Multiplexer power-ups](#multiplexer-power-ups) |
+| `pollIntervalSec` | integer | `300` | PR poll interval. Minimum 30 |
+| `evaluator.model` | string | `"sonnet"` | Any `claude --model` value |
+| `evaluator.maxBudgetUsd` | number | `0` | Passed as `--max-budget-usd`; 0 = no cap |
+| `evaluator.failedLogLines` | integer | `150` | Lines of failed-run log per check; 0 disables log tails |
+| `ignoredAuthors` | string list | `["@me"]` | Case-insensitive logins; `@me` = the authenticated `gh` user for the PR's host |
+| `failingConclusions` | string list | `FAILURE`, `ERROR`, `TIMED_OUT`, `CANCELLED`, `ACTION_REQUIRED`, `STARTUP_FAILURE` | Check conclusions and status states that count as failures (case-insensitive) |
+| `agents.claude.command` | string | `"claude"` | Claude CLI: runs the evaluator, and is checked by diagnostics |
+| `agents.codex.command` | string | `"codex"` | Checked by diagnostics |
+| `agents.agy.command` | string | `"agy"` | Checked by diagnostics |
+| `agents.opencode.command` | string | `"opencode"` | Checked by diagnostics |
+| `agents.<agent>.args` | string list | `[]` | Legacy; not used by the daemon |
+| `agents.<agent>.acpCommand` | string list | unset | ACP adapter command and arguments, replacing the [default](#supported-agents). An empty list counts as unset |
+| `spawn.maxConcurrent` | integer | `0` | Most sessions starting or running at once before PR deliveries wait; 0 = unlimited |
+| `spawn.layout` | string | `"sentinel-tab"` | Legacy; not used by the daemon |
+| `spawn.maxPanesPerTab` | integer | `4` | Legacy; not used by the daemon |
+| `spawn.busyTimeoutMin` | integer | `60` | Legacy; not used by the daemon |
+| `spawn.startTimeoutSec` | integer | `300` | Legacy; not used by the daemon |
+| `spawn.sessionName` | string | `"sentinel"` | Legacy; not used by the daemon |
+| `fixPromptTemplate` | string | built-in | Placeholders `{{prUrl}}`, `{{reason}}`, `{{items}}` |
+| `introPromptTemplate` | string | built-in | First prompt for a session started with a PR watch. Placeholders `{{prUrl}}`, `{{title}}`, `{{repo}}`, `{{number}}`, `{{cwd}}` |
+| `newWatch.onlyMine` | boolean | `true` | PR picker lists only PRs you authored; `false` = any open PR involving you |
+| `newWatch.repoRoots` | string list | `["~/work"]` | Scanned two levels deep for the [repos view](#worktree-isolation) |
+| `newWatch.model` / `newWatch.effort` | string | `"default"` / `"default"` | Defaults for the watch form in the apps |
+| `newWatch.models` | string list | `default`, `opus`, `sonnet`, `haiku` | Choices for the watch form |
+| `newWatch.efforts` | string list | `default`, `low`, `medium`, `high`, `xhigh`, `max` | Choices for the watch form |
+| `newWatch.startNow` | boolean | `true` | Default for the watch form's "start now" |
+| `newWatch.includeExisting` | boolean | `true` | Default for the watch form's "include existing" |
+| `jira.enabled` | boolean | `false` | Pick up Jira tickets (see [Jira tickets](#jira-tickets)) |
+| `jira.command` | string | `"acli"` | Atlassian CLI binary |
+| `jira.pollIntervalSec` | integer | `600` | Minimum 60 |
+| `jira.label` | string | `"sentinel"` | Label a ticket needs to be picked up |
+| `jira.statuses` | string list | `["To Do", "In Progress"]` | Ticket statuses picked up. Must not be empty |
+| `jira.cwd` | string | `"~/work"` | Directory the ticket session starts in; `~` is expanded |
+| `jira.model` / `jira.effort` | string | `"default"` / `"default"` | `default` keeps the agent's own |
+| `jira.mode` | string | `"pr-watch"` | `pr-watch`, `pr` or `plan` |
+| `jira.transitionTo` | string | `"In Progress"` | Status to move a ticket to once its session starts; `""` = never |
+| `jira.reviewStatus` | string | `"In Review"` | Status once its session hands off a PR (`pr-watch`); `""` = never |
+| `jira.mergedStatus` | string | `"Done"` | Status once that PR is merged; `""` = never |
+| `jira.closedStatus` | string | `"In Progress"` | Status once that PR is closed unmerged; `""` = never |
+| `jira.finalStatuses` | string list | `["Done", "CANCELED"]` | Statuses that end tracking (case-insensitive) |
+| `jira.promptTemplate` | string | built-in | Placeholders `{{key}}`, `{{url}}`, `{{summary}}`, `{{description}}`, `{{cwd}}`, `{{modeInstructions}}`, `{{sessionId}}` |
+| `routines.enabled` | boolean | `true` | Run [routines](#routines) on their schedules |
+| `routines.tickSec` | integer | `30` | 10 to 300. How often the scheduler checks for due runs |
+| `routines.session` | string | `"new"` | `new` or `reuse` |
+| `routines.overlap` | string | `"skip"` | `skip` or `queue`. Validated, but the daemon doesn't use it yet |
+| `routines.model` / `routines.effort` | string | `"default"` / `"default"` | Used when `ROUTINE.md` sets none; `default` keeps the agent's own |
+| `routines.promptTemplate` | string | built-in | Placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}`, `{{dir}}`, `{{cwd}}`, `{{instructions}}` |
+| `notifications.enabled` | boolean | `true` | Native OS [notifications](#notifications) |
+| `notifications.method` | string | `"auto"` | `auto`, `terminal-notifier` or `osascript` (macOS) |
+| `notifications.events` | object of booleans | 11 event names, all `true` | `false` turns that event's OS notification off; an event that isn't listed is on. The daemon emits `approvalNeeded` and `turnFinished`; the names in the default (`prWatched`, `ticketFound`, `ticketTransitioned`, `ticketDone`, `mergeConflict`, `fixNeeded`, `humanComments`, `routineStarted`, `routineSkipped`, `routineFailed`, `routineInvalid`) aren't emitted yet |
+| `remotes` | list | `[]` | [Remote hosts](#remote-hosts), each with the fields below |
+| `remotes[].id` / `.name` | string | required | Both must be non-empty when added over the API |
+| `remotes[].transport` | string | `"http"` | `http` or `ssh_tunnel` |
+| `remotes[].url` | string | unset | `http(s)://` URL, required for `http` |
+| `remotes[].sshTarget` | string | unset | SSH destination such as `me@my-server`, required for `ssh_tunnel` |
+| `remotes[].remotePort` | integer | `47821` | The remote daemon's loopback port, for `ssh_tunnel` |
+| `remotes[].token` | string | unset | Bearer token for that host |
+| `remotes[].tokenEnv` | string | unset | Environment variable holding the token; wins over `token` |
 
-**Reloading:**
-- The daemon watches the file and reloads about 200 ms after a change, whether the change came from the TUI or another editor. `sentinel reload` and the TUI's `R` (or `r` inside settings) reload on demand.
-- An invalid file (bad JSON or a value that fails validation) is logged, reported in `status` and the TUI, and the daemon keeps running on the last good config.
-- A new poll interval takes effect immediately. Other settings apply from the next poll or delivery.
-
-### Theme
-
-The dashboard's colours live in a separate `~/.config/sentinel/theme.json` (`src/tui/theme.ts`), created with the defaults when the dashboard first runs. It holds colours only. Every key is optional, so a partial file is valid; missing keys keep their defaults, and `statuses` is merged with the default status colours.
-
-| Key | Default | Used for |
-| --- | --- | --- |
-| `text` | `#ecf0f1` | Default text and statuses with no colour |
-| `textSecondary` | `#bdc3c7` | PR titles, reasons and event details |
-| `textMuted` | `#7f8c8d` | Hints, field labels, table headers and the footer |
-| `accent` | `#2ecc71` | Title, focused borders and other highlights |
-| `info` | `#3498db` | Repo group headings, timestamps and `watched` markers |
-| `success` | `#2ecc71` | Success messages |
-| `warning` | `#e67e22` | Warnings, like the daemon being offline |
-| `error` | `#e74c3c` | Errors and invalid config |
-| `pending` | `#f1c40f` | Work-in-progress messages |
-| `selectionBackground` | `#2c3e50` | Background of the selected row |
-| `modalBackground` | `#1e272e` | Background of the floating dialogs |
-| `statuses.<status>` | see below | Colour of that status on PR and ticket lines |
-
-Statuses default to `no_changes` `#7f8c8d`, `no_action` `#95a5a6`, `pending` `#7f8c8d`, `fix_spawned` `#3498db`, `fix_running` `#f1c40f`, `spawn_failed` `#e74c3c`, `error` `#e74c3c`, `queued` `#3498db`, `started` `#f1c40f`, `in_review` `#2ecc71`, `transition_failed` `#e67e22`, and for routines `waiting` and `disabled` `#7f8c8d`, `starting` `#3498db`, `finished` `#27ae60`, `skipped` and `missed` `#e67e22`, `start_failed` and `invalid` `#e74c3c`. An unknown status uses `text`.
-
-- Colours are `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, a CSS colour name or `transparent`.
-- The TUI watches the file and applies a change about 200 ms after it is saved. `R` (or `r` inside settings) reloads it on demand.
-- Invalid JSON or a colour that fails validation shows a banner and keeps the last good theme. Unknown keys are rejected, so typos don't pass silently.
-- Deleting the file resets the running TUI to the defaults; it is created again with the defaults on the next launch.
+**Saving and reloading:**
+- `PUT /api/config` (the apps' settings) validates the new config, writes it through a temporary file and applies it.
+- After editing the file by hand, run `sentinel reload`. The daemon doesn't watch the file.
+- An invalid file (bad JSON or a value that fails validation) on reload is reported in `status`, and the daemon keeps the config it has.
+- Loops read the config each cycle: a new poll interval applies after the current wait, other settings from the next poll, tick or delivery. Agent sessions pick up adapter and notification settings when their worker starts.
 
 ## Data on disk
 
@@ -542,107 +974,52 @@ Everything lives in `~/.config/sentinel/`, or in `$SENTINEL_HOME` if that's set.
 | Path | Contents |
 | --- | --- |
 | `config.json` | Settings |
-| `theme.json` | Dashboard colours (created with the defaults when the dashboard first runs) |
 | `sentinel.db` | SQLite database (WAL mode) |
-| `sentinel.sock` | Daemon socket |
+| `sentinel.sock` | Daemon socket (0600) |
 | `sentinel.pid` | Daemon PID |
-| `sentinel.log` | Daemon log |
-| `prompts/` | Rendered fix prompts, kept 7 days |
-| `routines/<id>/ROUTINE.md` | Your [routines](#routines), one directory each, with any files they use |
-| `hooks/claude-settings.json` | Settings passed to every Claude session Sentinel launches: the state hooks, and the daemon socket in the sandbox allowlist |
+| `sentinel.log` | Daemon log, when the daemon isn't run in a terminal |
+| `daemon-connection.json` | Loopback URL, token and PID of the running daemon (0600); removed on shutdown |
+| `vapid.json` | Web Push VAPID keys (0600) |
 | `eval/` | Working directory for evaluator calls |
-| `setup.json` | First-run answers: `trustAlertDismissed` when the [prompts-folder trust alert](#trusting-the-prompts-folder) was dismissed |
-| `fixPromptTemplate.md`, `introPromptTemplate.md`, `jira.promptTemplate.md` | Scratch files used when editing a template from the TUI |
-| `reply-<item>.md` | Scratch file used when editing a human comment's reply from the TUI (`e` in PR details) |
+| `routines/<id>/ROUTINE.md` | Your [routines](#routines), one directory each, with any files they use |
+| `bots/<slug>.md` | Global [bot](#bots) files |
+| `worktrees/` | [Isolated worktrees](#worktree-isolation) created for sessions |
 
-Database tables (`src/core/db.ts`, versioned migrations in `meta.schema_version`):
+Bot files can also live in a repository at `.sentinel/bots/<slug>.md`.
+
+Database tables (`crates/core/src/db.rs`, versioned migrations in `meta.schema_version`; a v1 database is upgraded in place):
 
 | Table | Holds |
 | --- | --- |
-| `prs` | One row per watched PR: URL, title (refreshed every poll), agent, session, directory, registration time, last check time, status, reason |
+| `prs` | One row per watched PR: URL, title, agent, session, directory, registration and last check time, status, reason, mergeable state, base branch, evaluator cost |
 | `seen_items` | Item IDs already handled, per PR |
 | `pending_items` | Flagged items waiting for delivery, with the evaluator's reason |
-| `sessions` | Per agent session: agent, directory, model and effort, whether Sentinel has launched it yet (`started`, 0 only for TUI-started sessions before their first launch), multiplexer, pane and tab IDs, busy or idle, paused, agent running, busy-since and last-signal timestamps |
+| `sessions` | Per session: agent, runtime, directory, title, state, paused, permission mode, model, effort, native ACP session id, worktree, whether you started it by hand, usage, config options, evaluator cost, last error |
+| `acp_events` | Each session's timeline |
+| `approvals` | Permission requests and how they were answered |
 | `events` | Per-PR history, trimmed to the newest 50 |
-| `tickets` | One row per Jira ticket picked up: URL, summary, session, directory, pick-up time, status, reason, dismissed, and the PR its session handed off |
-| `routines` | One row per routine seen: directory, name, when it was first seen, the latest scheduled time handled, a due time still waiting, the latest run's session, status, reason |
-| `routine_runs` | The newest 20 runs per routine: the time it was for, manual or scheduled, session, start time, status, reason |
-| `human_comments` | Human comments per PR: author, body, location, URL, resolved on GitHub, resolved by you, when and to which session it was delivered, whether the Stop hook asked for its draft, and the draft (summary, change, reply, who wrote it, when) |
+| `human_comments` | Human comments per PR: author, body, location, URL, resolved on GitHub, resolved by you, and the draft (summary, change, reply, who wrote it, when) |
+| `tickets` | One row per Jira ticket picked up: URL, summary, session, directory, pick-up time, status, reason, dismissed, the PR its session handed off |
+| `routines` | One row per routine seen: directory, name, when it was first seen, the latest scheduled time run, the latest run's session, status, reason |
+| `routine_runs` | The newest 20 runs per routine |
+| `bots`, `rooms`, `room_members`, `room_messages` | Bots, rooms, members with their session and read position, and room history |
+| `push_subscriptions` | Web Push subscriptions |
+| `terminals` | Reserved; terminals aren't persisted yet |
 
 The database is open for inspection, for example `sqlite3 ~/.config/sentinel/sentinel.db 'select id, last_status from prs'`. Write to it only while the daemon is stopped.
 
-## Notifications
-
-The daemon sends a macOS notification when something happens in the background:
-
-| Event | When |
-| --- | --- |
-| `prWatched` | An agent hands off a PR Sentinel wasn't watching yet. Reassigning a watched PR to another session doesn't count |
-| `ticketFound` | A Jira poll picks up a new ticket |
-| `ticketTransitioned` | Sentinel moves a ticket in Jira: to `jira.transitionTo` once its agent starts, to `jira.reviewStatus` once its session hands off a PR, or back to `jira.closedStatus` when that PR is closed unmerged. Failed moves don't notify |
-| `ticketDone` | A tracked ticket is found in one of `jira.finalStatuses` (it stops being tracked, and its PR stops being watched), or its PR is merged and the ticket moves to `jira.mergedStatus` |
-| `mergeConflict` | A poll finds that a PR newly conflicts with its base branch |
-| `fixNeeded` | The evaluator flags feedback (comments, failing checks) for the agent to fix |
-| `humanComments` | A poll finds comments from humans that weren't there before. Comments already on a PR when it's handed off don't count |
-| `routineStarted` | A routine run's agent got its prompt |
-| `routineSkipped` | A scheduled time was skipped because the previous run was still going (`routines.overlap: "skip"`) |
-| `routineFailed` | A routine run couldn't be launched |
-| `routineInvalid` | A routine directory or its `ROUTINE.md` is invalid; once per problem |
-
-Clicking a notification opens its PR or ticket (terminal-notifier only). A notification that can't be sent is logged to `sentinel.log` and never stops a poll. Turn each event off under `notifications.events`, or all of them with `notifications.enabled`, in the TUI's settings (General › Notifications) or `config.json`.
-
-**Delivery:**
-- With `method: "auto"`, Sentinel uses terminal-notifier (`brew install terminal-notifier`) when it is on the daemon's `PATH`, and `osascript` otherwise. It checks once per daemon run, so restart the daemon after installing it.
-- terminal-notifier is its own app: macOS asks once whether it may send notifications.
-- `osascript` notifications belong to Script Editor. macOS drops them silently until Script Editor is allowed in System Settings → Notifications. Open Script Editor once and run `display notification "hi"` there to get the prompt.
-- `sentinel notify test` sends one from your shell to check the setup.
-
-## SwiftBar plugin
-
-`sentinel swiftbar install <path>` writes a small bash plugin for [SwiftBar](https://github.com/swiftbar/SwiftBar). With no arguments, the plugin runs `sentinel swiftbar menu`, which prints the menu. Menu actions run the plugin again in the background with the action as arguments, and it passes them to `sentinel swiftbar`. Actions report errors and results as macOS notifications, sent the same way as the daemon's (see [Notifications](#notifications)), whatever `notifications.events` says.
-
-The plugin saves the installing shell's `PATH` (SwiftBar runs plugins with a minimal one, and a daemon started from the menu needs `gh`, `rex` and the agents) and `SENTINEL_HOME` when it is set.
-
-The menu bar shows the number of sessions (`busy/total` while any is busy), with a warning icon when a PR or ticket failed, a PR has open human comments, or the config or Jira poll has an error. The dropdown has:
-
-- Sessions grouped by repo, like the TUI's sessions view. Each line shows the session's worktree, agent and state. Clicking it goes to the agent (the same as `shift+enter` in the TUI). Sessions that haven't started can't be clicked.
-- The session's PRs and tickets below it, each with its status colour and status. Clicking one opens it in the browser.
-- Refresh now: the same full poll as the TUI's `r`. While a poll runs or the 30s cooldown is active, it is greyed out with the time left. The daemon enforces the cooldown either way.
-- Open dashboard and Edit settings, which run `sentinel tui`, or `$VISUAL`/`$EDITOR` (default `vi`) on `config.json` followed by `sentinel reload`, in a new focused tab of Sentinel's Rex session or herdr workspace. The command runs in that tab's login shell, so it uses your editor.
-- Start daemon, when the daemon isn't running.
-
 ## Agent skill
 
-`skills/sentinel/SKILL.md` is built into the binary. It tells Claude Code and Codex agents when to hand off a PR, the `watch`, `unwatch`, `list`, `check`, `comments`, `draft` and `status` syntax, how their identity is detected, what to expect when Sentinel resumes them, and how to record a draft for each human comment. Install it with `sentinel skill install`, or print it with `sentinel skill show`.
+`skills/sentinel/SKILL.md` is built into the `sentinel` binary. It tells agents when to hand off a PR, the `watch`, `unwatch`, `list`, `check`, `comments`, `draft` and `status` syntax, how their identity is detected, what to expect when Sentinel sends them feedback, and how to record a draft for each human comment. `sentinel skill install` writes it to `~/.claude/skills/sentinel/`, `~/.codex/skills/sentinel/`, `~/.config/opencode/skills/sentinel/` and `~/.gemini/config/skills/sentinel/`; `sentinel skill show` prints it.
 
-## Verification status and known limits
+## Known limits
 
-Covered by `bun test`, with fake `gh`, evaluator and multiplexer: the poll → evaluate → queue → deliver flow, baseline and `--include-existing`, ignored authors, failing checks and log tails, retry after evaluator, GitHub and delivery failures, closed-PR cleanup, the per-session queue (busy, idle, exit, pause, busy timeout, recreating closed panes, batching across PRs, `maxConcurrent`), manual refresh (all PRs, single-flight, 30s cooldown, poll countdown reset), config parsing and reload, theme parsing (defaults, partial files, status merge, invalid colours and unknown keys), database migrations, the API, launch command quoting (including `--session-id`, `--model` and `--effort`), `gh search prs` argument building and parsing, finding local clones and validating directories, the repos view data (parsing `git worktree list --porcelain`, listing main checkouts but not linked worktrees, tying PRs to the deepest worktree and tickets by handed-off PR, key in the branch or directory name, then session directory, a repo whose worktrees can't be listed, roots that don't exist), new-session watches (start now, on first feedback, existing feedback, a failed first launch, Codex rejected), waiting for a new pane's shell prompt (and typing anyway when none shows up), the start check (rollback, retry in a new pane, a confirmed delivery, a new session getting `--session-id` again, a Jira ticket going back to `spawn_failed`), merge conflicts (skipping the evaluator, once per head, `UNKNOWN` keeping the last state, delivery with flagged comments, a PR already conflicting when watched), PR titles, evaluator cost tracking (per PR and per session, failed runs that report a cost, the totals surviving a database upgrade), the session groups (a session whose tickets are all done and whose PRs are no longer watched going under Done), the session details helpers (which PRs' history to show, merging histories, one-line event summaries, cost formatting), the stop logic behind `stop` and `restart`, notifications (each event firing once, baselined human comments, failed Jira moves staying quiet, per-event and master switches, a failing notifier only being logged, terminal-notifier and osascript arguments), and the SwiftBar plugin (menu rendering, cooldown and offline states, unsafe titles, the generated script, install paths and overwrite protection, opening the dashboard and settings in a new tab), the prompts-folder trust check (a trusted parent folder, a missing or broken state file, `CLAUDE_CONFIG_DIR`) and opening Claude there. Tests run against a fake Claude Code state file (`test/setup.ts`), never your own. TUI tests drive the sessions view (grouping, multi-repo and ticket-only sessions, pausing, the expanded session details following the selection with its spend, PRs, tickets and history, `h` for a PR's full-page history, opening, the filter and going to a ticket's agent), the settings dialog (tabs, enum options, `←`/`→`) and its per-tab filter, the PR picker and new-watch form end to end (the `‹ ›` marker on the selected choice, filtering, prefilled directory, validation and the remote-mismatch warning), the `MERGE` column and the conflict banner in the PR details, opening a PR in the browser, the `r`/`R` keys and their cooldown feedback, a custom theme and its live reload (including an invalid edit keeping the last good theme), the first-run trust alert (`y` opening Claude in the prompts folder, `Esc` dismissing it for good, Settings › General › Trust prompts folder bringing it back and showing the trust state), and starting the daemon.
-
-Human comments are covered with the fake `gh`: tracking baselined comments while skipping bots and `@me`, inline comments following their review thread, deleted comments, conversation comments staying open after replies until you resolve them, reopening, drafts (partial updates, unknown items, unwatched PRs), the fix prompt's instructions, the Stop hook asking once for missing drafts (not for bot or resolved comments, not once drafts exist, not while `stop_hook_active`, and again only for the comments of a later delivery), and closed PRs dropping their human comments. Unit tests cover the `reviewThreads` GraphQL arguments and pagination, reading `stop_hook_active` from the hook payload, the comment states, the `sentinel comments` output, the `HUMAN` and `MERGE` columns in `sentinel list`, and completion for `comments` and `draft`. TUI tests drive the PR details (`h`): the counts in the table, the draft, copying the reply, opening the comment, marking it resolved, refusing to reopen a thread resolved on GitHub, and having no reply to copy. Not covered by automated tests: the `{"decision":"block"}` output of `sentinel hook idle` (tests go through the daemon API), and editing a reply in `$EDITOR`. The `reviewThreads` query was checked by hand against a real PR: its `databaseId`s match the REST comment ids.
-
-TUI tests also cover the repos view: worktrees with their PR and ticket, opening them, the `/` filter, scrolling in a short terminal with the footer kept visible, `r` rescanning with the selection kept on the same worktree, the empty-roots message, and refusing to open while the daemon is offline.
-
-The footer and `?` dialog are tested for: `? help` kept visible while the other hints are truncated with `…` in a narrow terminal; the dialog listing every shortcut, titled for the main view, settings, the repos view and a value being edited; its `/` filter, with keys like `q` typed as text and a PR filter underneath keeping its focus; other keys ignored while it's open; opening from a focused filter input or a value being edited without typing `?` into it; a pending unwatch cancelled by `?`; and `? help` staying next to a "Saved" message. The hint fitting and filtering functions have unit tests, as do the settings tabs, their subheading layout, full field labels and cycling enums both ways, and the sessions view's grouping, line order, filter and session state.
-
-Checked against the real tools: the evaluator call and its output format, the Rex adapter (session and tab creation, pane labels, splits, tab overflow, typing into a pane), and Claude's `Stop`, `UserPromptSubmit` and `SessionEnd` hooks firing from `--settings` with `session_id` in the payload.
-
-Jira tickets are covered with a fake Jira client and a fake `acli`: JQL building and quoting, the `acli` arguments, parsing its JSON (Atlassian Document Format descriptions with links, cards, mentions and lists), ticket URLs on the logged-in site, each mode's prompt, model and effort reaching the launch, one session per ticket, transition after start (skipped when already there or when `transitionTo` is blank), retry after a failed launch, a failed transition, a failed search, the move to review when the ticket's session hands off a PR (once, skipped for other sessions or a blank `reviewStatus`, retried after a failure), `maxConcurrent`, a paused session, summary updates, dismissing, the ticket session surviving session pruning and taking over the PR it hands off, `r` polling Jira, the CLI table and status line, and the Jira settings. A TUI test drives the tickets list and dismissing.
-
-Checked against the real tools: `acli jira workitem search --json` and `acli jira auth status` output, and a full Jira run through the daemon and Rex: a labelled ticket was picked up, its Claude session started in `~/work` with the ticket prompt, and the ticket moved to In Progress.
-
-Not verified yet:
-- **Herdr:** the adapter is written from Herdr's help text; real JSON output hasn't been checked.
-- **Codex hooks:** whether `-c hooks.*` overrides fire is unconfirmed. If they don't, Codex sessions rely on the busy timeout.
-- **Resuming a real agent session from a PR comment** has not been done end to end.
-- **TUI-started sessions:** `claude --session-id` with `--model`/`--effort` and `gh search prs` haven't been run end to end through the daemon.
-- **`sentinel restart` and the TUI's `o`** are covered by unit tests only; restarting a real daemon and opening a real browser haven't been tried.
-
-Known limits:
-- **Jira:** the Jira timer only runs in a started daemon, so its scheduling (first poll after 5s, rescheduling when `jira.enabled` or the interval changes) isn't covered by tests. Tickets have no event history (`enter` does nothing on a ticket); look at `sentinel.log`. A ticket that leaves the query while it is still `queued` isn't started until it matches again. Deleting a ticket's row (with the daemon stopped) is the only way to have Sentinel pick it up a second time.
-- **Repos view:** a watched PR is tied to a worktree by its session's directory, not by its branch, so a PR whose session works in the main checkout shows there even when its branch is checked out in another worktree. Worktree changes made while the view is open appear after `r`.
-- The watched-PR table doesn't scroll; with more PRs than fit, the bottom ones are hidden (use `/` to filter).
-- If a session's busy timeout expires after its agent exited without an `exit` signal (always the case for Codex, which has no `exit` hook), the pointer line is typed into a bare shell instead of the agent.
-- Agent args that contain commas can't be edited in the TUI; edit `config.json` instead.
+- **Session queues and room turns are in memory:** queued prompts, pending approvals, a room's turn queue and a paused hand-off are lost when the daemon stops. PR items waiting in `pending_items` are kept.
+- **No "agent finished" signal for PRs:** a PR stays `fix_running` after the agent's turn ends, until a later poll finds new activity.
+- **Background sessions ask for permission:** PR, ticket and routine sessions start in `ask` mode, so they wait at their first tool request until you answer or change the mode.
+- **Human comments:** deleted comments aren't dropped and edits don't update the stored body.
+- **Jira:** a ticket whose session failed to start stays `spawn_failed`; it isn't retried. Deleting its row (with the daemon stopped) is the only way to have Sentinel pick it up again. A ticket whose PR was closed unmerged isn't moved to review again by a new hand-off.
+- **Routines:** `routines.overlap` and `spawn.maxConcurrent` don't apply to routines, a manual run isn't refused while the previous run is busy, and a run that failed to start is tried again on every tick for the rest of the day.
+- **Rooms:** turns are always serial; the room's `concurrency_mode` and a bot's `can_edit` are stored but not enforced.
 - Only the default `gh` account is used for each host.
-- Edited comments, desktop notifications, webhooks, launch at login and Windows are not supported.
+- Webhooks, launch at login and Windows are not supported.
