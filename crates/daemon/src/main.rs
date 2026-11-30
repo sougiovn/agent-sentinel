@@ -6,6 +6,7 @@ mod notify;
 mod pty;
 mod push;
 mod remotes;
+mod rooms;
 mod server;
 mod traits;
 
@@ -18,7 +19,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use sentinel_core::config::{SentinelConfig, load_or_create_config};
 use sentinel_core::db::Store;
-use sentinel_protocol::DaemonEvent;
+use sentinel_protocol::{DaemonEvent, SyncBotFilesRequest};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tracing::{info, warn};
@@ -29,6 +30,7 @@ use crate::mux::MultiplexerRegistry;
 use crate::pty::EmbeddedGhosttyBackend;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
+use crate::rooms::RoomManager;
 use crate::server::{AppState, build_router};
 
 #[derive(Debug, Parser)]
@@ -122,6 +124,17 @@ async fn main() -> Result<()> {
         Arc::clone(&config),
         events_tx.clone(),
     ));
+    let rooms = Arc::new(RoomManager::new(
+        sentinel_home.clone(),
+        store.clone(),
+        agents.clone(),
+        events_tx.clone(),
+    ));
+    rooms.spawn_event_listener();
+    let _ = rooms.sync_bot_files(SyncBotFilesRequest {
+        cwd: None,
+        overwrite_existing: false,
+    });
     let terminals = Arc::new(EmbeddedGhosttyBackend::new(events_tx.clone()));
     let multiplexers = Arc::new(MultiplexerRegistry::default_registry());
     let remotes = Arc::new(RemoteHostManager::new(Arc::clone(&config)));
@@ -152,6 +165,7 @@ async fn main() -> Result<()> {
         auth_token: args.token,
         static_dir: args.static_dir,
         agents,
+        rooms,
         terminals,
         multiplexers,
         remotes: Arc::clone(&remotes),

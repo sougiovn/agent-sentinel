@@ -1,3 +1,4 @@
+pub mod bots;
 pub mod config;
 pub mod db;
 pub mod diff;
