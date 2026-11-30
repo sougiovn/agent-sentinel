@@ -373,8 +373,8 @@ function DrawerTriggerButton(props: {
   const dashOffset = createMemo(() => circumference * (1 - ratio()));
   const ariaLabel = createMemo(() =>
     props.percent !== null
-      ? `Open session drawer (${Math.round(props.percent)}% context used)`
-      : "Open session drawer",
+      ? `Open actions drawer (${Math.round(props.percent)}% context used)`
+      : "Open actions drawer",
   );
 
   return (
@@ -955,7 +955,7 @@ export function SessionChatView(props: {
     setActionBusy(true);
     try {
       await api.pauseSession(props.session.id, !props.session.paused);
-      setActionsOpen(false);
+      setMetadataOpen(false);
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -967,7 +967,7 @@ export function SessionChatView(props: {
     setActionBusy(true);
     try {
       await api.cleanupWorktree(props.session.id);
-      setActionsOpen(false);
+      setMetadataOpen(false);
     } catch (err) {
       props.onError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1036,7 +1036,7 @@ export function SessionChatView(props: {
           <button
             type="button"
             onClick={() => setMetadataOpen(true)}
-            aria-label="Open session metadata and model settings"
+            aria-label="Open session metadata, model settings, and actions"
             data-session-title-trigger="true"
             class="group min-w-0 flex-1 rounded-lg px-1.5 py-0.5 text-left transition-colors active:bg-accent/70 cursor-pointer touch-manipulation"
           >
@@ -2023,14 +2023,54 @@ export function SessionChatView(props: {
               </Show>
             </div>
           </div>
+
+          {/* Session Actions (Pause/Resume, Cleanup Worktree, Delete) */}
+          <div data-session-controls="true">
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+              Session Actions
+            </div>
+            <div class="space-y-2">
+              <UiButton
+                variant="secondary"
+                size="lg"
+                class="w-full"
+                disabled={actionBusy()}
+                onClick={handleTogglePause}
+              >
+                {props.session.paused ? "Resume Session" : "Pause Session"}
+              </UiButton>
+
+              <Show when={props.session.worktree_path}>
+                <UiButton
+                  variant="outline"
+                  size="lg"
+                  class="w-full"
+                  disabled={actionBusy()}
+                  onClick={handleCleanupWorktree}
+                >
+                  Cleanup Worktree
+                </UiButton>
+              </Show>
+
+              <UiButton
+                variant="destructive"
+                size="lg"
+                class="w-full"
+                disabled={actionBusy()}
+                onClick={openDeleteConfirm}
+              >
+                Delete Session
+              </UiButton>
+            </div>
+          </div>
         </div>
       </BottomSheet>
 
-      {/* Right-Side Session Actions Drawer (opened by tapping the top-right drawer button) */}
+      {/* Right-Side Actions Drawer (opened by tapping the top-right drawer button) */}
       <SideDrawer
         open={actionsOpen()}
         onOpenChange={setActionsOpen}
-        title="Session Actions"
+        title="Actions"
         description={props.session.title || folderName(props.session.cwd)}
       >
         <div class="space-y-5 pb-3" data-session-actions-drawer="true">
@@ -2164,46 +2204,6 @@ export function SessionChatView(props: {
                   </button>
                 )}
               </For>
-            </div>
-          </div>
-
-          {/* Session Controls */}
-          <div>
-            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-              Session
-            </div>
-            <div class="space-y-2">
-              <UiButton
-                variant="secondary"
-                size="lg"
-                class="w-full"
-                disabled={actionBusy()}
-                onClick={handleTogglePause}
-              >
-                {props.session.paused ? "Resume Session" : "Pause Session"}
-              </UiButton>
-
-              <Show when={props.session.worktree_path}>
-                <UiButton
-                  variant="outline"
-                  size="lg"
-                  class="w-full"
-                  disabled={actionBusy()}
-                  onClick={handleCleanupWorktree}
-                >
-                  Cleanup Worktree
-                </UiButton>
-              </Show>
-
-              <UiButton
-                variant="destructive"
-                size="lg"
-                class="w-full"
-                disabled={actionBusy()}
-                onClick={openDeleteConfirm}
-              >
-                Delete Session
-              </UiButton>
             </div>
           </div>
         </div>
