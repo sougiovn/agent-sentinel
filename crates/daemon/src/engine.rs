@@ -859,6 +859,7 @@ impl SentinelEngine {
                 &t.description,
                 &cwd,
                 &cfg.jira.mode,
+                &sid,
             );
             match self
                 .agents

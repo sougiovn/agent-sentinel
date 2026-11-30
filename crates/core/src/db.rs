@@ -734,15 +734,20 @@ impl Store {
                 params![id, url, agent.as_str(), session_id, cwd, now_ms],
             )?;
         }
+        // A PR handed off with `sentinel watch` carries the agent's own session id
+        // ($CLAUDE_CODE_SESSION_ID, $CODEX_THREAD_ID). Recording it as the native id makes the
+        // first delivery `session/load` that conversation instead of starting an empty one; for
+        // ids the agent doesn't know, the load fails and the runtime falls back to a new session.
         tx.execute(
             r#"
-            INSERT INTO sessions (session_id, agent, cwd, model, effort, runtime_kind, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, 'acp', ?6, ?6)
+            INSERT INTO sessions (session_id, agent, cwd, model, effort, runtime_kind, native_session_id, created_at, updated_at)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'acp', ?1, ?6, ?6)
             ON CONFLICT(session_id) DO UPDATE SET
               agent = excluded.agent,
               cwd = excluded.cwd,
               model = COALESCE(excluded.model, sessions.model),
               effort = COALESCE(excluded.effort, sessions.effort),
+              native_session_id = COALESCE(sessions.native_session_id, excluded.native_session_id),
               updated_at = excluded.updated_at
             "#,
             params![session_id, agent.as_str(), cwd, model, effort, now_ms],
@@ -2288,5 +2293,24 @@ mod tests {
         assert!(store.delete_room("room-1").unwrap());
         assert!(store.list_room_messages("room-1").unwrap().is_empty());
         assert!(store.delete_bot("bot-1").unwrap());
+    }
+
+    #[test]
+    fn handed_off_session_resumes_its_own_conversation() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_pr("github.com/a/b#1", "https://github.com/a/b/pull/1", AgentKind::Claude, "claude-sid", "/r", 1, None, None)
+            .unwrap();
+        let s = store.get_session("claude-sid").unwrap().unwrap();
+        assert_eq!(s.native_session_id.as_deref(), Some("claude-sid"));
+
+        store
+            .update_session_runtime_state("claude-sid", "idle", false, Some("acp-native"), None, 2)
+            .unwrap();
+        store
+            .upsert_pr("github.com/a/b#2", "https://github.com/a/b/pull/2", AgentKind::Claude, "claude-sid", "/r", 3, None, None)
+            .unwrap();
+        let s = store.get_session("claude-sid").unwrap().unwrap();
+        assert_eq!(s.native_session_id.as_deref(), Some("acp-native"));
     }
 }
