@@ -31,7 +31,8 @@ Follow the install steps in the [README](../README.md#install) on the server. Th
 
 ```sh
 cargo build --release -p sentinel-daemon -p sentinel-cli
-(cd apps/pwa-ui && bun install && bun run build)        # → apps/pwa-ui/dist
+bun install                                            # once, at the repo root (Bun workspace)
+(cd apps/pwa-ui && bun run build)                      # → apps/pwa-ui/dist
 ln -s "$PWD/target/release/sentinel" "$PWD/target/release/sentinel-daemon" ~/.local/bin/
 ```
 
@@ -136,7 +137,8 @@ sentinel --host https://<host>.<tailnet>.ts.net --token "$SENTINEL_SERVER_TOKEN"
 ```sh
 git pull
 cargo build --release -p sentinel-daemon -p sentinel-cli
-(cd apps/pwa-ui && bun install && bun run build)
+bun install
+(cd apps/pwa-ui && bun run build)
 systemctl --user restart sentinel
 ```
 

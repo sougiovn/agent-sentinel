@@ -27,6 +27,7 @@ This page describes what Sentinel does today and how each part behaves. The [REA
 - [The daemon](#the-daemon)
 - [HTTP API](#http-api)
 - [CLI reference](#cli-reference)
+- [Desktop app and PWA](#desktop-app-and-pwa)
 - [Configuration](#configuration)
 - [Data on disk](#data-on-disk)
 - [Agent skill](#agent-skill)
@@ -408,7 +409,7 @@ Sentinel can show sessions of a terminal multiplexer you already use, and open t
 
 ## Remote hosts
 
-The desktop app and the CLI can work with other Sentinel daemons (`crates/daemon/src/remotes.rs`, config `remotes`).
+The apps and the CLI can work with other Sentinel daemons (`crates/daemon/src/remotes.rs`, config `remotes`).
 
 - **Transports:** `http` connects to `url` directly (for example a Tailscale Serve URL). `ssh_tunnel` runs `ssh -N -L 127.0.0.1:<free port>:127.0.0.1:<remotePort> <sshTarget>` with `BatchMode=yes` and keep-alives, and uses `http://127.0.0.1:<free port>`. `remotePort` defaults to 47821.
 - **Token:** the value of the environment variable named in `tokenEnv` when it is set, else `token`.
@@ -551,14 +552,14 @@ Commands other than `start`, `restart` and `watch` need a running daemon and fai
 
 ## Desktop app and PWA
 
-Sentinel has two graphical frontends. Both are SolidJS apps that talk to `sentinel-daemon` over HTTP (`/api/*`) and WebSocket (`/ws`, `/ws/terminals/{id}`). Neither replaces the daemon: closing the window or the browser tab does not stop agents, terminals or pollers.
+Sentinel has one graphical UI, `packages/ui-kit`, shipped two ways. Both talk to `sentinel-daemon` over HTTP (`/api/*`) and WebSocket (`/ws`, `/ws/terminals/{id}`), and neither replaces the daemon: closing the window or the browser tab does not stop agents, terminals or pollers.
 
-| Frontend | Source | Shown in | Layout |
-| --- | --- | --- | --- |
-| Desktop app | `apps/desktop-ui`, shell in `crates/desktop` | Tauri window | Wide, one top bar with seven views and a terminal drawer |
-| PWA | `apps/pwa-ui` | Phone or tablet browser, or an installed home-screen app | Mobile-first, four bottom tabs and full-screen chat views |
+| App | Source | Shown in |
+| --- | --- | --- |
+| Desktop app | `apps/desktop-ui`, shell in `crates/desktop` | Tauri window (macOS, Linux) |
+| PWA | `apps/pwa-ui` | Phone, tablet or desktop browser, or an installed home-screen app |
 
-The two apps are separate codebases and do not have the same features. [What only one of them has](#what-only-one-frontend-has) lists the differences.
+Both apps have the same views and features. What differs is only what the platform provides: the desktop app finds and starts the local daemon and sends OS notifications; the PWA stores a token, receives Web Push and installs to the home screen. The layout depends on the window width, not on the app: a phone gets the narrow layout, a wide browser window or a landscape tablet gets the wide one, and so does a desktop window resized below 1024 px wide (its minimum is 960 px).
 
 ### Connecting to the daemon
 
@@ -568,9 +569,10 @@ Every request carries the token as `Authorization: Bearer <token>` and as a `?to
 
 Desktop app:
 
-- The Tauri shell attaches to the daemon for its `SENTINEL_HOME` (default `~/.config/sentinel`). If none is running it starts `sentinel-daemon --listen 127.0.0.1:0` detached with `setsid`, waits up to 10 seconds, and reads `daemon-connection.json`.
+- At launch, the Tauri shell attaches to the daemon for its `SENTINEL_HOME` (default `~/.config/sentinel`). If none is running it starts `sentinel-daemon --listen 127.0.0.1:0` detached with `setsid`, waits up to 10 seconds, and reads `daemon-connection.json`.
 - Before starting the daemon it reads `PATH` from your login shell, since an app opened from Finder only gets `/usr/bin:/bin:/usr/sbin:/sbin` and the daemon would not find `gh`, `claude` or `npx`.
-- At startup the UI asks the shell for that URL and token and sends every local request straight to the daemon. If the shell couldn't reach or start the daemon, the window shows the reason (for example, a daemon started by an older CLI without an HTTP listener: run `sentinel restart`).
+- The UI asks the shell for the daemon's URL and token, and asks again after every lost connection, since a restarted daemon has a new port and token. The shell reads `daemon-connection.json` fresh each time and never starts a daemon on its own after launch: a daemon you stopped stays stopped until you press **Start daemon**.
+- If the daemon isn't running at startup, the window shows the reason with **Start daemon** and **Retry**, and keeps looking in the background. A daemon started by an older CLI without an HTTP listener is reported as such: run `sentinel restart`.
 - Opened in a plain browser instead (`bun run dev` in `apps/desktop-ui`, port 5173), the UI uses relative `/api/...` and `/ws` paths, proxied to `SENTINEL_DAEMON_URL` (default `http://127.0.0.1:47821`), and takes the token from a `?token=` query parameter or the `localStorage` key `sentinel_token`.
 
 PWA:
@@ -580,10 +582,23 @@ PWA:
 - Token handling, in order:
   1. If the page URL has `?token=<token>`, the PWA stores it in `localStorage` under `sentinel_pwa_token` and removes the parameter from the address bar.
   2. Every request reads the token from `localStorage`.
-  3. If the daemon answers 401, the PWA shows a full-screen "enter your access token" form. The value you submit is stored and the connection is retried.
-  4. More › PWA & Push Settings has a field to replace or clear the stored token.
+  3. If the daemon keeps answering 401, the PWA shows a full-screen "enter your access token" form. The value you submit is stored, checked against `/api/status`, and the connection is retried.
+  4. Settings › This device has a field to replace or clear the stored token.
 - The token is not stored in the page URL, but it is in plain `localStorage` on that device.
-- The PWA reconnects its WebSocket and refreshes all data when the app returns to the foreground, regains focus, or the network comes back.
+
+#### Reconnecting
+
+Both apps recover from a daemon restart or a dropped network on their own:
+
+- When the event stream closes, a request gets no answer, or a request gets 401, the app looks for the local daemon again: it asks the platform for the address (the desktop shell re-reads `daemon-connection.json`; the PWA uses the page's origin and stored token), then probes `GET /api/status`. Attempts back off 1 s, 2 s, 4 s, 8 s, then every 10 s.
+- While it retries, a banner reads **Reconnecting…**, or **Daemon not running · retrying** when nothing answers (a proxy answering 5xx counts as not running). On the desktop the second banner has **Start daemon**. The sidebar's connection badge turns red ("offline" or "daemon down").
+- Once the daemon answers, the app reopens the event stream and fetches everything again, including the open session or room. The lists and the open chat stay on screen meanwhile.
+- The token screen appears only if 401 persists with the address and token the platform just resolved. In the desktop app, which gets its token from the shell, that screen says to run `sentinel restart` and offers Retry.
+- Returning to the app (tab visible again, window focus, network back online) retries at once instead of waiting for the next step, and refetches, since a backgrounded tab or a suspended iOS PWA misses events.
+- A remote host's event stream retries on its own with the same backoff.
+- Until the daemon has answered once, the app shows "Connecting to the daemon…", then the error screen described above.
+
+If the daemon's protocol version differs from the one the app was built against, a **Protocol mismatch** banner shows both versions and which side to update (an older daemon: update it and run `sentinel restart`; an older app: update or reload it).
 
 #### Hosting under a subpath
 
@@ -592,307 +607,281 @@ Build with `VITE_BASE_PATH` to serve the PWA from a subpath, for example `VITE_B
 - asset URLs, the service worker scope, the manifest `id`, `start_url` and `scope`;
 - the paths the app calls: `<base>api/...` and `<base>ws`.
 
-The daemon serves everything at `/`, so the proxy in front of it must strip the prefix before forwarding. The Vite dev server does this itself (`SENTINEL_DAEMON_URL` selects the target). With the default base `/`, nothing needs stripping. More › PWA & Push Settings shows the base path the build was made with.
+The daemon serves everything at `/`, so the proxy in front of it must strip the prefix before forwarding. The Vite dev server does this itself (`SENTINEL_DAEMON_URL` selects the target). With the default base `/`, nothing needs stripping. Settings › This device shows the base path the build was made with.
 
-### Desktop app
-
-#### Window layout
-
-A top bar and the active view fill the window. The top bar, left to right:
-
-- Connection badge: green with the daemon PID when the event WebSocket is up, red "offline" when it is down. The socket reconnects every 1.5 seconds.
-- Host switcher (see [Remote hosts](#remote-hosts)). It is amber when a remote host is active.
-- View tabs: Sessions, PRs, Tickets, Routines, Repos, Agents & Mux, Settings. Badges show counts: sessions plus pending approvals, watched PRs plus open human comments, tickets, and invalid routines.
-- On the right: an approvals button (shown only while approvals are pending), a bell button to enable desktop notifications (shown only while the browser permission is undecided), the command palette button, Terminal (show or hide the drawer, with the open terminal count), `+ Shell`, and `+ New Session`.
-
-An error banner appears under the top bar when a request fails, with a "dismiss" link. Daemon notifications appear as toasts in the bottom-right corner for 6.5 seconds (at most five at a time). If the browser permission is granted they also appear as system notifications. Clicking one jumps to its session or opens its URL.
-
-The first session and PR in each list are selected automatically on load.
-
-#### Sessions view
-
-The left column is the session list. It is grouped by working directory (folder name as the group label, full path on hover). Sessions whose linked tickets are all `done` and that have no linked PR move into a collapsible "Done" group. Each row shows the title, status, a paused badge, the agent, a pending approvals count, the worktree branch, linked PR numbers and ticket keys, and the evaluator spend. The `×` on a row stops and removes the session. The filter box matches title, path, agent and session ID. `+ New` opens the [new session dialog](#new-session-dialog).
-
-Under the sessions is a Terminals list with a `+ Shell` button. Click a terminal to open it in the drawer, and use `×` to kill it.
-
-The right pane shows the selected session:
-
-- Header: title, status, permission mode switch (`ask`, `auto_edit`, `auto_all`), worktree branch, model, evaluator cost, and the working directory.
-- Chat / Diff switch.
-- Buttons: Cleanup Worktree (only for isolated-worktree sessions), Pause or Resume, `+ Shell` (opens a shell in the session's directory), Cancel Turn (only while the session is running), and Stop (stops and removes the session).
-- Linked PRs and tickets as buttons that jump to the PR or the Tickets view.
-- The last error, if any.
-- Pending approvals for the session, each with its tool input and one button per option the agent offered, plus Deny.
-- Chat: the timeline as plain text. It shows your messages, the agent's messages, collapsed "Thought" blocks, tool calls (title, kind, status, raw input and a collapsible output), permission requests (pending, resolved with the chosen option, or denied), "Turn finished" lines, and errors. The composer is a text box with a Send button. Cmd/Ctrl+Enter also sends. Send is disabled while the session is starting or has exited.
-- Diff: the [diff viewer](#diff-viewer) for the session's directory.
-
-#### PRs view
-
-The toolbar shows the number of watched PRs and the total evaluator spend. **Refresh Now** asks the daemon to poll every watched PR and ticket. If the daemon refuses because of its cooldown, a banner shows the message and the retry delay.
-
-- The left list groups PRs by repository. Each entry shows the number, title, status, a Merge Conflict badge, the open human comment count, a paused badge, the agent, the evaluator cost and run count, and when it was last checked.
-- The right pane for the selected PR has a link to GitHub, status, merge state, open human comment count, base branch, evaluator cost, and last check time. Buttons: Jump to Session, Check Now (poll this PR only), and Unwatch.
-- **Human Comments & Drafts** lists the human review comments Sentinel tracks, with a "Show resolved" toggle. Each comment shows its kind, file and line, a link to GitHub and its resolved state. You can edit the draft summary, the change made and the draft reply, then Save Draft. You can also Copy Reply to the clipboard and Mark Resolved or Reopen the comment. Sentinel never posts these replies to GitHub. This matches [Human comments](#human-comments).
-- **Event History** lists the events logged for the PR with their JSON detail.
-- **+ Watch PR** opens a dialog. You pick PRs from your open GitHub PRs (with a filter box) and/or paste PR URLs or refs separated by commas or newlines. Then choose the agent, the working directory, and two checkboxes: include existing comments and checks, and start an agent session immediately. Results are listed per PR. The dialog closes only if every PR succeeded.
-
-#### Tickets view
-
-Lists the tickets Sentinel picked up from Jira. The header shows the count, whether Jira polling is enabled with its label, and when the next poll is due. A filter switches between all, active and done tickets (done means the last status is `done`).
-
-- **Poll Jira Now** polls immediately and reports the keys picked up.
-- Each ticket shows its key (linked to Jira), status, the PR it is linked to (click to jump to the PR), when it was picked up, its summary, the last reason, and its working directory.
-- Jump to Session opens the session working on the ticket. Dismiss stops tracking the ticket.
-- A Jira error from the last poll is shown in a banner.
-
-#### Routines view
-
-Lists routines from the daemon, with the routines status in the header. Each routine shows its ID, whether its file is valid, enabled or disabled, its current status, description, schedule (or "none"), directory, last and next run, and its config error if invalid. **Run Now** triggers it (disabled for an invalid routine). When a run starts, a notice offers "Open Session". Jump to Session opens the routine's current session. A Recent Runs table lists start time, manual or cron, status, reason, and the session of each run.
-
-#### Repos view
-
-Shows the repositories found under the configured repo roots, with the roots in the header. **Rescan** looks again. Each repository card shows its path, remote, scan error if any, and its worktrees. Each worktree shows the branch (or the detached head), badges for main, locked and prunable, and the PRs and tickets linked to it. Per worktree:
-
-- **Diff** opens the [diff viewer](#diff-viewer) for that worktree in a dialog.
-- **+ ACP Session** opens the new session dialog with that directory.
-- **+ Shell** opens a terminal in that directory.
-
-#### Agents & Mux view
-
-Two sections, with a Refresh Diagnostics button.
-
-- **Agents Diagnostics**, one card per agent (Antigravity, OpenCode, Codex, Claude Code): whether the CLI was found, its path and version, whether the ACP adapter is ready and installed, and an install hint. If the adapter can be installed automatically, **Install Adapter** runs the install and shows its output. Two fields override the CLI command and the ACP command. **Save Override** stores them. **Reset ACP** clears the ACP override.
-- **Multiplexer Power-Ups**: for each of Rex, Herdr, hc and tmux, whether it is available, whether it can be embedded, and its live external sessions. **Attach in Embedded Terminal** opens the multiplexer, or one of its sessions, as a terminal in the drawer. **Rescan Multiplexers** looks again.
-
-#### Settings view
-
-Edits the daemon config. Changes apply only after **Save Config**, which writes the config and applies it. **Reload** re-reads the file from disk. An "unsaved changes" badge and a "config error" badge show the state. Tabs and sections:
-
-| Tab | Sections |
-| --- | --- |
-| General | Runtime & Polling (runtime mode `embedded` or `mux`, legacy multiplexer, PR poll interval, at least 30 seconds); Evaluator (model, budget, failed CI log lines); Agents (command, extra args, ACP adapter override); Spawn & Concurrency; Notifications |
-| Pull Requests | Watcher Rules (ignored authors, failing CI conclusions); New Watch Defaults & Repo Roots; Prompt Templates |
-| Jira | Jira Integration: enabled, poll interval (at least 60 seconds), pick-up statuses, final statuses |
-| Routines | Routines Scheduler: enabled, tick interval (10 to 300 seconds) |
-
-#### Command palette
-
-Cmd/Ctrl+K opens it, and pressing the same keys again closes it. The search box matches every word you type against the item's group, title, subtitle and keywords. Arrow Up and Arrow Down move through the list (they wrap), Enter runs the highlighted item, Esc closes it. Mouse hover also highlights an item.
-
-| Group | Items |
-| --- | --- |
-| Actions | New ACP Session, New libghostty Shell, Refresh All PRs (polls PRs and tickets), Show or Hide Terminal Drawer, Open Approvals Inbox (with the pending count), Switch Host / Manage Remote Hosts |
-| Views | Go to Sessions, PRs, Tickets, Routines, Repos, Agents & Mux, Settings |
-| Sessions | Every session, by title, with agent, directory, branch and status or approval count |
-| Terminals | Every terminal, with its directory and running or exited |
-
-#### Approvals inbox
-
-A panel on the right side of the window. Open it from the top bar button (shown only while approvals are pending) or from the palette. It lists the pending permission requests across all sessions, oldest first, with a pending count in its header ("All clear" when empty). Each entry shows the session title and agent, the age of the request, the tool title and its raw input as JSON. **Jump to Session** closes the panel and opens the session. One button per option the agent offered resolves the request. **Deny** cancels it. Buttons are disabled while the request is being resolved.
-
-#### Diff viewer
-
-Used in the Sessions view (Diff tab) and in the Repos view (dialog). It shows the changes in a directory.
-
-- Scope: working tree, staged, or branch (changes against the base branch).
-- View: unified or split.
-- A file list on the left with a filter box. Each file shows its status and, outside the branch scope, a Stage or Unstage button. Refresh reloads the list. Clean directories show a "Clean" badge. Binary files are not rendered.
-- When a PR is linked to the session or worktree, its human review comments are shown inline at their line, with their draft reply. Comments that are not tied to a line are shown at file level.
-- Keys `j` and `k` select the next and previous file when focus is not in a text field. See [Keyboard shortcuts](#keyboard-shortcuts).
-
-#### Terminal drawer
-
-A resizable panel at the bottom of the window. The Terminal button, `+ Shell`, the palette, attaching a multiplexer and creating a PTY session open it. It has one tab per terminal (title and a `×` to kill it), a `+ Tab` button that opens a new shell, and Hide. With no terminal open it offers "Launch Shell". Each tab is a terminal emulator connected to `/ws/terminals/{id}`, which sends your keystrokes and the pane size to the daemon. A new shell starts in the selected session's directory. Closing the drawer does not stop the shells.
-
-#### New session dialog
-
-Opened from `+ New Session`, the sidebar `+ New`, the palette, or a worktree's `+ ACP Session`. Fields:
-
-| Field | Behaviour |
-| --- | --- |
-| Runtime Mode | `acp` for a structured session with a timeline, tool calls and inline approvals. `pty_tui` runs the agent's own CLI in an embedded terminal (it appears in the drawer, not as a session) |
-| Agent | One of the agents the daemon reports. Each shows its command and "ready" or "missing" |
-| Permission Mode | `ask`, `auto_edit` or `auto_all`. ACP only |
-| Working Directory | Required |
-| Isolate in Git Worktree | Creates a fresh branch and git worktree for the session. The branch name is optional and defaults to `sentinel/<auto>` |
-| Title | Optional |
-| Model, Effort | Optional, ACP only. Blank means the agent's default |
-
-The dialog starts with the working directory of the selected session. When there is none, it starts with `~` (your home directory; the daemon expands `~`).
-
-#### Remote hosts
-
-The host switcher in the top bar opens the Remote Hosts dialog. It lists the Local Daemon and every configured remote, and Refresh re-reads their state.
-
-- **Use** on a remote connects it if needed, fetches its token from the local daemon, and switches the whole app to it. All lists are cleared and loaded again, the event WebSocket reconnects, and the top bar shows the remote's name in amber. Switch back with the Local Daemon entry.
-- **Connect** and **Disconnect** open and close the remote's connection (disconnecting the active remote switches back to local). **Delete** removes the configuration.
-- Each remote shows connected or disconnected, whether it has a token, the remote daemon version, the effective URL, and for SSH tunnels the target and local tunnel port.
-- **Add Remote Host** takes an ID, a display name, and a transport. `http` needs a base URL (for example a Tailscale URL). `ssh_tunnel` needs an SSH target (`user@host`) and the remote port. Authentication is a token environment variable name (recommended) or an inline token.
-
-The local daemon stores and manages the remote definitions and opens SSH tunnels. The app then talks to the remote's URL directly with its token.
-
-#### Keyboard shortcuts
-
-These are all the shortcuts the desktop app defines.
-
-| Keys | Where | Action |
-| --- | --- | --- |
-| Cmd/Ctrl+K | Anywhere | Open or close the command palette |
-| Arrow Up / Arrow Down | Command palette | Move the selection, wrapping at the ends |
-| Enter | Command palette | Run the selected item |
-| Esc | Command palette | Close it |
-| Cmd/Ctrl+Enter | Session prompt box | Send the prompt |
-| `j` / `k` | Diff viewer (not in a text field, no Cmd/Ctrl/Alt) | Next or previous file in the filtered list |
-
-Other dialogs close with Esc through the UI library's dialog behaviour. There are no shortcuts for switching views.
-
-### PWA
-
-#### Installing it
+#### Installing the PWA
 
 Open the daemon URL in the phone's browser first. Web Push needs HTTPS and a browser with service worker and push support.
 
-- iPhone or iPad: in Safari, tap Share, then Add to Home Screen, and open Sentinel from the home screen. iOS only allows Web Push for installed home-screen apps. When the app runs in a normal Safari tab, More › PWA & Push Settings shows this hint.
-- Android: use the browser's install or "Add to Home screen" action. The manifest names the app "Sentinel" and opens it standalone.
+- iPhone or iPad: in Safari, tap Share, then Add to Home Screen, and open Sentinel from the home screen. iOS only allows Web Push for installed home-screen apps; in a normal Safari tab, Settings › This device shows this hint.
+- Android: use the browser's install or "Add to Home screen" action. The manifest names the app "Agent Sentinel" (short name "Sentinel") and opens it standalone.
 
-The service worker (`sw.js`, scope `VITE_BASE_PATH` or `/`) only handles push notifications and notification clicks. It does not cache anything, so the app does not work offline.
+The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) only handles push notifications and notification clicks. It does not cache anything, so the app does not work offline.
 
-#### Bottom tabs
+### Layout
 
-| Tab | What it does |
+**Wide** (1024 px and up): a sidebar on the left and a header bar over the active view.
+
+- Sidebar: the connection badge (green with the daemon PID while the event stream is up, red "offline" or "daemon down" while it isn't), one entry per view with a count badge, and the host switcher at the bottom (amber while a remote host is active; see [Remote hosts](#remote-hosts-in-the-apps)).
+- Header, right to left: **+ New Session**, **+ Shell**, **Terminal (N)** (show or hide the terminal drawer, with the number of open terminals), the command palette button (⌕ with ⌘K or Ctrl K), and an amber **N Approvals** pill while approvals are pending, which opens the Approvals view.
+- List/detail views (Sessions, PRs, Tickets, Routines, Repos) show the list and the selected item side by side. The diff viewer and the session and room chats have a Chat / Diff / Term switch in their header.
+- Toasts appear in the bottom-right corner.
+
+**Narrow** (below 1024 px): no header bar; each view has its own. Bottom tabs: **Sessions**, **Approvals**, **PRs**, **Tickets** and **More**. More opens a sheet with buttons for the command palette and a new session at the top, then the other views: Routines, Repos, Agents & Mux, Settings and Hosts. A tab shows its view's count badge; More shows the sum of the views under it.
+
+- A selected item is pushed over its list, with a back button, a swipe from the left and the system back gesture to close it. The bottom tabs hide while it is open. The list stays mounted, so its scroll position is kept.
+- Tapping the active tab again goes back to its list.
+- Chats switch to Diff and Terminal from their Actions drawer, and show a "Back to chat" bar while one of them is open.
+- Toasts, the offline banner and the protocol banner float at the top.
+
+Views and their badges:
+
+| View | Badge | What it shows |
+| --- | --- | --- |
+| Sessions (◈) | none | Sessions and rooms, with the open session's chat |
+| Approvals (✓) | pending approvals | Permission requests across all sessions |
+| PRs (⇄) | open human comments | Watched PRs, their human comments and drafts, and their history |
+| Tickets (▤) | none | Tickets Sentinel picked up |
+| Routines (⏱) | invalid routines (red) | Routines and their runs |
+| Repos (▦) | none | Repos and worktrees under the repo roots |
+| Agents & Mux (◉) | none | Agent diagnostics and multiplexer power-ups |
+| Settings (⚙) | config error (red) | The daemon config, and this device's token, push and info |
+| Hosts (⌂), narrow only | hosts in error (red) | Local daemon and remote hosts; wide screens reach it from the sidebar's host switcher |
+
+#### Deep links
+
+The URL hash follows what is on screen, so a link opens the same place, the browser's back goes back, and a reload keeps your place:
+
+| Hash | Opens |
 | --- | --- |
-| Sessions | The session and room list, with search and the entry points to create sessions, rooms and bots |
-| Approvals | Pending permission requests across all sessions. A badge shows the count |
-| PRs | Watched PRs and their human review comments |
-| More | Repos, Tickets, Routines, Agents & Mux, Remote Hosts, PWA & Push Settings |
+| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `tickets`, `routines`, `repos`, `agents`, `settings`, `remotes` |
+| `#/session/{id}` | A session in the Sessions view (`#/sessions/{id}` also works) |
+| `#/room/{id}` | A room in the Sessions view (`#/rooms/{id}` also works) |
+| `#/prs/{id}` | A PR (its id is `host/owner/repo#n`) |
+| `#/tickets/{key}` | A ticket |
+| `#/routines/{id}` | A routine |
+| `#/repos/{path}` | A repo, by its path |
 
-Tapping the active More or PRs tab again returns to its list. The Android back button or browser back gesture closes, in order: a fullscreen terminal, an open session, an open room, a More sub-page, an open PR.
+Opening an item from a list adds a history entry, so back closes it; picking another item while one is open replaces that entry. Each view remembers its selection while you switch tabs. Notifications use the same links: a toast's **Open Session** or **Open** button, a tapped Web Push while the PWA is open, and the daemon's push URLs.
 
-#### Sessions tab
+#### Notifications and toasts
 
-Rooms and sessions are listed together, newest activity first, grouped by folder name. Exited sessions move into a collapsed "Done" group. The search box matches rooms, sessions, bots and repos. Each row has a delete button. Deleting a session stops its agent and removes it, and when it has an isolated worktree you can choose to remove the worktree too. Deleting a room stops its bots and removes it. A button in the header opens the [bots manager](#bots-and-rooms), and another starts a new session or room.
+Daemon notifications (`approvalNeeded`, `turnFinished`, the room ones) appear as toasts, at most five at a time, each for 6.5 seconds. A toast has **Open Session** (or **Open** for another in-app link, **Open Link** for a URL) and a dismiss button; errors are red. When the window is in the background or unfocused, the desktop app also shows an OS notification through Tauri (it asks for permission the first time). The PWA uses [Web Push](#web-push-in-the-pwa) instead.
 
-The new session sheet has three modes: a 1:1 ACP session, a bot room, and a PTY terminal. The working directory is required. It can be picked from the repositories and worktrees the daemon found. ACP and PTY modes take an agent, a permission mode and an optional isolated worktree with a branch name. Room mode takes the bots to include and the maximum bot hops. The sheet has no model or effort field. The model is changed from inside the session.
+### Sessions view
 
-#### Approvals tab
+The list, newest activity first, grouped by working directory (folder name as the group label, full path on hover). Rooms are listed with the sessions. A session that has exited, or has no linked PR and only `done` tickets, moves into a collapsed **Done** group. The header shows the count, the active host (green while the event stream is up), **🤖 Bots** (the [bots manager](#bots-and-rooms)), **↻** (refetch everything) and **+ New**. The search box matches a session's title, directory, agent, ID and worktree branch, and a room's title, directory and members.
 
-One card per pending request, oldest first. A card shows the agent, the session title, the tool title, the age, and the tool's raw input behind an "Inspect tool input" toggle. One button per option the agent offered resolves the request, and Deny cancels it. "Open Chat" jumps to the session.
+- Session row: status, title, agent (and runtime when not ACP), worktree branch, paused, pending approvals, queued prompts, linked PRs (amber when they have open human comments) and ticket keys (green when done), evaluator spend, the last error, and a delete button.
+- Room row: title, last message, bot count, the running bot, "handoff paused" or "paused", approvals, member chips, and a delete button.
+- Deleting a session stops its agent and deletes it with its history. When it has an isolated worktree you can tick **Also remove isolated git worktree** (best effort; the session is deleted either way). Deleting a room stops its bots and deletes it and its log; the bots themselves are kept.
 
-#### PRs tab
+On wide screens the most recently active session opens automatically when none is selected. With nothing to show, the detail pane offers **+ New agent session**.
 
-Lists the watched PRs with number, title, status, open human comment count, merge state and last check time. **Refresh** polls all PRs. Tap a PR to open its detail as a full-screen page. It lists the human review comments, each with an "Edit Draft" box for the summary and reply (Save Draft) and Mark Resolved or Reopen. The "Chat" button opens the PR's session. The PWA cannot watch or unwatch PRs, poll a single PR, or show the event history.
+### Session chat
 
-#### More tab
+The header has the title (tap it for the [session info sheet](#session-info-sheet)) with agent, status, model and effort, worktree branch and a paused badge, and a round button whose ring shows how full the context window is (amber from 70%, red from 90%). That button opens the Actions drawer. On wide screens the header also has the permission mode switch (`ask`, `auto_edit`, `auto_all`) and the Chat / Diff / Term switch. Linked PRs and tickets show as chips that jump to them.
 
-- **Repos & Worktrees**: repositories and worktrees, with a Diff button (opens the diff viewer) and a button to start a session in that directory.
-- **Tickets**: active Jira tickets, with a Check button (polls Jira), Open Session and Dismiss.
-- **Routines**: routines with Run Now.
-- **Agents & Mux**: agent diagnostics with Install Adapter, and multiplexers with Attach, which opens the attached terminal full screen. There is no field for overriding agent commands.
-- **Remote Hosts**: lists remotes with Use, Connect, Disconnect and Delete, a Switch to Local button, and an Add Remote Host form (HTTP or SSH tunnel, URL or SSH target and port, token). Switching host clears all data and reconnects, like the desktop app.
-- **PWA & Push Settings**: see [Web Push](#web-push).
-
-Each sub-page opens full screen and closes with a right swipe or the back button.
-
-#### Session chat
-
-Tapping a session opens a full-screen chat. The header has a back arrow, the title (tap it for session details), the agent, status and active model with its effort, a paused badge, and a round button on the right that shows how full the context window is. That button opens the Actions drawer.
+Actions drawer (round button, or swipe left on the chat): **View diff**, **Terminal** (a green dot means a shell is attached), **Back to chat** while one of those is open, and the permission mode.
 
 Timeline:
 
-- Agent messages are rendered as markdown: headings, bold, italic, strikethrough, inline code, fenced code blocks with a copy button, ordered and unordered lists, block quotes, tables, horizontal rules, and links (opened in a new tab). File paths with a line reference are shown as chips that copy the path when tapped.
-- Consecutive thoughts, tool calls and permission requests are folded into one "activity group" line that summarises counts and the running or failed steps. Tapping it opens an "Agent Steps" sheet with each step, with an expand-all control.
-- Images you attached show as thumbnails that open in a lightbox.
-- A "Latest" button appears when you scroll up. New output keeps the view pinned to the bottom only while you are at the bottom.
-- While the session loads, a skeleton is shown. A failed load shows a retry button.
+- Agent messages are rendered as markdown: headings, bold, italic, strikethrough, inline code, fenced code blocks with a copy button, ordered and unordered lists, block quotes, tables, horizontal rules, and links (opened outside the app). File paths with a line reference are shown as chips that copy `path:line` when tapped.
+- Consecutive thoughts, tool calls and permission requests are folded into one activity line that summarises the counts, failures and the running step. Tapping it opens an **Agent steps** sheet with each step, collapsible input and output, and **Expand all**.
+- Your messages show attached images as thumbnails that open in a lightbox. "Turn done" lines mark the end of each turn; errors show in red.
+- **↓ Latest** appears when you scroll up; new output keeps the view pinned to the bottom only while you are at the bottom.
+- While the session loads, a skeleton is shown. A failed load shows **Retry**. A session in an error state offers Retry and Delete session.
 
-Approvals: pending permission requests for the session are pinned above the composer, with a button per option the agent offered and a Deny button.
+Approvals for the session are pinned above the composer (see [Approvals](#approvals)).
 
 Composer:
 
-- Type a message. The Enter key adds a new line, and Cmd/Ctrl+Enter sends. The send button reads "Send", or "Queue" while the agent is working.
-- Image attachments: the paperclip button, or pasting an image. At most eight images per message. PNG, JPEG, WebP and GIF are accepted. Before sending, images larger than 1600 pixels on the longest side or larger than 600 KB are resized and recompressed. GIFs up to 4 MB are sent unchanged. Each attachment has a preview and a remove button.
-- Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A tray above the composer lists queued messages with their image count. Per message you can remove it or move it back into the composer to edit it. Clear empties the queue. When the queue is paused (the agent is idle but messages remain), "Run next" starts it. The queue is held by the daemon.
-- While a turn is running, a stop button next to Queue cancels the current turn.
+- Cmd/Ctrl+Enter sends; Enter adds a new line. The button reads **Send**, or **Queue** while the agent is working.
+- Images: the attach button, or pasting an image. At most eight per message. PNG, JPEG, WebP and GIF up to 600 KB and 1600 px on the longest side are sent as they are, and GIFs up to 4 MB; anything else is scaled to 1600 px and recompressed as JPEG.
+- Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A tray lists queued messages; per message you can remove it or move it back into the composer to edit it. **Clear** empties the queue, and **▶ Run next** starts it when the agent is idle but messages remain. The queue is held by the daemon.
+- While a turn is running, a stop button cancels it.
 
-Session details sheet (tap the title):
+Diff and Term: Diff shows the [diff viewer](#diff-viewer) for the session's directory, with the linked PR's human comments inline. Term opens a shell in the session's directory, embedded in the chat; it stays attached when you switch back to Chat.
 
-- Model switcher and effort buttons. They appear only when the agent exposes model and thought-level options over ACP. Otherwise the sheet says that live model switching appears when the agent offers it.
-- Context window usage as a percentage bar (amber at 70%, red at 90%), and token counts: input, output, total, cache read, cache write and reasoning.
+#### Session info sheet
+
+- Model: the current model with **Change** to pick another, and thinking-level buttons. They appear only when the agent exposes model and thought-level options over ACP; otherwise the sheet says so.
+- Context window usage as a percentage bar (amber at 70%, red at 90%), cost, and token counts: input, output, total, cache read, cache write and reasoning.
 - Working directory with a copy button, agent, runtime, worktree branch and path, native session ID, and the last error.
-- Session actions: **+ Add Bots (Convert to Room)** turns the session into a room, Pause or Resume Session, Cleanup Worktree (for isolated-worktree sessions), and Delete Session.
+- **+ Add bots (convert to room)** turns the session into a room, with the session as its first bot. **Pause session** / **Resume session**, **Cleanup worktree** (for isolated-worktree sessions), and **Delete session**.
 
-Actions drawer (round button, or swipe left):
+### New session dialog
 
-- Workspace: **View Diff**, **Terminal**, and "Back to Chat" while one of those is open. A green dot on Terminal means a shell is already attached.
-- Permission mode: `ask`, `auto_edit`, `auto_all`.
+Opened from **+ New Session**, the Sessions view's **+ New**, the palette, More, or a worktree's **+ Session**. Modes:
 
-Diff and Terminal replace the chat and show a "Back to Chat" bar. The diff view has Working, Staged and Branch scopes, a changed-files picker, and a Stage or Unstage button per file. The terminal opens a shell in the session's directory, with an extra key row for Esc, Tab, Ctrl+C, the up and down arrows, and Enter. The diff and the terminal stay loaded when you switch back to chat.
+| Mode | Behaviour |
+| --- | --- |
+| 1:1 Chat | An ACP session with a timeline, tool calls and inline approvals |
+| Bot Room | A [room](#bots-and-rooms) with the bots you pick and a maximum of bot-to-bot hops (3, 6, 10 or 15; default 6) |
+| PTY TUI | The agent's own CLI in an embedded terminal; it opens in the terminal, not as a session |
 
-#### Swipe gestures
+Fields: the agent (each shows its command and "ready" or "off"), the permission mode (1:1 Chat only: Ask, Auto-Edit, Auto-All), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), an optional title, and optional model and effort for ACP sessions (blank means the agent's default). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
 
-The thresholds are in `apps/pwa-ui/src/lib/swipe.ts`.
+### Approvals
+
+The Approvals view lists pending permission requests across all sessions, oldest first ("All caught up" when empty). A card shows the agent, the session, the tool title, the age, and the tool's raw input behind **Inspect tool input**, with **Open chat →** to jump to the session. The same cards sit above the composer of the session (or room) they belong to.
+
+The buttons are exactly the options the agent offered, under the agent's own names, coloured by kind (allow green, reject red). The app sends only an option ID the agent offered, or `null` to deny: any other ID would reach the agent as a cancellation while the timeline recorded it as chosen, so there is never a made-up "Allow". A **Deny** button (`null`, which cancels the request) is added only when the agent offered no reject option of its own. A request with no options at all can only be declined.
+
+### PRs view
+
+The list groups watched PRs by repository, newest number first. Each entry shows the number, title, status, merge conflict, open human comment count, paused, agent, evaluator cost and when it was last checked. The header shows the count and total evaluator spend, **↻ Refresh** (polls every watched PR and ticket; a cooldown shows the retry delay) and **+ Watch**.
+
+- Detail: **Open on GitHub ↗**, **Check now** (this PR only) and **Unwatch**; status, merge conflict, open comments, paused; the session and ticket chips; agent, base branch, evaluator cost and runs, last check, and the last reason.
+- **Comments** tab: the human review comments Sentinel tracks, with **Show resolved**. Each shows author, kind, file and line, a GitHub link and its state, and three fields: draft summary, change made and draft reply. **Save draft**, **Copy reply** (paste it on GitHub yourself) and **Mark resolved** / **Reopen**. Sentinel never posts these replies. See [Human comments](#human-comments-and-drafts).
+- **History** tab: the events logged for the PR with their JSON detail.
+- **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent, the working directory, optional model and effort, and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch`. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
+
+The detail reloads when a poll changes the PR.
+
+### Tickets view
+
+Tickets Sentinel picked up, with an All / Active / Done filter, the label (or "polling off"), when the next poll is due, and the last poll's error. **↻ Check now** polls immediately and reports the keys picked up. A ticket shows its key, status, summary, directory and pick-up time; its detail has **Open ticket ↗**, **Dismiss** (stops tracking it), the session and PR chips, and the last reason.
+
+### Routines view
+
+Routines with the scheduler state, the routines folder and the next run. Invalid routines come first, with their error. **↻ Check** reloads them from disk. A routine's detail shows its schedule, folder, last and next run, description and definition, **▶ Run now** (disabled when invalid; offers **Open session** once started), its session, and **Recent runs** with start time, manual or cron, status, reason and session.
+
+### Repos view
+
+The repositories found under `newWatch.repoRoots`, with a filter that also matches branches, PRs and tickets, and **↻ Rescan**. A repo's detail shows its remote, any scan error and its worktrees. Each worktree shows the branch (or detached head), main, locked and prunable badges, and its linked PRs and tickets, with:
+
+- **+ Session**: the new session dialog in that directory;
+- **+ Shell**: a terminal in that directory;
+- **Diff**: the [diff viewer](#diff-viewer) for that worktree in a dialog, with the first linked PR's comments.
+
+### Agents & Mux view
+
+- **Agents**: one card per agent: whether the CLI and ACP are ready, the CLI path and version, the ACP command, whether the adapter is installed, and a hint when something is missing. **Install adapter** runs the install and shows its output. **CLI command** and **ACP command** override the defaults; **Save** stores them and **Reset ACP** clears the ACP override.
+- **Multiplexer power-ups**: Rex, Herdr, hc and tmux, whether each is available and embeddable, and its sessions. **Attach** opens the multiplexer, or one of its sessions, in a terminal.
+
+### Diff viewer
+
+Used in a session's or room's Diff, and in the Repos view.
+
+- Scope: working tree, staged, or branch vs base. Totals of files, additions and deletions.
+- File list with a filter and a List / Tree toggle. Each file shows its status, review comment count, additions and deletions, and staged/unstaged tags, with **+** (stage, in the working scope) and **−** (unstage, outside the branch scope). A clean directory says so for its scope.
+- File detail: paths, binary and truncated badges, Stage/Unstage and **Copy Path**. Hunks have sticky headers. Binary files are not rendered.
+- When a PR is linked, its human review comments appear under their line, with the draft reply; comments not tied to a line appear in a "File Review Comments" box.
+- Wide: the file list and the file side by side, unified or split view, the first file selected automatically, and `j` / `k` for the next and previous file (also ↑/↓ while focus is in the file list). Narrow: unified only; tapping a file pushes it over the list.
+
+### Terminals
+
+The terminal drawer on wide screens is a panel under the active view: 35% of the height to start, resizable between 15% and 80% by dragging its top bar. The header's Terminal button, **+ Shell**, the palette, attaching a multiplexer and starting a PTY session open it. It has one tab per terminal with **×** to kill it, **+ Tab** for a new shell, and **Hide**; with none open it offers **+ Launch Shell**.
+
+On narrow screens a terminal opens full screen over the view, with ←, **+** (another shell) and **Kill**, and pills to switch when more than one is open. It closes with ←, a swipe from the left edge or the system back gesture. An extra key row (ESC, TAB, ^C, ↑, ↓, ↵) appears on narrow and touch screens and keeps the keyboard up.
+
+Each terminal is connected to `/ws/terminals/{id}`, sends your keystrokes and its size to the daemon, and keeps 5,000 lines of scrollback. The status bar shows its state, with **Reconnect** once the stream closes. A new shell without a directory starts in the selected session's directory, else `~`. Closing the drawer or the fullscreen view does not stop the shells.
+
+### Bots and rooms
+
+A **room** puts several bots in one chat, working on one directory. A **bot** is a reusable persona. Rooms are listed with the sessions and open in the same place.
+
+Bots manager (**🤖 Bots** in the Sessions view, or from a room):
+
+- Lists the bots with avatar, handle, role, agent, permission mode and model.
+- **+ New bot** creates one. Fields: display name, handle (the `@tag`: lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the agent, optional model and effort, the default permission mode, "Can edit files" (stored, not enforced yet), an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
+- A bot can be edited or deleted.
+- **Import .md** imports the Markdown bot specs in `~/.config/sentinel/bots/*.md` and the open session's or room's folder, without overwriting existing bots.
+
+Rooms are created from the new session dialog (Bot Room) or by converting a session (session info › **+ Add bots**). Room chat:
+
+- Messages show the sender's avatar, handle and colour, the model, and chips for the bots they tagged. System messages are centred.
+- Type `@` in the composer for an autocomplete of the room's bots, filtered by handle or name; ↑/↓ moves and Enter or Tab picks. Quick buttons under the composer insert a handle in one tap, and `@all` addresses every bot. An `@` in the middle of a word or in code is ignored, so email addresses are not mentions.
+- A message with no mention stays a quiet room note. In a room with more than one bot, a message wakes only the bots it tags.
+- Reply to a message with its ↩ button or by swiping it right; replying to a bot tags it.
+- Bots take turns one at a time ("serial"). The active bot's reply streams in with its current tool. The room counts bot-to-bot hand-offs; when the count reaches the maximum (default 6), it pauses auto-handoff and shows **Continue (+N hops)**, which allows another N bot turns, and **Dismiss**, which stops the room.
+- The same composer features as session chat: images (up to eight), paste, Cmd/Ctrl+Enter to send, and a stop button while a bot is working.
+- Approvals from any bot in the room appear above the composer.
+- Room actions drawer: **View diff** and **Terminal** for the room's directory, the max hops, **Stop all active bots**, **+ Add / manage room bots**, **Edit bot personas**, **Pause room** / **Resume room** and **Delete room**.
+- Room info (tap the title): rename it, add and remove bots, and per bot its model, thinking level and permission mode.
+
+### Settings view
+
+Edits the daemon config. Changes apply only after **Save**, which writes the config and applies it; **Reload** re-reads the file from disk. An "unsaved" badge and a "config error" badge show the state, and a field the daemon rejects is marked inline. Groups (a sidebar on wide screens, a chip strip on narrow ones):
+
+| Group | Sections |
+| --- | --- |
+| General | Runtime & polling (runtime mode, legacy multiplexer, PR poll interval, at least 30 seconds); Evaluator (model, budget, failed CI log lines); one section per agent (command, extra args, ACP adapter override); Spawn & concurrency |
+| Pull requests | Watcher rules (ignored authors, failing CI conclusions); New watch defaults (repo roots, models and efforts, checkboxes); Prompt templates |
+| Tickets | Jira: enabled, CLI command, poll interval (at least 60 seconds), label, mode, working directory, pick-up statuses, transitions, final statuses, model, effort, prompt template |
+| Routines | Scheduler: enabled, tick interval (10 to 300 seconds), session and overlap policy, default model and effort, prompt template |
+| Notifications | OS notifications: enabled, method, one checkbox per event |
+| This device | Only where there is something to set (the PWA, and the desktop UI in a plain browser): the stored token (Save token, Clear), [Web Push](#web-push-in-the-pwa) (PWA only), and the host, daemon version and PID, protocol versions, Sentinel home, and for the PWA the base path and display mode |
+
+List fields take comma-separated values. Remote hosts are not in this form; saving keeps the daemon's list. See [Configuration](#configuration) for every key.
+
+### Remote hosts in the apps
+
+The host switcher (sidebar, wide) or the Hosts view (narrow, under More) lists the local daemon and every configured remote, with **Refresh** and **+ Add host**. See [Remote hosts](#remote-hosts) for how the daemon reaches them.
+
+- **Use host** connects the remote if needed, fetches its token from the local daemon, and switches the whole app to it: all lists are cleared and loaded again, the event stream reconnects, and the switcher shows the remote's name in amber. **Switch to local** (or the palette) goes back.
+- **Connect** and **Disconnect** open and close the remote's connection; disconnecting or deleting the active remote switches back to local. **Edit** changes a host (its ID is fixed), **Delete** removes it after a confirmation.
+- Each remote shows connected or not, transport, whether it has a token, the remote daemon version, the URL (or SSH target, remote port and local tunnel port), and when connected its session, terminal and PR counts, or its error.
+- The add/edit form takes an ID (letters, digits, `.`, `_` and `-`; `local` is reserved), a display name, and a transport: **SSH tunnel** (SSH target such as `me@my-server`, and the remote port, default 47821) or **HTTP(S)** (the daemon URL, for example a Tailscale URL). Authentication is none (the remote runs `--no-auth`), an environment variable holding the token (recommended), or an inline token stored in the config; editing with the inline token left blank keeps the saved one.
+
+The local daemon stores the remote definitions and opens the SSH tunnels; the app then talks to the remote's URL directly with its token. Web Push always stays with the daemon serving the PWA.
+
+### Command palette
+
+Cmd+K on macOS, Ctrl+K elsewhere, opens it from anywhere (also while typing), and the same keys close it. On narrow screens it opens as a sheet from the More sheet. The search matches every word you type against the item's group, title, subtitle and keywords. ↑/↓ move through the list (they wrap), Enter runs the highlighted item, Esc closes it, and hovering highlights an item.
+
+| Group | Items |
+| --- | --- |
+| Actions | New session, Open approvals (with the pending count), Refresh PRs and tickets, New shell, Show or Hide terminals |
+| Views | Go to each view |
+| Sessions | Every session, with agent, directory, branch and status or approval count |
+| Rooms | Every room, with its bots and directory |
+| Terminals | Every terminal, with its directory and running or exited |
+| Hosts | Switch host / manage remote hosts, Use the local daemon (while a remote is active), Use each other remote |
+
+### Keyboard shortcuts
+
+These are all the shortcuts the UI defines. "Cmd/Ctrl" is Cmd on macOS and Ctrl elsewhere.
+
+| Keys | Where | Action |
+| --- | --- | --- |
+| Cmd/Ctrl+K | Anywhere, also in text fields | Open or close the command palette |
+| Arrow Up / Arrow Down | Command palette | Move the selection, wrapping at the ends |
+| Enter | Command palette | Run the selected item |
+| Esc | Command palette, dialogs | Close it |
+| Cmd/Ctrl+Enter | Session or room composer | Send the message |
+| Arrow Up / Arrow Down | Room composer, while the `@` list is open | Move through the bots |
+| Enter or Tab | Room composer, while the `@` list is open | Insert the highlighted `@handle` |
+| `j` / `k` | Diff viewer, wide screens (not in a text field, no modifier) | Next or previous file |
+| Arrow Down / Arrow Up | Diff viewer file list, wide screens | Next or previous file |
+
+There are no shortcuts for switching views; use the palette.
+
+### Swipe gestures
+
+Touch gestures, for phones and tablets. The thresholds are in `packages/ui-kit/src/lib/swipe.ts`.
 
 | Gesture | Where | Effect |
 | --- | --- | --- |
-| Swipe right | Session chat, room chat, PR detail, More sub-pages | Goes back. The page follows your finger. It completes after about 28% of the screen width (at least 64 px, at most 110 px), or on a fast flick |
+| Swipe right | An open session, room, PR, ticket, routine, repo or diff file on narrow screens | Goes back. The page follows your finger and completes after about 28% of the screen width (at least 64 px, at most 110 px), or on a fast flick |
 | Swipe right from the left edge (first 36 px) | Fullscreen terminal | Goes back. Only the edge starts it, because the terminal needs the rest of the screen |
 | Swipe left | Session chat | Opens the Actions drawer, which follows your finger |
-| Swipe right on a message | Room chat (not from the first 28 px) | Replies to that message and tags its sender |
+| Swipe right | Actions drawer | Closes it |
+| Swipe right on a message | Room chat (not from the first 28 px) | Replies to that message and tags its sender (at 44 px) |
 
-A swipe only counts as horizontal when it moves clearly more sideways than vertically, so scrolling is not hijacked. A swipe that starts in a text field, in the terminal, or in a horizontally scrolled area is left to that element, except when it starts in the 36 px edge zone. Swipes do nothing while a dialog or sheet is open. In a session or room chat the back swipe is only active on the Chat view, not on Diff or Terminal. The room chat has no swipe to open its drawer; use the drawer button.
+A swipe only counts as horizontal when it moves clearly more sideways than vertically, so scrolling is not hijacked. A swipe that starts in a text field, in the terminal, or in a horizontally scrolled area is left to that element, except when it starts in the 36 px edge zone. Swipes do nothing while a dialog or sheet is open. In a session or room chat the back swipe is only active on Chat, not on Diff or Term.
 
-#### Bots and rooms
+### Web Push in the PWA
 
-A **room** puts several bots in one chat, working on one directory. A **bot** is a reusable persona.
+Settings › This device:
 
-Bots manager (the robot button on the Sessions tab):
-
-- Lists the bots with avatar, handle and role.
-- **New** creates a bot. Fields: display name, handle (the `@tag`, lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the ACP agent, a default permission mode, an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
-- A bot can be edited or deleted.
-- **Import .md** imports the Markdown bot specs found in `~/.config/sentinel/bots/*.md`, without overwriting existing bots.
-
-Room chat:
-
-- Messages show the sender's avatar, handle and colour. Chips under a message show which bots it tagged. System messages are centred.
-- Type `@` in the composer to get an autocomplete list of the room's bots, filtered by handle or name. Picking one inserts `@handle `. A strip of quick buttons under the composer inserts a bot's handle in one tap, and `@all` addresses every bot. The `@` is ignored in the middle of a word, so email addresses are not treated as mentions.
-- A message with no mention stays a quiet room note. In a room with more than one bot, a message wakes only the bots it tags. The empty state says so.
-- Bots take turns one at a time (the room header reads "serial"). The room counts bot-to-bot hand-offs. When the count reaches the maximum (default 6, range 1 to 50), the room pauses auto-handoff and shows a "Continue (+N hops)" card. Tapping it allows another N bot turns. The maximum can be changed from the Room Actions drawer.
-- The same composer features as session chat: images (up to eight), paste, Cmd/Ctrl+Enter to send, and a reply preview with a cancel button.
-- Approvals from any bot in the room appear above the composer.
-- Room Actions drawer: View Diff and Terminal for the room's directory, the max-hops setting, Stop All Active Bots, and **Add / Manage Room Bots**. The roster shows each bot with its model and permission mode, which can be changed per bot, and a remove button. Pause Room and Resume Room pause the whole room (the header then reads "paused").
-
-#### Web Push
-
-More › PWA & Push Settings:
-
-- **Enable Push Notifications** asks for the notification permission, subscribes the browser using the daemon's VAPID public key, and registers the subscription with the daemon under a label (iOS PWA, Android PWA or Mobile Web). The button is disabled when the browser does not support push or when the daemon reports push as disabled.
-- When subscribed, the card shows "enabled" and offers **Send Test Push** (reports how many deliveries were sent, failed or pruned) and **Unsubscribe** (removes the subscription from the daemon and the browser).
+- **Enable push notifications** asks for the notification permission, subscribes the browser with the daemon's VAPID public key, and registers the subscription with the daemon under a label (iOS PWA, Android PWA or Mobile Web). It is unavailable when the browser doesn't support push (on iOS, until the app is on the home screen) or the daemon reports push as disabled.
+- When subscribed, the card shows "enabled" and offers **Send test push** (reports how many deliveries were sent, failed or pruned) and **Unsubscribe** (removes the subscription from the daemon and the browser).
 - The card shows whether daemon push is ready and how many devices are subscribed.
-- A notification shows the daemon's title and body. Tapping it focuses an open Sentinel window and navigates to the session, or opens the app at the notification's URL.
+- A notification shows the daemon's title and body. Tapping it focuses an open Sentinel window and opens the session or room, or opens the app at the notification's URL.
 
-The same page has the stored token field and a read-only block with the daemon version and PID, the base path and the display mode (browser or standalone).
-
-### What only one frontend has
-
-Checked against the code in `apps/desktop-ui` and `apps/pwa-ui`:
-
-| Feature | Desktop | PWA |
-| --- | --- | --- |
-| Command palette, global shortcuts | Yes | No |
-| Approvals inbox | Panel, opened on demand | Tab |
-| Watch, unwatch and check single PRs, PR event history | Yes | No |
-| Agent command overrides, Save Override | Yes | No |
-| Edit the daemon config (Settings view) | Yes | No |
-| Model and effort fields when creating a session | Yes | No (change the model in the session) |
-| Rooms, bots and @mentions | No | Yes |
-| Prompt queue | Not shown | Yes |
-| Image attachments in prompts | No | Yes |
-| Markdown rendering of agent messages | No (plain text) | Yes |
-| Context window and token usage | No | Yes |
-| Live model and effort switching | No | Yes (when the agent offers it) |
-| Web Push | No (uses browser notifications and toasts) | Yes |
-| Embedded multiplexer terminals | Drawer | Full-screen |
+Subscriptions always go to the daemon serving the PWA, even while a remote host is active.
 
 ## Configuration
 

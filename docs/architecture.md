@@ -40,8 +40,8 @@ This document describes how the pieces fit together. For user-facing behaviour s
 
 - **`sentinel-daemon`** is the only long-lived process that holds state. One daemon runs per `$SENTINEL_HOME` (default `~/.config/sentinel`). If the socket already answers, a second daemon exits.
 - **`sentinel` (CLI)** is a short-lived client. `sentinel start` and every other command that needs a daemon start it detached (`setsid`) with `--listen 127.0.0.1:0` if none is running.
-- **Desktop shell** (Tauri) starts the daemon the same way if it is not running, reads `daemon-connection.json` and gives the webview the URL and token. Closing the window does not stop the daemon, so agents, terminals and pollers keep running. The bundled macOS app ships `sentinel-daemon` next to the app binary in `Contents/MacOS`.
-- **PWA** is the same daemon API used from a phone. The daemon only binds loopback; remote access is a reverse proxy in front of it (see `docs/deployment.md`). The daemon can serve the built PWA itself with `--static-dir`.
+- **Desktop shell** (Tauri) starts the daemon the same way at launch if it is not running, reads `daemon-connection.json` and gives the webview the URL and token. Closing the window does not stop the daemon, so agents, terminals and pollers keep running. The bundled macOS app ships `sentinel-daemon` next to the app binary in `Contents/MacOS`.
+- **PWA** is the same UI, built for the browser, used from a phone through the same daemon API. The daemon only binds loopback; remote access is a reverse proxy in front of it (see `docs/deployment.md`). The daemon can serve the built PWA itself with `--static-dir`.
 - **ACP agent subprocesses** are spawned by the daemon, one per `(agent kind, command)` pair, and shared by all sessions of that kind (see section 3.2).
 - **PTYs** are spawned by the daemon for embedded terminals.
 - **External tools** (`gh`, `acli`, `claude -p`, `git`, `rex`, `herdr`, `hc`, `tmux`, `ssh`, `terminal-notifier`, `notify-send`) are run as subprocesses. None of them is a long-lived dependency.
@@ -58,15 +58,15 @@ Files in `$SENTINEL_HOME`:
 | `sentinel.db` | SQLite database (section 5.1). |
 | `vapid.json` | VAPID key pair for Web Push, mode 0600, generated on first start. |
 
-## 2. Crates and apps
+## 2. Crates, packages and apps
 
-The Rust workspace is `crates/protocol`, `crates/core`, `crates/daemon`, `crates/cli` and `crates/desktop`; the desktop shell is left out of the default members, so build it with `cargo tauri` or `-p sentinel-desktop` (see section 7). The frontends are Bun/Vite projects under `apps/`.
+The Rust workspace is `crates/protocol`, `crates/core`, `crates/daemon`, `crates/cli` and `crates/desktop`; the desktop shell is left out of the default members, so build it with `cargo tauri` or `-p sentinel-desktop` (see section 7). The frontends are a Bun workspace: the root `package.json` lists `apps/*` and `packages/*`, and one `bun.lock` at the root covers all of them. `packages/ui-kit` (`@sentinel/ui-kit`) holds the whole UI; `apps/desktop-ui` and `apps/pwa-ui` are thin entry points that render it.
 
-Dependency direction: `protocol` <- `core` <- `daemon`; `cli` depends on `protocol` and `core`; `desktop` has no Sentinel crate dependency (it only spawns the daemon and exposes one command). The UIs depend on nothing in Rust; they use the HTTP/WS API.
+Dependency direction: `protocol` <- `core` <- `daemon`; `cli` depends on `protocol` and `core`; `desktop` has no Sentinel crate dependency (it only spawns the daemon and exposes two commands). The UIs depend on nothing in Rust at runtime; they use the HTTP/WS API, with TypeScript types and a route table generated from the Rust code (section 6).
 
 ### `crates/protocol` (`sentinel-protocol`)
 
-Serde types shared by the daemon, the CLI and (by hand-copy) the UIs: sessions, timeline items, approvals, terminals, PRs, human comments and drafts, tickets, routines, repos and worktrees, diffs, remote hosts, Web Push, rooms and bots, `DaemonStatus`, and `DaemonEvent`. It is one file, `src/lib.rs`, with no logic beyond small helpers (`AgentKind::from_str_loose` and similar). See section 6.
+Serde types shared by the daemon, the CLI and (through generated TypeScript) the UIs: sessions, timeline items, approvals, terminals, PRs, human comments and drafts, tickets, routines, repos and worktrees, diffs, remote hosts, Web Push, rooms and bots, `DaemonStatus`, and `DaemonEvent`. It is one file, `src/lib.rs`, with no logic beyond small helpers (`AgentKind::from_str_loose` and similar). It also defines `PROTOCOL_VERSION`. See section 6.
 
 ### `crates/core` (`sentinel-core`)
 
@@ -121,16 +121,57 @@ Commands: `start`, `stop`, `restart`, `status`, `reload`, `watch`, `unwatch`, `l
 
 ### `crates/desktop` (`sentinel-desktop`)
 
-A Tauri v2 shell. `lib.rs` does three things: finds or starts the daemon, exposes the Tauri command `daemon_connection` that returns the daemon URL and token to the webview, and registers `tauri-plugin-notification`. The window loads `apps/desktop-ui` (dev server at `127.0.0.1:5173`, or `apps/desktop-ui/dist` in a build). At startup the UI calls `daemon_connection` (through `window.__TAURI_INTERNALS__`, so the UI has no Tauri npm dependency) and sends every local request to that URL; in a plain browser it uses the page's origin instead. If the shell couldn't reach or start the daemon, the command returns an `error` and the UI shows it in place of the app. Before starting the daemon the shell reads `PATH` from the user's login shell, because apps opened from Finder get only launchd's minimal `PATH`. The CSP in `tauri.conf.json` allows loopback HTTP/WS and, for remote hosts, any `https:`/`wss:` origin.
+A Tauri v2 shell. `lib.rs` finds or starts the daemon at launch (`ensure_daemon`), registers the notification, opener and clipboard-manager plugins, and exposes two commands to the webview:
+
+- `daemon_connection` returns the daemon's URL and token. It reads `daemon-connection.json` again on every call, because a restarted daemon listens on a new port with a new token, and it never starts a daemon: one the user stopped stays stopped. When the socket doesn't answer, or the daemon runs without an HTTP listener, it returns an `error`.
+- `start_daemon` runs `ensure_daemon` off the main thread (it can wait up to 10 seconds) and returns the same shape.
+
+`crates/desktop/capabilities/default.json` grants the main window exactly these: `core:default`, `notification:default`, `opener:allow-open-url` and `clipboard-manager:allow-write-text`. The window loads `apps/desktop-ui` (dev server at `127.0.0.1:5173`, or `apps/desktop-ui/dist` in a build). Before starting the daemon the shell reads `PATH` from the user's login shell, because apps opened from Finder get only launchd's minimal `PATH`. The CSP in `tauri.conf.json` allows loopback HTTP/WS and, for remote hosts, any `https:`/`wss:` origin.
+
+### `packages/ui-kit` (`@sentinel/ui-kit`)
+
+Every view, the daemon client and the shell, shared by both apps. SolidJS 2 (`@solidjs/web`), `@ui-sdk/solid`, Tailwind v4 and `@wterm/ghostty` for terminal rendering. Nothing in it checks which app it runs in; what differs is behind the `Platform` contract.
+
+| Path | Contents |
+| --- | --- |
+| `src/platform.ts` | The `Platform` interface and `PlatformProvider`/`usePlatform` (below). |
+| `src/daemon/` | The daemon client: `client.ts` (route-checked `request`/`wsUrl`, `DaemonError`, `DaemonUnreachableError`), `endpoints.ts` (`ENDPOINTS` and `createDaemonApi`, one method per route), `events.ts` (the `/ws` stream), `state.ts` + `reducer.ts` + `store.ts` (the mirrored daemon state), `context.tsx` (`DaemonProvider` and the `use…` hooks), `connection.ts` (local and remote hosts), `recovery.ts` + `backoff.ts` (reconnecting), `version.ts` (protocol check), and `generated/` (section 6). |
+| `src/app/` | The shell: `SentinelApp.tsx` (`SentinelProviders`, `SentinelShell`), `navigation.ts` and `deep-link.ts` (view and selection in the URL hash), `route-selection.ts` (per-view selected item in the URL), `screens.tsx` (connecting, daemon error and token screens), `indicators.tsx` (connection badge, offline and protocol banners, host switcher button, Start daemon), `chips.tsx`, toasts. |
+| `src/features/` | One folder per feature: `sessions`, `chat`, `approvals`, `new-session`, `diff`, `terminal`, `prs`, `tickets`, `routines`, `repos`, `rooms`, `bots`, `settings`, `agents`, `remotes`, `palette`. `SentinelFeatures.tsx` provides the terminal drawer, bots manager and new-session overlay; `SentinelUi.tsx` puts every view in the shell and is what the apps render. |
+| `src/components/` | Primitives, overlays, bottom sheet, side drawer, split view, swipe-back view and tab pager. |
+| `src/hooks/` | Breakpoints (`useBreakpoint`; "wide" is Tailwind's `lg`, 64rem), media queries, `useHotkeys`, `useVisualViewport` (iOS keyboard). |
+| `src/lib/` | Formatting, markdown, mentions, timeline grouping, image resizing, swipe thresholds, device checks. |
+| `src/theme.css` | Theme tokens both apps import. |
+| `test/` | Vitest tests (section 7), with a fake daemon, fixtures and helpers. |
+
+Layout follows the window width, not the app: at 1024 px and wider the shell is a sidebar plus header and list/detail views sit side by side; below that it has bottom tabs with "More", and details push over their list. The desktop window can be resized below 1024 px (its minimum width is 960), and a tablet in landscape gets the wide layout.
+
+**The `Platform` contract** (`src/platform.ts`):
+
+| Member | Desktop (Tauri) | PWA |
+| --- | --- | --- |
+| `kind` | `"desktop"` | `"pwa"` |
+| `localDaemon()` | `invoke("daemon_connection")`; throws with its `error` | The daemon serving the page (`baseUrl: ""`) with the token from `localStorage` (`sentinel_pwa_token`) |
+| `startDaemon()` | `invoke("start_daemon")` | absent |
+| `basePath` | `""` | the build's base path (`VITE_BASE_PATH`) |
+| `setToken()` | absent (the shell supplies the token) | stores or clears the token |
+| `onNavigate()` | absent | messages from `sw.js` when a push notification is tapped |
+| `openExternal`, `copyText`, `notify` | opener, clipboard-manager and notification plugins | `window.open`, `navigator.clipboard`; no `notify` |
+| `push` | absent | Web Push through the service worker (`apps/pwa-ui/src/lib/push.ts`) |
+
+`localDaemon()` is called again after every connection loss, so it must return the current address, not a cached one. Outside Tauri (`bun run dev` in a browser), `apps/desktop-ui/src/platform.ts` falls back to a browser platform: relative URLs proxied by Vite, the token from `?token=` or `localStorage` (`sentinel_token`), and a `setToken` so the token screen works.
 
 ### `apps/desktop-ui` and `apps/pwa-ui`
 
-Two separate SolidJS 2 + Tailwind v4 + Vite projects with their own `package.json`, `bun.lock` and copy of the types. Both use `@ui-sdk/solid` and `@wterm/ghostty` (terminal rendering).
+Each app is `src/main.tsx` (renders `<SentinelUi platform={platform} />`), `src/platform.ts` and `src/index.css`. The PWA adds `src/lib/push.ts` (service worker registration and the browser side of Web Push), `public/sw.js` and a manifest built in `vite.config.ts`; `VITE_BASE_PATH` sets its base path so it can be hosted under a sub-path behind a proxy. Features never go into an app.
 
-- `desktop-ui`: desktop layout with views for sessions, PRs, tickets, routines, repos, agents and settings, a multi-host switcher, a diff viewer and a terminal drawer.
-- `pwa-ui`: phone-first layout with four tabs (Sessions, Approvals, PRs, More), full-screen chat, approvals with one-tap allow/deny, rooms and bots, service worker, and Web Push registration. `VITE_BASE_PATH` sets the base path so it can be hosted under a sub-path behind a proxy.
+**State flow in the UI.** `DaemonProvider` builds a store (`createDaemonStore`) over the connection. On start and on every (re)connect it fetches a snapshot (`refreshAll`: status, sessions, approvals, terminals, PRs, tickets, routines, repos, rooms, bots) and reloads the session and room details that are open. Every `/ws` event goes through `reduceDaemonEvent`, a pure function that patches the state in place and returns effects the event can't express: refetch a list (`prs_changed` and friends, plus status), reload a room, or show a notification. Its `switch` is exhaustive over `DaemonEvent`, so a new Rust event fails `bun run typecheck` until the reducer handles it; at runtime an unknown event is ignored. A refresh replaces whole lists, so an event that arrives while one is in flight would be lost; the store keeps those events and re-applies the idempotent ones (session, approval, terminal and room upserts and removals) on top of the response. Streaming deltas aren't replayed, since a refresh doesn't replace timelines. Switching host bumps a generation counter so responses from the previous host are dropped.
 
-Both talk only to the daemon HTTP/WS API (`src/lib/api.ts`), and both keep a "host" abstraction: the local daemon plus any remote hosts configured in `config.json`.
+**Hosts.** `connection.ts` keeps two clients: the local daemon, which also manages remote hosts, and the active host (local or a remote). Remote-host management calls always go to the local daemon. A remote host's event stream retries on its own with backoff; the local daemon's doesn't, because its address has to be resolved again first.
+
+**Recovery** (`recovery.ts`). When the local daemon's stream closes, a request finds nothing listening, or a request gets 401, `createLocalRecovery` takes over: each attempt asks the platform for the address again (`localDaemon()`), then probes `GET /api/status`, with a backoff of 1 s, 2 s, 4 s … capped at 10 s. A probe that answers reopens the stream and refetches; a 5xx from a proxy counts as down. Only a 401 that persists with the freshly resolved token shows the token screen. Until the daemon has answered once, the app shows a "Connecting…" screen, then an error screen with Retry (and Start daemon on the desktop); after that it keeps its data and shows a banner. Returning to the foreground, focus and `online` retry at once.
+
+**Protocol check** (`version.ts`). The UI compares `DaemonStatus.protocol_version` with the `PROTOCOL_VERSION` it was generated from and shows a banner on a mismatch, saying which side is older. A daemon that sends no version counts as older.
 
 ## 3. Data flows
 
@@ -152,13 +193,13 @@ Jira follows the same pattern (`poll_jira` creates a session for a picked ticket
 
 ### 3.2 A user prompt from the PWA: HTTP, ACP, WebSocket events
 
-1. The PWA opens `GET /ws` once (with the token) and keeps it open. It reconnects on `visibilitychange`.
+1. The UI opens `GET /ws` once (with the token) and keeps it open. After a drop it reconnects (for the local daemon through recovery, section 2) and refetches; returning to the foreground does the same.
 2. The user sends a message: `POST /api/sessions/{id}/prompt` with `{text, images}`. The route allows bodies up to 25 MB for images. `validate_prompt_images` checks them and `AgentRuntime::send_prompt` queues the prompt. The response is `{ok, queued, queue_id, queued_prompts}`. If a turn is already running the prompt waits in the queue and `QueueUpdated` and `SessionUpdated` are emitted.
 3. `AcpRuntimeManager::ensure_worker` starts a worker task for the session if there is none. The worker (`run_acp_session`) gets a connection from `AcpProcessPool::get_or_spawn`. The pool keeps one child process per `(AgentKind, command)` and routes ACP session ids to the right Sentinel session, so several sessions, including bots in a room, share one process. When the agent supports `session/load`, a session is resumed from its stored `native_session_id` after a daemon restart.
 4. The worker sends `session/prompt` to the agent over the child's stdio.
 5. The agent streams `session/update` notifications. `handle_session_update` converts them into `TimelineItem`s (user and agent messages, thoughts, tool calls, plans) and emits `MessageDelta` for text chunks and `TimelineItem` for finished items. The timeline is persisted in `acp_events`. Token usage and ACP config options (model, mode, effort) update the session summary (`usage_json`, `config_options_json`) and emit `SessionUpdated`.
 6. When the turn ends the worker sets the status back to idle, drains the next queued prompt, and emits `SessionUpdated` plus a `Notification` (`turnFinished`).
-7. The PWA appends deltas from `/ws` to the open chat and replaces its copy of the session on `SessionUpdated`.
+7. The UI's reducer appends deltas from `/ws` to the session's timeline and replaces its copy of the session on `SessionUpdated`.
 
 ### 3.3 Approval request
 
@@ -168,7 +209,7 @@ Jira follows the same pattern (`poll_jira` creates a session for a picked ticket
    - `ask` always asks.
 2. When asking, the daemon stores a `PendingApproval` in the session state with a oneshot responder, appends a `PermissionRequest` timeline item, saves the approval to the `approvals` table, sets the status to `WaitingApproval`, and emits `TimelineItem`, `ApprovalRequested` and `SessionUpdated`. The ACP request stays open and the agent waits.
 3. `emit_notification` broadcasts `Notification { event: "approvalNeeded" }`. `WebPushService` forwards it as a Web Push message; the OS notification path is used if enabled in `notifications`.
-4. The user taps Allow or Deny: `POST /api/sessions/{id}/approvals/{request_id}` with an option id (or none to cancel). `AgentRuntime::resolve_approval` marks the timeline item, updates `approvals`, sends the choice through the oneshot responder to the waiting ACP handler, and emits `ApprovalResolved` and `SessionUpdated`. `GET /api/approvals` lists everything pending across sessions.
+4. The user picks one of the agent's options, or Deny: `POST /api/sessions/{id}/approvals/{request_id}` with an option id (or `null` to cancel). The UI only offers option ids the agent sent, since any other id reaches the agent as a cancellation while the timeline records it as chosen; it adds a Deny (`null`) only when the agent offered no reject option. `AgentRuntime::resolve_approval` marks the timeline item, updates `approvals`, sends the choice through the oneshot responder to the waiting ACP handler, and emits `ApprovalResolved` and `SessionUpdated`. `GET /api/approvals` lists everything pending across sessions.
 
 ### 3.4 Terminal session
 
@@ -237,17 +278,30 @@ Sessions created by a PR watch, a ticket or a routine are pruned when their owne
 
 Wire types live in `crates/protocol/src/lib.rs` and are the single source of truth. The daemon and CLI import them. Conventions: structs and enums serialise with snake_case field and variant names (`#[serde(rename_all = "snake_case")]`; structs without an attribute use their Rust field names, which are already snake_case), `DaemonEvent` and the terminal messages use `#[serde(tag = "type")]`. `SentinelConfig` in `crates/core/src/config.rs` is the exception and is camelCase.
 
-`apps/desktop-ui/src/lib/types.ts` and `apps/pwa-ui/src/lib/types.ts` are **hand-maintained TypeScript copies**; there is no code generation (no `ts-rs`, `specta` or similar). They are also not identical to each other: each holds only what that app uses. The desktop UI also has the config interfaces (`SentinelConfig` and friends) and `WatchPrRequest`, `PrEventRow` and `MyPr`; the PWA also has the room, bot, queue, usage and Web Push types. There is no check that either file matches the Rust types, so drift only shows up at runtime.
+The UI's TypeScript types are generated from these, never written by hand:
 
-To add a field end to end:
+- **Protocol types.** `crates/core/tests/bindings.rs` exports every type in its `types!` list (the protocol types plus `SentinelConfig` and its sub-structs) with [ts-rs](https://github.com/Aleph-Alpha/ts-rs) into `packages/ui-kit/src/daemon/generated/protocol/`, one file per type plus an `index.ts` that also exports `PROTOCOL_VERSION`. The test fails when the checked-in files differ from what the Rust types produce, so drift shows up in `cargo test`. ts-rs writes `#[serde(default)]` fields as required; `endpoints.ts` relaxes them for request bodies (`WithDefaults`).
+- **Route table.** `crates/daemon/tests/routes.rs` parses the `.route(...)` calls in `server.rs` and writes `packages/ui-kit/src/daemon/generated/routes.ts` (`DAEMON_ROUTES`), failing when it is stale. The ui-kit client's `request(method, path)` only type-checks for a `(method, path)` pair in that table, and `test/daemon-endpoints.test.ts` checks that every JSON route has exactly one `createDaemonApi` method and every method targets a served route (the WebSockets and the static PWA files are listed in `NON_JSON_ROUTES`).
 
-1. Add the field to the struct in `crates/protocol/src/lib.rs`. Use `#[serde(default)]` (and `Option` where it makes sense) so older stored JSON and older clients keep working.
-2. If it is stored, append a migration to `MIGRATIONS` in `crates/core/src/db.rs`, update the query and row mapper in `Store`, and extend the migration test at the bottom of `db.rs`. If it is config, add it to `SentinelConfig` (with a default and, if needed, a `validate` rule).
-3. Fill the field in the daemon (`engine.rs`, `acp.rs`, `rooms.rs`, ...). If a handler is new, add the route in `build_router` and the handler in `server.rs`, with `check_auth` first.
-4. If a CLI command should show it, update `crates/cli/src/main.rs`, and `skills/sentinel/SKILL.md` if agents are affected.
-5. Add the field to the matching interface in `apps/desktop-ui/src/lib/types.ts` and/or `apps/pwa-ui/src/lib/types.ts`, whichever apps use it, and to `src/lib/api.ts` if there is a new call.
-6. Use it in the views, then run the checks in section 7 for every part you touched.
-7. Update `docs/features.md` (and the config table if it is a setting).
+Regenerate both after changing a type or a route:
+
+```bash
+UPDATE_BINDINGS=1 cargo test -p sentinel-core --test bindings
+UPDATE_BINDINGS=1 cargo test -p sentinel-daemon --test routes
+```
+
+**Protocol version.** `PROTOCOL_VERSION` in `crates/protocol/src/lib.rs` is reported as `DaemonStatus.protocol_version`. Bump it on any change a client built against the previous version could break on: a removed or renamed field, endpoint or event, or a changed meaning. Adding an optional field or a new endpoint doesn't need a bump. The UI shows a banner when the daemon's version differs from the one it was generated from (section 2).
+
+To add a field or an endpoint end to end:
+
+1. **Rust type.** Add the field to the struct in `crates/protocol/src/lib.rs`. Use `#[serde(default)]` (and `Option` where it makes sense) so older stored JSON and older clients keep working. A new type derives `TS` and goes in the `types!` list in `crates/core/tests/bindings.rs`.
+2. **Storage or config.** If it is stored, append a migration to `MIGRATIONS` in `crates/core/src/db.rs`, update the query and row mapper in `Store`, and extend the migration test at the bottom of `db.rs`. If it is config, add it to `SentinelConfig` (with a default and, if needed, a `validate` rule) and to the field list in `packages/ui-kit/src/features/settings/fields.ts`.
+3. **Daemon.** Fill the field in the daemon (`engine.rs`, `acp.rs`, `rooms.rs`, ...). For a new endpoint, add the route in `build_router` and the handler in `server.rs`, with `check_auth` first. A new `DaemonEvent` variant also needs a case in `packages/ui-kit/src/daemon/reducer.ts` (typecheck fails until it has one), and, if applying it twice gives the same result, an entry in `REPLAYABLE`.
+4. **Regenerate** the protocol and the route table (above).
+5. **Endpoint method.** For a new route, add an entry to `ENDPOINTS` and a method to `createDaemonApi` in `packages/ui-kit/src/daemon/endpoints.ts`. Ad-hoc JSON bodies the handler builds without a protocol type get a small type next to the others there, with a comment naming the handler.
+6. **CLI.** If a CLI command should show it, update `crates/cli/src/main.rs`, and `skills/sentinel/SKILL.md` if agents are affected.
+7. **UI.** Use it in the feature under `packages/ui-kit/src/features/`, with a test in `packages/ui-kit/test/`, then run the checks in section 7.
+8. **Docs.** Update `docs/features.md` (and the config table if it is a setting).
 
 ## 7. Build and test
 
@@ -274,28 +328,35 @@ SENTINEL_HOME=$TMPDIR/sentinel-dev ./target/debug/sentinel status
 
 `--no-pollers` turns off the background PR, Jira and routine loops. `--static-dir apps/pwa-ui/dist` serves a built PWA from the same listener.
 
-**Desktop UI** (`apps/desktop-ui`):
+**Frontends** (Bun workspace). Run `bun install` once at the repository root; it installs `packages/ui-kit` and both apps from the one `bun.lock`. The root `package.json` also has `bun run typecheck`, `bun run test` and `bun run build`, which run that script in every workspace package that has it.
+
+`packages/ui-kit`:
+
+```bash
+cd packages/ui-kit
+bunx playwright install chromium    # once: the browser the tests run in
+bun run typecheck
+bun run test                        # Vitest browser mode
+bun test ./test                     # only the logic tests, without a browser
+```
+
+`bun run test` runs every file in `test/` in a real headless Chromium (Vitest browser mode with Playwright), twice: once as `desktop` at 1280×800 and once as `phone` at 390×844, so each feature is checked in both layouts. `*.browser.test.tsx` files render components; the other `*.test.ts` files are pure logic and also run under `bun test` (`bunfig.toml` skips the browser ones). `test/fake-daemon.ts` provides a fake WebSocket, a fake `fetch` and a fake platform, with fixtures in `test/fixtures.ts` and render helpers in `test/helpers-*.ts`.
+
+Desktop UI (`apps/desktop-ui`) and PWA (`apps/pwa-ui`):
 
 ```bash
 cd apps/desktop-ui
-bun install
 bun run dev          # Vite on 127.0.0.1:5173, proxies /api and /ws to SENTINEL_DAEMON_URL (default http://127.0.0.1:47821)
 bun run typecheck
 bun run build        # apps/desktop-ui/dist
-```
 
-Open the dev server with `?token=<token>` when the daemon requires one.
-
-**PWA** (`apps/pwa-ui`):
-
-```bash
 cd apps/pwa-ui
-bun install
-bun run dev                             # Vite on 127.0.0.1:5174, proxies like the desktop UI
+bun run dev                                    # Vite on 127.0.0.1:5174, proxies like the desktop UI
 bun run typecheck
-bun test                                # unit tests in apps/pwa-ui/test
-VITE_BASE_PATH=/apps/sentinel/ bun run build   # base path defaults to /
+VITE_BASE_PATH=/apps/sentinel/ bun run build   # apps/pwa-ui/dist; base path defaults to /
 ```
+
+Open a dev server with `?token=<token>` when the daemon requires one. The apps have no tests of their own; their features live in ui-kit.
 
 **Desktop shell** (`crates/desktop`, needs the Tauri CLI: `cargo install tauri-cli --version "^2"`):
 

@@ -4,8 +4,7 @@ A background daemon that runs and watches AI coding agents (Claude Code, Codex, 
 
 Sentinel talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so it owns their sessions: it starts them, resumes them, queues prompts and holds their permission requests until you answer. You follow and steer them from:
 
-- the **desktop app** (Tauri, macOS and Linux): sessions, PRs, tickets, routines, repos and worktrees, a diff viewer, embedded terminals and an approvals inbox;
-- the **mobile PWA**, served by the daemon, for when the daemon runs on a server you reach over Tailscale;
+- the **desktop app** (Tauri, macOS and Linux) and the **PWA** (served by the daemon, for phones and for a daemon on a server you reach over Tailscale). They are the same UI: sessions and multi-bot rooms, approvals, PRs and human comment drafts, tickets, routines, repos and worktrees, a diff viewer, embedded terminals, settings and remote hosts, laid out for a wide window or a phone;
 - the **`sentinel` CLI**, which agents use to hand off PRs.
 
 The daemon keeps running when the app is closed, so agents and pollers don't stop with the window.
@@ -18,8 +17,7 @@ Requirements: Xcode command-line tools (`xcode-select --install`) and [mise](htt
 
 ```sh
 mise trust && mise install
-(cd apps/desktop-ui && bun install)
-(cd apps/pwa-ui && bun install)
+bun install                                # once, at the repository root: the UI workspace (packages/ui-kit and both apps)
 cargo build --release                      # → target/release/sentinel, target/release/sentinel-daemon
 ln -s "$PWD/target/release/sentinel" "$PWD/target/release/sentinel-daemon" ~/.local/bin/
 sentinel skill install                     # teaches Claude Code, Codex, OpenCode and Antigravity to hand off PRs
@@ -49,7 +47,7 @@ cargo tauri dev        # development: builds the daemon, starts the UI dev serve
 cargo tauri build      # → target/release/bundle/macos/Agent Sentinel.app and a .dmg
 ```
 
-The bundled app carries its own `sentinel-daemon`. On launch it attaches to the daemon already running for `~/.config/sentinel` (started by the CLI or a previous launch), or starts one in the background. Apps opened from Finder don't get your shell's `PATH`, so the app reads it from your login shell before starting the daemon; if `sentinel agents` in the app shows an agent as missing that works in your terminal, that's where to look.
+The bundled app carries its own `sentinel-daemon`. On launch it attaches to the daemon already running for `~/.config/sentinel` (started by the CLI or a previous launch), or starts one in the background. When the daemon restarts, the app finds it again by itself; when it is stopped, the app says so and offers **Start daemon**. Apps opened from Finder don't get your shell's `PATH`, so the app reads it from your login shell before starting the daemon; if `sentinel agents` in the app shows an agent as missing that works in your terminal, that's where to look.
 
 ## Usage
 
@@ -139,10 +137,21 @@ What changes:
 ```sh
 cargo test                                  # Rust crates (protocol, core, daemon, cli)
 cargo clippy --all-targets
-(cd apps/pwa-ui && bun test && bun run typecheck)
-(cd apps/desktop-ui && bun run typecheck)
 
-# Daemon against a throwaway home, with the desktop UI in a browser
+bun install                                 # once, at the repository root (one bun.lock for the workspace)
+(cd packages/ui-kit && bunx playwright install chromium)   # once: the browser the UI tests run in
+(cd packages/ui-kit && bun run typecheck && bun run test)  # the shared UI, in Chromium at desktop and phone sizes
+(cd apps/desktop-ui && bun run typecheck && bun run build)
+(cd apps/pwa-ui && bun run typecheck && bun run build)
+
+# After changing a protocol type, config struct or route: regenerate the UI's TypeScript
+UPDATE_BINDINGS=1 cargo test -p sentinel-core --test bindings
+UPDATE_BINDINGS=1 cargo test -p sentinel-daemon --test routes
+
+# Daemon against a throwaway home, with the UI in a browser
 SENTINEL_HOME=/tmp/sentinel-dev cargo run -p sentinel-daemon -- --listen 127.0.0.1:47821 --token dev-secret
 (cd apps/desktop-ui && SENTINEL_DAEMON_URL=http://127.0.0.1:47821 bun run dev)   # open http://127.0.0.1:5173/?token=dev-secret
+(cd apps/pwa-ui && SENTINEL_DAEMON_URL=http://127.0.0.1:47821 bun run dev)       # open http://127.0.0.1:5174/?token=dev-secret
 ```
+
+Both apps render the same UI from `packages/ui-kit`; resize the browser below 1024 px to get the phone layout. [docs/architecture.md](docs/architecture.md#2-crates-packages-and-apps) describes the package.
