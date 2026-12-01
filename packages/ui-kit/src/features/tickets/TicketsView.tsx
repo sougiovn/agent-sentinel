@@ -9,7 +9,7 @@ import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
 import { PrChip, SessionChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
-import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState } from "../../components/panes";
+import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, Notice, listRowState } from "../../components/panes";
 export type TicketFilter = "all" | "active" | "done";
 
 export const isTicketDone = (t: Pick<TicketRow, "last_status">) => t.last_status.toLowerCase() === "done";
@@ -126,7 +126,11 @@ export function TicketList(props: { selection: RouteSelection }) {
         <For
           each={visible()}
           keyed={(t) => t.key}
-          fallback={<EmptyState>No tickets here. Enable ticket polling in Settings, or check now.</EmptyState>}
+          fallback={
+            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading tickets" />}>
+              <EmptyState>No tickets here. Enable ticket polling in Settings, or check now.</EmptyState>
+            </Show>
+          }
         >
           {(t) => (
             <TicketListRow
@@ -168,7 +172,9 @@ export function TicketDetail(props: { ticketKey: string; onBack?: () => void; on
           <>
             <DetailHeader onBack={props.onBack} title={props.ticketKey} />
             <div class="p-4">
-              <EmptyState>This ticket is no longer tracked.</EmptyState>
+              <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading the ticket" rows={2} />}>
+                <EmptyState>This ticket is no longer tracked.</EmptyState>
+              </Show>
             </div>
           </>
         }

@@ -17,6 +17,7 @@ describe("daemon state", () => {
   test("a snapshot replaces the lists and groups approvals by session", () => {
     const s = initialDaemonState();
     s.timelines.a = [];
+    expect(s.loaded).toBe(false);
     applySnapshot(s, {
       status: { pid: 1 } as DaemonStatus,
       sessions: [session("a")],
@@ -29,6 +30,7 @@ describe("daemon state", () => {
       rooms: [room("r")],
       bots: [],
     });
+    expect(s.loaded).toBe(true);
     expect(Object.keys(s.approvals).sort()).toEqual(["a", "b"]);
     expect(s.approvals.a!.map((x) => x.request_id)).toEqual(["r1", "r3"]);
     // Loaded timelines survive a snapshot; only details refetch them.
@@ -80,6 +82,7 @@ describe("daemon state", () => {
     const s = initialDaemonState();
     s.sessions = [session("a")];
     s.roomStreams.r = null;
+    s.loaded = true;
     resetDaemonState(s);
     expect(s).toEqual(initialDaemonState());
   });

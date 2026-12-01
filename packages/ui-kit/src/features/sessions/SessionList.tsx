@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { useNavigation, type Selection } from "../../app/navigation";
+import { ListSkeleton } from "../../components/panes";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { PrListEntry, RoomSummary, SessionSummary, TicketRow } from "../../daemon/generated/protocol";
@@ -316,17 +317,19 @@ export function SessionList() {
         <Show
           when={!isEmpty()}
           fallback={
-            <div data-sessions-empty="" class="flex flex-col items-center justify-center gap-3 py-14 text-center">
-              <div class="text-sm font-semibold text-foreground">
-                {query().trim() ? "No sessions match" : "No active sessions"}
+            <Show when={s.loaded} fallback={<ListSkeleton label="Loading sessions" />}>
+              <div data-sessions-empty="" class="flex flex-col items-center justify-center gap-3 py-14 text-center">
+                <div class="text-sm font-semibold text-foreground">
+                  {query().trim() ? "No sessions match" : "No active sessions"}
+                </div>
+                <div class="max-w-xs text-xs text-muted-foreground">
+                  Start an ACP session for structured chat, tool calls and inline approvals, or a PTY TUI agent.
+                </div>
+                <UiButton size="lg" onClick={() => newSession.open()}>
+                  + New session
+                </UiButton>
               </div>
-              <div class="max-w-xs text-xs text-muted-foreground">
-                Start an ACP session for structured chat, tool calls and inline approvals, or a PTY TUI agent.
-              </div>
-              <UiButton size="lg" onClick={() => newSession.open()}>
-                + New session
-              </UiButton>
-            </div>
+            </Show>
           }
         >
           <For each={grouped().groups} keyed={(g) => g.cwd}>

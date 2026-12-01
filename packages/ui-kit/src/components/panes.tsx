@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 // Building blocks of the list/detail views (PRs, tickets, routines, repos).
@@ -86,6 +86,23 @@ export function DetailHeader(props: {
 export function EmptyState(props: { children?: JSX.Element }) {
   return (
     <div class="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">{props.children}</div>
+  );
+}
+
+/** Placeholder rows while the daemon's first snapshot is in flight, so lists don't flash "empty". */
+export function ListSkeleton(props: { label: string; rows?: number }) {
+  return (
+    <div role="status" aria-label={props.label} data-list-skeleton="" class="animate-pulse space-y-2">
+      <span class="sr-only">{props.label}…</span>
+      <For each={Array.from({ length: props.rows ?? 4 }, (_, i) => i)}>
+        {(_, i) => (
+          <div class="space-y-2 rounded-xl border border-border/60 bg-card/60 p-2.5 pointer-coarse:p-3.5">
+            <div class="h-3 rounded bg-muted" style={{ width: `${70 - ((i() * 13) % 30)}%` }} />
+            <div class="h-2.5 w-2/5 rounded bg-muted/70" />
+          </div>
+        )}
+      </For>
+    </div>
   );
 }
 

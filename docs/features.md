@@ -644,6 +644,8 @@ The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) o
 - Chats switch to Diff and Terminal from their Actions drawer, and show a "Back to chat" bar while one of them is open.
 - Toasts, the offline banner and the protocol banner float at the top.
 
+Until the daemon's first answer arrives (at launch, or after switching hosts), the lists (Sessions, PRs, Tickets, Routines, Repos) and a deep-linked item show placeholder rows instead of their empty state or "no longer tracked".
+
 Views and their badges:
 
 | View | Badge | What it shows |

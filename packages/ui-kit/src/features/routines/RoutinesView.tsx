@@ -8,7 +8,7 @@ import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
 import { SessionChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
-import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState } from "../../components/panes";
+import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, Notice, listRowState } from "../../components/panes";
 /** Invalid routines first (they need fixing), then by name. */
 export function sortRoutines(list: RoutineListEntry[]): RoutineListEntry[] {
   return [...list].sort((a, b) => Number(a.valid) - Number(b.valid) || a.name.localeCompare(b.name));
@@ -99,10 +99,12 @@ export function RoutineList(props: { selection: RouteSelection }) {
           each={sorted()}
           keyed={(r) => r.id}
           fallback={
-            <EmptyState>
-              No routines in <span class="font-mono">{info()?.dir ?? "routines/"}</span>. Add a folder with a{" "}
-              <span class="font-mono">ROUTINE.md</span> that has a cron schedule in its frontmatter.
-            </EmptyState>
+            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading routines" />}>
+              <EmptyState>
+                No routines in <span class="font-mono">{info()?.dir ?? "routines/"}</span>. Add a folder with a{" "}
+                <span class="font-mono">ROUTINE.md</span> that has a cron schedule in its frontmatter.
+              </EmptyState>
+            </Show>
           }
         >
           {(r) => (
@@ -165,7 +167,9 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
           <>
             <DetailHeader onBack={props.onBack} title={props.routineId} />
             <div class="p-4">
-              <EmptyState>This routine no longer exists.</EmptyState>
+              <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading the routine" rows={2} />}>
+                <EmptyState>This routine no longer exists.</EmptyState>
+              </Show>
             </div>
           </>
         }

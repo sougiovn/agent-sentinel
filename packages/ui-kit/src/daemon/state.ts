@@ -31,6 +31,8 @@ export interface LiveRoomBotStream {
  * work on a Solid store draft and on a plain object in tests.
  */
 export interface DaemonState {
+  /** The first snapshot from this host has landed; until then the lists are unknown, not empty. */
+  loaded: boolean;
   status: DaemonStatus | null;
   sessions: SessionSummary[];
   /** Filled by session detail loads and by streamed timeline events. */
@@ -52,6 +54,7 @@ export interface DaemonState {
 
 export function initialDaemonState(): DaemonState {
   return {
+    loaded: false,
     status: null,
     sessions: [],
     timelines: {},
@@ -105,6 +108,7 @@ export function applySnapshot(s: DaemonState, snap: DaemonSnapshot): void {
   s.repoView = snap.repoView;
   s.rooms = snap.rooms;
   s.bots = snap.bots;
+  s.loaded = true;
 }
 
 export function upsertSession(s: DaemonState, session: SessionSummary, where: "start" | "end" = "end"): void {

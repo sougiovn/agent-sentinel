@@ -12,7 +12,7 @@ import { useFeatures, useNewSession } from "../context";
 import { DiffView } from "../diff/DiffView";
 import { PrChip, TicketChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
-import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, listRowState } from "../../components/panes";
+import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, listRowState } from "../../components/panes";
 export function worktreeLabel(wt: Pick<WorktreeEntry, "branch" | "head">): string {
   return wt.branch ?? `detached ${wt.head?.slice(0, 8) ?? ""}`.trim();
 }
@@ -113,19 +113,21 @@ export function RepoList(props: { selection: RouteSelection }) {
           each={visible()}
           keyed={(r) => r.path}
           fallback={
-            <EmptyState>
-              <Show
-                when={repos().length > 0}
-                fallback={
-                  <>
-                    No git repositories found under the repo roots. Set <span class="font-mono">newWatch.repoRoots</span> in
-                    Settings, then rescan.
-                  </>
-                }
-              >
-                No repos match the filter.
-              </Show>
-            </EmptyState>
+            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading repos" />}>
+              <EmptyState>
+                <Show
+                  when={repos().length > 0}
+                  fallback={
+                    <>
+                      No git repositories found under the repo roots. Set <span class="font-mono">newWatch.repoRoots</span>{" "}
+                      in Settings, then rescan.
+                    </>
+                  }
+                >
+                  No repos match the filter.
+                </Show>
+              </EmptyState>
+            </Show>
           }
         >
           {(r) => (
@@ -220,7 +222,9 @@ export function RepoDetail(props: { path: string; onBack?: () => void }) {
           <>
             <DetailHeader onBack={props.onBack} title={folderName(props.path)} eyebrow={props.path} />
             <div class="p-4">
-              <EmptyState>This repo is not under the repo roots any more.</EmptyState>
+              <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading the repo" rows={2} />}>
+                <EmptyState>This repo is not under the repo roots any more.</EmptyState>
+              </Show>
             </div>
           </>
         }

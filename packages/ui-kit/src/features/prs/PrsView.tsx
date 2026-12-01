@@ -12,7 +12,7 @@ import { groupPrsByRepo, hasMergeConflict, isCommentResolved } from "./grouping"
 import { WatchPrOverlay } from "./WatchPrOverlay";
 import { SessionChip, TicketChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
-import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, Notice, listRowState, type NoticeTone } from "../../components/panes";
+import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, Notice, listRowState, type NoticeTone } from "../../components/panes";
 function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void }) {
   return (
     <button
@@ -111,14 +111,16 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
         <Show
           when={prs().length > 0}
           fallback={
-            <EmptyState>
-              <div class="space-y-2">
-                <div>No pull requests are watched.</div>
-                <UiButton size="sm" onClick={() => props.onWatch()}>
-                  + Watch your open PRs
-                </UiButton>
-              </div>
-            </EmptyState>
+            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading pull requests" />}>
+              <EmptyState>
+                <div class="space-y-2">
+                  <div>No pull requests are watched.</div>
+                  <UiButton size="sm" onClick={() => props.onWatch()}>
+                    + Watch your open PRs
+                  </UiButton>
+                </div>
+              </EmptyState>
+            </Show>
           }
         >
           <For each={groups()} keyed={(g) => g.repo}>
@@ -244,7 +246,9 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
           <>
             <DetailHeader onBack={props.onBack} eyebrow={repo().repo} title={props.prId} />
             <div class="p-4">
-              <EmptyState>This PR is not watched. It may have been unwatched or merged.</EmptyState>
+              <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading the pull request" rows={2} />}>
+                <EmptyState>This PR is not watched. It may have been unwatched or merged.</EmptyState>
+              </Show>
             </div>
           </>
         }

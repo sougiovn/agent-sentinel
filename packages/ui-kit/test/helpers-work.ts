@@ -50,7 +50,7 @@ export interface WorkData {
   history?: Record<string, PrEventRow[]>;
   status?: Partial<DaemonStatus>;
   config?: unknown;
-  /** Answers a request before the defaults; `undefined` falls through to them. */
+  /** Answers a request before the defaults; `undefined` falls through to them. A promise delays the answer. */
   handle?: (req: WorkRequest) => unknown;
 }
 
@@ -72,7 +72,7 @@ export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     };
     requests.push(req);
-    const custom = data.handle?.(req);
+    const custom = await data.handle?.(req);
     if (custom !== undefined) return custom instanceof Response ? custom : json(custom);
     if (req.method === "GET") {
       switch (req.path) {
