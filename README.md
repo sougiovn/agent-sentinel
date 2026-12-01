@@ -49,6 +49,8 @@ cargo tauri build      # → target/release/bundle/macos/Agent Sentinel.app and 
 
 The bundled app carries its own `sentinel-daemon`. On launch it attaches to the daemon already running for `~/.config/sentinel` (started by the CLI or a previous launch), or starts one in the background. When the daemon restarts, the app finds it again by itself; when it is stopped, the app says so and offers **Start daemon**. Apps opened from Finder don't get your shell's `PATH`, so the app reads it from your login shell before starting the daemon; if `sentinel agents` in the app shows an agent as missing that works in your terminal, that's where to look.
 
+Notifications: the daemon sends macOS notifications as Agent Sentinel (its name and icon; clicking one opens the session or room in the app) once the app has been opened once (e.g. from `/Applications`) so macOS knows it; run `sentinel restart` if the daemon was already running. Until then they come from Script Editor, which macOS mutes until you allow it in System Settings → Notifications. No `terminal-notifier` is needed. While a Sentinel window is focused you get the in-app toast instead.
+
 ## Usage
 
 ```sh

@@ -44,7 +44,7 @@ This document describes how the pieces fit together. For user-facing behaviour s
 - **PWA** is the same UI, built for the browser, used from a phone through the same daemon API. The daemon only binds loopback; remote access is a reverse proxy in front of it (see `docs/deployment.md`). The daemon can serve the built PWA itself with `--static-dir`.
 - **ACP agent subprocesses** are spawned by the daemon, one per `(agent kind, command)` pair, and shared by all sessions of that kind (see section 3.2).
 - **PTYs** are spawned by the daemon for embedded terminals.
-- **External tools** (`gh`, `acli`, `claude -p`, `git`, `rex`, `herdr`, `hc`, `tmux`, `ssh`, `terminal-notifier`, `notify-send`) are run as subprocesses. None of them is a long-lived dependency.
+- **External tools** (`gh`, `acli`, `claude -p`, `git`, `rex`, `herdr`, `hc`, `tmux`, `ssh`, `osascript`, `notify-send`, `open`) are run as subprocesses. None of them is a long-lived dependency.
 
 Files in `$SENTINEL_HOME`:
 
@@ -98,7 +98,7 @@ The process that runs everything. `main.rs` parses flags, opens the store and co
 | `pty.rs` | `EmbeddedGhosttyBackend`: PTY plus headless `ghostty-vt` terminal emulator. |
 | `mux.rs` | Multiplexer providers (`RexPowerUp`, `HerdrPowerUp`, `HcPowerUp`, `TmuxPowerUp`) and `MultiplexerRegistry`. |
 | `push.rs` | `WebPushService`: VAPID keys, subscriptions, forwarding every `Notification` event and `ApprovalRequested` as Web Push. |
-| `notify.rs` | `emit_notification`: broadcasts `DaemonEvent::Notification` and optionally fires an OS notification. |
+| `notify.rs` | `emit_notification` broadcasts `DaemonEvent::Notification` with its in-app `link` (`session_route`, `room_route`). `spawn_os_forwarder` turns those events into OS notifications through an `OsNotifier` (`SystemNotifier`: `mac-notification-sys` as the app's bundle id with `osascript` as fallback, `notify-send` on Linux), reading `notifications` per event and skipping while `FocusTracker` has a focused UI. A clicked macOS notification runs `open sentinel://{link}`. Because Notification Center reports clicks on the main run loop, `main.rs` runs tokio on another thread on macOS and pumps that loop (`pump_main_run_loop`) on the main thread. |
 | `remotes.rs` | `RemoteHostManager`: probes configured remote daemons and opens SSH tunnels to them. |
 | `diagnostics.rs` | Detects agent CLIs and ACP adapters, and can install an adapter. |
 | `traits.rs` | The seams listed below. |
@@ -121,12 +121,12 @@ Commands: `start`, `stop`, `restart`, `status`, `reload`, `watch`, `unwatch`, `l
 
 ### `crates/desktop` (`sentinel-desktop`)
 
-A Tauri v2 shell. `lib.rs` finds or starts the daemon at launch (`ensure_daemon`), registers the notification, opener and clipboard-manager plugins, and exposes two commands to the webview:
+A Tauri v2 shell. `lib.rs` finds or starts the daemon at launch (`ensure_daemon`), registers the deep-link, opener and clipboard-manager plugins, and exposes two commands to the webview. The deep-link plugin registers the `sentinel://` scheme (`plugins.deep-link` in `tauri.conf.json`, written into the bundle's `Info.plist`); on an opened link the shell raises the main window and the webview navigates (`onNavigate` below). The two commands:
 
 - `daemon_connection` returns the daemon's URL and token. It reads `daemon-connection.json` again on every call, because a restarted daemon listens on a new port with a new token, and it never starts a daemon: one the user stopped stays stopped. When the socket doesn't answer, or the daemon runs without an HTTP listener, it returns an `error`.
 - `start_daemon` runs `ensure_daemon` off the main thread (it can wait up to 10 seconds) and returns the same shape.
 
-`crates/desktop/capabilities/default.json` grants the main window exactly these: `core:default`, `notification:default`, `opener:allow-open-url` and `clipboard-manager:allow-write-text`. The window loads `apps/desktop-ui` (dev server at `127.0.0.1:5173`, or `apps/desktop-ui/dist` in a build). Before starting the daemon the shell reads `PATH` from the user's login shell, because apps opened from Finder get only launchd's minimal `PATH`. The CSP in `tauri.conf.json` allows loopback HTTP/WS and, for remote hosts, any `https:`/`wss:` origin.
+`crates/desktop/capabilities/default.json` grants the main window exactly these: `core:default`, `deep-link:default` (reading the link the app was launched with), `opener:allow-open-url` and `clipboard-manager:allow-write-text`. The window loads `apps/desktop-ui` (dev server at `127.0.0.1:5173`, or `apps/desktop-ui/dist` in a build). Before starting the daemon the shell reads `PATH` from the user's login shell, because apps opened from Finder get only launchd's minimal `PATH`. The CSP in `tauri.conf.json` allows loopback HTTP/WS and, for remote hosts, any `https:`/`wss:` origin.
 
 ### `packages/ui-kit` (`@sentinel/ui-kit`)
 
@@ -157,8 +157,8 @@ Layout follows the window width, not the app: at 1024 px and wider the shell is 
 | `startDaemon()` | `invoke("start_daemon")` | absent |
 | `basePath` | `""` | the build's base path (`VITE_BASE_PATH`) |
 | `setToken()` | absent (the shell supplies the token) | stores or clears the token |
-| `onNavigate()` | absent | messages from `sw.js` when a push notification is tapped |
-| `openExternal`, `copyText`, `notify` | opener, clipboard-manager and notification plugins | `window.open`, `navigator.clipboard`; no `notify` |
+| `onNavigate()` | `sentinel://` links from the deep-link plugin (`getCurrent` at start, `onOpenUrl` after), mapped to `#/…` by `appLinkToHash` | messages from `sw.js` when a push notification is tapped |
+| `openExternal`, `copyText` | opener and clipboard-manager plugins | `window.open`, `navigator.clipboard` |
 | `push` | absent | Web Push through the service worker (`apps/pwa-ui/src/lib/push.ts`) |
 
 `localDaemon()` is called again after every connection loss, so it must return the current address, not a cached one. Outside Tauri (`bun run dev` in a browser), `apps/desktop-ui/src/platform.ts` falls back to a browser platform: relative URLs proxied by Vite, the token from `?token=` or `localStorage` (`sentinel_token`), and a `setToken` so the token screen works.
@@ -210,7 +210,7 @@ Jira follows the same pattern (`poll_jira` creates a session for a picked ticket
    - `auto_edit` auto-approves read and edit tool calls and asks for the rest.
    - `ask` always asks.
 2. When asking, the daemon stores a `PendingApproval` in the session state with a oneshot responder, appends a `PermissionRequest` timeline item, saves the approval to the `approvals` table, sets the status to `WaitingApproval`, and emits `TimelineItem`, `ApprovalRequested` and `SessionUpdated`. The ACP request stays open and the agent waits.
-3. `emit_notification` broadcasts `Notification { event: "approvalNeeded" }`. `WebPushService` forwards it as a Web Push message; the OS notification path is used if enabled in `notifications`.
+3. `emit_notification` broadcasts `Notification { event: "approvalNeeded" }`. `WebPushService` forwards it as a Web Push message, and the OS forwarder in `notify.rs` sends an OS notification if `notifications` allows it and no UI window is focused.
 4. The user picks one of the agent's options, or Deny: `POST /api/sessions/{id}/approvals/{request_id}` with an option id (or `null` to cancel). The UI only offers option ids the agent sent, since any other id reaches the agent as a cancellation while the timeline records it as chosen; it adds a Deny (`null`) only when the agent offered no reject option. `AgentRuntime::resolve_approval` marks the timeline item, updates `approvals`, sends the choice through the oneshot responder to the waiting ACP handler, and emits `ApprovalResolved` and `SessionUpdated`. `GET /api/approvals` lists everything pending across sessions.
 
 ### 3.4 Terminal session
@@ -238,7 +238,7 @@ The same axum router (`build_router`) is served on two listeners.
 
 **Token check.** `check_auth` in `server.rs` accepts the token either as `Authorization: Bearer <token>` or as `?token=<token>` in the query string. Every handler calls it first. The query form exists because browsers cannot set headers on a WebSocket handshake; the PWA stores the token from its first `?token=` URL and then removes it from the address bar.
 
-**WebSocket event stream.** `GET /ws` sends a `Hello` event (version, pid, start time, home), then every `DaemonEvent` as one JSON text frame, with a `type` tag in snake_case. The events are: `hello`, `session_updated`, `session_removed`, `timeline_item`, `message_delta`, `approval_requested`, `approval_resolved`, `queue_updated`, `terminal_updated`, `terminal_removed`, `prs_changed`, `tickets_changed`, `routines_changed`, `notification`, `bots_changed`, `room_updated`, `room_removed`, `room_message_added`, `room_bot_stream`, `room_bot_tool_call`, `room_handoff_paused`. A client that falls behind the 1024-event buffer silently skips events (`RecvError::Lagged` is ignored), so after a reconnect a client should refetch state instead of trusting the stream. Events carry the changed object or an id; `prs_changed`, `tickets_changed`, `routines_changed` and `bots_changed` carry nothing and mean "refetch".
+**WebSocket event stream.** `GET /ws` sends a `Hello` event (version, pid, start time, home), then every `DaemonEvent` as one JSON text frame, with a `type` tag in snake_case. The events are: `hello`, `session_updated`, `session_removed`, `timeline_item`, `message_delta`, `approval_requested`, `approval_resolved`, `queue_updated`, `terminal_updated`, `terminal_removed`, `prs_changed`, `tickets_changed`, `routines_changed`, `notification`, `bots_changed`, `room_updated`, `room_removed`, `room_message_added`, `room_bot_stream`, `room_bot_tool_call`, `room_handoff_paused`. A client that falls behind the 1024-event buffer silently skips events (`RecvError::Lagged` is ignored), so after a reconnect a client should refetch state instead of trusting the stream. Events carry the changed object or an id; `prs_changed`, `tickets_changed`, `routines_changed` and `bots_changed` carry nothing and mean "refetch". The client may send `EventsClientMsg` frames: `client_state { focused }` sets this connection's entry in `FocusTracker`, which is dropped with the connection. `DaemonProvider` sends it to the local daemon on connect and on `focus`, `blur` and `visibilitychange`, only from platforms with `sameMachineAsDaemon` (the desktop app), so a PWA on another device never holds back the daemon's OS notifications.
 
 **CORS.** `build_router` adds a permissive `CorsLayer` (any origin, any method, any header). This is what lets the Tauri webview (origin `tauri://localhost` or the Vite dev server) call the daemon on `127.0.0.1:<port>` directly. Security rests on the token, loopback-only binding and the reverse proxy in front of any remote access, not on CORS.
 

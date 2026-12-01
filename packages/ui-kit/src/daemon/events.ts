@@ -1,6 +1,6 @@
 import { backoffDelay } from "./backoff";
 import type { DaemonClient } from "./client";
-import type { DaemonEvent } from "./generated/protocol";
+import type { DaemonEvent, EventsClientMsg } from "./generated/protocol";
 
 export interface EventStreamHandlers {
   onEvent: (event: DaemonEvent) => void;
@@ -12,6 +12,8 @@ export interface EventStreamHandlers {
 export interface EventStream {
   /** Reconnect now if the socket is down (e.g. the app returned to the foreground). */
   reconnect(): void;
+  /** Sends to the daemon while the socket is open; dropped otherwise (resend from `onOpen`). */
+  send(msg: EventsClientMsg): void;
   close(): void;
 }
 
@@ -71,6 +73,14 @@ export function openEventStream(
     reconnect() {
       if (closed) return;
       if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) connect();
+    },
+    send(msg) {
+      if (closed || ws?.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(JSON.stringify(msg));
+      } catch {
+        // the socket closed under us; onclose reconnects and onOpen resends
+      }
     },
     close() {
       closed = true;

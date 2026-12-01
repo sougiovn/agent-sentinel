@@ -1,11 +1,11 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the main window's UI may call: the daemon handshake, notifications, opening links in the browser, and writing to the clipboard.",
+  "description": "What the main window's UI may call: the daemon handshake, the sentinel:// link the app was opened with, opening links in the browser, and writing to the clipboard.",
   "windows": ["main"],
   "permissions": [
     "core:default",
-    "notification:default",
+    "deep-link:default",
     "opener:allow-open-url",
     "opener:allow-default-urls",
     "clipboard-manager:allow-write-text"

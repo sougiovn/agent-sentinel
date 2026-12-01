@@ -22,6 +22,7 @@ export type * from "./DiffLine";
 export type * from "./DiffScope";
 export type * from "./DraftRequest";
 export type * from "./EvaluatorConfig";
+export type * from "./EventsClientMsg";
 export type * from "./FileDiffDetail";
 export type * from "./HumanCommentRow";
 export type * from "./InstallAdapterResult";
@@ -99,4 +100,4 @@ export type * from "./WorktreeEntry";
 export type * from "./serde_json/JsonValue";
 
 /** The protocol version these types describe; compare with DaemonStatus.protocol_version. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;

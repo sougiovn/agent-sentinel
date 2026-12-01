@@ -33,8 +33,8 @@ function views(count: number): ShellView[] {
 let container: HTMLDivElement;
 let dispose: (() => void) | undefined;
 
-function mount(options: FakeDaemonOptions & { views?: number } = {}) {
-  const platform = fakePlatform();
+function mount(options: FakeDaemonOptions & { views?: number } = {}, overrides: Partial<Platform> = {}) {
+  const platform = fakePlatform(overrides);
   const connection = fakeConnection(platform, options);
   dispose = render(
     () => <SentinelApp platform={platform} connection={connection} views={views(options.views ?? 4)} />,
@@ -153,6 +153,76 @@ describe("<SentinelApp>", () => {
     await vi.waitFor(() => expect($('[data-testid="session-count"]')?.textContent).toBe("2"));
     ws.emit({ type: "session_removed", session_id: "a" });
     await vi.waitFor(() => expect($('[data-testid="session-count"]')?.textContent).toBe("1"));
+  });
+
+  test("a window on another machine (PWA) never reports focus", async () => {
+    mount();
+    const ws = await vi.waitFor(() => {
+      const latest = FakeWebSocket.latest();
+      expect(latest).toBeDefined();
+      return latest!;
+    });
+    ws.open();
+    window.dispatchEvent(new Event("blur"));
+    window.dispatchEvent(new Event("focus"));
+    expect(ws.sent).toEqual([]);
+  });
+
+  test("tells the local daemon whether the window is focused, on connect and on focus changes", async () => {
+    const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      mount({}, { sameMachineAsDaemon: true });
+      const ws = await vi.waitFor(() => {
+        const latest = FakeWebSocket.latest();
+        expect(latest).toBeDefined();
+        return latest!;
+      });
+      expect(ws.sent).toEqual([]);
+      ws.open();
+      expect(ws.sent).toEqual([{ type: "client_state", focused: document.visibilityState !== "hidden" }]);
+
+      ws.sent = [];
+      hasFocus.mockReturnValue(false);
+      window.dispatchEvent(new Event("blur"));
+      hasFocus.mockReturnValue(true);
+      window.dispatchEvent(new Event("focus"));
+      const visible = document.visibilityState !== "hidden";
+      expect(ws.sent).toEqual([
+        { type: "client_state", focused: false },
+        { type: "client_state", focused: visible },
+      ]);
+    } finally {
+      hasFocus.mockRestore();
+    }
+  });
+
+  test("a notification toast opens its link, and the app sends no OS notification itself", async () => {
+    const notify = vi.fn();
+    mount({ views: 4 }, { notify } as Partial<Platform>);
+    await vi.waitFor(() => expect($('[data-testid="session-count"]')).not.toBeNull());
+    const ws = FakeWebSocket.latest()!;
+    ws.open();
+    ws.emit({
+      type: "notification",
+      event: "turnFinished",
+      title: "Agent finished",
+      body: "Stop reason: EndTurn",
+      session_id: "s1",
+      url: null,
+      link: "prs/o%2Fr%231",
+    });
+    const open = await vi.waitFor(() => {
+      const button = [...container.querySelectorAll<HTMLButtonElement>("[data-toast] button")].find(
+        (b) => b.textContent === "Open",
+      );
+      expect(button).toBeDefined();
+      return button!;
+    });
+    open.click();
+    await vi.waitFor(() => expect($('[data-testid="view-prs"]')).not.toBeNull());
+    expect(location.hash).toBe("#/prs");
+    expect($("[data-toast]")).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
   });
 
   test("shows the protocol banner when the daemon speaks another version", async () => {

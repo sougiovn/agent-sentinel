@@ -29,7 +29,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
-use crate::notify::emit_notification;
+use crate::notify::{emit_notification, session_route};
 use crate::traits::AgentRuntime;
 
 fn now_ms() -> i64 {
@@ -143,7 +143,6 @@ struct ManagedSession {
 struct RoutedSession {
     sentinel_session_id: String,
     state: Arc<Mutex<SessionState>>,
-    notif_cfg: sentinel_core::config::NotificationsConfig,
 }
 
 struct PooledAcpAgent {
@@ -375,7 +374,6 @@ impl AcpRuntimeManager {
 
         let cfg = self.config.read().await.clone();
         let cmd_args = resolve_agent_command(summary.agent, &cfg);
-        let notif_cfg = cfg.notifications.clone();
         let events = self.daemon_events.clone();
         let store = self.store.clone();
         let pool = Arc::clone(&self.pool);
@@ -396,7 +394,6 @@ impl AcpRuntimeManager {
                 pool,
                 sessions_map,
                 store,
-                notif_cfg,
                 events,
             )
             .await;
@@ -943,13 +940,12 @@ async fn handle_permission_request(
         session: updated_summary.clone(),
     });
     emit_notification(
-        &target.notif_cfg,
         events,
         "approvalNeeded",
         format!("Approval needed · {}", updated_summary.title),
         approval.title.clone(),
         Some(target.sentinel_session_id.clone()),
-        None,
+        Some(session_route(&target.sentinel_session_id)),
     );
 
     tokio::spawn(async move {
@@ -986,7 +982,6 @@ async fn run_acp_session(
     pool: Arc<AcpProcessPool>,
     sessions_map: Arc<RwLock<HashMap<String, ManagedSession>>>,
     store: Store,
-    notif_cfg: sentinel_core::config::NotificationsConfig,
     events: broadcast::Sender<DaemonEvent>,
 ) {
     let pooled = match pool
@@ -1006,7 +1001,6 @@ async fn run_acp_session(
     let conn_state = Arc::clone(&state);
     let conn_store = store.clone();
     let conn_events = events.clone();
-    let conn_notif_cfg = notif_cfg.clone();
     let conn_sid = session_id.clone();
     let conn_cwd = cwd.clone();
 
@@ -1014,7 +1008,6 @@ async fn run_acp_session(
     let routed_entry = RoutedSession {
         sentinel_session_id: conn_sid.clone(),
         state: Arc::clone(&conn_state),
-        notif_cfg: conn_notif_cfg.clone(),
     };
 
     // Phase 3: Attempt `session/load` when resuming an existing native ACP session.
@@ -1447,13 +1440,12 @@ async fn run_acp_session(
                                         });
                                         if !was_cancelled {
                                             emit_notification(
-                                                &conn_notif_cfg,
                                                 &conn_events,
                                                 "turnFinished",
                                                 format!("Agent finished · {}", updated.title),
                                                 format!("Stop reason: {:?}", resp.stop_reason),
                                                 Some(conn_sid.clone()),
-                                                None,
+                                                Some(session_route(&conn_sid)),
                                             );
                                         } else {
                                             // Drop any stale DrainQueue wakeups queued prior to cancel

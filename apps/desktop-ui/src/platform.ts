@@ -1,11 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import {
-  isPermissionGranted,
-  requestPermission,
-  sendNotification,
-} from "@tauri-apps/plugin-notification";
+import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { appLinkToHash } from "@sentinel/ui-kit/app/deep-link";
 import type { DaemonTarget } from "@sentinel/ui-kit/daemon";
 import type { Platform } from "@sentinel/ui-kit/platform";
 
@@ -35,30 +32,45 @@ async function tauriStartDaemon(): Promise<void> {
   if (info.error) throw new Error(info.error);
 }
 
-let notifyAllowed: Promise<boolean> | null = null;
-
-function tauriNotify(title: string, body: string): void {
-  notifyAllowed ??= isPermissionGranted()
-    .then((granted) => granted || requestPermission().then((p) => p === "granted"))
-    .catch(() => false);
-  void notifyAllowed.then((ok) => {
-    if (ok) sendNotification({ title, body });
-  });
+// The daemon sends OS notifications as this app; a click opens `sentinel://{route}`, which
+// launches or focuses the app (the shell raises the window) and lands here.
+function tauriOnNavigate(handler: (url: string, sessionId: string | null) => void): () => void {
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  const open = (urls: string[] | null) => {
+    if (disposed) return;
+    for (const url of urls ?? []) {
+      const hash = appLinkToHash(url);
+      if (hash) handler(hash, null);
+    }
+  };
+  // The link the app was launched with, when a click started it.
+  void getCurrent().then(open, () => {});
+  void onOpenUrl(open).then(
+    (fn) => (disposed ? fn() : (unlisten = fn)),
+    () => {},
+  );
+  return () => {
+    disposed = true;
+    unlisten?.();
+  };
 }
 
 const tauriPlatform: Platform = {
   kind: "desktop",
+  sameMachineAsDaemon: true,
   basePath: "",
   localDaemon: tauriLocalDaemon,
   startDaemon: tauriStartDaemon,
+  onNavigate: tauriOnNavigate,
   openExternal: (url) => openUrl(url),
   copyText: (text) => writeText(text),
-  notify: tauriNotify,
 };
 
 // Plain `bun run dev` in a browser: vite proxies /api and /ws to the daemon on the page's origin.
 const browserPlatform: Platform = {
   kind: "desktop",
+  sameMachineAsDaemon: true,
   basePath: "",
   localDaemon: async () => {
     const token =

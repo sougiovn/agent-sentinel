@@ -41,17 +41,19 @@ export function DaemonProvider(props: DaemonProviderProps): JSX.Element {
   const conn = props.connection ?? createDaemonConnection(platform);
   const store = createDaemonStore(conn, {
     onError: (msg) => props.onError?.(msg),
-    onNotification: (n) => {
-      // The OS notification covers the window being in the background; the toast covers the rest.
-      if (typeof document !== "undefined" && (document.hidden || !document.hasFocus())) {
-        platform.notify?.(n.title, n.body);
-      }
-      props.onNotification?.(n);
-    },
+    // The daemon sends the OS notification itself while no UI window is focused (see `reportFocus`).
+    onNotification: (n) => props.onNotification?.(n),
   });
   const [readiness, setReadiness] = createSignal<DaemonReadiness>("pending");
   const [readinessError, setReadinessError] = createSignal<string | null>(null);
   let stream: EventStream | null = null;
+
+  // Tells the local daemon whether this window is focused, so it holds back OS notifications
+  // while the user is looking at the app. A remote host's notifications are its own machine's.
+  const reportFocus = () => {
+    if (!platform.sameMachineAsDaemon || !stream || !conn.isLocal() || typeof document === "undefined") return;
+    stream.send({ type: "client_state", focused: document.visibilityState !== "hidden" && document.hasFocus() });
+  };
 
   const markReady = () => {
     if (readiness() === "ready") return;
@@ -107,6 +109,7 @@ export function DaemonProvider(props: DaemonProviderProps): JSX.Element {
           onEvent: store.applyEvent,
           onOpen: () => {
             if (local) recovery.stop();
+            reportFocus();
             void store.refreshAll();
           },
           onConnectionChange: (up) => {
@@ -142,10 +145,16 @@ export function DaemonProvider(props: DaemonProviderProps): JSX.Element {
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("online", resume);
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", reportFocus);
+    window.addEventListener("focus", reportFocus);
+    window.addEventListener("blur", reportFocus);
     return () => {
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("online", resume);
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", reportFocus);
+      window.removeEventListener("focus", reportFocus);
+      window.removeEventListener("blur", reportFocus);
     };
   });
 

@@ -25,16 +25,22 @@ export interface Platform {
    */
   setToken?(token: string | null): void;
   /**
-   * Navigation requests from outside the page, e.g. a tapped push notification while the PWA
-   * is open. `url` uses the deep-link format of `#/session/{id}`, `#/{view}`.
+   * Navigation requests from outside the page: a tapped push notification while the PWA is open,
+   * a `sentinel://` link (clicked OS notification) opening the desktop app. `url` uses the
+   * deep-link format of `#/session/{id}`, `#/{view}`.
    */
   onNavigate?(handler: (url: string, sessionId: string | null) => void): () => void;
+
+  /**
+   * The window runs on the local daemon's machine (the desktop app). Only such windows report
+   * focus, so the daemon holds back OS notifications while one is in front; a focused PWA on a
+   * phone must not silence the Mac's notifications.
+   */
+  sameMachineAsDaemon?: boolean;
 
   /** Opens `url` in the system browser; rejects when the platform refuses (shown as a toast). */
   openExternal(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
-  /** OS-level notification for events the user should see while the window is in the background. */
-  notify?(title: string, body: string): void;
 
   /**
    * Present when the platform can receive pushes with the window closed (PWA Web Push). It only

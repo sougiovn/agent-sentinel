@@ -18,7 +18,7 @@ use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_iso
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
     CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus,
-    DiffScope, DraftRequest, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
+    DiffScope, DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
     PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest,
     ResolveCommentRequest, RuntimeKind, SendRoomMessageRequest, SetPermissionModeRequest,
     SetSessionConfigOptionRequest, StageFileRequest, SyncBotFilesRequest, TerminalClientMsg,
@@ -34,6 +34,7 @@ use crate::acp::detect_available_agents;
 use crate::diagnostics::{install_acp_adapter, run_agent_diagnostics};
 use crate::engine::SentinelEngine;
 use crate::mux::MultiplexerRegistry;
+use crate::notify::FocusTracker;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
 use crate::rooms::RoomManager;
@@ -55,6 +56,8 @@ pub struct AppState {
     pub push: WebPushService,
     pub engine: Arc<SentinelEngine>,
     pub events: broadcast::Sender<DaemonEvent>,
+    /// UI windows that report being focused on `/ws`; OS notifications wait while any is.
+    pub focus: Arc<FocusTracker>,
     pub shutdown_tx: mpsc::UnboundedSender<()>,
 }
 
@@ -1853,6 +1856,8 @@ async fn ws_events(
 
 async fn handle_ws_events(mut socket: WebSocket, state: AppState) {
     let mut rx = state.events.subscribe();
+    // Dropped with the connection, which forgets this UI's focus.
+    let focus = state.focus.connect();
     let hello = DaemonEvent::Hello {
         version: state.version.clone(),
         pid: state.pid,
@@ -1882,6 +1887,13 @@ async fn handle_ws_events(mut socket: WebSocket, state: AppState) {
             }
             msg = socket.recv() => {
                 match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(EventsClientMsg::ClientState { focused }) =
+                            serde_json::from_str(&text)
+                        {
+                            focus.set_focused(focused);
+                        }
+                    }
                     Some(Ok(Message::Ping(p))) => {
                         let _ = socket.send(Message::Pong(p)).await;
                     }
@@ -2382,5 +2394,13 @@ mod tests {
             })
             .collect();
         assert!(validate_prompt_images(too_many).is_err());
+    }
+
+    #[test]
+    fn parses_the_ui_focus_message() {
+        let msg: EventsClientMsg =
+            serde_json::from_str(r#"{"type":"client_state","focused":true}"#).unwrap();
+        assert!(matches!(msg, EventsClientMsg::ClientState { focused: true }));
+        assert!(serde_json::from_str::<EventsClientMsg>(r#"{"type":"other"}"#).is_err());
     }
 }

@@ -7,7 +7,7 @@ import { ShellChromeContext, createShellChrome } from "../components/chrome";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { useVisualViewport } from "../hooks/useVisualViewport";
 import { PlatformProvider, type Platform } from "../platform";
-import { parseDeepLink } from "./deep-link";
+import { notificationTarget } from "./deep-link";
 import { ConnectionBadge, OfflineBanner, ProtocolBanner } from "./indicators";
 import { NavigationContext, createNavigation, useNavigation } from "./navigation";
 import { AuthScreen, DaemonGate } from "./screens";
@@ -55,7 +55,7 @@ export function SentinelProviders(props: SentinelProvidersProps) {
                 tag: n.event,
                 title: n.title,
                 body: n.body,
-                link: n.sessionId ? { kind: "session", sessionId: n.sessionId } : parseDeepLink(n.url),
+                link: notificationTarget(n),
               })
             }
           >

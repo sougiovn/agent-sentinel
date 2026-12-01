@@ -211,7 +211,16 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
         title: "OS notifications",
         fields: [
           { path: "notifications.enabled", label: "Send notifications", kind: "bool" },
-          { path: "notifications.method", label: "Method", kind: "text", mono: true },
+          {
+            path: "notifications.method",
+            label: "Method (macOS)",
+            kind: "select",
+            options: [
+              { value: "auto", label: "auto (as Agent Sentinel, else osascript)" },
+              { value: "osascript", label: "osascript (Script Editor)" },
+            ],
+            hint: "Not sent while a Sentinel window is focused; the app shows a toast instead.",
+          },
           { path: "notifications.events", label: "Events", kind: "events", wide: true },
         ],
       },

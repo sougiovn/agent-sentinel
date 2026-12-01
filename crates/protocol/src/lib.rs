@@ -4,7 +4,7 @@ use ts_rs::TS;
 /// Bump on any change a client built against the previous version could break on: a removed or
 /// renamed field, endpoint or event, or a changed meaning. The UI compares it with the version it
 /// was generated from and warns when the daemon is out of sync.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -804,7 +804,12 @@ pub enum DaemonEvent {
         title: String,
         body: String,
         session_id: Option<String>,
+        /// An external page (e.g. a PR on GitHub); in-app targets use `link`.
         url: Option<String>,
+        /// The in-app route the notification opens, without a leading `#/`: `session/{id}`,
+        /// `room/{id}`, `prs/{id}`, `tickets/{key}`, `routines/{id}`, ids percent-encoded. The
+        /// OS notification opens it as `sentinel://{link}`, the UI as `#/{link}`.
+        link: Option<String>,
     },
     BotsChanged,
     RoomUpdated {
@@ -1095,6 +1100,15 @@ pub enum TerminalServerMsg {
 pub enum TerminalClientMsg {
     Input { data_b64: String },
     Resize { cols: u16, rows: u16 },
+}
+
+/// What a UI sends on the `/ws` event stream. Unknown or malformed messages are ignored.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventsClientMsg {
+    /// Whether the UI's window is focused. While any connected UI says so, the daemon skips OS
+    /// notifications (the UI shows its own toast). Forgotten when the connection closes.
+    ClientState { focused: bool },
 }
 
 // ============================================================

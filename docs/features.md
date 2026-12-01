@@ -423,16 +423,24 @@ Running a daemon that others reach remotely is described in [deployment.md](depl
 
 The daemon sends a notification event to connected apps over the WebSocket, and a native OS notification, when:
 
-| Event | When |
-| --- | --- |
-| `approvalNeeded` | A session needs you to answer a permission request |
-| `turnFinished` | A session's turn ends normally (not when cancelled, not while more prompts are queued) |
+| Event | When | Opens |
+| --- | --- | --- |
+| `approvalNeeded` | A session needs you to answer a permission request | the session |
+| `turnFinished` | A session's turn ends normally (not when cancelled, not while more prompts are queued) | the session |
+| `room_human_mention` | A bot in a room mentions you (`@human` or `@user`) | the room |
+| `room_handoff_paused` | A room's bot-to-bot handoff hit its turn limit | the room |
 
-Native notifications use `terminal-notifier` or `osascript` on macOS (`notifications.method`; `auto` picks terminal-notifier when it is on the daemon's `PATH`) and `notify-send` on Linux. They are off when `notifications.enabled` is false, and an event set to `false` under `notifications.events` is skipped. A notification that can't be sent is ignored.
+Each event carries `link`, the in-app route it opens: `session/{id}` or `room/{id}` (later events may use `prs/{id}`, `tickets/{key}` or `routines/{id}`), ids percent-encoded. The apps show it as a toast whose **Open** button goes there.
 
-Rooms send `room_human_mention` and `room_handoff_paused` to the apps and as Web Push, but not as OS notifications.
+**Who sends the OS notification.** The daemon does, whether or not an app is open; the apps never send their own.
 
-`osascript` notifications belong to Script Editor: macOS drops them silently until Script Editor is allowed in System Settings → Notifications.
+- **macOS:** the daemon sends it as the desktop app (bundle id `dev.sentinel.agent`), so it shows Agent Sentinel's name and icon and is listed under Agent Sentinel in System Settings → Notifications. Clicking it opens `sentinel://{link}`, which launches or focuses the app on that item. That needs the app installed and opened once, so LaunchServices knows it; `SENTINEL_APP_BUNDLE_ID` in the daemon's environment picks another identifier (a dev build). When the identifier isn't registered the daemon falls back to `osascript` and logs why once; it checks at its first notification, so after installing the app run `sentinel restart`. `osascript` notifications belong to Script Editor, don't open anything when clicked, and macOS drops them silently until Script Editor is allowed in System Settings → Notifications. `notifications.method` = `osascript` forces that path.
+- **Linux:** `notify-send`, when it is on the daemon's `PATH`. Clicking does nothing.
+- **Focus rule:** while a desktop app window connected to this daemon is focused, no OS notification is sent; the toast in that window is enough. The desktop app reports focus over `/ws` (`client_state`), and a closed connection counts as unfocused. The PWA never reports focus: it may be on another device (your phone), and a phone in your hand shouldn't silence the Mac.
+- They are off when `notifications.enabled` is false, and an event set to `false` under `notifications.events` is skipped. Both are read for every notification, so a saved setting applies at once. A notification that can't be sent is ignored.
+- `terminal-notifier` is no longer used; a config that still says `"method": "terminal-notifier"` means `auto`.
+
+At most 8 notifications at a time wait for a click (a wait lasts until the notification is clicked or cleared from Notification Center). Beyond that they are sent without waiting: clicking one still brings up the app, as macOS does for the sender, but not the item.
 
 ## Web Push
 
@@ -479,6 +487,7 @@ PWA clients can subscribe to Web Push (`crates/daemon/src/push.rs`), so notifica
 | `--log-file <path>` | `<home>/sentinel.log` | Log file when stdout isn't a terminal |
 | `--static-dir <dir>` (`SENTINEL_STATIC_DIR`) | off | Serve a built web app (e.g. `apps/pwa-ui/dist`) next to the API, with `index.html` as the fallback and `index.html`/`sw.js` sent uncached |
 | `--no-pollers` | off | Don't start the PR, Jira and routine loops |
+| `SENTINEL_APP_BUNDLE_ID` (environment only) | `dev.sentinel.agent` | macOS: the app identity [OS notifications](#notifications) are sent as |
 
 ## HTTP API
 
@@ -507,7 +516,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 
 - `PUT /api/config` validates and saves the whole config, then applies it.
 - `POST /api/hook` with `{session_id, signal}` sets a known session's stored state (`busy`, `exit`, anything else counts as idle). Sentinel doesn't install agent hooks that call it; it backs `sentinel hook`.
-- `GET /ws` sends a `hello` event, then every daemon event as one JSON text frame with a `type` tag: session, timeline, delta, approval, queue, terminal, room and notification events, plus `prs_changed`, `tickets_changed`, `routines_changed` and `bots_changed`, which mean "fetch again". A client that falls behind skips events, so it should refetch after reconnecting. [architecture.md](architecture.md) lists every event.
+- `GET /ws` sends a `hello` event, then every daemon event as one JSON text frame with a `type` tag: session, timeline, delta, approval, queue, terminal, room and notification events, plus `prs_changed`, `tickets_changed`, `routines_changed` and `bots_changed`, which mean "fetch again". A client that falls behind skips events, so it should refetch after reconnecting. [architecture.md](architecture.md) lists every event. The client may send `{"type":"client_state","focused":true|false}` to say whether its window is focused (see the [focus rule](#notifications)); anything else it sends is ignored.
 
 ## CLI reference
 
@@ -559,7 +568,7 @@ Sentinel has one graphical UI, `packages/ui-kit`, shipped two ways. Both talk to
 | Desktop app | `apps/desktop-ui`, shell in `crates/desktop` | Tauri window (macOS, Linux) |
 | PWA | `apps/pwa-ui` | Phone, tablet or desktop browser, or an installed home-screen app |
 
-Both apps have the same views and features. What differs is only what the platform provides: the desktop app finds and starts the local daemon and sends OS notifications; the PWA stores a token, receives Web Push and installs to the home screen. The layout depends on the window width, not on the app: a phone gets the narrow layout, a wide browser window or a landscape tablet gets the wide one, and so does a desktop window resized below 1024 px wide (its minimum is 960 px).
+Both apps have the same views and features. What differs is only what the platform provides: the desktop app finds and starts the local daemon and opens `sentinel://` links from clicked notifications; the PWA stores a token, receives Web Push and installs to the home screen. The layout depends on the window width, not on the app: a phone gets the narrow layout, a wide browser window or a landscape tablet gets the wide one, and so does a desktop window resized below 1024 px wide (its minimum is 960 px).
 
 ### Connecting to the daemon
 
@@ -573,6 +582,7 @@ Desktop app:
 - Before starting the daemon it reads `PATH` from your login shell, since an app opened from Finder only gets `/usr/bin:/bin:/usr/sbin:/sbin` and the daemon would not find `gh`, `claude` or `npx`.
 - The UI asks the shell for the daemon's URL and token, and asks again after every lost connection, since a restarted daemon has a new port and token. The shell reads `daemon-connection.json` fresh each time and never starts a daemon on its own after launch: a daemon you stopped stays stopped until you press **Start daemon**.
 - If the daemon isn't running at startup, the window shows the reason with **Start daemon** and **Retry**, and keeps looking in the background. A daemon started by an older CLI without an HTTP listener is reported as such: run `sentinel restart`.
+- The app handles the `sentinel://` URL scheme: `sentinel://session/{id}`, `sentinel://room/{id}`, `sentinel://prs/{id}`, `sentinel://tickets/{key}`, `sentinel://routines/{id}` and `sentinel://{view}` open that item or view (the same routes as `#/…`), raising the window, or launching the app with the link when it isn't running. macOS hands a link to the running app, so there is never a second instance. The scheme is registered by the built `.app` bundle; `cargo tauri dev` doesn't register it on macOS. `open 'sentinel://session/<id>'` tries it from a terminal.
 - Opened in a plain browser instead (`bun run dev` in `apps/desktop-ui`, port 5173), the UI uses relative `/api/...` and `/ws` paths, proxied to `SENTINEL_DAEMON_URL` (default `http://127.0.0.1:47821`), and takes the token from a `?token=` query parameter or the `localStorage` key `sentinel_token`.
 
 PWA:
@@ -666,7 +676,7 @@ Opening an item from a list adds a history entry, so back closes it; picking ano
 
 #### Notifications and toasts
 
-Daemon notifications (`approvalNeeded`, `turnFinished`, the room ones) appear as toasts, at most five at a time, each for 6.5 seconds. A toast has **Open Session** (or **Open** for another in-app link, **Open Link** for a URL) and a dismiss button; errors are red. When the window is in the background or unfocused, the desktop app also shows an OS notification through Tauri (it asks for permission the first time). The PWA uses [Web Push](#web-push-in-the-pwa) instead.
+Daemon notifications (`approvalNeeded`, `turnFinished`, the room ones) appear as toasts, at most five at a time, each for 6.5 seconds. A toast has **Open Session** (or **Open** for another in-app link, **Open Link** for a URL) and a dismiss button; errors are red. It opens the notification's `link`, else its session, else its URL. The apps send no OS notifications themselves: the daemon does, while no window connected to it is focused (see [Notifications](#notifications)). The PWA also gets [Web Push](#web-push-in-the-pwa).
 
 ### Sessions view
 
@@ -939,8 +949,8 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `routines.model` / `routines.effort` | string | `"default"` / `"default"` | Used when `ROUTINE.md` sets none; `default` keeps the agent's own |
 | `routines.promptTemplate` | string | built-in | Placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}`, `{{dir}}`, `{{cwd}}`, `{{instructions}}` |
 | `notifications.enabled` | boolean | `true` | Native OS [notifications](#notifications) |
-| `notifications.method` | string | `"auto"` | `auto`, `terminal-notifier` or `osascript` (macOS) |
-| `notifications.events` | object of booleans | 11 event names, all `true` | `false` turns that event's OS notification off; an event that isn't listed is on. The daemon emits `approvalNeeded` and `turnFinished`; the names in the default (`prWatched`, `ticketFound`, `ticketTransitioned`, `ticketDone`, `mergeConflict`, `fixNeeded`, `humanComments`, `routineStarted`, `routineSkipped`, `routineFailed`, `routineInvalid`) aren't emitted yet |
+| `notifications.method` | string | `"auto"` | macOS only. `auto` sends as the desktop app, falling back to `osascript`; `osascript` always uses Script Editor. Any other value (such as the old `terminal-notifier`) means `auto` |
+| `notifications.events` | object of booleans | 11 event names, all `true` | `false` turns that event's OS notification off; an event that isn't listed is on. The daemon emits `approvalNeeded`, `turnFinished`, `room_human_mention` and `room_handoff_paused`; the names in the default (`prWatched`, `ticketFound`, `ticketTransitioned`, `ticketDone`, `mergeConflict`, `fixNeeded`, `humanComments`, `routineStarted`, `routineSkipped`, `routineFailed`, `routineInvalid`) aren't emitted yet |
 | `remotes` | list | `[]` | [Remote hosts](#remote-hosts), each with the fields below |
 | `remotes[].id` / `.name` | string | required | Both must be non-empty when added over the API |
 | `remotes[].transport` | string | `"http"` | `http` or `ssh_tunnel` |

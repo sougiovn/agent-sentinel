@@ -17,6 +17,7 @@ use tokio::sync::{Mutex, broadcast};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::notify::{emit_notification, room_route};
 use crate::traits::AgentRuntime;
 
 const DEFAULT_MAX_CATCHUP_CHARS: usize = 16_000;
@@ -1405,13 +1406,14 @@ impl RoomManager {
                 });
 
                 if parsed.has_human {
-                    let _ = self.events.send(DaemonEvent::Notification {
-                        event: "room_human_mention".to_string(),
-                        title: format!("@{} in {}", member.handle, room.title),
-                        body: truncate_inline(&reply_text, 140),
-                        session_id: Some(member.session_id.clone()),
-                        url: Some(format!("/rooms/{}", room.id)),
-                    });
+                    emit_notification(
+                        &self.events,
+                        "room_human_mention",
+                        format!("@{} in {}", member.handle, room.title),
+                        truncate_inline(&reply_text, 140),
+                        Some(member.session_id.clone()),
+                        Some(room_route(&room.id)),
+                    );
                 }
 
                 // Bot-to-bot routing (ignoring @all from bots to prevent broadcast storms).
@@ -1455,16 +1457,17 @@ impl RoomManager {
                             room_id: room.id.clone(),
                             pause,
                         });
-                        let _ = self.events.send(DaemonEvent::Notification {
-                            event: "room_handoff_paused".to_string(),
-                            title: format!("Handoff paused · {}", room.title),
-                            body: format!(
+                        emit_notification(
+                            &self.events,
+                            "room_handoff_paused",
+                            format!("Handoff paused · {}", room.title),
+                            format!(
                                 "Reached {} bot turns — tap Continue or @mention a bot.",
                                 room.max_bot_hops
                             ),
-                            session_id: None,
-                            url: Some(format!("/rooms/{}", room.id)),
-                        });
+                            None,
+                            Some(room_route(&room.id)),
+                        );
                     } else {
                         let mut rt = self.runtime.lock().await;
                         let state = rt.entry(room.id.clone()).or_default();

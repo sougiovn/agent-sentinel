@@ -171,9 +171,18 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
       body: "Session a finished",
       session_id: "a",
       url: null,
+      link: "session/a",
     });
     expect(effects).toEqual([
-      { type: "notify", event: "turn_finished", title: "Done", body: "Session a finished", sessionId: "a", url: null },
+      {
+        type: "notify",
+        event: "turn_finished",
+        title: "Done",
+        body: "Session a finished",
+        sessionId: "a",
+        url: null,
+        link: "session/a",
+      },
     ]);
   },
 

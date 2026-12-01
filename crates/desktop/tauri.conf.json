@@ -26,6 +26,13 @@
       "csp": "default-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data: blob: http://127.0.0.1:* ws://127.0.0.1:*; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* https: wss: ipc: http://ipc.localhost"
     }
   },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["sentinel"]
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "targets": "all",

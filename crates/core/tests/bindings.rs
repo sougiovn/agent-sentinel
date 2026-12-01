@@ -34,7 +34,7 @@ types!(
     MultiplexerInfo, AttachMultiplexerRequest, RemoteTransport, RemoteHostConfig,
     RemoteHostStatus, DiffScope, DiffFileSummary, DiffLine, DiffHunk, FileDiffDetail,
     SessionDiffSummary, StageFileRequest, PushVapidInfo, PushSubscribeRequest,
-    PushUnsubscribeRequest, PushTestResult, TerminalServerMsg, TerminalClientMsg,
+    PushUnsubscribeRequest, PushTestResult, TerminalServerMsg, TerminalClientMsg, EventsClientMsg,
     RoomConcurrencyMode, RoomSenderKind, BotProfile, CreateBotRequest, UpdateBotRequest,
     SyncBotFilesRequest, SyncBotFilesResult, RoomMemberSummary, RoomMessage, RoomHandoffPause,
     RoomSummary, RoomDetail, CreateRoomRequest, UpdateRoomRequest, AddRoomMemberRequest,

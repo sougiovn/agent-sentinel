@@ -23,6 +23,8 @@ export type DaemonEffect =
       body: string;
       sessionId: string | null;
       url: string | null;
+      /** In-app route without `#/`, e.g. `session/{id}`; see `DaemonEvent`'s `link`. */
+      link: string | null;
     };
 
 const refresh = (target: RefreshTarget): DaemonEffect => ({ type: "refresh", target });
@@ -144,6 +146,8 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
           body: ev.body,
           sessionId: ev.session_id,
           url: ev.url,
+          // `?? null`: a daemon older than protocol 2 sends no link.
+          link: ev.link ?? null,
         },
       ];
 

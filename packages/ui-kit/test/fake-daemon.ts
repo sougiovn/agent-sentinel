@@ -32,7 +32,12 @@ export class FakeWebSocket {
     this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(event) }));
   }
 
-  send(): void {}
+  /** What the UI sent, parsed. */
+  sent: unknown[] = [];
+
+  send(data: string): void {
+    this.sent.push(JSON.parse(data));
+  }
 
   close(): void {
     this.readyState = FakeWebSocket.CLOSED;

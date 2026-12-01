@@ -28,6 +28,7 @@ use tracing::{info, warn};
 use crate::acp::AcpRuntimeManager;
 use crate::engine::SentinelEngine;
 use crate::mux::MultiplexerRegistry;
+use crate::notify::{FocusTracker, SystemNotifier};
 use crate::pty::EmbeddedGhosttyBackend;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
@@ -113,9 +114,40 @@ fn write_private_file(path: &Path, contents: &str) -> std::io::Result<()> {
     f.write_all(contents.as_bytes())
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let result = run(Args::parse()).await;
+fn main() -> Result<()> {
+    let args = Args::parse();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    // macOS reports notification clicks on the main thread's run loop, so tokio runs on another
+    // thread and the main thread pumps that loop until the daemon stops.
+    #[cfg(target_os = "macos")]
+    let result = {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // Set on drop, so a panicking daemon thread also ends the pump.
+        struct Done(Arc<AtomicBool>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let done = Arc::new(AtomicBool::new(false));
+        let worker_done = Done(Arc::clone(&done));
+        let worker = std::thread::Builder::new()
+            .name("sentinel-daemon".into())
+            .spawn(move || {
+                let _done = worker_done;
+                runtime.block_on(run(args))
+            })?;
+        notify::pump_main_run_loop(&done);
+        worker
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the daemon thread panicked")))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = runtime.block_on(run(args));
+
     // Started by the CLI or the desktop app, stderr is /dev/null; the log is the only trace.
     if let Err(ref err) = result {
         tracing::error!(error = %format!("{err:#}"), "sentinel-daemon exited");
@@ -205,6 +237,13 @@ async fn run(args: Args) -> Result<()> {
     let remotes = Arc::new(RemoteHostManager::new(Arc::clone(&config)));
     let push = WebPushService::new(&sentinel_home, store.clone());
     push.spawn_event_forwarder(&events_tx);
+    let focus = Arc::new(FocusTracker::default());
+    notify::spawn_os_forwarder(
+        &events_tx,
+        Arc::clone(&config),
+        Arc::clone(&focus),
+        Arc::new(SystemNotifier),
+    );
     let engine = Arc::new(SentinelEngine::new(
         sentinel_home.clone(),
         store,
@@ -237,6 +276,7 @@ async fn run(args: Args) -> Result<()> {
         push,
         engine,
         events: events_tx,
+        focus,
         shutdown_tx,
     };
 

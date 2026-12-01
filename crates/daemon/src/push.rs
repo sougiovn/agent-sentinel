@@ -38,6 +38,22 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// The page a tapped push opens, and the session id `sw.js` hands the app. The service worker
+/// prefers the session id, so it is dropped when the in-app link names something else (a room).
+fn push_target(
+    session_id: Option<String>,
+    url: Option<String>,
+    link: Option<String>,
+) -> (Option<String>, Option<String>) {
+    match link {
+        Some(link) => (Some(format!("#/{link}")), None),
+        None => (
+            session_id.as_deref().map(|id| format!("#/session/{id}")).or(url),
+            session_id,
+        ),
+    }
+}
+
 fn load_or_create_vapid(path: &Path) -> Result<VapidKeysFile> {
     if path.is_file() {
         let raw = std::fs::read_to_string(path)
@@ -160,11 +176,9 @@ impl WebPushService {
                         body,
                         session_id,
                         url,
+                        link,
                     }) => {
-                        let target = session_id
-                            .as_deref()
-                            .map(|id| format!("#/session/{id}"))
-                            .or(url);
+                        let (target, session_id) = push_target(session_id, url, link);
                         let tag = format!("sentinel:{event}");
                         let _ = this
                             .send_to_all(&title, &body, &tag, target.as_deref(), session_id.as_deref())
@@ -284,5 +298,24 @@ impl WebPushService {
             failed,
             pruned,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_target;
+
+    #[test]
+    fn link_wins_over_the_session() {
+        let s = |v: &str| Some(v.to_string());
+        assert_eq!(
+            push_target(s("s1"), None, s("room/r1")),
+            (s("#/room/r1"), None)
+        );
+        assert_eq!(push_target(s("s1"), None, None), (s("#/session/s1"), s("s1")));
+        assert_eq!(
+            push_target(None, s("https://x/pr/1"), None),
+            (s("https://x/pr/1"), None)
+        );
     }
 }

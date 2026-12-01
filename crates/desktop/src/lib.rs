@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::Manager;
+use tauri_plugin_deep_link::DeepLinkExt;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DaemonConnectionInfo {
@@ -246,7 +247,7 @@ pub fn run() {
     let _ = ensure_daemon(&home);
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(DesktopState { home })
@@ -255,6 +256,17 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_title("Agent Sentinel");
             }
+            // A `sentinel://` link (a clicked notification) brings the window up; the webview
+            // navigates to it (`apps/desktop-ui/src/platform.ts`). macOS hands links to the
+            // running instance, so no second one starts.
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |_| {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())

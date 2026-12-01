@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parseDeepLink, selectionHash, viewHash } from "../src/app/deep-link";
+import { appLinkToHash, notificationTarget, parseDeepLink, selectionHash, viewHash } from "../src/app/deep-link";
 
 describe("parseDeepLink", () => {
   test("push notification targets", () => {
@@ -35,5 +35,41 @@ describe("parseDeepLink", () => {
     expect(selectionHash({ kind: "session", id: "a b" })).toBe("#/session/a%20b");
     expect(parseDeepLink(selectionHash({ kind: "session", id: "a b" }))).toEqual({ kind: "session", sessionId: "a b" });
     expect(parseDeepLink(selectionHash({ kind: "room", id: "r1" }))).toEqual({ kind: "room", roomId: "r1" });
+  });
+});
+
+describe("appLinkToHash", () => {
+  test("maps sentinel:// links to the app's hash routes", () => {
+    expect(appLinkToHash("sentinel://session/abc")).toBe("#/session/abc");
+    expect(appLinkToHash("sentinel://room/r%201/")).toBe("#/room/r%201");
+    expect(appLinkToHash("SENTINEL:///tickets/PROJ-1?x=1")).toBe("#/tickets/PROJ-1");
+    expect(appLinkToHash("sentinel://#/routines/daily")).toBe("#/routines/daily");
+    expect(parseDeepLink(appLinkToHash("sentinel://prs/o%2Fr%231"))).toEqual({
+      kind: "view",
+      view: "prs",
+      rest: ["o/r#1"],
+    });
+  });
+
+  test("ignores other URLs and empty routes", () => {
+    expect(appLinkToHash("https://example.com/session/abc")).toBeNull();
+    expect(appLinkToHash("sentinel://")).toBeNull();
+    expect(appLinkToHash("")).toBeNull();
+    expect(appLinkToHash(null)).toBeNull();
+  });
+});
+
+describe("notificationTarget", () => {
+  test("prefers the link, then the session, then the URL", () => {
+    expect(notificationTarget({ link: "room/r1", sessionId: "s1", url: null })).toEqual({ kind: "room", roomId: "r1" });
+    expect(notificationTarget({ link: null, sessionId: "s1", url: "/rooms/r1" })).toEqual({
+      kind: "session",
+      sessionId: "s1",
+    });
+    expect(notificationTarget({ link: null, sessionId: null, url: "https://github.com/o/r/pull/1" })).toEqual({
+      kind: "external",
+      url: "https://github.com/o/r/pull/1",
+    });
+    expect(notificationTarget({ link: null, sessionId: null, url: null })).toBeNull();
   });
 });
