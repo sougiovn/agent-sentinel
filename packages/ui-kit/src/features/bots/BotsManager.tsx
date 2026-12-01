@@ -1,3 +1,4 @@
+import { AgentIcon } from "../../components/AgentIcon";
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useNavigation } from "../../app/navigation";
@@ -364,9 +365,10 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                       data-bot-agent={a}
                       aria-pressed={draft().agent === a ? "true" : "false"}
                       onClick={() => patch({ agent: a })}
-                      class={["py-2 font-mono", choiceCls(draft().agent === a)].join(" ")}
+                      class={["flex min-w-0 items-center justify-center gap-1.5 py-2 font-mono", choiceCls(draft().agent === a)].join(" ")}
                     >
-                      {a}
+                      <AgentIcon agent={a} />
+                      <span class="truncate">{a}</span>
                     </button>
                   )}
                 </For>

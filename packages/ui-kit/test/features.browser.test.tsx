@@ -125,6 +125,11 @@ describe("sessions", () => {
     expect(groups).toEqual(["/work/alpha", "/work/beta", "done"]);
     const alpha = $('[data-session-group="/work/alpha"]')!;
     expect($$("[data-session-id]", alpha).map((r) => r.dataset.sessionId)).toEqual(["s1", "s2"]);
+    // Each card leads with the agent's logo, left of the status dot.
+    const icon = $('[data-session-id="s2"] [data-agent-icon]', alpha)!;
+    expect(icon.dataset.agentIcon).toBe("codex");
+    expect((icon as HTMLImageElement).alt).toBe("Codex");
+    expect(icon.nextElementSibling?.className).toContain("rounded-full");
 
     const done = $('[data-session-group="done"]')!;
     expect(done.textContent).toContain("Done (1)");
@@ -406,6 +411,7 @@ describe("new session", () => {
     });
     expect($(wide ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')).not.toBeNull();
 
+    expect($('[data-agent="codex"] img[data-agent-icon="codex"]', form)).not.toBeNull();
     tap($('[data-agent="codex"]', form)!);
     typeInto($("#new-session-cwd", form) as HTMLInputElement, "/work/new");
     button("Start ACP session").click();

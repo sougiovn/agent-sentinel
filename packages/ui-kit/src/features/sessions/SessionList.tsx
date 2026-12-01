@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { useNavigation, type Selection } from "../../app/navigation";
+import { AgentIcon } from "../../components/AgentIcon";
 import { ListSkeleton } from "../../components/panes";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -85,6 +86,7 @@ function SessionRow(props: {
       >
         <div class="flex items-start justify-between gap-2">
           <div class="flex min-w-0 items-center gap-2">
+            <AgentIcon agent={props.session.agent} labelled class="h-4 w-4 pointer-fine:h-3.5 pointer-fine:w-3.5" />
             <span class={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass(props.session.status)}`} />
             <span class="truncate text-sm font-semibold text-foreground pointer-fine:text-xs">{title()}</span>
           </div>

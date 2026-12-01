@@ -646,6 +646,8 @@ The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) o
 
 Until the daemon's first answer arrives (at launch, or after switching hosts), the lists (Sessions, PRs, Tickets, Routines, Repos) and a deep-linked item show placeholder rows instead of their empty state or "no longer tracked".
 
+Every agent picker (new session, **+ Watch**, bots) shows each agent's logo: Claude Code, Codex, Antigravity and OpenCode. An agent without a logo gets a round badge with its first letter. The logos come from [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT), in `packages/ui-kit/src/assets/agents/`.
+
 Views and their badges:
 
 | View | Badge | What it shows |
@@ -684,7 +686,7 @@ Daemon notifications (`approvalNeeded`, `turnFinished`, the room ones) appear as
 
 The list, newest activity first, grouped by working directory (folder name as the group label, full path on hover). Rooms are listed with the sessions. A session that has exited, or has no linked PR and only `done` tickets, moves into a collapsed **Done** group. The header shows the count, the active host (green while the event stream is up), **🤖 Bots** (the [bots manager](#bots-and-rooms)), **↻** (refetch everything) and **+ New**. The search box matches a session's title, directory, agent, ID and worktree branch, and a room's title, directory and members.
 
-- Session row: status, title, agent (and runtime when not ACP), worktree branch, paused, pending approvals, queued prompts, linked PRs (amber when they have open human comments) and ticket keys (green when done), evaluator spend, the last error, and a delete button.
+- Session row: the agent's logo (its name on hover), status, title, agent (and runtime when not ACP), worktree branch, paused, pending approvals, queued prompts, linked PRs (amber when they have open human comments) and ticket keys (green when done), evaluator spend, the last error, and a delete button.
 - Room row: title, last message, bot count, the running bot, "handoff paused" or "paused", approvals, member chips, and a delete button.
 - Deleting a session stops its agent and deletes it with its history. When it has an isolated worktree you can tick **Also remove isolated git worktree** (best effort; the session is deleted either way). Deleting a room stops its bots and deletes it and its log; the bots themselves are kept.
 
@@ -733,7 +735,7 @@ Opened from **+ New Session**, the Sessions view's **+ New**, the palette, More,
 | Bot Room | A [room](#bots-and-rooms) with the bots you pick and a maximum of bot-to-bot hops (3, 6, 10 or 15; default 6) |
 | PTY TUI | The agent's own CLI in an embedded terminal; it opens in the terminal, not as a session |
 
-Fields: the agent (each shows its command and "ready" or "off"), the permission mode (1:1 Chat only: Ask, Auto-Edit, Auto-All), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), an optional title, and optional model and effort for ACP sessions (blank means the agent's default). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
+Fields: the agent (each shows its logo, its command and "ready" or "off"), the permission mode (1:1 Chat only: Ask, Auto-Edit, Auto-All), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), an optional title, and optional model and effort for ACP sessions (blank means the agent's default). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
 
 ### Approvals
 
@@ -748,7 +750,7 @@ The list groups watched PRs by repository, newest number first. Each entry shows
 - Detail: **Open on GitHub ↗**, **Check now** (this PR only) and **Unwatch**; status, merge conflict, open comments, paused; the session and ticket chips; agent, base branch, evaluator cost and runs, last check, and the last reason.
 - **Comments** tab: the human review comments Sentinel tracks, with **Show resolved**. Each shows author, kind, file and line, a GitHub link and its state, and three fields: draft summary, change made and draft reply. **Save draft**, **Copy reply** (paste it on GitHub yourself) and **Mark resolved** / **Reopen**. Sentinel never posts these replies. See [Human comments](#human-comments-and-drafts).
 - **History** tab: the events logged for the PR with their JSON detail.
-- **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent, the working directory, optional model and effort, and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch`. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
+- **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent (buttons with each agent's logo; an existing session fixes it to that session's agent), the working directory, optional model and effort, and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch`. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
 
 The detail reloads when a poll changes the PR.
 
@@ -798,7 +800,7 @@ A **room** puts several bots in one chat, working on one directory. A **bot** is
 Bots manager (**🤖 Bots** in the Sessions view, or from a room):
 
 - Lists the bots with avatar, handle, role, agent, permission mode and model.
-- **+ New bot** creates one. Fields: display name, handle (the `@tag`: lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the agent, optional model and effort, the default permission mode, "Can edit files" (stored, not enforced yet), an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
+- **+ New bot** creates one. Fields: display name, handle (the `@tag`: lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the agent (with its logo), optional model and effort, the default permission mode, "Can edit files" (stored, not enforced yet), an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
 - A bot can be edited or deleted.
 - **Import .md** imports the Markdown bot specs in `~/.config/sentinel/bots/*.md` and the open session's or room's folder, without overwriting existing bots.
 

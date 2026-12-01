@@ -1,3 +1,4 @@
+import { AgentIcon } from "../../components/AgentIcon";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
@@ -260,7 +261,10 @@ export function NewSessionOverlay() {
                     class={["flex flex-col gap-1 p-3", choiceCls(agent() === info().agent), info().available ? "" : "opacity-55"].join(" ")}
                   >
                     <div class="flex items-center justify-between gap-1.5">
-                      <span class="truncate text-sm font-semibold text-foreground">{agentDisplayName(info().agent)}</span>
+                      <span class="flex min-w-0 items-center gap-2">
+                        <AgentIcon agent={info().agent} class="h-5 w-5" />
+                        <span class="truncate text-sm font-semibold text-foreground">{agentDisplayName(info().agent)}</span>
+                      </span>
                       <Badge variant={info().available ? "success" : "secondary"}>{info().available ? "ready" : "off"}</Badge>
                     </div>
                     <span class="truncate font-mono text-[11px] text-muted-foreground">{info().command}</span>

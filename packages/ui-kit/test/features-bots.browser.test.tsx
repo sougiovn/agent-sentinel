@@ -92,6 +92,7 @@ describe("bots manager", () => {
     typeInto(field("bot-name"), "Rust Expert");
     await waitFor(() => expect(field("bot-slug").value).toBe("rust-expert"));
     typeInto(field("bot-role"), "Fixes lifetimes");
+    expect($('[data-bot-agent="codex"] img[data-agent-icon="codex"]')).not.toBeNull();
     tap($('[data-bot-agent="codex"]')!);
     tap(button("Save bot"));
     await waitFor(() => expect(sent("POST", "/api/bots", requests)).toHaveLength(1));

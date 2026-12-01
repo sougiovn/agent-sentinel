@@ -286,13 +286,17 @@ describe("watch overlay", () => {
     expect($(wide() ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')).not.toBeNull();
     await vi.waitFor(() => expect($$("[data-my-pr]", form)).toHaveLength(2));
     // Defaults: Claude in the home folder.
-    expect(($("#watch-pr-agent", form) as HTMLSelectElement).value).toBe("claude");
+    expect($('[data-watch-agent][aria-pressed="true"]', form)?.dataset.watchAgent).toBe("claude");
+    // Every agent choice carries its logo.
+    for (const choice of $$("[data-watch-agent]", form)) {
+      expect($(`img[data-agent-icon="${choice.dataset.watchAgent}"]`, choice)).not.toBeNull();
+    }
     expect(($("#watch-pr-cwd", form) as HTMLInputElement).value).toBe("~");
     expect(($('[data-my-pr="github.com/acme/api#12"] input', form) as HTMLInputElement).disabled).toBe(true);
 
     toggle($(`[data-my-pr="${CSS.escape(newId)}"] input`, form) as HTMLInputElement);
     typeInto($("#watch-pr-refs", form) as HTMLInputElement, "acme/web#5");
-    choose($("#watch-pr-agent", form) as HTMLSelectElement, "codex");
+    tap($('[data-watch-agent="codex"]', form)!);
     typeInto($("#watch-pr-cwd", form) as HTMLInputElement, "/work/api");
     typeInto($("#watch-pr-model", form) as HTMLInputElement, "gpt-5");
     typeInto($("#watch-pr-effort", form) as HTMLInputElement, "high");
@@ -331,6 +335,9 @@ describe("watch overlay", () => {
     await vi.waitFor(() => expect($('#watch-pr-session option[value="s2"]', form)).not.toBeNull());
 
     choose($("#watch-pr-session", form) as HTMLSelectElement, "s2");
+    // The agent follows the session and can't be changed.
+    expect($('[data-watch-agent][aria-pressed="true"]', form)?.dataset.watchAgent).toBe("codex");
+    expect(($('[data-watch-agent="claude"]', form) as HTMLButtonElement).disabled).toBe(true);
     typeInto($("#watch-pr-refs", form) as HTMLInputElement, "acme/web#5");
     tap(button("Watch"));
     await vi.waitFor(() => expect(h.sent("POST", "/api/prs/watch")).toHaveLength(1));

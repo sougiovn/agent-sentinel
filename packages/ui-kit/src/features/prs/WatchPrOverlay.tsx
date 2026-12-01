@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
+import { AgentIcon } from "../../components/AgentIcon";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -259,19 +260,32 @@ export function WatchPrOverlay(props: {
               </For>
             </select>
           </div>
-          <div>
-            <label for="watch-pr-agent" class={LABEL_CLS}>
+          <div role="group" aria-labelledby="watch-pr-agent-label" class="sm:col-span-2">
+            <span id="watch-pr-agent-label" class={LABEL_CLS}>
               Agent
-            </label>
-            <select
-              id="watch-pr-agent"
-              value={agent()}
-              disabled={sessionId() !== NEW_SESSION}
-              onChange={(e) => setAgent(e.currentTarget.value as AgentKind)}
-              class={INPUT_CLS}
-            >
-              <For each={agents()}>{(a) => <option value={a}>{agentDisplayName(a)}</option>}</For>
-            </select>
+            </span>
+            <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              <For each={agents()}>
+                {(a) => (
+                  <button
+                    type="button"
+                    data-watch-agent={a}
+                    aria-pressed={agent() === a ? "true" : "false"}
+                    disabled={sessionId() !== NEW_SESSION}
+                    onClick={() => setAgent(a)}
+                    class={[
+                      "flex min-w-0 cursor-pointer touch-manipulation items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-colors disabled:cursor-default disabled:opacity-50",
+                      agent() === a
+                        ? "border-primary bg-accent text-foreground"
+                        : "border-border bg-background text-muted-foreground hover:bg-muted",
+                    ].join(" ")}
+                  >
+                    <AgentIcon agent={a} />
+                    <span class="truncate">{agentDisplayName(a)}</span>
+                  </button>
+                )}
+              </For>
+            </div>
           </div>
           <div class="sm:col-span-2">
             <label for="watch-pr-cwd" class={LABEL_CLS}>
