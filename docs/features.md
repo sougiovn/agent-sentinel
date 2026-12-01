@@ -692,7 +692,7 @@ On wide screens the most recently active session opens automatically when none i
 
 ### Session chat
 
-The header has the title (tap it for the [session info sheet](#session-info-sheet)) with agent, status, model and effort, worktree branch and a paused badge, and a round button whose ring shows how full the context window is (amber from 70%, red from 90%). That button opens the Actions drawer. On wide screens the header also has the permission mode switch (`ask`, `auto_edit`, `auto_all`) and the Chat / Diff / Term switch. Linked PRs and tickets show as chips that jump to them.
+The header has the title (tap it for the [session info sheet](#session-info-sheet)) with agent, status, model and effort (narrow screens only; wide screens show them in the composer's status line), worktree branch and a paused badge, and a round button whose ring shows how full the context window is (amber from 70%, red from 90%). That button opens the Actions drawer. On wide screens the header also has the Chat / Diff / Term switch. Linked PRs and tickets show as chips that jump to them.
 
 Actions drawer (round button, or swipe left on the chat): **View diff**, **Terminal** (a green dot means a shell is attached), **Back to chat** while one of those is open, and the permission mode.
 
@@ -704,7 +704,7 @@ Timeline:
 - **↓ Latest** appears when you scroll up; new output keeps the view pinned to the bottom only while you are at the bottom.
 - While the session loads, a skeleton is shown. A failed load shows **Retry**. A session in an error state offers Retry and Delete session.
 
-Approvals for the session are pinned above the composer (see [Approvals](#approvals)).
+Approvals for the session are pinned above the composer (see [Approvals](#approvals)). On wide screens the pinned approvals, the prompt queue and the composer keep their full-width bar, but their content is centred at the width of the timeline (rooms too).
 
 Composer:
 
@@ -712,6 +712,7 @@ Composer:
 - Images: the attach button, or pasting an image. At most eight per message. PNG, JPEG, WebP and GIF up to 600 KB and 1600 px on the longest side are sent as they are, and GIFs up to 4 MB; anything else is scaled to 1600 px and recompressed as JPEG.
 - Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A tray lists queued messages; per message you can remove it or move it back into the composer to edit it. **Clear** empties the queue, and **▶ Run next** starts it when the agent is idle but messages remain. The queue is held by the daemon.
 - While a turn is running, a stop button cancels it.
+- Status line (wide screens), under the prompt box like Claude Code's: the permission mode (`ask`, `auto_edit`, `auto_all`; click it, or press Shift+Tab in the prompt box, to move to the next one), the model and the thinking level (each opens a menu of the agent's choices; plain text when the agent offers one or none, and the thinking level is left out when the agent reports none), and the context window used in percent. Narrow screens set these in the session info sheet and the Actions drawer.
 
 Diff and Term: Diff shows the [diff viewer](#diff-viewer) for the session's directory, with the linked PR's human comments inline. Term opens a shell in the session's directory, embedded in the chat; it stays attached when you switch back to Chat.
 
@@ -863,6 +864,7 @@ These are all the shortcuts the UI defines. "Cmd/Ctrl" is Cmd on macOS and Ctrl 
 | Enter | Command palette | Run the selected item |
 | Esc | Command palette, dialogs | Close it |
 | Cmd/Ctrl+Enter | Session or room composer | Send the message |
+| Shift+Tab | Session prompt box, wide screens | Next permission mode (`ask` → `auto_edit` → `auto_all`) |
 | Arrow Up / Arrow Down | Room composer, while the `@` list is open | Move through the bots |
 | Enter or Tab | Room composer, while the `@` list is open | Insert the highlighted `@handle` |
 | `j` / `k` | Diff viewer, wide screens (not in a text field, no modifier) | Next or previous file |

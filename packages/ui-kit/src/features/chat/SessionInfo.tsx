@@ -3,10 +3,10 @@ import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
 import { UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { PermissionMode, SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
-import { upsertSession } from "../../daemon/state";
+import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
 import { usePlatform } from "../../platform";
 import { useFeatures } from "../context";
+import { PERMISSION_MODES, useSessionControls } from "./StatusLine";
 import {
   agentShortName,
   contextUsagePercent,
@@ -15,8 +15,6 @@ import {
   formatTokenCount,
   permissionModeLabel,
 } from "../../lib/format";
-
-export const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -92,52 +90,26 @@ export function DrawerTriggerButton(props: { percent: number | null; onClick: ()
   );
 }
 
-export function PermissionModePicker(props: { session: SessionSummary; compact?: boolean }) {
-  const daemon = useDaemon();
-  const toasts = useToasts();
-  const [busy, setBusy] = createSignal(false);
-  async function pick(mode: PermissionMode) {
-    if (props.session.permission_mode === mode) return;
-    setBusy(true);
-    try {
-      await daemon.api.setPermissionMode(props.session.id, { permission_mode: mode });
-    } catch (err) {
-      toasts.error(message(err));
-    } finally {
-      setBusy(false);
-    }
-  }
+export function PermissionModePicker(props: { session: SessionSummary }) {
+  const controls = useSessionControls(() => props.session);
   return (
-    <div
-      role="group"
-      aria-label="Permission mode"
-      class={props.compact ? "inline-flex items-center rounded-md border border-border bg-background p-0.5" : "grid grid-cols-3 gap-1.5"}
-    >
+    <div role="group" aria-label="Permission mode" class="grid grid-cols-3 gap-1.5">
       <For each={PERMISSION_MODES}>
         {(mode) => (
           <button
             type="button"
             data-permission-mode={mode}
             aria-pressed={props.session.permission_mode === mode ? "true" : "false"}
-            disabled={busy() || props.session.status === "exited"}
-            onClick={() => void pick(mode)}
+            disabled={controls.modeBusy() || props.session.status === "exited"}
+            onClick={() => void controls.setMode(mode)}
             class={[
-              "cursor-pointer touch-manipulation font-semibold transition-colors disabled:opacity-50",
-              props.compact ? "rounded px-1.5 py-0.5 font-mono text-[10px]" : "rounded-xl border py-2.5 text-xs",
+              "cursor-pointer touch-manipulation rounded-xl border py-2.5 text-xs font-semibold transition-colors disabled:opacity-50",
               props.session.permission_mode === mode
-                ? props.compact
-                  ? mode === "auto_all"
-                    ? "bg-amber-500/20 text-amber-300"
-                    : mode === "auto_edit"
-                      ? "bg-sky-500/20 text-sky-300"
-                      : "bg-accent text-foreground"
-                  : "border-primary bg-accent text-foreground"
-                : props.compact
-                  ? "text-muted-foreground hover:text-foreground"
-                  : "border-border bg-background text-muted-foreground hover:text-foreground active:text-foreground",
+                ? "border-primary bg-accent text-foreground"
+                : "border-border bg-background text-muted-foreground hover:text-foreground active:text-foreground",
             ].join(" ")}
           >
-            {props.compact ? mode : permissionModeLabel(mode)}
+            {permissionModeLabel(mode)}
           </button>
         )}
       </For>
@@ -170,7 +142,8 @@ export function SessionInfoOverlay(props: {
   const platform = usePlatform();
   const features = useFeatures();
   const [pickerOpen, setPickerOpen] = createSignal(false);
-  const [configBusyId, setConfigBusyId] = createSignal<string | null>(null);
+  const controls = useSessionControls(() => props.session);
+  const configBusyId = controls.configBusyId;
   const [actionBusy, setActionBusy] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
   const model = sessionModel(() => props.session);
@@ -191,17 +164,7 @@ export function SessionInfoOverlay(props: {
   const meterClass = (p: number) => (p >= 90 ? "red" : p >= 70 ? "amber" : "plain");
 
   async function selectConfig(configId: string, value: string, closePicker = false) {
-    if (configBusyId()) return;
-    setConfigBusyId(configId);
-    try {
-      const updated = await daemon.api.setSessionConfigOption(props.session.id, { config_id: configId, value });
-      daemon.update((d) => upsertSession(d, updated));
-      if (closePicker) setPickerOpen(false);
-    } catch (err) {
-      toasts.error(message(err));
-    } finally {
-      setConfigBusyId(null);
-    }
+    if ((await controls.selectConfig(configId, value)) && closePicker) setPickerOpen(false);
   }
 
   async function action(run: () => Promise<unknown>, close = true) {

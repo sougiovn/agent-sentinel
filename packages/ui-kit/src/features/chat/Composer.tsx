@@ -1,4 +1,5 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { useToasts } from "../../app/toasts";
 import { UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -40,6 +41,10 @@ export function Composer(props: {
   /** Before a prompt goes out, so the timeline can stick to the bottom. */
   onSend?: () => void;
   onFocus?: () => void;
+  /** Shown under the prompt box (the wide layout's status line). */
+  statusLine?: JSX.Element;
+  /** Shift+Tab in the prompt box; without it Shift+Tab moves focus as usual. */
+  onShiftTab?: () => void;
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
@@ -123,6 +128,12 @@ export function Composer(props: {
 
   useHotkeys([
     { combo: "mod+enter", allowInEditable: true, when: (e) => e.target === textareaEl, handler: () => void send() },
+    {
+      combo: "shift+tab",
+      allowInEditable: true,
+      when: (e) => e.target === textareaEl && props.onShiftTab !== undefined,
+      handler: () => props.onShiftTab?.(),
+    },
   ]);
 
   async function cancelTurn() {
@@ -171,174 +182,179 @@ export function Composer(props: {
       <Show when={props.queue.length > 0}>
         <div
           data-prompt-queue=""
-          class="scroll-touch max-h-40 shrink-0 space-y-1.5 overflow-y-auto border-t border-sky-500/25 bg-background/95 px-2.5 py-2"
+          class="scroll-touch max-h-40 shrink-0 overflow-y-auto border-t border-sky-500/25 bg-background/95 px-2.5 py-2"
         >
-          <div class="flex items-center justify-between gap-2 px-0.5">
-            <div class="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
-              <span class="h-1.5 w-1.5 rounded-full bg-sky-400" />
-              <span data-queue-label="">
-                {turnActive() ? `Queued (${props.queue.length})` : `Queue paused (${props.queue.length})`}
-              </span>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <Show when={!turnActive()}>
+          <div class="mx-auto w-full max-w-4xl space-y-1.5">
+            <div class="flex items-center justify-between gap-2 px-0.5">
+              <div class="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
+                <span class="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                <span data-queue-label="">
+                  {turnActive() ? `Queued (${props.queue.length})` : `Queue paused (${props.queue.length})`}
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <Show when={!turnActive()}>
+                  <button
+                    type="button"
+                    disabled={queueBusy()}
+                    onClick={() => void queueAction(() => daemon.api.drainPromptQueue(sessionId()))}
+                    class="cursor-pointer rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 active:bg-sky-500/25 disabled:opacity-45"
+                  >
+                    ▶ Run next
+                  </button>
+                </Show>
                 <button
                   type="button"
                   disabled={queueBusy()}
-                  onClick={() => void queueAction(() => daemon.api.drainPromptQueue(sessionId()))}
-                  class="cursor-pointer rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 active:bg-sky-500/25 disabled:opacity-45"
+                  onClick={() => void queueAction(() => daemon.api.clearPromptQueue(sessionId()))}
+                  class="cursor-pointer rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground active:bg-accent active:text-foreground disabled:opacity-45"
                 >
-                  ▶ Run next
+                  Clear
                 </button>
-              </Show>
-              <button
-                type="button"
-                disabled={queueBusy()}
-                onClick={() => void queueAction(() => daemon.api.clearPromptQueue(sessionId()))}
-                class="cursor-pointer rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground active:bg-accent active:text-foreground disabled:opacity-45"
-              >
-                Clear
-              </button>
+              </div>
             </div>
-          </div>
-          <div class="space-y-1">
-            <For each={props.queue} keyed={(q) => q.id}>
-              {(item, idx) => (
-                <div data-queued-prompt={item().id} class="flex items-center gap-2 rounded-xl border border-border/80 bg-card px-2.5 py-1.5">
-                  <span class="shrink-0 font-mono text-[10px] font-semibold text-sky-400/90">#{idx() + 1}</span>
-                  <div class="min-w-0 flex-1">
-                    <div class="line-clamp-2 break-words text-xs leading-snug text-zinc-200">
-                      {item().text.trim() || "(image attachment)"}
-                    </div>
-                    <Show when={(item().images?.length ?? 0) > 0}>
-                      <div class="mt-0.5 text-[10px] text-muted-foreground">
-                        🖼 {item().images!.length} image{item().images!.length === 1 ? "" : "s"}
+            <div class="space-y-1">
+              <For each={props.queue} keyed={(q) => q.id}>
+                {(item, idx) => (
+                  <div data-queued-prompt={item().id} class="flex items-center gap-2 rounded-xl border border-border/80 bg-card px-2.5 py-1.5">
+                    <span class="shrink-0 font-mono text-[10px] font-semibold text-sky-400/90">#{idx() + 1}</span>
+                    <div class="min-w-0 flex-1">
+                      <div class="line-clamp-2 break-words text-xs leading-snug text-zinc-200">
+                        {item().text.trim() || "(image attachment)"}
                       </div>
-                    </Show>
+                      <Show when={(item().images?.length ?? 0) > 0}>
+                        <div class="mt-0.5 text-[10px] text-muted-foreground">
+                          🖼 {item().images!.length} image{item().images!.length === 1 ? "" : "s"}
+                        </div>
+                      </Show>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={queueBusy()}
+                        onClick={() => void editQueued(item())}
+                        class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-background text-xs text-muted-foreground hover:text-foreground active:bg-accent disabled:opacity-45"
+                        aria-label="Edit queued prompt"
+                        title="Move back to input to edit"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={queueBusy()}
+                        onClick={() => void queueAction(() => daemon.api.removeQueuedPrompt(sessionId(), item().id))}
+                        class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-background text-xs text-muted-foreground hover:text-red-300 active:bg-red-950/70 active:text-red-300 disabled:opacity-45"
+                        aria-label="Remove queued prompt"
+                        title="Remove from queue"
+                      >
+                        ✕
+                      </button>
+                    </div>
                   </div>
-                  <div class="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={queueBusy()}
-                      onClick={() => void editQueued(item())}
-                      class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-background text-xs text-muted-foreground hover:text-foreground active:bg-accent disabled:opacity-45"
-                      aria-label="Edit queued prompt"
-                      title="Move back to input to edit"
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      disabled={queueBusy()}
-                      onClick={() => void queueAction(() => daemon.api.removeQueuedPrompt(sessionId(), item().id))}
-                      class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-background text-xs text-muted-foreground hover:text-red-300 active:bg-red-950/70 active:text-red-300 disabled:opacity-45"
-                      aria-label="Remove queued prompt"
-                      title="Remove from queue"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </div>
-              )}
-            </For>
+                )}
+              </For>
+            </div>
           </div>
         </div>
       </Show>
 
-      <div class="safe-bottom-composer shrink-0 space-y-2 border-t border-border bg-card px-2.5 pt-2">
-        <Show when={images().length > 0}>
-          <div class="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
-            <For each={images()} keyed={(img) => img.id}>
-              {(img) => (
-                <div class="relative shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => props.onOpenImage(img().previewUrl)}
-                    class="block h-16 w-16 cursor-pointer overflow-hidden rounded-lg border border-border bg-background"
-                    aria-label="Preview image"
-                  >
-                    <img src={img().previewUrl} alt={img().name ?? "Attachment preview"} class="h-full w-full object-cover" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setImages((prev) => prev.filter((i) => i.id !== img().id))}
-                    class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100 shadow-sm active:bg-zinc-700"
-                    aria-label="Remove image"
-                  >
-                    ✕
-                  </button>
-                </div>
-              )}
-            </For>
-          </div>
-        </Show>
+      <div class="safe-bottom-composer shrink-0 border-t border-border bg-card px-2.5 pt-2">
+        <div class="mx-auto w-full max-w-4xl space-y-2">
+          <Show when={images().length > 0}>
+            <div class="no-scrollbar flex items-center gap-2 overflow-x-auto pb-0.5">
+              <For each={images()} keyed={(img) => img.id}>
+                {(img) => (
+                  <div class="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => props.onOpenImage(img().previewUrl)}
+                      class="block h-16 w-16 cursor-pointer overflow-hidden rounded-lg border border-border bg-background"
+                      aria-label="Preview image"
+                    >
+                      <img src={img().previewUrl} alt={img().name ?? "Attachment preview"} class="h-full w-full object-cover" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImages((prev) => prev.filter((i) => i.id !== img().id))}
+                      class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100 shadow-sm active:bg-zinc-700"
+                      aria-label="Remove image"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
+              </For>
+            </div>
+          </Show>
 
-        <input
-          ref={fileInputEl}
-          type="file"
-          accept="image/*"
-          multiple
-          data-attach-input=""
-          onChange={(e) => {
-            const input = e.currentTarget;
-            const files = input.files ? Array.from(input.files) : [];
-            input.value = "";
-            void addImageFiles(files);
-          }}
-          class="hidden"
-        />
-
-        <div class="flex min-w-0 items-end gap-2">
-          <button
-            type="button"
-            disabled={sending() || attaching() || images().length >= MAX_PENDING_IMAGES}
-            onClick={() => fileInputEl?.click()}
-            class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-input bg-background text-muted-foreground hover:text-foreground active:bg-accent active:text-foreground disabled:opacity-45 pointer-fine:h-9 pointer-fine:w-9"
-            aria-label="Attach image"
-            title="Attach image or screenshot"
-          >
-            <Show when={!attaching()} fallback={<span class="font-mono text-xs">…</span>}>
-              <ImageIcon />
-            </Show>
-          </button>
-
-          <textarea
-            ref={textareaEl}
-            rows={1}
-            value={text()}
-            data-prompt-input=""
-            onFocus={() => props.onFocus?.()}
-            onPaste={onPaste}
-            onInput={(e) => {
-              setText(e.currentTarget.value);
-              autoResize();
+          <input
+            ref={fileInputEl}
+            type="file"
+            accept="image/*"
+            multiple
+            data-attach-input=""
+            onChange={(e) => {
+              const input = e.currentTarget;
+              const files = input.files ? Array.from(input.files) : [];
+              input.value = "";
+              void addImageFiles(files);
             }}
-            placeholder={`Message ${agentShortName(props.session.agent)}…`}
-            title="⌘/Ctrl+Enter to send"
-            class="max-h-36 min-w-0 flex-1 resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring pointer-fine:py-2 pointer-fine:text-xs"
+            class="hidden"
           />
 
-          <UiButton
-            class="h-11 rounded-xl px-4 pointer-fine:h-9"
-            disabled={sending() || attaching() || !hasDraft()}
-            onClick={() => void send()}
-          >
-            {sending() ? "…" : turnActive() ? "Queue" : "Send"}
-          </UiButton>
-          <Show when={canStop()}>
+          <div class="flex min-w-0 items-end gap-2">
             <button
               type="button"
-              disabled={cancelling()}
-              onClick={() => void cancelTurn()}
-              class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-destructive text-destructive-foreground hover:bg-red-600 active:bg-red-600 disabled:opacity-45 pointer-fine:h-9 pointer-fine:w-9"
-              aria-label="Stop current turn"
-              title="Stop current turn"
+              disabled={sending() || attaching() || images().length >= MAX_PENDING_IMAGES}
+              onClick={() => fileInputEl?.click()}
+              class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-input bg-background text-muted-foreground hover:text-foreground active:bg-accent active:text-foreground disabled:opacity-45 pointer-fine:h-9 pointer-fine:w-9"
+              aria-label="Attach image"
+              title="Attach image or screenshot"
             >
-              <Show when={!cancelling()} fallback={<span class="font-mono text-xs">…</span>}>
-                <span class="block h-3.5 w-3.5 rounded-[3px] bg-current" aria-hidden="true" />
+              <Show when={!attaching()} fallback={<span class="font-mono text-xs">…</span>}>
+                <ImageIcon />
               </Show>
             </button>
-          </Show>
+
+            <textarea
+              ref={textareaEl}
+              rows={1}
+              value={text()}
+              data-prompt-input=""
+              onFocus={() => props.onFocus?.()}
+              onPaste={onPaste}
+              onInput={(e) => {
+                setText(e.currentTarget.value);
+                autoResize();
+              }}
+              placeholder={`Message ${agentShortName(props.session.agent)}…`}
+              title="⌘/Ctrl+Enter to send"
+              class="max-h-36 min-w-0 flex-1 resize-none rounded-xl border border-input bg-background px-3 py-2.5 text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring pointer-fine:py-2 pointer-fine:text-xs"
+            />
+
+            <UiButton
+              class="h-11 rounded-xl px-4 pointer-fine:h-9"
+              disabled={sending() || attaching() || !hasDraft()}
+              onClick={() => void send()}
+            >
+              {sending() ? "…" : turnActive() ? "Queue" : "Send"}
+            </UiButton>
+            <Show when={canStop()}>
+              <button
+                type="button"
+                disabled={cancelling()}
+                onClick={() => void cancelTurn()}
+                class="flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-destructive text-destructive-foreground hover:bg-red-600 active:bg-red-600 disabled:opacity-45 pointer-fine:h-9 pointer-fine:w-9"
+                aria-label="Stop current turn"
+                title="Stop current turn"
+              >
+                <Show when={!cancelling()} fallback={<span class="font-mono text-xs">…</span>}>
+                  <span class="block h-3.5 w-3.5 rounded-[3px] bg-current" aria-hidden="true" />
+                </Show>
+              </button>
+            </Show>
+          </div>
+          {props.statusLine}
         </div>
       </div>
     </>

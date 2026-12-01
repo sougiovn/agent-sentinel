@@ -23,6 +23,7 @@ import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
 import { Composer } from "./Composer";
 import { attachDrawerSwipe } from "./drawer-swipe";
 import { DrawerTriggerButton, PermissionModePicker, SessionInfoOverlay, sessionModel } from "./SessionInfo";
+import { ComposerStatusLine, useSessionControls } from "./StatusLine";
 import { ChatTimelineSkeleton, ImageLightbox, StepsOverlay, TimelineEntries } from "./timeline";
 
 export type ChatSegment = "chat" | "diff" | "term";
@@ -131,6 +132,7 @@ function LoadedSessionChat(props: {
 
   const session = () => props.session;
   const model = sessionModel(session);
+  const controls = useSessionControls(session);
   const contextPercent = createMemo(() => contextUsagePercent(session().usage ?? null));
   const entries = createMemo(() => groupTimelineItems(props.detail.timeline()));
   const openGroup = createMemo<ActivityGroupEntry | null>(() => {
@@ -271,7 +273,7 @@ function LoadedSessionChat(props: {
               <span class="shrink-0 font-mono text-zinc-300">{agentShortName(session().agent)}</span>
               <span class="shrink-0">·</span>
               <span class="shrink-0">{session().status}</span>
-              <Show when={model.modelName()}>
+              <Show when={!bp.isWide() ? model.modelName() : null}>
                 {(name) => (
                   <>
                     <span class="shrink-0">·</span>
@@ -296,7 +298,6 @@ function LoadedSessionChat(props: {
           </button>
 
           <Show when={bp.isWide()}>
-            <PermissionModePicker session={session()} compact />
             <div role="tablist" aria-label="Session pane" class="inline-flex items-center rounded-md border border-border bg-background p-0.5">
               <For each={SEGMENTS}>
                 {(seg) => (
@@ -454,10 +455,12 @@ function LoadedSessionChat(props: {
           </div>
 
           <Show when={props.detail.approvals().length > 0}>
-            <div class="scroll-touch max-h-60 shrink-0 space-y-2 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
-              <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
-                {(approval) => <ApprovalCard approval={approval()} />}
-              </For>
+            <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
+              <div class="mx-auto w-full max-w-4xl space-y-2">
+                <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
+                  {(approval) => <ApprovalCard approval={approval()} />}
+                </For>
+              </div>
             </div>
           </Show>
 
@@ -472,6 +475,19 @@ function LoadedSessionChat(props: {
             onFocus={() => {
               if (pinned()) queueMicrotask(() => scrollToBottom(false));
             }}
+            onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
+            statusLine={
+              <Show when={bp.isWide()}>
+                <ComposerStatusLine
+                  session={session()}
+                  controls={controls}
+                  model={model.model()}
+                  modelName={model.modelName()}
+                  effort={model.effort()}
+                  effortName={model.effortName()}
+                />
+              </Show>
+            }
           />
         </div>
 

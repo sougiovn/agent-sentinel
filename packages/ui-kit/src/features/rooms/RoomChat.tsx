@@ -436,10 +436,12 @@ function LoadedRoomChat(props: {
           </div>
 
           <Show when={approvals().length > 0}>
-            <div class="scroll-touch max-h-60 shrink-0 space-y-2 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
-              <For each={approvals()} keyed={(a) => a.request_id}>
-                {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
-              </For>
+            <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
+              <div class="mx-auto w-full max-w-4xl space-y-2">
+                <For each={approvals()} keyed={(a) => a.request_id}>
+                  {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
+                </For>
+              </div>
             </div>
           </Show>
 
