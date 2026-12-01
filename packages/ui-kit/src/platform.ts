@@ -30,7 +30,8 @@ export interface Platform {
    */
   onNavigate?(handler: (url: string, sessionId: string | null) => void): () => void;
 
-  openExternal(url: string): void;
+  /** Opens `url` in the system browser; rejects when the platform refuses (shown as a toast). */
+  openExternal(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
   /** OS-level notification for events the user should see while the window is in the background. */
   notify?(title: string, body: string): void;

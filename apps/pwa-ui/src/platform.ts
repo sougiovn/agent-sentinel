@@ -52,7 +52,7 @@ export const platform: Platform = {
       // storage can be unavailable in restricted contexts
     }
   },
-  openExternal(url) {
+  async openExternal(url) {
     window.open(url, "_blank", "noopener");
   },
   copyText: (text) => navigator.clipboard.writeText(text),

@@ -133,7 +133,7 @@ export function useWorkHarness(): WorkHarness {
       if (options.hash) history.replaceState(null, "", options.hash);
       const platform = fakePlatform({
         copyText: async (text) => void harness.copied.push(text),
-        openExternal: (url) => void harness.opened.push(url),
+        openExternal: async (url) => void harness.opened.push(url),
         ...options.platform,
       });
       const connection = createDaemonConnection({ ...platform, fetch: workFetch(data, harness.requests) });

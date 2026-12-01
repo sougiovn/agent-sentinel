@@ -150,7 +150,7 @@ export function fakePlatform(overrides: Partial<Platform> = {}): Platform & { to
       tokens.push(t);
       token = t;
     },
-    openExternal: () => {},
+    openExternal: async () => {},
     copyText: async () => {},
     tokens,
     ...overrides,

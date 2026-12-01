@@ -208,6 +208,17 @@ describe("prs view", () => {
     expect(h.opened).toEqual([PRS[2]!.url]);
   });
 
+  test("a refused open on GitHub shows an error instead of doing nothing", async () => {
+    h.mount(
+      { sessions: SESSIONS, prs: PRS },
+      { hash: prHash(API_12), platform: { openExternal: async () => Promise.reject(new Error("not allowed by scope")) } },
+    );
+    const pane = await detailFor(API_12);
+    const link = [...pane.querySelectorAll("a")].find((a) => a.textContent?.includes("Open on GitHub"))!;
+    tap(link);
+    await vi.waitFor(() => expect(document.querySelector('[data-toast="error"]')?.textContent).toContain("not allowed by scope"));
+  });
+
   test("the linked session and ticket chips navigate", async () => {
     h.mount(
       { sessions: SESSIONS, prs: PRS, tickets: [ticketRow("API-9", { pr_id: API_12 })] },

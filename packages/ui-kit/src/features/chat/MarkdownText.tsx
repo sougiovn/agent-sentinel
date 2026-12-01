@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { parseMarkdown, type InlineToken } from "../../lib/markdown";
+import { useOpenExternal } from "../../components/links";
 import { usePlatform } from "../../platform";
 
 function plainTextFromTokens(tokens: InlineToken[]): string {
@@ -65,7 +66,7 @@ function FileLinkChip(props: {
 }
 
 function InlineRuns(props: { tokens: InlineToken[] }) {
-  const platform = usePlatform();
+  const openExternal = useOpenExternal();
   return (
     <For each={props.tokens}>
       {(tok) => (
@@ -98,7 +99,7 @@ function InlineRuns(props: { tokens: InlineToken[] }) {
               onClick={(e) => {
                 if (tok.type !== "link") return;
                 e.preventDefault();
-                platform.openExternal(tok.href);
+                openExternal(tok.href);
               }}
               title={
                 tok.type === "link" ? (tok.title || tok.href) : undefined

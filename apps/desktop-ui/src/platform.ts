@@ -51,7 +51,7 @@ const tauriPlatform: Platform = {
   basePath: "",
   localDaemon: tauriLocalDaemon,
   startDaemon: tauriStartDaemon,
-  openExternal: (url) => void openUrl(url),
+  openExternal: (url) => openUrl(url),
   copyText: (text) => writeText(text),
   notify: tauriNotify,
 };
@@ -70,7 +70,7 @@ const browserPlatform: Platform = {
     if (token) localStorage.setItem("sentinel_token", token);
     else localStorage.removeItem("sentinel_token");
   },
-  openExternal: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
+  openExternal: async (url) => void window.open(url, "_blank", "noopener,noreferrer"),
   copyText: (text) => navigator.clipboard.writeText(text),
 };
 
