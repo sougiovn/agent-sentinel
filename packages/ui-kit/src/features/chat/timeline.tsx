@@ -250,8 +250,10 @@ function TimelineEntry(props: {
       <Match when={of("user_message")}>{(msg) => <UserMessage item={msg()} onOpenImage={props.onOpenImage} />}</Match>
       <Match when={of("agent_message")}>
         {(msg) => (
-          <div data-timeline="agent_message" class="rounded-2xl rounded-bl-sm border border-border/80 bg-card px-3.5 py-3">
-            <MarkdownText text={msg().text} />
+          <div data-timeline="agent_message" class="flex justify-start">
+            <div class="min-w-0 max-w-[88%] rounded-2xl rounded-bl-sm border border-border/80 bg-card px-3.5 py-3 pointer-fine:max-w-3xl">
+              <MarkdownText text={msg().text} />
+            </div>
           </div>
         )}
       </Match>
