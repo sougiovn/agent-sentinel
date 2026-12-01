@@ -1,6 +1,12 @@
 import { createDaemonConnection } from "../src/daemon/connection";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
-import type { DaemonEvent, DaemonStatus, PendingApproval, SessionSummary } from "../src/daemon/generated/protocol";
+import type {
+  AgentModelCatalog,
+  DaemonEvent,
+  DaemonStatus,
+  PendingApproval,
+  SessionSummary,
+} from "../src/daemon/generated/protocol";
 import type { Platform } from "../src/platform";
 
 /** A WebSocket the tests drive by hand; `install()` swaps it in for the global one. */
@@ -60,6 +66,8 @@ export interface FakeDaemonOptions {
   requireToken?: string;
   sessions?: SessionSummary[];
   approvals?: PendingApproval[];
+  /** `/api/agents/catalog`; empty by default. */
+  catalogs?: AgentModelCatalog[];
   /** Every request, with its parsed JSON body. */
   requests?: FakeRequest[];
   /** Answers a request before the defaults; `undefined` falls through to them. */
@@ -121,6 +129,8 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
         return json(200, options.approvals ?? []);
       case "/api/repos":
         return json(200, { repos: [], worktrees: [] });
+      case "/api/agents/catalog":
+        return json(200, options.catalogs ?? []);
       default:
         return json(200, []);
     }

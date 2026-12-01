@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
-    ActivityItem, AgentKind, BotProfile, DraftRequest, HumanCommentRow, PendingApproval,
+    ActivityItem, AgentKind, AgentModelCatalog, BotProfile, DraftRequest, HumanCommentRow, PendingApproval,
     PermissionMode, PrEventRow, PrListEntry, PrRow, PromptImage, RoomConcurrencyMode, RoomMessage,
     RoomSenderKind, RoutineRunRow, RuntimeKind, SessionConfigOptionInfo, SessionStatus,
     SessionSummary, SessionUsage, TicketRow, TimelineItem,
@@ -289,6 +289,14 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX room_messages_room_ts ON room_messages(room_id, ts_ms);
     "#,
+    // 15 — Per-agent model/effort catalogs from daily probes
+    r#"
+    CREATE TABLE agent_catalogs (
+      agent TEXT PRIMARY KEY,
+      catalog_json TEXT NOT NULL,
+      probed_at INTEGER NOT NULL
+    );
+    "#,
 ];
 
 #[derive(Debug, Clone)]
@@ -550,6 +558,56 @@ impl Store {
         conn.execute(
             "UPDATE sessions SET config_options_json = ?2, updated_at = ?3 WHERE session_id = ?1",
             params![session_id, payload, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// The config options of `agent`'s most recently updated session that reported any.
+    pub fn latest_session_config_options(
+        &self,
+        agent: AgentKind,
+    ) -> Result<Option<(Vec<SessionConfigOptionInfo>, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(String, Option<i64>)> = conn
+            .query_row(
+                r#"
+                SELECT config_options_json, COALESCE(updated_at, created_at)
+                FROM sessions
+                WHERE agent = ?1 AND config_options_json IS NOT NULL AND config_options_json != '[]'
+                ORDER BY COALESCE(updated_at, created_at, 0) DESC
+                LIMIT 1
+                "#,
+                params![agent.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(json, ts)| {
+            let opts: Vec<SessionConfigOptionInfo> = serde_json::from_str(&json).ok()?;
+            (!opts.is_empty()).then_some((opts, ts.unwrap_or(0)))
+        }))
+    }
+
+    /// The last probed catalog for `agent` and when it was probed.
+    pub fn get_agent_catalog(&self, agent: AgentKind) -> Result<Option<(AgentModelCatalog, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT catalog_json, probed_at FROM agent_catalogs WHERE agent = ?1",
+                params![agent.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(json, at)| serde_json::from_str(&json).ok().map(|c| (c, at))))
+    }
+
+    pub fn put_agent_catalog(&self, catalog: &AgentModelCatalog, probed_at: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO agent_catalogs (agent, catalog_json, probed_at) VALUES (?1, ?2, ?3)
+            ON CONFLICT(agent) DO UPDATE SET catalog_json = excluded.catalog_json, probed_at = excluded.probed_at
+            "#,
+            params![catalog.agent.as_str(), serde_json::to_string(catalog)?, probed_at],
         )?;
         Ok(())
     }
@@ -2093,7 +2151,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14);
+        assert_eq!(store.schema_version().unwrap(), 15);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -2147,6 +2205,13 @@ mod tests {
         let loaded = store.get_session("manual-1").unwrap().unwrap();
         assert_eq!(loaded.usage.as_ref(), Some(&usage));
         assert_eq!(loaded.config_options, cfg_opts);
+        let (latest, _) = store
+            .latest_session_config_options(loaded.agent)
+            .unwrap()
+            .expect("the session reported options");
+        assert_eq!(latest, cfg_opts);
+        let other = if loaded.agent == AgentKind::Codex { AgentKind::Claude } else { AgentKind::Codex };
+        assert!(store.latest_session_config_options(other).unwrap().is_none());
 
         store.delete_pr("github.com/a/b#1").unwrap();
         assert!(store.get_session("manual-1").unwrap().is_some());
@@ -2162,10 +2227,39 @@ mod tests {
     }
 
     #[test]
+    fn stores_one_probed_catalog_per_agent() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        assert!(store.get_agent_catalog(AgentKind::Codex).unwrap().is_none());
+        let mut catalog = AgentModelCatalog {
+            agent: AgentKind::Codex,
+            models: vec![sentinel_protocol::SessionConfigChoice {
+                value: "gpt-5".into(),
+                name: "GPT-5".into(),
+                description: None,
+                group: None,
+            }],
+            default_model: Some("gpt-5".into()),
+            efforts_by_model: Default::default(),
+            efforts: Vec::new(),
+            default_effort: None,
+            source: sentinel_protocol::AgentCatalogSource::Probe,
+            updated_at_ms: Some(10),
+            probing: false,
+        };
+        store.put_agent_catalog(&catalog, 10).unwrap();
+        catalog.default_model = None;
+        store.put_agent_catalog(&catalog, 20).unwrap();
+        let (loaded, at) = store.get_agent_catalog(AgentKind::Codex).unwrap().unwrap();
+        assert_eq!(at, 20);
+        assert_eq!(loaded, catalog);
+        assert!(store.get_agent_catalog(AgentKind::Claude).unwrap().is_none());
+    }
+
+    #[test]
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14);
+        assert_eq!(store.schema_version().unwrap(), 15);
 
         let bot = BotProfile {
             id: "bot-1".into(),

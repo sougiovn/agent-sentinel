@@ -1,4 +1,5 @@
 import type {
+  AgentModelCatalog,
   BotProfile,
   DaemonStatus,
   PendingApproval,
@@ -50,6 +51,8 @@ export interface DaemonState {
   roomDetails: Record<string, RoomDetail>;
   roomStreams: Record<string, LiveRoomBotStream | null>;
   bots: BotProfile[];
+  /** Models and thinking levels per agent, for the pickers; empty until fetched. */
+  agentCatalogs: AgentModelCatalog[];
 }
 
 export function initialDaemonState(): DaemonState {
@@ -70,6 +73,7 @@ export function initialDaemonState(): DaemonState {
     roomDetails: {},
     roomStreams: {},
     bots: [],
+    agentCatalogs: [],
   };
 }
 

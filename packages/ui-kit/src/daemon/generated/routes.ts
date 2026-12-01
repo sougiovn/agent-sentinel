@@ -12,6 +12,7 @@ export const DAEMON_ROUTES = [
   ["DELETE", "/api/sessions/{id}/queue/{queue_id}"],
   ["DELETE", "/api/terminals/{id}"],
   ["GET", "/"],
+  ["GET", "/api/agents/catalog"],
   ["GET", "/api/agents/diagnostics"],
   ["GET", "/api/approvals"],
   ["GET", "/api/bots"],

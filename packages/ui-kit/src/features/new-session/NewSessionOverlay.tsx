@@ -1,4 +1,5 @@
 import { AgentIcon } from "../../components/AgentIcon";
+import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
@@ -257,7 +258,13 @@ export function NewSessionOverlay() {
                     type="button"
                     data-agent={info().agent}
                     aria-pressed={agent() === info().agent ? "true" : "false"}
-                    onClick={() => setAgent(info().agent)}
+                    onClick={() => {
+                      if (agent() === info().agent) return;
+                      setAgent(info().agent);
+                      // Models and levels differ per agent.
+                      setModel("");
+                      setEffort("");
+                    }}
                     class={["flex flex-col gap-1 p-3", choiceCls(agent() === info().agent), info().available ? "" : "opacity-55"].join(" ")}
                   >
                     <div class="flex items-center justify-between gap-1.5">
@@ -376,32 +383,15 @@ export function NewSessionOverlay() {
             />
           </div>
           <Show when={mode() === "acp"}>
-            <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Model (optional)</label>
-              <input
-                type="text"
-                value={model()}
-                onInput={(e) => setModel(e.currentTarget.value)}
-                placeholder="default"
-                autocapitalize="off"
-                autocorrect="off"
-                spellcheck={false}
-                class={`${INPUT_CLS} font-mono`}
-              />
-            </div>
-            <div>
-              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Effort (optional)</label>
-              <input
-                type="text"
-                value={effort()}
-                onInput={(e) => setEffort(e.currentTarget.value)}
-                placeholder="default"
-                autocapitalize="off"
-                autocorrect="off"
-                spellcheck={false}
-                class={`${INPUT_CLS} font-mono`}
-              />
-            </div>
+            <ModelEffortPicker
+              id="new-session"
+              bare
+              agent={agent()}
+              model={model()}
+              effort={effort()}
+              onModel={setModel}
+              onEffort={setEffort}
+            />
           </Show>
         </div>
       </div>

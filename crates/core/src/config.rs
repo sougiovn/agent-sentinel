@@ -225,8 +225,6 @@ pub struct NewWatchConfig {
     pub repo_roots: Vec<String>,
     pub model: String,
     pub effort: String,
-    pub models: Vec<String>,
-    pub efforts: Vec<String>,
     pub start_now: bool,
     pub include_existing: bool,
 }
@@ -238,20 +236,6 @@ impl Default for NewWatchConfig {
             repo_roots: vec!["~/work".into()],
             model: AGENT_DEFAULT.into(),
             effort: AGENT_DEFAULT.into(),
-            models: vec![
-                AGENT_DEFAULT.into(),
-                "opus".into(),
-                "sonnet".into(),
-                "haiku".into(),
-            ],
-            efforts: vec![
-                AGENT_DEFAULT.into(),
-                "low".into(),
-                "medium".into(),
-                "high".into(),
-                "xhigh".into(),
-                "max".into(),
-            ],
             start_now: true,
             include_existing: true,
         }

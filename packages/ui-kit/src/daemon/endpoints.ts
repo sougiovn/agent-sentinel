@@ -4,6 +4,7 @@ import type {
   AddRoomMemberRequest,
   AgentDiagnostic,
   AgentKind,
+  AgentModelCatalog,
   AttachMultiplexerRequest,
   BotProfile,
   CreateBotRequest,
@@ -194,6 +195,7 @@ export const ENDPOINTS = {
 
   // agents
   agentDiagnostics: ["GET", "/api/agents/diagnostics"],
+  agentCatalogs: ["GET", "/api/agents/catalog"],
   updateAgentConfig: ["PUT", "/api/agents/{agent}/config"],
   installAgentAdapter: ["POST", "/api/agents/{agent}/install-adapter"],
 
@@ -343,6 +345,8 @@ export function createDaemonApi(client: DaemonClient) {
 
     // agents
     agentDiagnostics: (): Promise<AgentDiagnostic[]> => call(E.agentDiagnostics),
+    /** Each agent's models and thinking levels; the daemon probes stale ones in the background. */
+    agentCatalogs: (): Promise<AgentModelCatalog[]> => call(E.agentCatalogs),
     updateAgentConfig: (agent: AgentKind, body: UpdateAgentConfigRequest): Promise<OkResult> =>
       call(E.updateAgentConfig, { params: { agent }, body }),
     installAgentAdapter: (agent: AgentKind): Promise<InstallAdapterResult> =>

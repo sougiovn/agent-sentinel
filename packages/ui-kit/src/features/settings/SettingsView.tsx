@@ -198,6 +198,8 @@ export function SettingsView() {
                             value={state.cfg ? getConfigValue(state.cfg, field.path) : undefined}
                             error={fieldError()?.path === field.path ? fieldError()!.text : null}
                             onChange={(v) => change(field.path, v)}
+                            valueOf={(path) => (state.cfg ? getConfigValue(state.cfg, path) : undefined)}
+                            onChangePath={change}
                           />
                         )}
                       </For>

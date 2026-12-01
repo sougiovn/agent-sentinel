@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { AgentIcon } from "../../components/AgentIcon";
+import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -46,7 +47,6 @@ export function WatchPrOverlay(props: {
   const [effort, setEffort] = createSignal("");
   const [includeExisting, setIncludeExisting] = createSignal(true);
   const [startNow, setStartNow] = createSignal(true);
-  const [watchConfig, setWatchConfig] = createSignal<NewWatchConfig | null>(null);
   const [submitting, setSubmitting] = createSignal(false);
   const [results, setResults] = createSignal<WatchPrResult[]>([]);
   // The config defaults arrive after the overlay opens; they don't overwrite what the user changed.
@@ -82,7 +82,6 @@ export function WatchPrOverlay(props: {
     try {
       const nw = (await daemon.api.getConfig())?.newWatch;
       if (!nw) return;
-      setWatchConfig(nw);
       if (!touched.has("model")) setModel(nw.model ?? "");
       if (!touched.has("effort")) setEffort(nw.effort ?? "");
       if (!touched.has("startNow")) setStartNow(nw.startNow);
@@ -272,7 +271,15 @@ export function WatchPrOverlay(props: {
                     data-watch-agent={a}
                     aria-pressed={agent() === a ? "true" : "false"}
                     disabled={sessionId() !== NEW_SESSION}
-                    onClick={() => setAgent(a)}
+                    onClick={() => {
+                      if (agent() === a) return;
+                      setAgent(a);
+                      // Models and levels differ per agent.
+                      touched.add("model");
+                      touched.add("effort");
+                      setModel("");
+                      setEffort("");
+                    }}
                     class={[
                       "flex min-w-0 cursor-pointer touch-manipulation items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-colors disabled:cursor-default disabled:opacity-50",
                       agent() === a
@@ -307,52 +314,22 @@ export function WatchPrOverlay(props: {
               <For each={repoPaths()}>{(p) => <option value={p} />}</For>
             </datalist>
           </div>
-          <div>
-            <label for="watch-pr-model" class={LABEL_CLS}>
-              Model (optional)
-            </label>
-            <input
-              id="watch-pr-model"
-              type="text"
-              list="watch-pr-models"
-              value={model()}
-              onInput={(e) => {
-                touched.add("model");
-                setModel(e.currentTarget.value);
-              }}
-              placeholder="default"
-              autocapitalize="off"
-              autocorrect="off"
-              spellcheck={false}
-              class={`${INPUT_CLS} font-mono`}
-            />
-            <datalist id="watch-pr-models">
-              <For each={watchConfig()?.models ?? []}>{(m) => <option value={m} />}</For>
-            </datalist>
-          </div>
-          <div>
-            <label for="watch-pr-effort" class={LABEL_CLS}>
-              Effort (optional)
-            </label>
-            <input
-              id="watch-pr-effort"
-              type="text"
-              list="watch-pr-efforts"
-              value={effort()}
-              onInput={(e) => {
-                touched.add("effort");
-                setEffort(e.currentTarget.value);
-              }}
-              placeholder="default"
-              autocapitalize="off"
-              autocorrect="off"
-              spellcheck={false}
-              class={`${INPUT_CLS} font-mono`}
-            />
-            <datalist id="watch-pr-efforts">
-              <For each={watchConfig()?.efforts ?? []}>{(m) => <option value={m} />}</For>
-            </datalist>
-          </div>
+          <ModelEffortPicker
+            id="watch-pr"
+            bare
+            agent={agent()}
+            model={model()}
+            effort={effort()}
+            disabled={sessionId() !== NEW_SESSION}
+            onModel={(v) => {
+              touched.add("model");
+              setModel(v);
+            }}
+            onEffort={(v) => {
+              touched.add("effort");
+              setEffort(v);
+            }}
+          />
         </div>
 
         <div class="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:gap-4">

@@ -1,7 +1,7 @@
 import { createMemo, createSignal, createStore, type Accessor } from "solid-js";
 import { isUnauthorized, isUnreachable } from "./client";
 import type { DaemonConnection, HostTarget } from "./connection";
-import type { BotProfile, DaemonEvent, RemoteHostStatus, RoomSummary } from "./generated/protocol";
+import type { AgentModelCatalog, BotProfile, DaemonEvent, RemoteHostStatus, RoomSummary } from "./generated/protocol";
 import { isReplayable, reduceDaemonEvent, type DaemonEffect, type RefreshTarget } from "./reducer";
 import {
   allApprovals,
@@ -122,6 +122,8 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     rooms: () => guarded(conn.api.listRooms, (rooms) => update((s) => void (s.rooms = rooms))),
     terminals: () => guarded(conn.api.listTerminals, (terminals) => update((s) => void (s.terminals = terminals))),
     sessions: () => guarded(() => conn.api.listSessions(), (sessions) => update((s) => void (s.sessions = sessions))),
+    agentCatalogs: () =>
+      guarded(conn.api.agentCatalogs, (catalogs) => update((s) => void (s.agentCatalogs = catalogs))),
   };
 
   async function refreshAll(): Promise<void> {
@@ -149,6 +151,12 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
         for (const sid of watchedSessions.keys()) void loadSession(sid);
         for (const rid of watchedRooms.keys()) void loadRoom(rid);
       },
+    );
+    // Apart from the snapshot, so a daemon without the endpoint still loads; asking for it also
+    // makes the daemon probe agents whose lists are a day old.
+    void guarded(
+      () => api.agentCatalogs().catch(() => [] as AgentModelCatalog[]),
+      (catalogs) => update((s) => void (s.agentCatalogs = catalogs)),
     );
   }
 
@@ -267,6 +275,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     refreshBots: refreshers.bots,
     refreshRooms: refreshers.rooms,
     refreshTerminals: refreshers.terminals,
+    refreshAgentCatalogs: refreshers.agentCatalogs,
     loadSession,
     loadRoom,
     sessionLoad: (sessionId: string): SessionLoadState | undefined => loads[sessionId],

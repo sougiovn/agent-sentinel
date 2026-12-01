@@ -3,9 +3,11 @@
 export type * from "./ActivityItem";
 export type * from "./AddRoomMemberRequest";
 export type * from "./AgentAvailability";
+export type * from "./AgentCatalogSource";
 export type * from "./AgentCmdConfig";
 export type * from "./AgentDiagnostic";
 export type * from "./AgentKind";
+export type * from "./AgentModelCatalog";
 export type * from "./AgentsConfig";
 export type * from "./AttachMultiplexerRequest";
 export type * from "./BotProfile";
@@ -100,4 +102,4 @@ export type * from "./WorktreeEntry";
 export type * from "./serde_json/JsonValue";
 
 /** The protocol version these types describe; compare with DaemonStatus.protocol_version. */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;

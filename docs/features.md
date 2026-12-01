@@ -297,6 +297,11 @@ PR, ticket and routine sessions start in `ask` mode, so an agent working in the 
 Adapters advertise their settings as ACP config options (for example model, thinking level or mode). Sentinel stores them on the session and shows them in the apps.
 
 - `POST /api/sessions/{id}/config` with `config_id` and `value` changes one through `session/set_config_option`; the adapter's answer updates the session. This works while a turn is running.
+- **Model catalog:** forms offer each agent's models and thinking levels before a session exists. `GET /api/agents/catalog` returns, per agent, the models, each model's thinking levels (`efforts_by_model`), the defaults, and where the list came from (`source`):
+  - `probe`: the daemon asked the agent. It opens a throwaway ACP session in `$TMPDIR/sentinel-agent-probe` on the agent's shared process, reads the options, and switches through each model to read its levels. The result is stored (`agent_catalogs` table) and refreshed once it is a day old: at daemon start and whenever an app asks for the list (on open). A failed probe keeps the stored list and is retried after an hour; a whole probe gives up after 90 seconds. ACP can't close a session, so the throwaway one stays in the adapter until it exits (Claude Code keeps it in its history for that folder). With `--no-pollers` nothing is probed.
+  - `session`: until a probe succeeds, the options of the agent's latest session that reported any.
+  - `none`: nothing known yet; the pickers offer only the agent's default.
+  An `agent_catalogs_changed` event follows each probe, and the apps refetch the list.
 - A session created with a `model` or `effort` has it applied after `session/new` or `session/load`: Sentinel looks for the option in the `model` or `thought_level` category (or with that id) and picks the choice whose value or name matches, ignoring case. A value that matches no choice is ignored.
 - The session's `model` and `effort` show the selected choice's name.
 
@@ -502,7 +507,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 | Approvals | `GET /api/approvals`, `POST /api/sessions/{id}/approvals/{requestId}` |
 | Bots | `GET`/`POST /api/bots`, `POST /api/bots/sync-files`, `GET`/`PATCH`/`DELETE /api/bots/{id}` |
 | Rooms | `GET`/`POST /api/rooms`, `GET`/`PATCH`/`DELETE /api/rooms/{id}`, `POST /api/rooms/{id}/members`, `DELETE /api/rooms/{id}/members/{handle}`, `POST /api/rooms/{id}/messages`, `POST /api/rooms/{id}/stop`, `POST /api/rooms/{id}/continue` |
-| Agents | `GET /api/agents/diagnostics`, `PUT /api/agents/{agent}/config`, `POST /api/agents/{agent}/install-adapter` |
+| Agents | `GET /api/agents/diagnostics`, `GET /api/agents/catalog`, `PUT /api/agents/{agent}/config`, `POST /api/agents/{agent}/install-adapter` |
 | Multiplexers | `GET /api/multiplexers`, `POST /api/multiplexers/{name}/attach` |
 | Remote hosts | `GET`/`POST /api/remotes`, `DELETE /api/remotes/{id}`, `POST /api/remotes/{id}/connect`, `POST /api/remotes/{id}/disconnect`, `GET /api/remotes/{id}/token` |
 | Git | `GET /api/sessions/{id}/diff`, `GET /api/sessions/{id}/diff/file`, `GET /api/git/diff?cwd=…`, `GET /api/git/diff/file?cwd=…&path=…`, `POST /api/git/stage`, `POST /api/git/unstage` (diff routes take `scope` and `base`) |
@@ -735,7 +740,7 @@ Opened from **+ New Session**, the Sessions view's **+ New**, the palette, More,
 | Bot Room | A [room](#bots-and-rooms) with the bots you pick and a maximum of bot-to-bot hops (3, 6, 10 or 15; default 6) |
 | PTY TUI | The agent's own CLI in an embedded terminal; it opens in the terminal, not as a session |
 
-Fields: the agent (each shows its logo, its command and "ready" or "off"), the permission mode (1:1 Chat only: Ask, Auto-Edit, Auto-All), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), an optional title, and optional model and effort for ACP sessions (blank means the agent's default). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
+Fields: the agent (each shows its logo, its command and "ready" or "off"), the permission mode (1:1 Chat only: Ask, Auto-Edit, Auto-All), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), an optional title, and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none; switching agent resets both). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
 
 ### Approvals
 
@@ -750,7 +755,7 @@ The list groups watched PRs by repository, newest number first. Each entry shows
 - Detail: **Open on GitHub ↗**, **Check now** (this PR only) and **Unwatch**; status, merge conflict, open comments, paused; the session and ticket chips; agent, base branch, evaluator cost and runs, last check, and the last reason.
 - **Comments** tab: the human review comments Sentinel tracks, with **Show resolved**. Each shows author, kind, file and line, a GitHub link and its state, and three fields: draft summary, change made and draft reply. **Save draft**, **Copy reply** (paste it on GitHub yourself) and **Mark resolved** / **Reopen**. Sentinel never posts these replies. See [Human comments](#human-comments-and-drafts).
 - **History** tab: the events logged for the PR with their JSON detail.
-- **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent (buttons with each agent's logo; an existing session fixes it to that session's agent), the working directory, optional model and effort, and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch`. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
+- **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent (buttons with each agent's logo; an existing session fixes it to that session's agent), the working directory, the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch`. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
 
 The detail reloads when a poll changes the PR.
 
@@ -800,7 +805,7 @@ A **room** puts several bots in one chat, working on one directory. A **bot** is
 Bots manager (**🤖 Bots** in the Sessions view, or from a room):
 
 - Lists the bots with avatar, handle, role, agent, permission mode and model.
-- **+ New bot** creates one. Fields: display name, handle (the `@tag`: lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the agent (with its logo), optional model and effort, the default permission mode, "Can edit files" (stored, not enforced yet), an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
+- **+ New bot** creates one. Fields: display name, handle (the `@tag`: lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the agent (with its logo), the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), the default permission mode, "Can edit files" (stored, not enforced yet), an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
 - A bot can be edited or deleted.
 - **Import .md** imports the Markdown bot specs in `~/.config/sentinel/bots/*.md` and the open session's or room's folder, without overwriting existing bots.
 
@@ -929,9 +934,7 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `introPromptTemplate` | string | built-in | First prompt for a session started with a PR watch. Placeholders `{{prUrl}}`, `{{title}}`, `{{repo}}`, `{{number}}`, `{{cwd}}` |
 | `newWatch.onlyMine` | boolean | `true` | PR picker lists only PRs you authored; `false` = any open PR involving you |
 | `newWatch.repoRoots` | string list | `["~/work"]` | Scanned two levels deep for the [repos view](#worktree-isolation) |
-| `newWatch.model` / `newWatch.effort` | string | `"default"` / `"default"` | Defaults for the watch form in the apps |
-| `newWatch.models` | string list | `default`, `opus`, `sonnet`, `haiku` | Choices for the watch form |
-| `newWatch.efforts` | string list | `default`, `low`, `medium`, `high`, `xhigh`, `max` | Choices for the watch form |
+| `newWatch.model` / `newWatch.effort` | string | `"default"` / `"default"` | Defaults for the watch form in the apps; Settings picks them from Claude Code's [model catalog](#model-effort-and-other-options) |
 | `newWatch.startNow` | boolean | `true` | Default for the watch form's "start now" |
 | `newWatch.includeExisting` | boolean | `true` | Default for the watch form's "include existing" |
 | `jira.enabled` | boolean | `false` | Pick up Jira tickets (see [Jira tickets](#jira-tickets)) |
@@ -940,7 +943,7 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `jira.label` | string | `"sentinel"` | Label a ticket needs to be picked up |
 | `jira.statuses` | string list | `["To Do", "In Progress"]` | Ticket statuses picked up. Must not be empty |
 | `jira.cwd` | string | `"~/work"` | Directory the ticket session starts in; `~` is expanded |
-| `jira.model` / `jira.effort` | string | `"default"` / `"default"` | `default` keeps the agent's own |
+| `jira.model` / `jira.effort` | string | `"default"` / `"default"` | `default` keeps the agent's own; Settings picks them from Claude Code's model catalog |
 | `jira.mode` | string | `"pr-watch"` | `pr-watch`, `pr` or `plan` |
 | `jira.transitionTo` | string | `"In Progress"` | Status to move a ticket to once its session starts; `""` = never |
 | `jira.reviewStatus` | string | `"In Review"` | Status once its session hands off a PR (`pr-watch`); `""` = never |
@@ -952,7 +955,7 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `routines.tickSec` | integer | `30` | 10 to 300. How often the scheduler checks for due runs |
 | `routines.session` | string | `"new"` | `new` or `reuse` |
 | `routines.overlap` | string | `"skip"` | `skip` or `queue`. Validated, but the daemon doesn't use it yet |
-| `routines.model` / `routines.effort` | string | `"default"` / `"default"` | Used when `ROUTINE.md` sets none; `default` keeps the agent's own |
+| `routines.model` / `routines.effort` | string | `"default"` / `"default"` | Used when `ROUTINE.md` sets none; `default` keeps the agent's own; Settings picks them from Claude Code's model catalog |
 | `routines.promptTemplate` | string | built-in | Placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}`, `{{dir}}`, `{{cwd}}`, `{{instructions}}` |
 | `notifications.enabled` | boolean | `true` | Native OS [notifications](#notifications) |
 | `notifications.method` | string | `"auto"` | macOS only. `auto` sends as the desktop app, falling back to `osascript`; `osascript` always uses Script Editor. Any other value (such as the old `terminal-notifier`) means `auto` |

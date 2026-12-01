@@ -1,4 +1,5 @@
 import { For, Match, Show, Switch, createEffect, createSignal } from "solid-js";
+import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { INPUT_CLS, TEXTAREA_CLS } from "../../components/primitives";
 import { joinListInput, splitListInput } from "../../lib/format";
 import type { ConfigField } from "./fields";
@@ -62,6 +63,9 @@ export function ConfigFieldInput(props: {
   value: unknown;
   error?: string | null;
   onChange: (value: unknown) => void;
+  /** Reads and writes another path, for fields that edit a pair (`modelEffort`). */
+  valueOf?: (path: string) => unknown;
+  onChangePath?: (path: string, value: unknown) => void;
 }) {
   const f = () => props.field;
   const id = () => `cfg-${f().path.replace(/\./g, "-")}`;
@@ -165,6 +169,18 @@ export function ConfigFieldInput(props: {
               const list = splitListInput(text);
               props.onChange(f().kind === "optionalList" && list.length === 0 ? null : list);
             }}
+          />
+        </Match>
+        <Match when={f().kind === "modelEffort"}>
+          <div class="mb-1 text-[11px] font-medium text-muted-foreground pointer-coarse:text-xs">{f().label}</div>
+          <ModelEffortPicker
+            id={id()}
+            agent={f().agent ?? "claude"}
+            defaultValue="default"
+            model={String(props.value ?? "")}
+            effort={String(props.valueOf?.(f().effortPath ?? "") ?? "")}
+            onModel={(v) => props.onChange(v)}
+            onEffort={(v) => f().effortPath && props.onChangePath?.(f().effortPath!, v)}
           />
         </Match>
         <Match when={f().kind === "text"}>

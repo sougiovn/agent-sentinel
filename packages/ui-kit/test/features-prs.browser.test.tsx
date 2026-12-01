@@ -3,7 +3,7 @@ import type { PrListEntry, WatchPrResult } from "../src/daemon/generated/protoco
 import { filterMyPrs, filterPrs, groupPrsByRepo, watchRefs } from "../src/features/prs/grouping";
 import { itemIdFromLink, prHash } from "../src/app/route-selection";
 import { parseDeepLink } from "../src/app/deep-link";
-import { session } from "./fixtures";
+import { agentCatalog, session } from "./fixtures";
 import {
   $,
   $$,
@@ -272,6 +272,7 @@ describe("watch overlay", () => {
       sessions: SESSIONS,
       prs: [...PRS],
       myPrs: [myPr("acme", "api", 40), myPr("acme", "api", 12, { watched: true })],
+      catalogs: [agentCatalog("codex", { "gpt-5": ["low", "high"], "gpt-5-mini": ["low"] })],
       handle: (req: { method: string; path: string }) => {
         if (req.method !== "POST" || req.path !== "/api/prs/watch") return undefined;
         data.prs = [...PRS, prEntry(newId, { title: "Fresh PR" })];
@@ -298,8 +299,13 @@ describe("watch overlay", () => {
     typeInto($("#watch-pr-refs", form) as HTMLInputElement, "acme/web#5");
     tap($('[data-watch-agent="codex"]', form)!);
     typeInto($("#watch-pr-cwd", form) as HTMLInputElement, "/work/api");
-    typeInto($("#watch-pr-model", form) as HTMLInputElement, "gpt-5");
-    typeInto($("#watch-pr-effort", form) as HTMLInputElement, "high");
+    // Codex's own models and levels, not Claude's.
+    const model = $("#watch-pr-model", form) as HTMLSelectElement;
+    expect([...model.options].map((o) => o.value)).toEqual(["", "gpt-5", "gpt-5-mini"]);
+    choose(model, "gpt-5");
+    const effort = $("#watch-pr-effort", form) as HTMLSelectElement;
+    expect([...effort.options].map((o) => o.value)).toEqual(["", "low", "high"]);
+    choose(effort, "high");
     toggle($("#watch-pr-start-now", form) as HTMLInputElement);
     toggle($("#watch-pr-include-existing", form) as HTMLInputElement);
     tap(button("Watch"));
@@ -359,15 +365,16 @@ describe("watch overlay", () => {
       {
         sessions: SESSIONS,
         prs: PRS,
-        config: { newWatch: { model: "opus", effort: "max", models: ["opus"], efforts: ["max"], startNow: false, includeExisting: false, onlyMine: true, repoRoots: [] } },
+        config: { newWatch: { model: "opus", effort: "max", startNow: false, includeExisting: false, onlyMine: true, repoRoots: [] } },
+        catalogs: [agentCatalog("claude", { sonnet: ["low"], opus: ["low", "max"] })],
       },
       { hash: "#/prs" },
     );
     await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
     tap(button("+ Watch", $("[data-pr-list]")!));
     const form = await find("[data-watch-pr]");
-    await vi.waitFor(() => expect(($("#watch-pr-model", form) as HTMLInputElement).value).toBe("opus"));
-    expect(($("#watch-pr-effort", form) as HTMLInputElement).value).toBe("max");
+    await vi.waitFor(() => expect(($("#watch-pr-model", form) as HTMLSelectElement).value).toBe("opus"));
+    expect(($("#watch-pr-effort", form) as HTMLSelectElement).value).toBe("max");
     expect(($("#watch-pr-start-now", form) as HTMLInputElement).checked).toBe(false);
     expect(($("#watch-pr-include-existing", form) as HTMLInputElement).checked).toBe(false);
   });

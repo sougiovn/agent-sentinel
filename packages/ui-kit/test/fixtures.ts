@@ -1,4 +1,6 @@
 import type {
+  AgentKind,
+  AgentModelCatalog,
   PendingApproval,
   RoomMessage,
   RoomSummary,
@@ -10,6 +12,24 @@ import type {
 
 export function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummary {
   return { id, title: id, cwd: "/tmp", status: "idle", pending_approvals: 0, ...extra } as SessionSummary;
+}
+
+/** A probed catalog: `models` maps each model value to the thinking levels it offers. */
+export function agentCatalog(agent: AgentKind, models: Record<string, string[]>, extra: Partial<AgentModelCatalog> = {}): AgentModelCatalog {
+  const choice = (v: string) => ({ value: v, name: v.toUpperCase() });
+  const values = Object.keys(models);
+  return {
+    agent,
+    models: values.map(choice),
+    default_model: values[0] ?? null,
+    efforts_by_model: Object.fromEntries(values.map((m) => [m, models[m]!.map(choice)])),
+    efforts: (models[values[0] ?? ""] ?? []).map(choice),
+    default_effort: models[values[0] ?? ""]?.[0] ?? null,
+    source: "probe",
+    updated_at_ms: 1,
+    probing: false,
+    ...extra,
+  };
 }
 
 export function terminal(id: string, extra: Partial<TerminalSummary> = {}): TerminalSummary {

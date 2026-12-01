@@ -10,7 +10,7 @@ import { sessionsShellView } from "../src/features/sessions/SessionsView";
 import { isApplePlatform } from "../src/lib/device";
 import type { Platform } from "../src/platform";
 import { FakeWebSocket, fakeConnection, fakePlatform, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
-import { approval, session } from "./fixtures";
+import { agentCatalog, approval, session } from "./fixtures";
 
 // The suite runs once per viewport instance in vitest.config.ts.
 const wide = window.innerWidth >= 1024;
@@ -72,6 +72,14 @@ function tap(el: HTMLElement) {
   el.click();
   flush();
 }
+
+function choose(el: HTMLSelectElement, value: string) {
+  el.value = value;
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  flush();
+}
+
+const optionValues = (el: HTMLElement | null) => [...(el as HTMLSelectElement).options].map((o) => o.value);
 
 const sent = (method: string, path: string) => requests.filter((r) => r.method === method && r.path === path);
 
@@ -399,6 +407,10 @@ describe("new session", () => {
     const created = session("s9", { title: "Fresh", cwd: "/work/new", agent: "codex", updated_at_ms: 999 });
     mount({
       sessions: SESSIONS,
+      catalogs: [
+        agentCatalog("claude", { sonnet: ["low", "high"] }),
+        agentCatalog("codex", { "gpt-5": ["minimal", "high"], "gpt-5-mini": [] }),
+      ],
       handle: (req) => (req.method === "POST" && req.path === "/api/sessions" ? created : undefined),
     });
     await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
@@ -412,7 +424,21 @@ describe("new session", () => {
     expect($(wide ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')).not.toBeNull();
 
     expect($('[data-agent="codex"] img[data-agent-icon="codex"]', form)).not.toBeNull();
+    // Claude is picked first; its models are offered, then Codex's after switching.
+    await vi.waitFor(() => expect(optionValues($("#new-session-model", form))).toEqual(["", "sonnet"]));
+    choose($("#new-session-model", form) as HTMLSelectElement, "sonnet");
     tap($('[data-agent="codex"]', form)!);
+    expect(optionValues($("#new-session-model", form))).toEqual(["", "gpt-5", "gpt-5-mini"]);
+    expect(($("#new-session-model", form) as HTMLSelectElement).value).toBe("");
+    choose($("#new-session-model", form) as HTMLSelectElement, "gpt-5");
+    expect(optionValues($("#new-session-effort", form))).toEqual(["", "minimal", "high"]);
+    choose($("#new-session-effort", form) as HTMLSelectElement, "high");
+    // A model without levels hides effort and drops the one picked.
+    choose($("#new-session-model", form) as HTMLSelectElement, "gpt-5-mini");
+    expect($("#new-session-effort", form)).toBeNull();
+    choose($("#new-session-model", form) as HTMLSelectElement, "gpt-5");
+    expect(($("#new-session-effort", form) as HTMLSelectElement).value).toBe("");
+    choose($("#new-session-effort", form) as HTMLSelectElement, "high");
     typeInto($("#new-session-cwd", form) as HTMLInputElement, "/work/new");
     button("Start ACP session").click();
 
@@ -420,6 +446,8 @@ describe("new session", () => {
     expect(sent("POST", "/api/sessions")[0]!.body).toMatchObject({
       agent: "codex",
       cwd: "/work/new",
+      model: "gpt-5",
+      effort: "high",
       runtime_kind: "acp",
       permission_mode: "ask",
     });

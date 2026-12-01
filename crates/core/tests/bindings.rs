@@ -29,7 +29,7 @@ types!(
     ItemKind, ActivityItem, PrRow, PrListEntry, WatchPrRequest, WatchPrResult, MyPr,
     HumanCommentRow, DraftRequest, ResolveCommentRequest, PrEventRow, TicketRow, RoutineRunRow,
     RoutineListEntry, RunRoutineResult, WorktreeEntry, RepoEntry, RepoView, RefreshResult,
-    AgentAvailability, JiraStatusInfo, RoutinesStatusInfo, DaemonStatus, DaemonEvent,
+    AgentAvailability, AgentCatalogSource, AgentModelCatalog, JiraStatusInfo, RoutinesStatusInfo, DaemonStatus, DaemonEvent,
     AgentDiagnostic, UpdateAgentConfigRequest, InstallAdapterResult, MultiplexerSessionInfo,
     MultiplexerInfo, AttachMultiplexerRequest, RemoteTransport, RemoteHostConfig,
     RemoteHostStatus, DiffScope, DiffFileSummary, DiffLine, DiffHunk, FileDiffDetail,

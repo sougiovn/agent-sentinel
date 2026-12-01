@@ -4,6 +4,7 @@ import { createComponent, flush } from "solid-js";
 import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
 import { createDaemonConnection } from "../src/daemon/connection";
 import type {
+  AgentModelCatalog,
   DaemonStatus,
   HumanCommentRow,
   MyPr,
@@ -50,6 +51,7 @@ export interface WorkData {
   history?: Record<string, PrEventRow[]>;
   status?: Partial<DaemonStatus>;
   config?: unknown;
+  catalogs?: AgentModelCatalog[];
   /** Answers a request before the defaults; `undefined` falls through to them. A promise delays the answer. */
   handle?: (req: WorkRequest) => unknown;
 }
@@ -60,7 +62,7 @@ function json(body: unknown, status = 200): Response {
 
 /** fakeDaemonFetch plus the work endpoints, recording each request with its query. */
 export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch {
-  const base = fakeDaemonFetch({ sessions: data.sessions });
+  const base = fakeDaemonFetch({ sessions: data.sessions, catalogs: data.catalogs });
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://daemon.test");
     const query = Object.fromEntries(url.searchParams);

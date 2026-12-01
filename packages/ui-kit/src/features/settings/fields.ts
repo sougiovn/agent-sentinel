@@ -1,6 +1,15 @@
 import type { AgentKind, SentinelConfig } from "../../daemon/generated/protocol";
 
-export type ConfigFieldKind = "text" | "number" | "list" | "optionalList" | "bool" | "select" | "textarea" | "events";
+export type ConfigFieldKind =
+  | "text"
+  | "number"
+  | "list"
+  | "optionalList"
+  | "bool"
+  | "select"
+  | "textarea"
+  | "events"
+  | "modelEffort";
 
 export interface ConfigField {
   /** Dotted path into `SentinelConfig`, as config.rs names it (camelCase). */
@@ -16,6 +25,9 @@ export interface ConfigField {
   mono?: boolean;
   /** Spans the section's full width. */
   wide?: boolean;
+  /** `modelEffort`: the agent whose catalog the pickers offer, and the path of the paired effort. */
+  agent?: AgentKind;
+  effortPath?: string;
 }
 
 export interface ConfigSection {
@@ -119,10 +131,14 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
         title: "New watch defaults",
         fields: [
           { path: "newWatch.repoRoots", label: "Repo roots (comma-separated paths)", kind: "list", mono: true, wide: true },
-          { path: "newWatch.model", label: "Default model", kind: "text", mono: true },
-          { path: "newWatch.effort", label: "Default effort", kind: "text", mono: true },
-          { path: "newWatch.models", label: "Models to offer (comma-separated)", kind: "list", mono: true },
-          { path: "newWatch.efforts", label: "Efforts to offer (comma-separated)", kind: "list", mono: true },
+          {
+            path: "newWatch.model",
+            label: "Default model and effort (Claude Code; another agent starts on its own default)",
+            kind: "modelEffort",
+            agent: "claude",
+            effortPath: "newWatch.effort",
+            wide: true,
+          },
           { path: "newWatch.onlyMine", label: "Only list my PRs", kind: "bool" },
           { path: "newWatch.startNow", label: "Start the session immediately", kind: "bool" },
           { path: "newWatch.includeExisting", label: "Include existing comments and checks", kind: "bool" },
@@ -163,8 +179,14 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
           { path: "jira.mergedStatus", label: "Merged status", kind: "text" },
           { path: "jira.closedStatus", label: "Closed status", kind: "text" },
           { path: "jira.finalStatuses", label: "Final statuses (comma-separated)", kind: "list", wide: true },
-          { path: "jira.model", label: "Model", kind: "text", mono: true },
-          { path: "jira.effort", label: "Effort", kind: "text", mono: true },
+          {
+            path: "jira.model",
+            label: "Model and effort (Claude Code)",
+            kind: "modelEffort",
+            agent: "claude",
+            effortPath: "jira.effort",
+            wide: true,
+          },
           { path: "jira.promptTemplate", label: "Ticket prompt template", kind: "textarea", wide: true },
         ],
       },
@@ -195,8 +217,14 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
             kind: "select",
             options: ["skip", "queue"].map((v) => ({ value: v, label: v })),
           },
-          { path: "routines.model", label: "Default model", kind: "text", mono: true },
-          { path: "routines.effort", label: "Default effort", kind: "text", mono: true },
+          {
+            path: "routines.model",
+            label: "Default model and effort (Claude Code)",
+            kind: "modelEffort",
+            agent: "claude",
+            effortPath: "routines.effort",
+            wide: true,
+          },
           { path: "routines.promptTemplate", label: "Routine prompt template", kind: "textarea", wide: true },
         ],
       },
@@ -259,10 +287,12 @@ export function setConfigValue(cfg: SentinelConfig, path: string, value: unknown
 export function fieldForError(error: string): ConfigField | null {
   const path = /^\s*([A-Za-z][\w.]*)\s+must\b/.exec(error)?.[1];
   if (!path) return null;
-  return CONFIG_FIELDS.find((f) => f.path === path) ?? null;
+  return CONFIG_FIELDS.find((f) => f.path === path || f.effortPath === path) ?? null;
 }
 
 export function groupOfField(path: string): ConfigGroupId | null {
-  for (const g of CONFIG_GROUPS) if (g.sections.some((s) => s.fields.some((f) => f.path === path))) return g.id;
+  for (const g of CONFIG_GROUPS) {
+    if (g.sections.some((s) => s.fields.some((f) => f.path === path || f.effortPath === path))) return g.id;
+  }
   return null;
 }

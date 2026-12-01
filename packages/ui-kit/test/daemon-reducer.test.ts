@@ -192,6 +192,12 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
     ]);
   },
 
+  agent_catalogs_changed() {
+    expect(reduceDaemonEvent(initialDaemonState(), { type: "agent_catalogs_changed" })).toEqual([
+      { type: "refresh", target: "agentCatalogs" },
+    ]);
+  },
+
   room_updated() {
     const s = initialDaemonState();
     s.rooms = [room("old")];

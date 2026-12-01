@@ -1,4 +1,5 @@
 mod acp;
+mod catalog;
 mod diagnostics;
 mod engine;
 mod mux;
@@ -221,6 +222,19 @@ async fn run(args: Args) -> Result<()> {
         Arc::clone(&config),
         events_tx.clone(),
     ));
+    let catalogs = Arc::new(catalog::AgentCatalogs::new(
+        store.clone(),
+        Arc::clone(&config),
+        events_tx.clone(),
+        agents.clone(),
+        !args.no_pollers,
+        catalog::installed_acp_agents,
+    ));
+    // Opening an app also refreshes stale catalogs; this covers a daemon started with none open.
+    {
+        let catalogs = Arc::clone(&catalogs);
+        tokio::spawn(async move { catalogs.refresh_stale().await });
+    }
     let rooms = Arc::new(RoomManager::new(
         sentinel_home.clone(),
         store.clone(),
@@ -269,6 +283,7 @@ async fn run(args: Args) -> Result<()> {
         auth_token: auth_token.clone(),
         static_dir: args.static_dir,
         agents,
+        catalogs,
         rooms,
         terminals,
         multiplexers,

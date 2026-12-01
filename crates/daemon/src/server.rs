@@ -37,6 +37,7 @@ use crate::mux::MultiplexerRegistry;
 use crate::notify::FocusTracker;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
+use crate::catalog::AgentCatalogs;
 use crate::rooms::RoomManager;
 use crate::traits::{AgentRuntime, TerminalBackend, TerminalStreamEvent};
 
@@ -49,6 +50,7 @@ pub struct AppState {
     pub auth_token: Option<String>,
     pub static_dir: Option<PathBuf>,
     pub agents: Arc<dyn AgentRuntime>,
+    pub catalogs: Arc<AgentCatalogs>,
     pub rooms: Arc<RoomManager>,
     pub terminals: Arc<dyn TerminalBackend>,
     pub multiplexers: Arc<MultiplexerRegistry>,
@@ -238,6 +240,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/rooms/{id}/continue", post(continue_room_handoff))
         // Agents Diagnostics & Adapter Management
         .route("/api/agents/diagnostics", get(agent_diagnostics))
+        .route("/api/agents/catalog", get(agent_catalogs))
         .route("/api/agents/{agent}/config", put(update_agent_config))
         .route(
             "/api/agents/{agent}/install-adapter",
@@ -797,6 +800,18 @@ async fn agent_diagnostics(
     }
     let cfg = state.engine.config.read().await.clone();
     Json(run_agent_diagnostics(&cfg).await).into_response()
+}
+
+/// Each agent's models and thinking levels for the UI's pickers; stale ones are probed again.
+async fn agent_catalogs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.catalogs.list().await).into_response()
 }
 
 async fn update_agent_config(

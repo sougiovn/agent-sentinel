@@ -11,7 +11,7 @@ import {
 } from "./state";
 
 /** Lists the reducer can't patch from the event alone; the store refetches them. */
-export type RefreshTarget = "status" | "prs" | "tickets" | "routines" | "bots";
+export type RefreshTarget = "status" | "prs" | "tickets" | "routines" | "bots" | "agentCatalogs";
 
 export type DaemonEffect =
   | { type: "refresh"; target: RefreshTarget }
@@ -136,6 +136,8 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
       return [refresh("routines"), refresh("status")];
     case "bots_changed":
       return [refresh("bots")];
+    case "agent_catalogs_changed":
+      return [refresh("agentCatalogs")];
 
     case "notification":
       return [

@@ -1,4 +1,5 @@
 import { AgentIcon } from "../../components/AgentIcon";
+import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useNavigation } from "../../app/navigation";
@@ -364,7 +365,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                       type="button"
                       data-bot-agent={a}
                       aria-pressed={draft().agent === a ? "true" : "false"}
-                      onClick={() => patch({ agent: a })}
+                      onClick={() => draft().agent !== a && patch({ agent: a, model: "", effort: "" })}
                       class={["flex min-w-0 items-center justify-center gap-1.5 py-2 font-mono", choiceCls(draft().agent === a)].join(" ")}
                     >
                       <AgentIcon agent={a} />
@@ -375,30 +376,15 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
               </div>
             </div>
             <div class="grid grid-cols-2 gap-2.5">
-              <Field label="Model (optional)">
-                <input
-                  type="text"
-                  name="bot-model"
-                  value={draft().model}
-                  onInput={(e) => patch({ model: e.currentTarget.value })}
-                  placeholder="agent default"
-                  autocapitalize="off"
-                  spellcheck={false}
-                  class={`${INPUT_CLS} font-mono`}
-                />
-              </Field>
-              <Field label="Effort (optional)">
-                <input
-                  type="text"
-                  name="bot-effort"
-                  value={draft().effort}
-                  onInput={(e) => patch({ effort: e.currentTarget.value })}
-                  placeholder="agent default"
-                  autocapitalize="off"
-                  spellcheck={false}
-                  class={`${INPUT_CLS} font-mono`}
-                />
-              </Field>
+              <ModelEffortPicker
+                id="bot"
+                bare
+                agent={draft().agent}
+                model={draft().model}
+                effort={draft().effort}
+                onModel={(model) => patch({ model })}
+                onEffort={(effort) => patch({ effort })}
+              />
             </div>
             <div>
               <span class="mb-1.5 block text-xs font-medium text-muted-foreground">Default permission mode</span>

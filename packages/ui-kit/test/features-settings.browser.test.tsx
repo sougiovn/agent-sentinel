@@ -21,7 +21,7 @@ function config(): SentinelConfig {
     spawn: { layout: "tiled", maxPanesPerTab: 4, maxConcurrent: 0, busyTimeoutMin: 60, startTimeoutSec: 300, sessionName: "sentinel" },
     fixPromptTemplate: "fix {{pr}}",
     introPromptTemplate: "hi",
-    newWatch: { onlyMine: true, repoRoots: ["~/work"], model: "", effort: "", models: [], efforts: [], startNow: false, includeExisting: false },
+    newWatch: { onlyMine: true, repoRoots: ["~/work"], model: "", effort: "", startNow: false, includeExisting: false },
     jira: {
       enabled: false,
       command: "acli",
@@ -194,7 +194,8 @@ describe("config fields", () => {
       }
     };
     walk(cfg as unknown as Record<string, unknown>, "");
-    const paths = new Set(CONFIG_FIELDS.map((f) => f.path));
+    // A model/effort pair is one field that edits both paths.
+    const paths = new Set(CONFIG_FIELDS.flatMap((f) => (f.effortPath ? [f.path, f.effortPath] : [f.path])));
     expect(leaves.filter((p) => !paths.has(p))).toEqual([]);
     expect(paths.has("notifications.events")).toBe(true);
   });

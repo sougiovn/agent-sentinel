@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Bump on any change a client built against the previous version could break on: a removed or
 /// renamed field, endpoint or event, or a changed meaning. The UI compares it with the version it
 /// was generated from and warns when the daemon is out of sync.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -710,6 +712,39 @@ pub struct AgentAvailability {
     pub acp_supported: bool,
 }
 
+/// Where an agent's model list came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCatalogSource {
+    /// The daemon asked the agent (a throwaway ACP session), at most once a day.
+    Probe,
+    /// The options the agent's latest session reported; used until a probe succeeds.
+    Session,
+    /// Nothing known yet: pickers offer only the agent's default.
+    None,
+}
+
+/// The models an agent offers and each model's thinking levels, so forms can offer valid
+/// choices before a session exists. Values are ACP config option values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct AgentModelCatalog {
+    pub agent: AgentKind,
+    pub models: Vec<SessionConfigChoice>,
+    /// The model a new session starts on (a `value` from `models`).
+    pub default_model: Option<String>,
+    /// Thinking levels per model `value`; a model missing here offers `efforts`.
+    #[serde(default)]
+    pub efforts_by_model: BTreeMap<String, Vec<SessionConfigChoice>>,
+    pub efforts: Vec<SessionConfigChoice>,
+    pub default_effort: Option<String>,
+    pub source: AgentCatalogSource,
+    pub updated_at_ms: Option<i64>,
+    /// A probe is running; an `agent_catalogs_changed` event follows when it ends.
+    #[serde(default)]
+    pub probing: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(optional_fields = nullable)]
 pub struct JiraStatusInfo {
@@ -799,6 +834,8 @@ pub enum DaemonEvent {
     PrsChanged,
     TicketsChanged,
     RoutinesChanged,
+    /// An agent's model catalog changed (a probe finished); refetch `/api/agents/catalog`.
+    AgentCatalogsChanged,
     Notification {
         event: String,
         title: String,

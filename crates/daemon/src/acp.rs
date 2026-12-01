@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -29,6 +29,7 @@ use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::catalog::{CatalogProber, ProbeResult};
 use crate::notify::{emit_notification, session_route};
 use crate::traits::AgentRuntime;
 
@@ -400,6 +401,72 @@ impl AcpRuntimeManager {
         });
 
         Ok((state, cmd_tx))
+    }
+}
+
+/// A whole probe (spawning the adapter included) gives up after this long.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+#[async_trait]
+impl CatalogProber for AcpRuntimeManager {
+    /// Opens a throwaway session on the agent's shared ACP process, reads its model and thinking
+    /// level options, and switches through every model to learn each one's thinking levels. The
+    /// session isn't routed, so nothing it sends reaches a Sentinel session. ACP has no close
+    /// request, so it stays in the adapter until the process ends, in a fixed temp directory so
+    /// agents that keep history per project keep it in one place.
+    async fn probe(&self, agent: AgentKind) -> Result<ProbeResult> {
+        let cfg = self.config.read().await.clone();
+        let cmd_args = resolve_agent_command(agent, &cfg);
+        let dir = std::env::temp_dir().join("sentinel-agent-probe");
+        std::fs::create_dir_all(&dir)?;
+        let pool = Arc::clone(&self.pool);
+        let store = self.store.clone();
+        let events = self.daemon_events.clone();
+        tokio::time::timeout(PROBE_TIMEOUT, async move {
+            let pooled = pool.get_or_spawn(agent, cmd_args, store, events).await?;
+            let cx = pooled.cx.clone();
+            let new_sess = cx
+                .send_request(NewSessionRequest::new(dir))
+                .block_task()
+                .await
+                .map_err(|err| anyhow!("ACP session/new failed: {err}"))?;
+            let options = convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
+            let mut efforts_by_model = BTreeMap::new();
+            let Some(model_opt) = options.iter().find(|o| is_config_category(o, "model")).cloned()
+            else {
+                return Ok(ProbeResult { options, efforts_by_model });
+            };
+            let efforts_of = |opts: &[SessionConfigOptionInfo]| {
+                opts.iter()
+                    .find(|o| is_config_category(o, "thought_level"))
+                    .map(|o| o.options.clone())
+                    .unwrap_or_default()
+            };
+            efforts_by_model.insert(model_opt.current_value.clone(), efforts_of(&options));
+            for choice in &model_opt.options {
+                if efforts_by_model.contains_key(&choice.value) {
+                    continue;
+                }
+                match cx
+                    .send_request(AcpSetConfigOptionRequest::new(
+                        new_sess.session_id.clone(),
+                        model_opt.id.clone(),
+                        choice.value.as_str(),
+                    ))
+                    .block_task()
+                    .await
+                {
+                    Ok(resp) => {
+                        let opts = convert_acp_config_options(&resp.config_options);
+                        efforts_by_model.insert(choice.value.clone(), efforts_of(&opts));
+                    }
+                    Err(err) => warn!(?agent, model = %choice.value, %err, "probe could not switch model"),
+                }
+            }
+            Ok(ProbeResult { options, efforts_by_model })
+        })
+        .await
+        .map_err(|_| anyhow!("probe timed out after {}s", PROBE_TIMEOUT.as_secs()))?
     }
 }
 
