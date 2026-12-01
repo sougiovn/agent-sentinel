@@ -29,6 +29,21 @@ export function isCommentResolved(c: Pick<HumanCommentRow, "gh_resolved" | "reso
   return c.gh_resolved || c.resolved_at != null;
 }
 
+/** Watched PRs whose title, `owner/repo`, `#number` or full id contains `query` (any case). */
+export function filterPrs(prs: PrListEntry[], query: string): PrListEntry[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return prs;
+  return prs.filter((p) => {
+    const { repo, number } = repoGroupFromPrId(p.id);
+    return (
+      (p.title ?? "").toLowerCase().includes(q) ||
+      repo.toLowerCase().includes(q) ||
+      number.includes(q) ||
+      p.id.toLowerCase().includes(q)
+    );
+  });
+}
+
 export function filterMyPrs(prs: MyPr[], query: string): MyPr[] {
   const q = query.trim().toLowerCase();
   if (!q) return prs;

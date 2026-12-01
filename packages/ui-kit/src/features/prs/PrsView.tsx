@@ -1,14 +1,14 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
-import { Badge, UiButton } from "../../components/primitives";
+import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon, usePrs } from "../../daemon/context";
 import type { HumanCommentRow, PrEventRow, PrListEntry } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, formatUsd, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
 import { CommentCard } from "./CommentCard";
-import { groupPrsByRepo, hasMergeConflict, isCommentResolved } from "./grouping";
+import { filterPrs, groupPrsByRepo, hasMergeConflict, isCommentResolved } from "./grouping";
 import { WatchPrOverlay } from "./WatchPrOverlay";
 import { SessionChip, TicketChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
@@ -57,7 +57,8 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
   const toasts = useToasts();
   const [refreshing, setRefreshing] = createSignal(false);
   const [notice, setNotice] = createSignal<{ tone: NoticeTone; text: string } | null>(null);
-  const groups = createMemo(() => groupPrsByRepo(prs()));
+  const [query, setQuery] = createSignal("");
+  const groups = createMemo(() => groupPrsByRepo(filterPrs(prs(), query())));
   const spend = createMemo(() => prs().reduce((acc, p) => acc + (p.eval_cost_usd || 0), 0));
 
   async function refreshAll() {
@@ -99,7 +100,19 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
             </UiButton>
           </>
         }
-      />
+      >
+        <input
+          type="search"
+          aria-label="Filter PRs"
+          value={query()}
+          onInput={(e) => setQuery(e.currentTarget.value)}
+          placeholder="Filter by title, repo or PR number…"
+          autocapitalize="off"
+          autocorrect="off"
+          spellcheck={false}
+          class={`${INPUT_CLS} mt-2`}
+        />
+      </ListHeader>
       <Show when={notice()}>
         {(n) => (
           <Notice tone={n().tone} onDismiss={() => setNotice(null)}>
@@ -123,7 +136,11 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
             </Show>
           }
         >
-          <For each={groups()} keyed={(g) => g.repo}>
+          <For
+            each={groups()}
+            keyed={(g) => g.repo}
+            fallback={<EmptyState>No PRs match “{query().trim()}”.</EmptyState>}
+          >
             {(group) => (
               <section data-pr-group={group().repo} class="space-y-1.5">
                 <div class="flex items-center justify-between px-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">

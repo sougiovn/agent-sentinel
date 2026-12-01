@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import type { PrListEntry, WatchPrResult } from "../src/daemon/generated/protocol";
-import { filterMyPrs, groupPrsByRepo, watchRefs } from "../src/features/prs/grouping";
+import { filterMyPrs, filterPrs, groupPrsByRepo, watchRefs } from "../src/features/prs/grouping";
 import { itemIdFromLink, prHash } from "../src/app/route-selection";
 import { parseDeepLink } from "../src/app/deep-link";
 import { session } from "./fixtures";
@@ -51,6 +51,16 @@ describe("pr helpers", () => {
     expect(groups[0]!.items.map((p) => p.id)).toEqual([API_12, API_7]);
   });
 
+  test("filters watched PRs by title, repo, number and id, ignoring case", () => {
+    const ids = (q: string) => filterPrs(PRS, q).map((p) => p.id);
+    expect(ids("")).toEqual([WEB_3, API_7, API_12]);
+    expect(ids("  web TWEAK ")).toEqual([WEB_3]);
+    expect(ids("acme/api")).toEqual([API_7, API_12]);
+    expect(ids("#12")).toEqual([API_12]);
+    expect(ids(WEB_3)).toEqual([WEB_3]);
+    expect(ids("nothing")).toEqual([]);
+  });
+
   test("merges picked and pasted refs without duplicates", () => {
     expect(watchRefs(["a"], "a, b\n c ,")).toEqual(["a", "b", "c"]);
   });
@@ -81,6 +91,24 @@ describe("prs view", () => {
     expect(rowFor(WEB_3)!.textContent).toContain("needs_fix");
     // The nav item badges the open human comments.
     expect($('[data-view="prs"]')!.textContent).toContain("2");
+  });
+
+  test("the search box filters the list and says when nothing matches", async () => {
+    h.mount({ sessions: SESSIONS, prs: PRS }, { hash: "#/prs" });
+    await vi.waitFor(() => expect($$("[data-pr-list] [data-pr-id]")).toHaveLength(3));
+    const search = $('[data-pr-list] input[aria-label="Filter PRs"]') as HTMLInputElement;
+
+    typeInto(search, "acme/web");
+    expect($$("[data-pr-list] [data-pr-id]").map((r) => r.dataset.prId)).toEqual([WEB_3]);
+    expect($$("[data-pr-group]").map((g) => g.dataset.prGroup)).toEqual(["acme/web"]);
+
+    typeInto(search, "no such pr");
+    expect($$("[data-pr-list] [data-pr-id]")).toHaveLength(0);
+    expect($("[data-pr-list]")!.textContent).toContain("No PRs match");
+    expect($("[data-pr-list]")!.textContent).not.toContain("No pull requests are watched");
+
+    typeInto(search, "");
+    expect($$("[data-pr-list] [data-pr-id]")).toHaveLength(3);
   });
 
   test(wide() ? "selecting a PR shows it beside the list" : "selecting a PR pushes its detail", async () => {

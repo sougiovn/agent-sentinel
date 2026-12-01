@@ -743,7 +743,7 @@ The buttons are exactly the options the agent offered, under the agent's own nam
 
 ### PRs view
 
-The list groups watched PRs by repository, newest number first. Each entry shows the number, title, status, merge conflict, open human comment count, paused, agent, evaluator cost and when it was last checked. The header shows the count and total evaluator spend, **↻ Refresh** (polls every watched PR and ticket; a cooldown shows the retry delay) and **+ Watch**.
+The list groups watched PRs by repository, newest number first. Each entry shows the number, title, status, merge conflict, open human comment count, paused, agent, evaluator cost and when it was last checked. The header shows the count and total evaluator spend, **↻ Refresh** (polls every watched PR and ticket; a cooldown shows the retry delay) and **+ Watch**. The search box below it filters the list as you type, ignoring case, by title, repo (`owner/repo`), PR number (`#12`) or full id (`github.com/owner/repo#12`); repos with no match are hidden, and "No PRs match" shows when nothing does.
 
 - Detail: **Open on GitHub ↗**, **Check now** (this PR only) and **Unwatch**; status, merge conflict, open comments, paused; the session and ticket chips; agent, base branch, evaluator cost and runs, last check, and the last reason.
 - **Comments** tab: the human review comments Sentinel tracks, with **Show resolved**. Each shows author, kind, file and line, a GitHub link and its state, and three fields: draft summary, change made and draft reply. **Save draft**, **Copy reply** (paste it on GitHub yourself) and **Mark resolved** / **Reopen**. Sentinel never posts these replies. See [Human comments](#human-comments-and-drafts).
