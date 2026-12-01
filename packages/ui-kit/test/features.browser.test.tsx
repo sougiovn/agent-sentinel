@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
-import type { PendingApproval, SessionSummary } from "../src/daemon/generated/protocol";
+import type { PendingApproval, SessionSummary, TimelineItem } from "../src/daemon/generated/protocol";
 import { approvalsShellView } from "../src/features/approvals/Approvals";
 import type { FeatureSlots } from "../src/features/context";
 import { SentinelFeatures } from "../src/features/SentinelFeatures";
@@ -257,6 +257,68 @@ describe("chat", () => {
     box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: apple, ctrlKey: !apple, bubbles: true }));
     await vi.waitFor(() => expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(1));
     expect((sent("POST", "/api/sessions/s2/prompt")[0]!.body as { text: string }).text).toBe("hello");
+  });
+
+  test(wide ? "steps expand in place, capped and scrollable" : "steps open in a sheet", async () => {
+    const steps: TimelineItem[] = Array.from({ length: 12 }, (_, i) => ({
+      type: "tool_call",
+      tool_call_id: `tc${i}`,
+      title: `Read file ${i}`,
+      kind: "read",
+      status: "completed",
+      raw_input: { path: `src/${i}.ts` },
+      raw_output: null,
+      ts_ms: 1000 + i,
+    }));
+    history.replaceState(null, "", "#/session/s2");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "GET" && req.path === "/api/sessions/s2"
+          ? {
+              session: SESSIONS.find((s) => s.id === "s2"),
+              timeline: [
+                { type: "agent_thought", id: "th1", text: "Looking around.", ts_ms: 999 },
+                ...steps,
+                { type: "agent_message", id: "m1", text: "Done.", ts_ms: 2000 },
+              ],
+              approvals: [],
+              queued_prompts: [],
+            }
+          : undefined,
+    });
+    const chat = await chatFor("s2");
+    const pill = await vi.waitFor(() => {
+      const el = $("[data-activity-group]", chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    pill.click();
+    flush();
+
+    if (wide) {
+      const list = await vi.waitFor(() => {
+        const el = $("[data-activity-steps]", chat);
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect($('[role="dialog"]')).toBeNull();
+      expect(pill.getAttribute("aria-expanded")).toBe("true");
+      // Ten lines of the list's own text, resolved by the browser to pixels.
+      const style = getComputedStyle(list);
+      const maxHeight = parseFloat(style.maxHeight);
+      expect(maxHeight).toBeGreaterThan(0);
+      expect(list.getBoundingClientRect().height).toBeLessThanOrEqual(maxHeight + 1);
+      expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+      expect(style.overflowY).toBe("auto");
+
+      pill.click();
+      flush();
+      await vi.waitFor(() => expect($("[data-activity-steps]", chat)).toBeNull());
+    } else {
+      await vi.waitFor(() => expect($('[role="dialog"]')?.textContent).toContain("Agent steps"));
+      expect($("[data-activity-steps]", chat)).toBeNull();
+    }
   });
 });
 

@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { Overlay } from "../../components/Overlay";
+import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
 import type { TimelineItem } from "../../daemon/generated/protocol";
 import { formatTimeShort, sessionStatusVariant, stringifyCompact } from "../../lib/format";
@@ -134,12 +135,19 @@ function PermissionRow(props: { item: Item<"permission_request">; class?: string
   );
 }
 
-function ActivityGroupPill(props: { group: ActivityGroupEntry; isLiveRunning: boolean; onOpen: () => void }) {
+function ActivityGroupPill(props: {
+  group: ActivityGroupEntry;
+  isLiveRunning: boolean;
+  /** Set when the group expands in place; undefined when it opens a sheet. */
+  expanded?: boolean;
+  onOpen: () => void;
+}) {
   const isRunning = createMemo(() => props.group.runningToolCount > 0 || props.isLiveRunning);
   return (
     <button
       type="button"
       data-activity-group={props.group.id}
+      aria-expanded={props.expanded === undefined ? undefined : props.expanded ? "true" : "false"}
       onClick={() => props.onOpen()}
       class="flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-xl border border-border/70 bg-card/65 px-3 py-2 text-left transition-colors hover:bg-accent/50 active:bg-accent"
     >
@@ -176,7 +184,9 @@ function ActivityGroupPill(props: { group: ActivityGroupEntry; isLiveRunning: bo
       </div>
       <div class="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
         <span>{formatTimeShort(props.group.lastTsMs)}</span>
-        <span class="text-sm leading-none opacity-75">›</span>
+        <span class="text-sm leading-none opacity-75">
+          {props.expanded === undefined ? "›" : props.expanded ? "▾" : "▸"}
+        </span>
       </div>
     </button>
   );
@@ -230,7 +240,7 @@ function TimelineEntry(props: {
     <Switch>
       <Match when={props.entry.type === "activity_group" ? (props.entry as ActivityGroupEntry) : null}>
         {(group) => (
-          <ActivityGroupPill
+          <ActivityGroup
             group={group()}
             isLiveRunning={props.isLast && props.running}
             onOpen={() => props.onOpenGroup(group().id)}
@@ -295,12 +305,83 @@ function stepKey(step: ActivityStepItem): string {
   return `perm:${step.request_id}`;
 }
 
-/** The thoughts and tool calls an activity pill stands for. */
-export function StepsOverlay(props: { group: ActivityGroupEntry | null; onClose: () => void }) {
-  const [expandAll, setExpandAll] = createSignal<ExpandAll>({ expanded: false, epoch: 0 });
-  const toggleAll = (expanded: boolean) => setExpandAll((prev) => ({ expanded, epoch: prev.epoch + 1 }));
+function StepsHeader(props: { group: ActivityGroupEntry; onToggleAll: (expanded: boolean) => void }) {
+  return (
+    <div class="flex items-center justify-between gap-2 pb-1">
+      <span class="text-xs text-muted-foreground">
+        {props.group.items.length} {props.group.items.length === 1 ? "step" : "steps"}
+      </span>
+      <div class="flex items-center gap-1.5">
+        <UiButton variant="secondary" size="sm" onClick={() => props.onToggleAll(true)}>
+          Expand all
+        </UiButton>
+        <UiButton variant="secondary" size="sm" onClick={() => props.onToggleAll(false)}>
+          Collapse all
+        </UiButton>
+      </div>
+    </div>
+  );
+}
+
+function StepsList(props: { group: ActivityGroupEntry; expandAll: ExpandAll }) {
   const step = <T extends ActivityStepItem["type"]>(s: ActivityStepItem, type: T) =>
     s.type === type ? (s as Extract<ActivityStepItem, { type: T }>) : null;
+  return (
+    <For each={props.group.items} keyed={stepKey}>
+      {(s) => (
+        <Switch>
+          <Match when={step(s(), "agent_thought")}>
+            {(t) => <ThoughtAccordion text={t().text} tsMs={t().ts_ms} expandAll={props.expandAll} />}
+          </Match>
+          <Match when={step(s(), "tool_call")}>{(tc) => <ToolCallChip item={tc()} expandAll={props.expandAll} />}</Match>
+          <Match when={step(s(), "permission_request")}>
+            {(perm) => <PermissionRow item={perm()} class="rounded-xl bg-background/80 py-2" />}
+          </Match>
+        </Switch>
+      )}
+    </For>
+  );
+}
+
+function createExpandAll() {
+  const [expandAll, setExpandAll] = createSignal<ExpandAll>({ expanded: false, epoch: 0 });
+  const toggleAll = (expanded: boolean) => setExpandAll((prev) => ({ expanded, epoch: prev.epoch + 1 }));
+  return { expandAll, toggleAll };
+}
+
+/**
+ * Wide screens expand a group's steps in place, under its pill, capped at ten lines and
+ * scrollable, so reading them doesn't cover the conversation. Narrow screens open the steps sheet.
+ */
+function ActivityGroup(props: { group: ActivityGroupEntry; isLiveRunning: boolean; onOpen: () => void }) {
+  const bp = useBreakpoint();
+  const [expanded, setExpanded] = createSignal(false);
+  const { expandAll, toggleAll } = createExpandAll();
+  return (
+    <div data-activity-group-wrap={props.group.id}>
+      <ActivityGroupPill
+        group={props.group}
+        isLiveRunning={props.isLiveRunning}
+        expanded={bp.isWide() ? expanded() : undefined}
+        onOpen={() => (bp.isWide() ? setExpanded((v) => !v) : props.onOpen())}
+      />
+      <Show when={bp.isWide() && expanded()}>
+        <div
+          data-activity-steps={props.group.id}
+          class="mt-1.5 space-y-2 overscroll-contain rounded-xl border border-border/60 bg-background/40 p-2 text-xs leading-relaxed"
+          style={{ "max-height": "10lh", "overflow-y": "auto" }}
+        >
+          <StepsHeader group={props.group} onToggleAll={toggleAll} />
+          <StepsList group={props.group} expandAll={expandAll()} />
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+/** The thoughts and tool calls an activity pill stands for. */
+export function StepsOverlay(props: { group: ActivityGroupEntry | null; onClose: () => void }) {
+  const { expandAll, toggleAll } = createExpandAll();
 
   return (
     <Overlay
@@ -318,34 +399,8 @@ export function StepsOverlay(props: { group: ActivityGroupEntry | null; onClose:
       <Show when={props.group}>
         {(group) => (
           <div class="space-y-2.5 pb-3">
-            <div class="flex items-center justify-between gap-2 pb-1">
-              <span class="text-xs text-muted-foreground">
-                {group().items.length} {group().items.length === 1 ? "step" : "steps"}
-              </span>
-              <div class="flex items-center gap-1.5">
-                <UiButton variant="secondary" size="sm" onClick={() => toggleAll(true)}>
-                  Expand all
-                </UiButton>
-                <UiButton variant="secondary" size="sm" onClick={() => toggleAll(false)}>
-                  Collapse all
-                </UiButton>
-              </div>
-            </div>
-            <For each={group().items} keyed={stepKey}>
-              {(s) => (
-                <Switch>
-                  <Match when={step(s(), "agent_thought")}>
-                    {(t) => <ThoughtAccordion text={t().text} tsMs={t().ts_ms} expandAll={expandAll()} />}
-                  </Match>
-                  <Match when={step(s(), "tool_call")}>
-                    {(tc) => <ToolCallChip item={tc()} expandAll={expandAll()} />}
-                  </Match>
-                  <Match when={step(s(), "permission_request")}>
-                    {(perm) => <PermissionRow item={perm()} class="rounded-xl bg-background/80 py-2" />}
-                  </Match>
-                </Switch>
-              )}
-            </For>
+            <StepsHeader group={group()} onToggleAll={toggleAll} />
+            <StepsList group={group()} expandAll={expandAll()} />
           </div>
         )}
       </Show>

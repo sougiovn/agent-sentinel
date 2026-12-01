@@ -687,7 +687,7 @@ Actions drawer (round button, or swipe left on the chat): **View diff**, **Termi
 Timeline:
 
 - Agent messages are rendered as markdown: headings, bold, italic, strikethrough, inline code, fenced code blocks with a copy button, ordered and unordered lists, block quotes, tables, horizontal rules, and links (opened outside the app). File paths with a line reference are shown as chips that copy `path:line` when tapped.
-- Consecutive thoughts, tool calls and permission requests are folded into one activity line that summarises the counts, failures and the running step. Tapping it opens an **Agent steps** sheet with each step, collapsible input and output, and **Expand all**.
+- Consecutive thoughts, tool calls and permission requests are folded into one activity line that summarises the counts, failures and the running step. On wide screens clicking it expands the steps in place, under the line, in a box capped at ten lines that scrolls; click again to collapse. On narrow screens tapping it opens an **Agent steps** sheet instead. Either way each step has collapsible input and output, with **Expand all** and **Collapse all**.
 - Your messages show attached images as thumbnails that open in a lightbox. "Turn done" lines mark the end of each turn; errors show in red.
 - **↓ Latest** appears when you scroll up; new output keeps the view pinned to the bottom only while you are at the bottom.
 - While the session loads, a skeleton is shown. A failed load shows **Retry**. A session in an error state offers Retry and Delete session.
