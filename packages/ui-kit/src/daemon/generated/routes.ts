@@ -49,6 +49,7 @@ export const DAEMON_ROUTES = [
   ["GET", "/ws/terminals/{id}"],
   ["PATCH", "/api/bots/{id}"],
   ["PATCH", "/api/rooms/{id}"],
+  ["PATCH", "/api/sessions/{id}"],
   ["POST", "/api/agents/{agent}/install-adapter"],
   ["POST", "/api/bots"],
   ["POST", "/api/bots/sync-files"],

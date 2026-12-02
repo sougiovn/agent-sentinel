@@ -24,6 +24,8 @@ types!(
     AgentKind,
     RuntimeKind,
     SessionStatus,
+    TitleSource,
+    RenameSessionRequest,
     CreateSessionRequest,
     SetSessionConfigOptionRequest,
     SessionConfigChoice,

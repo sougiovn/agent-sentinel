@@ -71,6 +71,8 @@ pub trait AgentRuntime: Send + Sync {
     async fn drain_prompt_queue(&self, session_id: &str) -> Result<bool>;
     async fn cancel_turn(&self, id: &str) -> Result<()>;
     async fn set_paused(&self, id: &str, paused: bool) -> Result<()>;
+    /// The user's title; `None` when the session doesn't exist.
+    async fn rename_session(&self, id: &str, title: String) -> Result<Option<SessionSummary>>;
     async fn set_config_option(
         &self,
         id: &str,

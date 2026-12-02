@@ -18,12 +18,12 @@ use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_iso
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest, CreateRoomRequest,
     CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus, DiffScope,
-    DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest, PromptSource,
-    PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest,
-    ResolveCommentRequest, ResolveElicitationRequest, RuntimeKind, SendRoomMessageRequest,
-    SetSessionConfigOptionRequest, StageFileRequest, SyncBotFilesRequest, TerminalClientMsg,
-    TerminalServerMsg, UpdateAgentConfigRequest, UpdateBotRequest, UpdateRoomRequest,
-    WatchPrRequest,
+    DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
+    PromptSource, PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig,
+    RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest, ResolveElicitationRequest,
+    RuntimeKind, SendRoomMessageRequest, SetSessionConfigOptionRequest, StageFileRequest,
+    SyncBotFilesRequest, TerminalClientMsg, TerminalServerMsg, UpdateAgentConfigRequest,
+    UpdateBotRequest, UpdateRoomRequest, WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -173,7 +173,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/approvals", get(list_all_approvals))
         .route("/api/elicitations", get(list_all_elicitations))
         .route("/api/sessions", get(list_sessions).post(create_session))
-        .route("/api/sessions/{id}", get(get_session).delete(stop_session))
+        .route(
+            "/api/sessions/{id}",
+            get(get_session).patch(rename_session).delete(stop_session),
+        )
         .route(
             "/api/sessions/{id}/prompt",
             post(send_prompt).layer(DefaultBodyLimit::max(25 * 1024 * 1024)),
@@ -1364,6 +1367,43 @@ async fn cancel_turn(
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+const MAX_SESSION_TITLE_CHARS: usize = 200;
+
+async fn rename_session(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<RenameSessionRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let title = req.title.trim();
+    if title.is_empty() || title.chars().count() > MAX_SESSION_TITLE_CHARS {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("title must be 1–{MAX_SESSION_TITLE_CHARS} characters")
+            })),
+        )
+            .into_response();
+    }
+    match state.agents.rename_session(&id, title.to_string()).await {
+        Ok(Some(session)) => Json(session).into_response(),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("session not found: {id}") })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),

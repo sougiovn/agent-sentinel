@@ -95,6 +95,42 @@ pub enum SessionStatus {
     Exited,
 }
 
+/// Who named the session. The agent's own title (ACP `session_info_update`) replaces only a
+/// `default` or an earlier `agent` title; an `explicit` one (Sentinel's `repo#123`, a ticket or
+/// routine title, a room member, or the user's rename) stays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleSource {
+    #[default]
+    Default,
+    Agent,
+    Explicit,
+}
+
+impl TitleSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Agent => "agent",
+            Self::Explicit => "explicit",
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        match s {
+            "agent" => Self::Agent,
+            "explicit" => Self::Explicit,
+            _ => Self::Default,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct RenameSessionRequest {
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(optional_fields = nullable)]
 pub struct CreateSessionRequest {
@@ -202,6 +238,7 @@ pub struct SessionSummary {
     pub runtime_kind: RuntimeKind,
     pub cwd: String,
     pub title: String,
+    pub title_source: TitleSource,
     pub status: SessionStatus,
     pub paused: bool,
     /// The agent's permission mode: the current `mode` option value once the session runs, the

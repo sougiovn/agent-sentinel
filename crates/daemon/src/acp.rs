@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
@@ -26,7 +26,7 @@ use sentinel_protocol::{
     AgentAvailability, AgentKind, DaemonEvent, DeltaKind, ElicitationAction, PendingApproval,
     PendingElicitation, PermissionOptionDto, PromptImage, PromptSource, QueuedPrompt, RuntimeKind,
     SendPromptResult, SessionConfigChoice, SessionConfigOptionInfo, SessionDetail, SessionStatus,
-    SessionSummary, SessionUsage, TimelineItem,
+    SessionSummary, SessionUsage, TimelineItem, TitleSource,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -580,6 +580,7 @@ impl AgentRuntime for AcpRuntimeManager {
     ) -> Result<SessionSummary> {
         let id = session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let now = now_ms();
+        let explicit_title = title.is_some();
         let resolved_title = title.unwrap_or_else(|| {
             let dir_name = PathBuf::from(&cwd)
                 .file_name()
@@ -589,12 +590,17 @@ impl AgentRuntime for AcpRuntimeManager {
             format!("{} · {dir_name}", agent.display_name())
         });
 
-        self.store.upsert_session(
+        self.store.upsert_session_titled(
             &id,
             agent,
             RuntimeKind::Acp,
             &cwd,
             Some(&resolved_title),
+            if explicit_title {
+                TitleSource::Explicit
+            } else {
+                TitleSource::Default
+            },
             mode.as_deref(),
             model.as_deref(),
             effort.as_deref(),
@@ -603,13 +609,19 @@ impl AgentRuntime for AcpRuntimeManager {
             manual,
             now,
         )?;
+        // An existing session keeps the title the agent or the user gave it.
+        let (title, title_source) = match self.store.get_session(&id)? {
+            Some(stored) => (stored.title, stored.title_source),
+            None => (resolved_title, TitleSource::Default),
+        };
 
         let summary = SessionSummary {
             id: id.clone(),
             agent,
             runtime_kind: RuntimeKind::Acp,
             cwd,
-            title: resolved_title,
+            title,
+            title_source,
             status: SessionStatus::Starting,
             paused: false,
             mode,
@@ -884,6 +896,29 @@ impl AgentRuntime for AcpRuntimeManager {
         };
         tx.send(SessionCommand::Cancel)
             .map_err(|_| anyhow!("session worker is no longer running"))
+    }
+
+    async fn rename_session(&self, id: &str, title: String) -> Result<Option<SessionSummary>> {
+        let now = now_ms();
+        if !self.store.rename_session(id, &title, now)? {
+            return Ok(None);
+        }
+        let summary = if let Some(managed) = self.sessions.read().await.get(id) {
+            let mut st = managed.state.lock().await;
+            st.summary.title = title;
+            st.summary.title_source = TitleSource::Explicit;
+            st.summary.updated_at_ms = now;
+            st.summary.clone()
+        } else {
+            match self.store.get_session(id)? {
+                Some(summary) => summary,
+                None => return Ok(None),
+            }
+        };
+        let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
+            session: summary.clone(),
+        });
+        Ok(Some(summary))
     }
 
     async fn set_paused(&self, id: &str, paused: bool) -> Result<()> {
@@ -2358,8 +2393,44 @@ async fn handle_session_update(
             let _ = store.set_session_mode(session_id, updated.mode.as_deref());
             let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
         }
+        // The agent names its session (Claude Code from the first prompt, Codex its thread name,
+        // also on `session/load`). A null title clears nothing: the current one stays.
+        SessionUpdate::SessionInfoUpdate(info) => {
+            let MaybeUndefined::Value(raw) = info.title else {
+                return;
+            };
+            let Some(title) = clean_agent_title(&raw) else {
+                return;
+            };
+            if !matches!(store.set_agent_session_title(session_id, &title), Ok(true)) {
+                return;
+            }
+            let updated = {
+                let mut st = state.lock().await;
+                st.summary.title = title;
+                st.summary.title_source = TitleSource::Agent;
+                st.summary.updated_at_ms = ts;
+                st.summary.clone()
+            };
+            let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
+        }
         _ => {}
     }
+}
+
+const MAX_AGENT_TITLE_CHARS: usize = 120;
+
+/// One line, whitespace collapsed, at most [`MAX_AGENT_TITLE_CHARS`]; `None` when empty.
+fn clean_agent_title(raw: &str) -> Option<String> {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.chars().count() <= MAX_AGENT_TITLE_CHARS {
+        return Some(collapsed);
+    }
+    let cut: String = collapsed.chars().take(MAX_AGENT_TITLE_CHARS - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
 }
 
 fn config_category_str(cat: &SessionConfigOptionCategory) -> String {
@@ -2560,6 +2631,87 @@ mod tests {
     }
 
     #[test]
+    fn cleans_agent_titles() {
+        assert_eq!(
+            clean_agent_title("  Fix\n the   login "),
+            Some("Fix the login".into())
+        );
+        assert_eq!(clean_agent_title(" \n "), None);
+        let long = clean_agent_title(&"word ".repeat(60)).unwrap();
+        assert_eq!(long.chars().count(), MAX_AGENT_TITLE_CHARS);
+        assert!(long.ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn takes_the_agents_title_unless_named_explicitly() {
+        use agent_client_protocol::v1::schema::SessionInfoUpdate;
+
+        let store = Store::open_in_memory().unwrap();
+        for (id, title, source) in [
+            ("auto", "Claude Code · tmp", TitleSource::Default),
+            ("watch", "web#42", TitleSource::Explicit),
+        ] {
+            store
+                .upsert_session_titled(
+                    id,
+                    AgentKind::Claude,
+                    RuntimeKind::Acp,
+                    "/tmp",
+                    Some(title),
+                    source,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    true,
+                    1,
+                )
+                .unwrap();
+        }
+        let (events, mut rx) = broadcast::channel(8);
+        let state_for = |id: &str| {
+            Arc::new(Mutex::new(SessionState {
+                summary: store.get_session(id).unwrap().unwrap(),
+                timeline: Vec::new(),
+                approvals: HashMap::new(),
+                elicitations: HashMap::new(),
+                prompt_queue: VecDeque::new(),
+                turn_active: false,
+                replaying_load: false,
+                active_message_id: None,
+                active_thought_id: None,
+            }))
+        };
+        let titled = |title: &str| {
+            SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new().title(title.to_string()))
+        };
+
+        let auto = state_for("auto");
+        handle_session_update("auto", titled(" Fix flaky\nlogin "), &auto, &store, &events).await;
+        assert_eq!(auto.lock().await.summary.title, "Fix flaky login");
+        assert_eq!(auto.lock().await.summary.title_source, TitleSource::Agent);
+        assert_eq!(
+            store.get_session("auto").unwrap().unwrap().title,
+            "Fix flaky login"
+        );
+        match rx.try_recv().unwrap() {
+            DaemonEvent::SessionUpdated { session } => assert_eq!(session.title, "Fix flaky login"),
+            other => panic!("unexpected event {other:?}"),
+        }
+        // A cleared title keeps the current one.
+        let cleared = SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new().title(None));
+        handle_session_update("auto", cleared, &auto, &store, &events).await;
+        assert_eq!(auto.lock().await.summary.title, "Fix flaky login");
+
+        let watch = state_for("watch");
+        handle_session_update("watch", titled("Something else"), &watch, &store, &events).await;
+        assert_eq!(watch.lock().await.summary.title, "web#42");
+        assert_eq!(store.get_session("watch").unwrap().unwrap().title, "web#42");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn converts_and_applies_acp_config_options() {
         use agent_client_protocol::v1::schema::{
             SessionConfigSelect, SessionConfigSelectGroup, SessionConfigSelectOption,
@@ -2616,6 +2768,7 @@ mod tests {
             runtime_kind: RuntimeKind::Acp,
             cwd: "/tmp".into(),
             title: "Test".into(),
+            title_source: TitleSource::Default,
             status: SessionStatus::Idle,
             paused: false,
             mode: None,

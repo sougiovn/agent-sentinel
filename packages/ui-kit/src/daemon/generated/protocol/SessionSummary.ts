@@ -6,8 +6,9 @@ import type { RuntimeKind } from "./RuntimeKind";
 import type { SessionConfigOptionInfo } from "./SessionConfigOptionInfo";
 import type { SessionStatus } from "./SessionStatus";
 import type { SessionUsage } from "./SessionUsage";
+import type { TitleSource } from "./TitleSource";
 
-export type SessionSummary = { id: string, agent: AgentKind, runtime_kind: RuntimeKind, cwd: string, title: string, status: SessionStatus, paused: boolean, 
+export type SessionSummary = { id: string, agent: AgentKind, runtime_kind: RuntimeKind, cwd: string, title: string, title_source: TitleSource, status: SessionStatus, paused: boolean, 
 /**
  * The agent's permission mode: the current `mode` option value once the session runs, the
  * requested one before. `None`: the agent's default (or it has no modes).

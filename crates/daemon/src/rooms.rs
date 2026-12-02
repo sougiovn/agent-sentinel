@@ -1774,6 +1774,13 @@ mod tests {
             Ok(())
         }
 
+        async fn rename_session(&self, id: &str, title: String) -> Result<Option<SessionSummary>> {
+            if !self.store.rename_session(id, &title, now_ms())? {
+                return Ok(None);
+            }
+            self.store.get_session(id)
+        }
+
         async fn set_config_option(
             &self,
             id: &str,

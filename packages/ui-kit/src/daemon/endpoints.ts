@@ -33,6 +33,7 @@ import type {
   RemoteHostConfig,
   RemoteHostStatus,
   RepoView,
+  RenameSessionRequest,
   ResolveApprovalRequest,
   ResolveCommentRequest,
   ResolveElicitationRequest,
@@ -145,6 +146,7 @@ export const ENDPOINTS = {
   listSessions: ["GET", "/api/sessions"],
   createSession: ["POST", "/api/sessions"],
   getSession: ["GET", "/api/sessions/{id}"],
+  renameSession: ["PATCH", "/api/sessions/{id}"],
   stopSession: ["DELETE", "/api/sessions/{id}"],
   sendPrompt: ["POST", "/api/sessions/{id}/prompt"],
   clearPromptQueue: ["DELETE", "/api/sessions/{id}/queue"],
@@ -295,6 +297,8 @@ export function createDaemonApi(client: DaemonClient) {
     removeQueuedPrompt: (id: string, queueId: string): Promise<RemoveQueuedPromptResult> =>
       call(E.removeQueuedPrompt, { params: { id, queue_id: queueId } }),
     cancelTurn: (id: string): Promise<OkResult> => call(E.cancelTurn, { params: { id } }),
+    renameSession: (id: string, title: string): Promise<SessionSummary> =>
+      call(E.renameSession, { params: { id }, body: { title } satisfies RenameSessionRequest }),
     pauseSession: (id: string, paused: boolean): Promise<OkResult> =>
       call(E.pauseSession, { params: { id }, body: { paused } satisfies PauseBody }),
     setSessionConfigOption: (id: string, body: SetSessionConfigOptionRequest): Promise<SessionSummary> =>

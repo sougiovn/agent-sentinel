@@ -9,6 +9,7 @@ use sentinel_protocol::{
     HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptImage,
     RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineRunRow, RuntimeKind,
     SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TicketRow, TimelineItem,
+    TitleSource,
 };
 
 pub const EVENTS_PER_PR: usize = 50;
@@ -304,6 +305,23 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE bots ADD COLUMN mode TEXT;
     UPDATE bots SET mode = CASE permission_mode WHEN 'auto_edit' THEN 'acceptEdits' WHEN 'auto_all' THEN 'auto' END;
     "#,
+    // 17 — Who named the session: `default`, `agent` (ACP `session_info_update`) or `explicit`.
+    // Sentinel's own titles (PR, ticket, routine, room member) and typed ones are explicit; the
+    // generated default is "<Agent> · <dir>". A PR session that never got a title takes `repo#N`
+    // (the text after the PR id's last `/`).
+    r#"
+    ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'default';
+    UPDATE sessions SET title_source = 'explicit' WHERE title IS NOT NULL AND title NOT LIKE '% · %';
+    UPDATE sessions SET title_source = 'explicit' WHERE session_id IN (
+      SELECT session_id FROM prs UNION SELECT session_id FROM tickets WHERE session_id IS NOT NULL
+      UNION SELECT session_id FROM routines WHERE session_id IS NOT NULL
+      UNION SELECT session_id FROM room_members
+    );
+    UPDATE sessions SET title = (
+      SELECT replace(p.id, rtrim(p.id, replace(p.id, '/', '')), '') FROM prs p
+      WHERE p.session_id = sessions.session_id ORDER BY p.registered_at LIMIT 1
+    ) WHERE title IS NULL AND session_id IN (SELECT session_id FROM prs);
+    "#,
 ];
 
 #[derive(Debug, Clone)]
@@ -421,14 +439,55 @@ impl Store {
         manual: bool,
         now_ms: i64,
     ) -> Result<()> {
+        self.upsert_session_titled(
+            session_id,
+            agent,
+            runtime_kind,
+            cwd,
+            title,
+            TitleSource::Explicit,
+            mode,
+            model,
+            effort,
+            worktree_path,
+            worktree_branch,
+            manual,
+            now_ms,
+        )
+    }
+
+    /// `title_source` applies with `title`: an explicit title always lands, a default one only
+    /// over another default (never over the agent's or the user's).
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_session_titled(
+        &self,
+        session_id: &str,
+        agent: AgentKind,
+        runtime_kind: RuntimeKind,
+        cwd: &str,
+        title: Option<&str>,
+        title_source: TitleSource,
+        mode: Option<&str>,
+        model: Option<&str>,
+        effort: Option<&str>,
+        worktree_path: Option<&str>,
+        worktree_branch: Option<&str>,
+        manual: bool,
+        now_ms: i64,
+    ) -> Result<()> {
+        let source = if title.is_some() {
+            title_source
+        } else {
+            TitleSource::Default
+        };
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
             INSERT INTO sessions (
               session_id, agent, cwd, state, paused, agent_running, started,
               model, effort, runtime_kind, mode, worktree_path, worktree_branch,
-              title, created_at, updated_at, manual
-            ) VALUES (?1, ?2, ?3, 'idle', 0, 0, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)
+              title, created_at, updated_at, manual, title_source
+            ) VALUES (?1, ?2, ?3, 'idle', 0, 0, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13)
             ON CONFLICT(session_id) DO UPDATE SET
               agent = excluded.agent,
               cwd = excluded.cwd,
@@ -438,7 +497,13 @@ impl Store {
               mode = excluded.mode,
               worktree_path = COALESCE(excluded.worktree_path, sessions.worktree_path),
               worktree_branch = COALESCE(excluded.worktree_branch, sessions.worktree_branch),
-              title = COALESCE(excluded.title, sessions.title),
+              title = CASE
+                WHEN excluded.title IS NULL THEN sessions.title
+                WHEN excluded.title_source = 'explicit' OR sessions.title_source = 'default' THEN excluded.title
+                ELSE sessions.title END,
+              title_source = CASE
+                WHEN excluded.title IS NOT NULL AND excluded.title_source = 'explicit' THEN 'explicit'
+                ELSE sessions.title_source END,
               updated_at = excluded.updated_at,
               manual = MAX(sessions.manual, excluded.manual)
             "#,
@@ -455,9 +520,33 @@ impl Store {
                 title,
                 now_ms,
                 if manual { 1 } else { 0 },
+                source.as_str(),
             ],
         )?;
         Ok(())
+    }
+
+    /// The agent's own title, unless the session was named explicitly. Returns whether it changed.
+    pub fn set_agent_session_title(&self, session_id: &str, title: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE sessions SET title = ?2, title_source = 'agent'
+             WHERE session_id = ?1 AND title_source <> 'explicit'
+               AND (title IS NOT ?2 OR title_source <> 'agent')",
+            params![session_id, title],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The user's title: explicit, so the agent's later titles never replace it. Returns whether
+    /// the session exists.
+    pub fn rename_session(&self, session_id: &str, title: &str, now_ms: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE sessions SET title = ?2, title_source = 'explicit', updated_at = ?3 WHERE session_id = ?1",
+            params![session_id, title, now_ms],
+        )?;
+        Ok(n > 0)
     }
 
     pub fn set_session_mode(&self, session_id: &str, mode: Option<&str>) -> Result<()> {
@@ -643,7 +732,8 @@ impl Store {
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
               s.usage_json,
-              s.config_options_json
+              s.config_options_json,
+              s.title_source
             FROM sessions s
             ORDER BY COALESCE(s.updated_at, s.created_at, 0) DESC, s.session_id ASC
             "#,
@@ -667,7 +757,8 @@ impl Store {
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
               s.usage_json,
-              s.config_options_json
+              s.config_options_json,
+              s.title_source
             FROM sessions s
             WHERE s.session_id = ?1
             "#,
@@ -830,8 +921,8 @@ impl Store {
         // ids the agent doesn't know, the load fails and the runtime falls back to a new session.
         tx.execute(
             r#"
-            INSERT INTO sessions (session_id, agent, cwd, model, effort, runtime_kind, native_session_id, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, 'acp', ?1, ?6, ?6)
+            INSERT INTO sessions (session_id, agent, cwd, model, effort, runtime_kind, native_session_id, created_at, updated_at, title, title_source)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'acp', ?1, ?6, ?6, ?7, 'explicit')
             ON CONFLICT(session_id) DO UPDATE SET
               agent = excluded.agent,
               cwd = excluded.cwd,
@@ -840,7 +931,7 @@ impl Store {
               native_session_id = COALESCE(sessions.native_session_id, excluded.native_session_id),
               updated_at = excluded.updated_at
             "#,
-            params![session_id, agent.as_str(), cwd, model, effort, now_ms],
+            params![session_id, agent.as_str(), cwd, model, effort, now_ms, pr_title_for_id(id)],
         )?;
         prune_orphan_sessions(&tx)?;
         tx.commit()?;
@@ -1561,6 +1652,11 @@ fn prune_orphan_sessions(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
+/// `repo#123` from a PR id (`host/owner/repo#123`), the title Sentinel gives a PR's session.
+pub fn pr_title_for_id(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
 fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
     let id: String = r.get(0)?;
     let agent_str: String = r.get(1)?;
@@ -1591,6 +1687,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         .as_deref()
         .and_then(|raw| serde_json::from_str::<Vec<SessionConfigOptionInfo>>(raw).ok())
         .unwrap_or_default();
+    let title_source: String = r.get(21)?;
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
     let status = match state_str.as_str() {
@@ -1609,6 +1706,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         cwd: cwd.clone(),
         title: title
             .unwrap_or_else(|| format!("{} · {}", agent.display_name(), &id[..id.len().min(8)])),
+        title_source: TitleSource::from_str_loose(&title_source),
         status,
         paused: paused != 0,
         mode,
@@ -2212,7 +2310,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 17);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -2337,6 +2435,113 @@ mod tests {
     }
 
     #[test]
+    fn marks_explicit_session_titles_and_titles_pr_sessions() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..16] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', '16');
+             INSERT INTO sessions (session_id, agent, cwd, title) VALUES
+               ('generated', 'claude', '/tmp', 'Claude Code · tmp'),
+               ('typed', 'claude', '/tmp', 'Fix the login'),
+               ('pr', 'claude', '/tmp', NULL),
+               ('untitled', 'claude', '/tmp', NULL);
+             INSERT INTO prs (id, url, agent, session_id, cwd, registered_at)
+               VALUES ('github.com/acme/web#42', 'https://github.com/acme/web/pull/42', 'claude', 'pr', '/tmp', 0);",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let get = |id: &str| store.get_session(id).unwrap().unwrap();
+        assert_eq!(get("generated").title_source, TitleSource::Default);
+        assert_eq!(get("typed").title_source, TitleSource::Explicit);
+        assert_eq!(get("pr").title, "web#42");
+        assert_eq!(get("pr").title_source, TitleSource::Explicit);
+        assert_eq!(get("untitled").title_source, TitleSource::Default);
+    }
+
+    #[test]
+    fn agent_titles_never_replace_explicit_ones() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        let create = |id: &str, title: &str, source: TitleSource| {
+            store
+                .upsert_session_titled(
+                    id,
+                    AgentKind::Claude,
+                    RuntimeKind::Acp,
+                    "/tmp",
+                    Some(title),
+                    source,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    true,
+                    1,
+                )
+                .unwrap()
+        };
+        let get = |id: &str| store.get_session(id).unwrap().unwrap();
+        create("auto", "Claude Code · tmp", TitleSource::Default);
+        create("watch", "web#42", TitleSource::Explicit);
+
+        assert!(
+            store
+                .set_agent_session_title("auto", "Fix flaky login test")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .set_agent_session_title("auto", "Fix flaky login test")
+                .unwrap()
+        );
+        assert_eq!(get("auto").title, "Fix flaky login test");
+        assert_eq!(get("auto").title_source, TitleSource::Agent);
+        assert!(
+            !store
+                .set_agent_session_title("watch", "Something else")
+                .unwrap()
+        );
+        assert_eq!(get("watch").title, "web#42");
+
+        // Re-creating with a generated default keeps the agent's title.
+        create("auto", "Claude Code · tmp", TitleSource::Default);
+        assert_eq!(get("auto").title, "Fix flaky login test");
+
+        assert!(store.rename_session("auto", "Login fixes", 5).unwrap());
+        assert_eq!(get("auto").title_source, TitleSource::Explicit);
+        assert!(
+            !store
+                .set_agent_session_title("auto", "A newer agent title")
+                .unwrap()
+        );
+        assert_eq!(get("auto").title, "Login fixes");
+        assert!(!store.rename_session("missing", "x", 5).unwrap());
+    }
+
+    #[test]
+    fn pr_sessions_are_titled_repo_and_number() {
+        let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
+        store
+            .upsert_pr(
+                "github.com/acme/web#42",
+                "https://github.com/acme/web/pull/42",
+                AgentKind::Claude,
+                "s1",
+                "/tmp",
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let session = store.get_session("s1").unwrap().unwrap();
+        assert_eq!(session.title, "web#42");
+        assert_eq!(session.title_source, TitleSource::Explicit);
+    }
+
+    #[test]
     fn stores_one_probed_catalog_per_agent() {
         let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
         assert!(store.get_agent_catalog(AgentKind::Codex).unwrap().is_none());
@@ -2376,7 +2581,7 @@ mod tests {
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 17);
 
         let bot = BotProfile {
             id: "bot-1".into(),
