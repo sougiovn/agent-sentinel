@@ -2,11 +2,13 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useToasts } from "../../app/toasts";
 import { UiButton } from "../../components/primitives";
+import { SentinelIcon } from "../../components/SentinelIcon";
 import { useDaemon } from "../../daemon/context";
 import type { QueuedPrompt, SessionSummary } from "../../daemon/generated/protocol";
 import { useHotkeys } from "../../hooks/useHotkeys";
 import { agentShortName } from "../../lib/format";
 import { prepareImageForPrompt, promptImageDataUrl, type PreparedPromptImage } from "../../lib/image";
+import { sentinelPromptLabel } from "../../lib/timeline";
 
 const MAX_PENDING_IMAGES = 8;
 
@@ -219,6 +221,15 @@ export function Composer(props: {
                   <div data-queued-prompt={item().id} class="flex items-center gap-2 rounded-xl border border-border/80 bg-card px-2.5 py-1.5">
                     <span class="shrink-0 font-mono text-[10px] font-semibold text-sky-400/90">#{idx() + 1}</span>
                     <div class="min-w-0 flex-1">
+                      <Show when={sentinelPromptLabel(item().source)}>
+                        {(label) => (
+                          <div data-queued-source={item().source} class="mb-0.5 flex items-center gap-1 text-[10px]">
+                            <SentinelIcon class="h-3.5 w-3.5" />
+                            <span class="font-semibold text-emerald-300">Sentinel</span>
+                            <span class="truncate text-muted-foreground">· {label()}</span>
+                          </div>
+                        )}
+                      </Show>
                       <div class="line-clamp-2 break-words text-xs leading-snug text-zinc-200">
                         {item().text.trim() || "(image attachment)"}
                       </div>

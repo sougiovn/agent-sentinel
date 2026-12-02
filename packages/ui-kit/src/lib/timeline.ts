@@ -1,4 +1,18 @@
-import type { TimelineItem } from "../daemon/generated/protocol";
+import type { PromptSource, TimelineItem } from "../daemon/generated/protocol";
+
+const SENTINEL_PROMPT_LABELS: Record<Exclude<PromptSource, "user">, string> = {
+  pr_handoff: "PR handoff",
+  pr_fix: "PR fix",
+  ticket: "Ticket",
+  routine: "Routine",
+  room: "Room",
+};
+
+/** Why Sentinel wrote a prompt, or `null` when the user did (prompts from before sources were recorded included). */
+export function sentinelPromptLabel(source: PromptSource | null | undefined): string | null {
+  if (!source || source === "user") return null;
+  return SENTINEL_PROMPT_LABELS[source] ?? "Sentinel";
+}
 
 export type ActivityStepItem = Extract<
   TimelineItem,

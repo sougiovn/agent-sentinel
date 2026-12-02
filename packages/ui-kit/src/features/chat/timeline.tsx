@@ -2,12 +2,14 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from
 import { Overlay } from "../../components/Overlay";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
+import { SentinelIcon } from "../../components/SentinelIcon";
 import type { TimelineItem } from "../../daemon/generated/protocol";
 import { formatTimeShort, sessionStatusVariant, stringifyCompact } from "../../lib/format";
 import { elicitationAnswers, elicitationHeadline } from "../../lib/elicitations";
 import { promptImageDataUrl } from "../../lib/image";
 import {
   formatActivityGroupSummary,
+  sentinelPromptLabel,
   type ActivityGroupEntry,
   type ActivityStepItem,
   type DisplayTimelineEntry,
@@ -273,33 +275,91 @@ function ActivityGroupPill(props: {
   );
 }
 
+function PromptImages(props: { item: Item<"user_message">; onOpenImage: (url: string) => void }) {
+  return (
+    <Show when={(props.item.images?.length ?? 0) > 0}>
+      <div class="flex flex-wrap gap-1.5">
+        <For each={props.item.images ?? []}>
+          {(img) => (
+            <button
+              type="button"
+              onClick={() => props.onOpenImage(promptImageDataUrl(img))}
+              class="cursor-pointer overflow-hidden rounded-lg border border-zinc-600/80 bg-background active:opacity-80"
+              aria-label="View attached image"
+            >
+              <img
+                src={promptImageDataUrl(img)}
+                alt={img.name ?? "Attached screenshot"}
+                class="block max-h-48 max-w-[220px] object-cover"
+              />
+            </button>
+          )}
+        </For>
+      </div>
+    </Show>
+  );
+}
+
 function UserMessage(props: { item: Item<"user_message">; onOpenImage: (url: string) => void }) {
   return (
     <div data-timeline="user_message" class="flex justify-end">
       <div class="max-w-[88%] space-y-2 rounded-2xl rounded-br-sm border border-zinc-700/80 bg-zinc-800 px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground pointer-fine:max-w-3xl pointer-fine:text-[13px]">
-        <Show when={(props.item.images?.length ?? 0) > 0}>
-          <div class="flex flex-wrap gap-1.5">
-            <For each={props.item.images ?? []}>
-              {(img) => (
-                <button
-                  type="button"
-                  onClick={() => props.onOpenImage(promptImageDataUrl(img))}
-                  class="cursor-pointer overflow-hidden rounded-lg border border-zinc-600/80 bg-background active:opacity-80"
-                  aria-label="View attached image"
-                >
-                  <img
-                    src={promptImageDataUrl(img)}
-                    alt={img.name ?? "Attached screenshot"}
-                    class="block max-h-48 max-w-[220px] object-cover"
-                  />
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
+        <PromptImages item={props.item} onOpenImage={props.onOpenImage} />
         <Show when={props.item.text.trim().length > 0}>
           <div class="whitespace-pre-wrap break-words">{props.item.text}</div>
         </Show>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * A prompt Sentinel wrote itself (PR fix, ticket, routine, room). They run long, so they sit on
+ * the agent's side, styled apart from the user's own messages, collapsed to two lines until tapped.
+ */
+function SentinelPrompt(props: { item: Item<"user_message">; label: string; onOpenImage: (url: string) => void }) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <div data-timeline="sentinel_prompt" data-prompt-source={props.item.source} class="flex justify-start">
+      <div class="min-w-0 max-w-[88%] overflow-hidden rounded-2xl rounded-tl-sm border border-emerald-500/30 bg-emerald-950/20 pointer-fine:max-w-3xl">
+        <button
+          type="button"
+          aria-expanded={open() ? "true" : "false"}
+          aria-label={open() ? "Collapse Sentinel prompt" : "Expand Sentinel prompt"}
+          onClick={() => setOpen((v) => !v)}
+          class="flex w-full cursor-pointer touch-manipulation items-center gap-2 px-3 pt-2 pb-1 text-left text-xs hover:bg-emerald-900/15 active:bg-emerald-900/25"
+        >
+          <SentinelIcon class="h-5 w-5" />
+          <span class="font-semibold text-emerald-300">Sentinel</span>
+          <span class="truncate text-muted-foreground">· {props.label}</span>
+          <span class="ml-auto shrink-0 text-[10px] text-muted-foreground opacity-75">
+            {formatTimeShort(props.item.ts_ms)}
+          </span>
+          <span class="shrink-0 text-[11px] text-muted-foreground">{open() ? "▾" : "▸"}</span>
+        </button>
+        <div class="space-y-2 px-3 pb-2.5">
+          <Show when={props.item.text.trim().length > 0}>
+            {/* Collapsed, the text expands on tap; expanded, it stays selectable and the header collapses it. */}
+            <div
+              data-sentinel-prompt-text=""
+              onClick={() => !open() && setOpen(true)}
+              class={[
+                "whitespace-pre-wrap break-words text-[13px] leading-relaxed text-zinc-300 pointer-fine:text-[12px]",
+                open() ? "" : "cursor-pointer",
+              ].join(" ")}
+              style={
+                open()
+                  ? undefined
+                  : { display: "-webkit-box", "-webkit-line-clamp": "2", "-webkit-box-orient": "vertical", overflow: "hidden" }
+              }
+            >
+              {props.item.text}
+            </div>
+          </Show>
+          <Show when={open()}>
+            <PromptImages item={props.item} onOpenImage={props.onOpenImage} />
+          </Show>
+        </div>
       </div>
     </div>
   );
@@ -328,7 +388,16 @@ function TimelineEntry(props: {
           />
         )}
       </Match>
-      <Match when={of("user_message")}>{(msg) => <UserMessage item={msg()} onOpenImage={props.onOpenImage} />}</Match>
+      <Match when={of("user_message")}>
+        {(msg) => (
+          <Show
+            when={sentinelPromptLabel(msg().source)}
+            fallback={<UserMessage item={msg()} onOpenImage={props.onOpenImage} />}
+          >
+            {(label) => <SentinelPrompt item={msg()} label={label()} onOpenImage={props.onOpenImage} />}
+          </Show>
+        )}
+      </Match>
       <Match when={of("agent_message")}>
         {(msg) => (
           <div data-timeline="agent_message" class="flex justify-start">
