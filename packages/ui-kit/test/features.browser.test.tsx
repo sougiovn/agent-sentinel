@@ -195,6 +195,44 @@ describe("sessions", () => {
     await chatFor("s3");
   });
 
+  test("the agent's title shows live, and the info sheet renames the session", async () => {
+    history.replaceState(null, "", "#/session/s3");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "PATCH" && req.path === "/api/sessions/s3"
+          ? session("s3", { title: "Beta fixes", title_source: "explicit", cwd: "/work/beta", agent: "claude" })
+          : undefined,
+    });
+    // Opening the stream reloads the sessions, so it goes first.
+    const ws = await openStream();
+    await chatFor("s3");
+    // The chat re-renders on updates, so look it up each time.
+    const header = () => $('[data-session-chat="s3"] h1')?.textContent;
+    // The agent names its session after the first prompt (ACP session_info_update). Sent until it
+    // lands, since the chat's own load can still overwrite it with the stored title.
+    const named = session("s3", { title: "Fix flaky login test", title_source: "agent", cwd: "/work/beta", agent: "claude" });
+    await vi.waitFor(() => {
+      ws.emit({ type: "session_updated", session: named });
+      expect(header()).toBe("Fix flaky login test");
+    });
+
+    tap($('[data-session-chat="s3"] [data-session-title-trigger]')!);
+    const sheet = await vi.waitFor(() => {
+      const el = $("[data-session-metadata-sheet]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const input = $("#session-title-s3", sheet) as HTMLInputElement;
+    expect(input.value).toBe("Fix flaky login test");
+    expect(buttons("Rename", sheet)).toHaveLength(0);
+    typeInto(input, "  Beta fixes ");
+    button("Rename", sheet).click();
+    await vi.waitFor(() => expect(sent("PATCH", "/api/sessions/s3")).toHaveLength(1));
+    expect(sent("PATCH", "/api/sessions/s3")[0]!.body).toEqual({ title: "Beta fixes" });
+    await vi.waitFor(() => expect(header()).toBe("Beta fixes"));
+  });
+
   test("a tapped push notification opens its session", async () => {
     let navigate: ((url: string, sessionId: string | null) => void) | undefined;
     mount({ sessions: SESSIONS }, { onNavigate: (handler) => ((navigate = handler), () => {}) });
@@ -680,6 +718,8 @@ describe("new session", () => {
     expect($(wide ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')).not.toBeNull();
 
     expect($('[data-agent="codex"] img[data-agent-icon="codex"]', form)).not.toBeNull();
+    // The agent names a session itself; only a room takes a title here.
+    expect(form.textContent).not.toContain("Title (optional)");
     // Claude is picked first; its models are offered, then Codex's after switching.
     await vi.waitFor(() => expect(optionValues($("#new-session-model", form))).toEqual(["", "sonnet"]));
     choose($("#new-session-model", form) as HTMLSelectElement, "sonnet");
@@ -708,6 +748,7 @@ describe("new session", () => {
       mode: "read-only",
       runtime_kind: "acp",
     });
+    expect(sent("POST", "/api/sessions")[0]!.body).not.toHaveProperty("title");
     await chatFor("s9");
     expect(location.hash).toBe("#/session/s9");
     await vi.waitFor(() => expect($("[data-new-session]")).toBeNull());

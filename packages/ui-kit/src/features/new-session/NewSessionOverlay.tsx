@@ -117,7 +117,6 @@ export function NewSessionOverlay() {
       const created = await daemon.api.createSession({
         agent: agent(),
         cwd: dir,
-        title: title().trim() || undefined,
         runtime_kind: acp ? "acp" : "pty_tui",
         mode: acp ? agentMode().trim() || undefined : undefined,
         model: acp ? model().trim() || undefined : undefined,
@@ -347,16 +346,19 @@ export function NewSessionOverlay() {
         </Show>
 
         <div class="grid gap-3 sm:grid-cols-2">
-          <div class="sm:col-span-2">
-            <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Title (optional)</label>
-            <input
-              type="text"
-              value={title()}
-              onInput={(e) => setTitle(e.currentTarget.value)}
-              placeholder={mode() === "room" ? "e.g. Auth refactor room" : "e.g. Review PR comments"}
-              class={INPUT_CLS}
-            />
-          </div>
+          {/* A session takes the name its agent gives it after the first prompt; only a room is named here. */}
+          <Show when={mode() === "room"}>
+            <div class="sm:col-span-2">
+              <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Title (optional)</label>
+              <input
+                type="text"
+                value={title()}
+                onInput={(e) => setTitle(e.currentTarget.value)}
+                placeholder="e.g. Auth refactor room"
+                class={INPUT_CLS}
+              />
+            </div>
+          </Show>
           <Show when={mode() === "acp"}>
             <ModelEffortPicker
               id="new-session"

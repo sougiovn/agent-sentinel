@@ -1,9 +1,10 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
-import { UiButton } from "../../components/primitives";
+import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
+import { upsertSession } from "../../daemon/state";
 import { usePlatform } from "../../platform";
 import { useFeatures } from "../context";
 import { useSessionControls } from "./StatusLine";
@@ -172,6 +173,11 @@ export function SessionInfoOverlay(props: {
   const configBusyId = controls.configBusyId;
   const [actionBusy, setActionBusy] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
+  const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
+  const titleChanged = () => {
+    const next = titleDraft()?.trim();
+    return Boolean(next) && next !== props.session.title;
+  };
   const model = sessionModel(() => props.session);
   const usage = () => props.session.usage ?? null;
   const percent = createMemo(() => contextUsagePercent(usage()));
@@ -205,6 +211,23 @@ export function SessionInfoOverlay(props: {
     }
   }
 
+  // The agent names the session after its first prompt; a rename is the user's and the agent
+  // never replaces it.
+  async function saveTitle() {
+    const next = titleDraft()?.trim();
+    if (!next || next === props.session.title) return;
+    setActionBusy(true);
+    try {
+      const updated = await daemon.api.renameSession(props.session.id, next);
+      daemon.update((d) => upsertSession(d, updated));
+      setTitleDraft(null);
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
   async function copyCwd() {
     try {
       await platform.copyText(props.session.cwd);
@@ -220,7 +243,10 @@ export function SessionInfoOverlay(props: {
       open={props.open}
       onOpenChange={(open) => {
         props.onOpenChange(open);
-        if (!open) setPickerOpen(false);
+        if (!open) {
+          setPickerOpen(false);
+          setTitleDraft(null);
+        }
       }}
       title={props.session.title || folderName(props.session.cwd)}
       description={`${agentShortName(props.session.agent)} · ${props.session.status}`}
@@ -228,6 +254,32 @@ export function SessionInfoOverlay(props: {
       tall
     >
       <div class="space-y-4 pb-2" data-session-metadata-sheet="true">
+        <form
+          class="space-y-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void saveTitle();
+          }}
+        >
+          <label class="block text-xs font-medium text-muted-foreground" for={`session-title-${props.session.id}`}>
+            Title
+          </label>
+          <div class="flex gap-2">
+            <input
+              id={`session-title-${props.session.id}`}
+              type="text"
+              value={titleDraft() ?? props.session.title}
+              onInput={(e) => setTitleDraft(e.currentTarget.value)}
+              maxlength={200}
+              class={INPUT_CLS}
+            />
+            <Show when={titleChanged()}>
+              <UiButton type="submit" size="md" disabled={actionBusy()}>
+                Rename
+              </UiButton>
+            </Show>
+          </div>
+        </form>
         <div class="space-y-3 rounded-xl border border-border bg-background p-3">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
