@@ -29,8 +29,16 @@ export function ApprovalCard(props: {
     setBusy(true);
     try {
       await daemon.api.resolveApproval(props.approval.session_id, props.approval.request_id, { option_id: optionId });
+      // Remove it now so the card can't be answered twice while its event is in flight.
+      daemon.resolveApprovalLocally(props.approval.session_id, props.approval.request_id, optionId);
     } catch (err) {
-      toasts.error(err instanceof Error ? err.message : String(err));
+      const text = err instanceof Error ? err.message : String(err);
+      if (/approval request not found/i.test(text)) {
+        // A stale card won the race; the daemon already resolved it.
+        daemon.resolveApprovalLocally(props.approval.session_id, props.approval.request_id, optionId);
+        return;
+      }
+      toasts.error(text);
     } finally {
       setBusy(false);
     }

@@ -363,11 +363,26 @@ describe("approvals", () => {
 
     button("Reject", card).click();
     await vi.waitFor(() => expect(resolved()).toEqual([["/api/sessions/s1/approvals/r1", { option_id: "reject-1" }]]));
-    // The card stays until the daemon's approval_resolved event; it can be answered again meanwhile.
-    await vi.waitFor(() => expect(button("Allow once", card).disabled).toBe(false));
-    button("Allow once", card).click();
-    await vi.waitFor(() => expect(resolved()).toHaveLength(2));
-    expect(resolved()[1]).toEqual(["/api/sessions/s1/approvals/r1", { option_id: "allow-1" }]);
+    // The card is removed as soon as the daemon accepts the decision, so it can't be answered twice.
+    await vi.waitFor(() => expect($('[data-approval="r1"]')).toBeNull());
+  });
+
+  test("drops a stale card when the daemon says the request is already gone", async () => {
+    history.replaceState(null, "", "#/approvals");
+    mount({
+      sessions: SESSIONS,
+      approvals: [offered],
+      handle: (req) =>
+        req.method === "POST" && req.path === "/api/sessions/s1/approvals/r1"
+          ? new Response(JSON.stringify({ error: "approval request not found: r1" }), {
+              status: 400,
+              headers: { "Content-Type": "application/json" },
+            })
+          : undefined,
+    });
+    await vi.waitFor(() => expect($('[data-approval="r1"]')).not.toBeNull());
+    button("Reject", $('[data-approval="r1"]')!).click();
+    await vi.waitFor(() => expect($('[data-approval="r1"]')).toBeNull());
   });
 
   test("adds a Deny that cancels when the agent offers no reject option", async () => {
