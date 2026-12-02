@@ -14,4 +14,8 @@ message: string,
 /**
  * The flat JSON Schema describing the form fields.
  */
-requested_schema: JsonValue, created_at_ms: number, };
+requested_schema: JsonValue, created_at_ms: number, 
+/**
+ * When the agent stops waiting and withdraws the question (Codex's `autoResolutionMs`).
+ */
+expires_at_ms?: number | null, };

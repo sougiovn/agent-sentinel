@@ -301,6 +301,7 @@ impl AcpProcessPool {
                         handle_elicitation_request(
                             target,
                             request.message,
+                            request.meta.as_ref(),
                             form.requested_schema,
                             tool_call_id,
                             responder,
@@ -1017,17 +1018,19 @@ impl AgentRuntime for AcpRuntimeManager {
         };
 
         let now = now_ms();
-        let stored_content = if action == ElicitationAction::Accept {
-            content.clone()
-        } else {
-            None
-        };
-        let (tx, updated_summary) = {
+        let (tx, updated_summary, stored_content) = {
             let mut st = state_arc.lock().await;
             let slot = st
                 .elicitations
                 .remove(request_id)
                 .ok_or_else(|| anyhow!("elicitation request not found: {request_id}"))?;
+            let stored_content = if action == ElicitationAction::Accept {
+                content
+                    .clone()
+                    .map(|c| redact_secret_answers(&slot.elicitation.requested_schema, c))
+            } else {
+                None
+            };
 
             for item in st.timeline.iter_mut().rev() {
                 if let TimelineItem::ElicitationRequest {
@@ -1047,7 +1050,7 @@ impl AgentRuntime for AcpRuntimeManager {
             st.summary.pending_elicitations = st.elicitations.len();
             st.summary.updated_at_ms = now;
             let _ = self.store.replace_acp_timeline(session_id, &st.timeline);
-            (slot.responder_tx, st.summary.clone())
+            (slot.responder_tx, st.summary.clone(), stored_content)
         };
 
         if let Some(tx) = tx {
@@ -1212,9 +1215,11 @@ async fn handle_permission_request(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_elicitation_request(
     target: RoutedSession,
     message: String,
+    request_meta: Option<&Meta>,
     requested_schema: ElicitationSchema,
     tool_call_id: Option<String>,
     responder: agent_client_protocol::Responder<
@@ -1236,7 +1241,9 @@ async fn handle_elicitation_request(
         message: message.clone(),
         requested_schema: schema_value.clone(),
         created_at_ms: ts,
+        expires_at_ms: elicitation_deadline(request_meta, ts),
     };
+    let expires_at_ms = elicitation.expires_at_ms;
 
     let timeline_item = TimelineItem::ElicitationRequest {
         request_id: req_id.clone(),
@@ -1287,8 +1294,32 @@ async fn handle_elicitation_request(
         Some(session_route(&target.sentinel_session_id)),
     );
 
+    let cancellation = responder.cancellation();
+    let state = Arc::clone(&target.state);
+    let store = store.clone();
+    let events = events.clone();
     tokio::spawn(async move {
-        let reply = reply_rx.await.ok();
+        let expiry = async move {
+            match expires_at_ms {
+                Some(at) => {
+                    let wait = u64::try_from(at - now_ms()).unwrap_or(0);
+                    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+                }
+                None => std::future::pending().await,
+            }
+        };
+        let reply = tokio::select! {
+            reply = reply_rx => reply.ok(),
+            _ = cancellation.cancelled() => {
+                // Dropping the responder answers the agent's `$/cancel_request`.
+                withdraw_elicitation(&state, &store, &events, &req_id).await;
+                return;
+            }
+            _ = expiry => {
+                withdraw_elicitation(&state, &store, &events, &req_id).await;
+                None
+            }
+        };
         let action = match reply {
             Some(ElicitationReply {
                 action: ElicitationAction::Accept,
@@ -1397,6 +1428,75 @@ async fn cancel_pending_elicitations(
         });
     }
     let _ = events.send(DaemonEvent::SessionUpdated { session: summary });
+}
+
+/// Drops a question the agent stopped waiting for (it cancelled the request or its deadline
+/// passed) and marks it `cancel` on the timeline. A question already answered is left alone.
+async fn withdraw_elicitation(
+    state: &Arc<Mutex<SessionState>>,
+    store: &Store,
+    events: &broadcast::Sender<DaemonEvent>,
+    request_id: &str,
+) {
+    let now = now_ms();
+    let (session_id, summary) = {
+        let mut st = state.lock().await;
+        if st.elicitations.remove(request_id).is_none() {
+            return;
+        }
+        for item in st.timeline.iter_mut().rev() {
+            if let TimelineItem::ElicitationRequest {
+                request_id: rid,
+                resolved_action,
+                ..
+            } = item
+                && rid == request_id
+            {
+                *resolved_action = Some(ElicitationAction::Cancel);
+                break;
+            }
+        }
+        st.summary.pending_elicitations = st.elicitations.len();
+        st.summary.updated_at_ms = now;
+        let session_id = st.summary.id.clone();
+        let _ = store.replace_acp_timeline(&session_id, &st.timeline);
+        (session_id, st.summary.clone())
+    };
+    let _ = events.send(DaemonEvent::ElicitationResolved {
+        session_id,
+        request_id: request_id.to_string(),
+        action: ElicitationAction::Cancel,
+        content: None,
+    });
+    let _ = events.send(DaemonEvent::SessionUpdated { session: summary });
+}
+
+const SECRET_ANSWER_MASK: &str = "••••••";
+
+/// Replaces answers to fields Codex marks `_meta.codex.isSecret`, so they never reach the
+/// timeline, the database or other clients. The agent still gets the real answer.
+fn redact_secret_answers(schema: &serde_json::Value, content: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(mut answers) = content else {
+        return content;
+    };
+    if let Some(properties) = schema.get("properties").and_then(|p| p.as_object()) {
+        for (key, field) in properties {
+            let secret = field
+                .pointer("/_meta/codex/isSecret")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if secret && let Some(answer) = answers.get_mut(key) {
+                *answer = serde_json::Value::String(SECRET_ANSWER_MASK.into());
+            }
+        }
+    }
+    serde_json::Value::Object(answers)
+}
+
+/// Codex sends `_meta.codex.autoResolutionMs` on questions it stops waiting for after a while.
+fn elicitation_deadline(meta: Option<&Meta>, created_at_ms: i64) -> Option<i64> {
+    let wait = meta?.get("codex")?.get("autoResolutionMs")?.as_f64()?;
+    (wait.is_finite() && wait >= 0.0).then(|| created_at_ms + wait as i64)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2837,5 +2937,154 @@ mod tests {
             None
         );
         assert_eq!(elicitation_content_value(serde_json::json!([1, 2])), None);
+    }
+
+    #[test]
+    fn redacts_secret_answers_before_storing() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "token": { "type": "string", "_meta": { "codex": { "isSecret": true } } },
+                "token_note": { "type": "string", "_meta": { "codex": { "isSecret": true } } },
+                "env": { "type": "string", "_meta": { "codex": { "isSecret": false } } }
+            }
+        });
+        let stored = redact_secret_answers(
+            &schema,
+            serde_json::json!({ "token": "s3cret", "env": "Staging" }),
+        );
+        assert_eq!(
+            stored,
+            serde_json::json!({ "token": SECRET_ANSWER_MASK, "env": "Staging" })
+        );
+    }
+
+    #[test]
+    fn reads_codex_question_deadline() {
+        let meta = |value: serde_json::Value| value.as_object().cloned().unwrap();
+        assert_eq!(
+            elicitation_deadline(
+                Some(&meta(serde_json::json!({ "codex": { "autoResolutionMs": 30000 } }))),
+                1_000
+            ),
+            Some(31_000)
+        );
+        assert_eq!(
+            elicitation_deadline(
+                Some(&meta(serde_json::json!({ "codex": { "autoResolutionMs": null } }))),
+                1_000
+            ),
+            None
+        );
+        assert_eq!(
+            elicitation_deadline(
+                Some(&meta(serde_json::json!({ "codex": { "delivery": "async" } }))),
+                1_000
+            ),
+            None
+        );
+        assert_eq!(elicitation_deadline(None, 1_000), None);
+    }
+
+    #[tokio::test]
+    async fn withdraws_a_question_the_agent_stopped_waiting_for() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_session_titled(
+                "s1",
+                AgentKind::Codex,
+                RuntimeKind::Acp,
+                "/tmp",
+                Some("Codex"),
+                TitleSource::Default,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                1,
+            )
+            .unwrap();
+        let question = |request_id: &str| PendingElicitation {
+            request_id: request_id.into(),
+            session_id: "s1".into(),
+            tool_call_id: None,
+            message: "Pick one".into(),
+            requested_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            created_at_ms: 1,
+            expires_at_ms: Some(2),
+        };
+        let timeline_item = |request_id: &str| TimelineItem::ElicitationRequest {
+            request_id: request_id.into(),
+            tool_call_id: None,
+            message: "Pick one".into(),
+            requested_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            resolved_action: None,
+            resolved_content: None,
+            ts_ms: 1,
+        };
+        let mut summary = store.get_session("s1").unwrap().unwrap();
+        summary.pending_elicitations = 2;
+        let state = Arc::new(Mutex::new(SessionState {
+            summary,
+            timeline: vec![timeline_item("q1"), timeline_item("q2")],
+            approvals: HashMap::new(),
+            elicitations: ["q1", "q2"]
+                .into_iter()
+                .map(|id| {
+                    (
+                        id.to_string(),
+                        ElicitationSlot {
+                            elicitation: question(id),
+                            responder_tx: None,
+                        },
+                    )
+                })
+                .collect(),
+            prompt_queue: VecDeque::new(),
+            turn_active: false,
+            replaying_load: false,
+            active_message_id: None,
+            active_thought_id: None,
+        }));
+        let (events, mut rx) = broadcast::channel(8);
+
+        withdraw_elicitation(&state, &store, &events, "q1").await;
+
+        {
+            let st = state.lock().await;
+            assert!(!st.elicitations.contains_key("q1"));
+            assert!(st.elicitations.contains_key("q2"));
+            assert_eq!(st.summary.pending_elicitations, 1);
+            let actions: Vec<_> = st
+                .timeline
+                .iter()
+                .map(|item| match item {
+                    TimelineItem::ElicitationRequest {
+                        resolved_action, ..
+                    } => *resolved_action,
+                    _ => unreachable!(),
+                })
+                .collect();
+            assert_eq!(actions, vec![Some(ElicitationAction::Cancel), None]);
+        }
+        match rx.try_recv().unwrap() {
+            DaemonEvent::ElicitationResolved {
+                request_id, action, ..
+            } => {
+                assert_eq!(request_id, "q1");
+                assert_eq!(action, ElicitationAction::Cancel);
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            DaemonEvent::SessionUpdated { .. }
+        ));
+
+        // A question that was answered meanwhile is not touched again.
+        withdraw_elicitation(&state, &store, &events, "q1").await;
+        assert!(rx.try_recv().is_err());
     }
 }

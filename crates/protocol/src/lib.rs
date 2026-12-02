@@ -388,6 +388,9 @@ pub struct PendingElicitation {
     /// The flat JSON Schema describing the form fields.
     pub requested_schema: serde_json::Value,
     pub created_at_ms: i64,
+    /// When the agent stops waiting and withdraws the question (Codex's `autoResolutionMs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
