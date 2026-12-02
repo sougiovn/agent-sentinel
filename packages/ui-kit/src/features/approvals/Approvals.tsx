@@ -4,9 +4,10 @@ import type { ShellView } from "../../app/SentinelApp";
 import { Overlay } from "../../components/Overlay";
 import { Badge, UiButton } from "../../components/primitives";
 import { useApprovals, useDaemon } from "../../daemon/context";
+import { ElicitationCard } from "../elicitations/ElicitationCard";
 import { ApprovalCard } from "./ApprovalCard";
 
-/** Every pending approval across sessions, oldest first. */
+/** Every pending approval and question across sessions, oldest first. */
 export function ApprovalsList(props: { onOpenSession?: (sessionId: string) => void }) {
   const approvals = useApprovals();
   const nav = useNavigation();
@@ -16,18 +17,21 @@ export function ApprovalsList(props: { onOpenSession?: (sessionId: string) => vo
   };
   return (
     <Show
-      when={approvals.all().length > 0}
+      when={approvals.all().length > 0 || approvals.elicitations().length > 0}
       fallback={
         <div data-approvals-empty="" class="flex flex-col items-center justify-center gap-2 py-16 text-center">
           <div class="text-2xl">✓</div>
           <div class="text-sm font-semibold text-foreground">All caught up</div>
           <div class="max-w-xs text-xs text-muted-foreground">
-            When an agent asks permission to run a shell command or edit files, it shows up here.
+            When an agent asks permission to run a shell command or edit files, or needs an answer, it shows up here.
           </div>
         </div>
       }
     >
       <div class="space-y-3">
+        <For each={approvals.elicitations()} keyed={(e) => e.request_id}>
+          {(elicitation) => <ElicitationCard elicitation={elicitation()} onOpenSession={openSession} />}
+        </For>
         <For each={approvals.all()} keyed={(a) => a.request_id}>
           {(approval) => <ApprovalCard approval={approval()} onOpenSession={openSession} />}
         </For>
@@ -71,7 +75,7 @@ export function ApprovalsOverlay(props: { open: boolean; onOpenChange: (open: bo
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={`Approvals (${approvals.count()})`}
-      description="Resolve pending tool permission requests across every session."
+      description="Resolve pending tool permission requests and agent questions across every session."
       size="lg"
       tall
     >

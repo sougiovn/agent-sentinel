@@ -58,6 +58,8 @@ function stableItemKey(item: TimelineItem, index: number): string {
       return `tool:${item.tool_call_id}`;
     case "permission_request":
       return `perm:${item.request_id}`;
+    case "elicitation_request":
+      return `ask:${item.request_id}`;
     case "turn_finished":
       return `done:${item.ts_ms}:${index}`;
     case "error":

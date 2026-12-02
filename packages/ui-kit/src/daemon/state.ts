@@ -3,6 +3,7 @@ import type {
   BotProfile,
   DaemonStatus,
   PendingApproval,
+  PendingElicitation,
   PrListEntry,
   QueuedPrompt,
   RepoView,
@@ -42,6 +43,7 @@ export interface DaemonState {
   loadedSessions: Record<string, boolean>;
   queues: Record<string, QueuedPrompt[]>;
   approvals: Record<string, PendingApproval[]>;
+  elicitations: Record<string, PendingElicitation[]>;
   terminals: TerminalSummary[];
   prs: PrListEntry[];
   tickets: TicketRow[];
@@ -64,6 +66,7 @@ export function initialDaemonState(): DaemonState {
     loadedSessions: {},
     queues: {},
     approvals: {},
+    elicitations: {},
     terminals: [],
     prs: [],
     tickets: [],
@@ -86,6 +89,7 @@ export interface DaemonSnapshot {
   status: DaemonStatus;
   sessions: SessionSummary[];
   approvals: PendingApproval[];
+  elicitations: PendingElicitation[];
   terminals: TerminalSummary[];
   prs: PrListEntry[];
   tickets: TicketRow[];
@@ -101,10 +105,17 @@ export function groupApprovals(list: PendingApproval[]): Record<string, PendingA
   return bySession;
 }
 
+export function groupElicitations(list: PendingElicitation[]): Record<string, PendingElicitation[]> {
+  const bySession: Record<string, PendingElicitation[]> = {};
+  for (const e of list) (bySession[e.session_id] ??= []).push(e);
+  return bySession;
+}
+
 export function applySnapshot(s: DaemonState, snap: DaemonSnapshot): void {
   s.status = snap.status;
   s.sessions = snap.sessions;
   s.approvals = groupApprovals(snap.approvals);
+  s.elicitations = groupElicitations(snap.elicitations);
   s.terminals = snap.terminals;
   s.prs = snap.prs;
   s.tickets = snap.tickets;
@@ -127,6 +138,7 @@ export function removeSession(s: DaemonState, sessionId: string): void {
   delete s.timelines[sessionId];
   delete s.loadedSessions[sessionId];
   delete s.approvals[sessionId];
+  delete s.elicitations[sessionId];
   delete s.queues[sessionId];
 }
 
@@ -136,6 +148,7 @@ export function applySessionDetail(s: DaemonState, detail: SessionDetail): void 
   s.timelines[sid] = detail.timeline;
   s.loadedSessions[sid] = true;
   s.approvals[sid] = detail.approvals;
+  s.elicitations[sid] = detail.elicitations ?? [];
   s.queues[sid] = detail.queued_prompts ?? [];
 }
 
@@ -178,13 +191,25 @@ export function allApprovals(s: Pick<DaemonState, "approvals">): PendingApproval
   return list;
 }
 
+/** Every pending question, oldest first. */
+export function allElicitations(s: Pick<DaemonState, "elicitations">): PendingElicitation[] {
+  const list: PendingElicitation[] = [];
+  for (const arr of Object.values(s.elicitations)) if (arr) list.push(...arr);
+  list.sort((a, b) => a.created_at_ms - b.created_at_ms);
+  return list;
+}
+
 /**
- * The approval count to badge. Session summaries can count approvals the UI has not loaded yet
- * (e.g. on room members), so take the larger of the two.
+ * The attention count to badge. Session summaries can count requests the UI has not loaded yet,
+ * so take the larger of the two, over approvals and questions together.
  */
-export function pendingApprovalCount(s: Pick<DaemonState, "approvals" | "sessions">): number {
+export function pendingApprovalCount(s: Pick<DaemonState, "approvals" | "elicitations" | "sessions">): number {
   let loaded = 0;
   for (const arr of Object.values(s.approvals)) loaded += arr?.length ?? 0;
-  const summarized = s.sessions.reduce((acc, x) => acc + x.pending_approvals, 0);
+  for (const arr of Object.values(s.elicitations)) loaded += arr?.length ?? 0;
+  const summarized = s.sessions.reduce(
+    (acc, x) => acc + x.pending_approvals + (x.pending_elicitations ?? 0),
+    0,
+  );
   return Math.max(loaded, summarized);
 }

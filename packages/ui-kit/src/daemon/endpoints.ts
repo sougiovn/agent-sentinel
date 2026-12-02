@@ -20,6 +20,7 @@ import type {
   MultiplexerInfo,
   MyPr,
   PendingApproval,
+  PendingElicitation,
   PrEventRow,
   PrListEntry,
   PromoteSessionToRoomRequest,
@@ -34,6 +35,7 @@ import type {
   RepoView,
   ResolveApprovalRequest,
   ResolveCommentRequest,
+  ResolveElicitationRequest,
   RoomDetail,
   RoomSummary,
   RoutineListEntry,
@@ -156,6 +158,8 @@ export const ENDPOINTS = {
   // approvals
   listApprovals: ["GET", "/api/approvals"],
   resolveApproval: ["POST", "/api/sessions/{id}/approvals/{request_id}"],
+  listElicitations: ["GET", "/api/elicitations"],
+  resolveElicitation: ["POST", "/api/sessions/{id}/elicitations/{request_id}"],
 
   // terminals
   listTerminals: ["GET", "/api/terminals"],
@@ -301,6 +305,9 @@ export function createDaemonApi(client: DaemonClient) {
     listApprovals: (): Promise<PendingApproval[]> => call(E.listApprovals),
     resolveApproval: (sessionId: string, requestId: string, body: ResolveApprovalRequest): Promise<OkResult> =>
       call(E.resolveApproval, { params: { id: sessionId, request_id: requestId }, body }),
+    listElicitations: (): Promise<PendingElicitation[]> => call(E.listElicitations),
+    resolveElicitation: (sessionId: string, requestId: string, body: ResolveElicitationRequest): Promise<OkResult> =>
+      call(E.resolveElicitation, { params: { id: sessionId, request_id: requestId }, body }),
 
     // terminals
     listTerminals: (): Promise<TerminalSummary[]> => call(E.listTerminals),

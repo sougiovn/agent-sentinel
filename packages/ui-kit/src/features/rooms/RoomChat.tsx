@@ -5,6 +5,7 @@ import { SideDrawer } from "../../components/SideDrawer";
 import { useDaemon, useRoomDetail } from "../../daemon/context";
 import type {
   PendingApproval,
+  PendingElicitation,
   RoomMemberSummary,
   RoomMessage,
   RoomSummary,
@@ -20,6 +21,7 @@ import type { ChatSegment } from "../chat/SessionChat";
 import { DrawerTriggerButton } from "../chat/SessionInfo";
 import { ChatTimelineSkeleton, ImageLightbox } from "../chat/timeline";
 import { useFeatures } from "../context";
+import { ElicitationCard } from "../elicitations/ElicitationCard";
 import { DeleteRoomOverlay } from "../sessions/DeleteSessionOverlay";
 import { RoomComposer } from "./RoomComposer";
 import { HopPicker, RoomInfoOverlay, roomTitle, useRoomActions } from "./RoomInfo";
@@ -170,7 +172,22 @@ function LoadedRoomChat(props: {
 
   const room = () => props.room;
   const messages = createMemo(() => props.detail.detail()?.messages ?? []);
-  const approvals = createMemo(() => props.detail.detail()?.approvals ?? []);
+  const approvals = createMemo(() => {
+    const memberSessions = new Set(room().members.map((m) => m.session_id));
+    return Object.values(daemon.state.approvals)
+      .flat()
+      .filter((a) => memberSessions.has(a.session_id))
+      .sort((a, b) => a.created_at_ms - b.created_at_ms);
+  });
+  const elicitations = createMemo(() => {
+    const byId = new Map<string, PendingElicitation>();
+    for (const e of props.detail.detail()?.elicitations ?? []) byId.set(e.request_id, e);
+    const memberSessions = new Set(room().members.map((m) => m.session_id));
+    for (const list of Object.values(daemon.state.elicitations)) {
+      for (const e of list ?? []) if (memberSessions.has(e.session_id)) byId.set(e.request_id, e);
+    }
+    return [...byId.values()].sort((a, b) => a.created_at_ms - b.created_at_ms);
+  });
   const loaded = () => props.detail.detail() !== null;
   const stream = () => props.detail.liveStream();
   const memberByHandle = createMemo(() => new Map(room().members.map((m) => [m.handle, m])));
@@ -445,16 +462,35 @@ function LoadedRoomChat(props: {
             </div>
           </Show>
 
-          <RoomComposer
-            room={room()}
-            replyTo={replyTo()}
-            onCancelReply={() => setReplyTo(null)}
-            onOpenImage={setLightboxUrl}
-            onSend={() => {
-              setPinned(true);
-              queueMicrotask(() => scrollToBottom(true));
-            }}
-          />
+          <Show
+            keyed
+            when={elicitations()[0] ?? null}
+            fallback={
+              <RoomComposer
+                room={room()}
+                replyTo={replyTo()}
+                onCancelReply={() => setReplyTo(null)}
+                onOpenImage={setLightboxUrl}
+                onSend={() => {
+                  setPinned(true);
+                  queueMicrotask(() => scrollToBottom(true));
+                }}
+              />
+            }
+          >
+            {(elicitation) => (
+              <div class="shrink-0 border-t border-sky-500/30 bg-background/95 px-3 py-2">
+                <div class="mx-auto w-full max-w-4xl">
+                  <ElicitationCard elicitation={elicitation} />
+                  <Show when={elicitations().length > 1}>
+                    <div class="mt-1 text-center text-[11px] text-muted-foreground">
+                      {elicitations().length - 1} more question{elicitations().length - 1 === 1 ? "" : "s"} waiting
+                    </div>
+                  </Show>
+                </div>
+              </div>
+            )}
+          </Show>
         </div>
 
         <div data-segment-panel="diff" aria-hidden={segment() !== "diff" ? "true" : undefined} class={panelClass("diff")}>

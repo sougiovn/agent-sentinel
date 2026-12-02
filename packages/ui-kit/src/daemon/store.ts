@@ -1,10 +1,18 @@
 import { createMemo, createSignal, createStore, type Accessor } from "solid-js";
 import { isUnauthorized, isUnreachable } from "./client";
 import type { DaemonConnection, HostTarget } from "./connection";
-import type { AgentModelCatalog, BotProfile, DaemonEvent, RemoteHostStatus, RoomSummary } from "./generated/protocol";
+import type {
+  AgentModelCatalog,
+  BotProfile,
+  DaemonEvent,
+  PendingElicitation,
+  RemoteHostStatus,
+  RoomSummary,
+} from "./generated/protocol";
 import { isReplayable, reduceDaemonEvent, type DaemonEffect, type RefreshTarget } from "./reducer";
 import {
   allApprovals,
+  allElicitations,
   applyRoomDetail,
   applySessionDetail,
   applySnapshot,
@@ -46,6 +54,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     state.status ? checkProtocol(state.status) : null,
   );
   const approvals = createMemo(() => allApprovals(state));
+  const elicitations = createMemo(() => allElicitations(state));
   const approvalCount = createMemo(() => pendingApprovalCount(state));
 
   // Bumped on host switch so responses from the previous host are dropped.
@@ -134,6 +143,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
           api.status(),
           api.listSessions(),
           api.listApprovals(),
+          api.listElicitations().catch(() => [] as PendingElicitation[]),
           api.listTerminals(),
           api.listPrs(),
           api.listTickets(),
@@ -143,10 +153,22 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
           api.listRooms().catch(() => [] as RoomSummary[]),
           api.listBots().catch(() => [] as BotProfile[]),
         ]),
-      ([status, sessions, approvals, terminals, prs, tickets, routines, repoView, rooms, bots]) => {
+      ([status, sessions, approvals, elicitations, terminals, prs, tickets, routines, repoView, rooms, bots]) => {
         setAuthRequired(false);
         update((s) =>
-          applySnapshot(s, { status, sessions, approvals, terminals, prs, tickets, routines, repoView, rooms, bots }),
+          applySnapshot(s, {
+            status,
+            sessions,
+            approvals,
+            elicitations,
+            terminals,
+            prs,
+            tickets,
+            routines,
+            repoView,
+            rooms,
+            bots,
+          }),
         );
         for (const sid of watchedSessions.keys()) void loadSession(sid);
         for (const rid of watchedRooms.keys()) void loadRoom(rid);
@@ -176,16 +198,23 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
       l[sessionId] = { loading: true, error: null };
     });
     const gen = generation;
+    const since = eventSeq;
+    // A detail response is built before it lands. Keep events arriving meanwhile so a resolution
+    // that beats the response is re-applied instead of being undone by its stale copy.
+    refreshesInFlight++;
     try {
       const detail = await conn.api.getSession(sessionId);
       if (gen !== generation) return;
       update((s) => applySessionDetail(s, detail));
+      replayEventsSince(since);
       if (current()) setLoads((l) => void (l[sessionId] = { loading: false, error: null }));
     } catch (err) {
       if (gen !== generation) return;
       const error = isUnauthorized(err) ? null : message(err);
       if (current()) setLoads((l) => void (l[sessionId] = { loading: false, error }));
       fail(err);
+    } finally {
+      if (--refreshesInFlight === 0) eventsDuringRefresh.length = 0;
     }
   }
 
@@ -204,6 +233,23 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
       if (n <= 0) map.delete(id);
       else map.set(id, n);
     };
+  }
+
+  /**
+   * Drops an approval the moment it was answered, before its event lands. The event (or a stale
+   * detail response) is then a no-op instead of bringing the card back.
+   */
+  function resolveApprovalLocally(sessionId: string, requestId: string, optionId: string | null): void {
+    update((s) => {
+      const list = s.approvals[sessionId];
+      if (list) s.approvals[sessionId] = list.filter((a) => a.request_id !== requestId);
+      for (const item of s.timelines[sessionId] ?? []) {
+        if (item.type === "permission_request" && item.request_id === requestId) {
+          item.resolved_option_id = optionId;
+          item.cancelled = optionId === null;
+        }
+      }
+    });
   }
 
   const eventListeners = new Set<(event: DaemonEvent) => void>();
@@ -259,6 +305,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     setAuthRequired,
     protocol,
     approvals,
+    elicitations,
     approvalCount,
     activeHost: conn.activeHost as Accessor<HostTarget>,
     setActiveHost,
@@ -278,6 +325,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     refreshAgentCatalogs: refreshers.agentCatalogs,
     loadSession,
     loadRoom,
+    resolveApprovalLocally,
     sessionLoad: (sessionId: string): SessionLoadState | undefined => loads[sessionId],
     /** Keeps a session's detail loaded (and reloaded on reconnect) until the returned function runs. */
     watchSession: (sessionId: string) => watch(watchedSessions, sessionId, loadSession),

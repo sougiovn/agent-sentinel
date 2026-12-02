@@ -38,6 +38,8 @@ const REPLAYABLE = new Set<DaemonEvent["type"]>([
   "session_removed",
   "approval_requested",
   "approval_resolved",
+  "elicitation_requested",
+  "elicitation_resolved",
   "terminal_updated",
   "terminal_removed",
   "room_updated",
@@ -110,6 +112,24 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
         if (item.type === "permission_request" && item.request_id === ev.request_id) {
           item.resolved_option_id = ev.option_id;
           item.cancelled = ev.option_id === null;
+        }
+      }
+      return [];
+    }
+
+    case "elicitation_requested": {
+      const list = (s.elicitations[ev.elicitation.session_id] ??= []);
+      if (!list.some((e) => e.request_id === ev.elicitation.request_id)) list.push(ev.elicitation);
+      return [];
+    }
+
+    case "elicitation_resolved": {
+      const list = s.elicitations[ev.session_id];
+      if (list) s.elicitations[ev.session_id] = list.filter((e) => e.request_id !== ev.request_id);
+      for (const item of s.timelines[ev.session_id] ?? []) {
+        if (item.type === "elicitation_request" && item.request_id === ev.request_id) {
+          item.resolved_action = ev.action;
+          if (ev.action === "accept") item.resolved_content = ev.content ?? null;
         }
       }
       return [];

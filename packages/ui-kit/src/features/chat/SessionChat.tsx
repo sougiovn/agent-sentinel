@@ -16,6 +16,7 @@ import {
 } from "../../lib/format";
 import { groupTimelineItems, type ActivityGroupEntry } from "../../lib/timeline";
 import { ApprovalCard } from "../approvals/ApprovalCard";
+import { ElicitationCard } from "../elicitations/ElicitationCard";
 import { useFeatures } from "../context";
 import { PromoteRoomOverlay } from "../rooms/PromoteRoomOverlay";
 import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
@@ -435,7 +436,7 @@ function LoadedSessionChat(props: {
                   />
                 </Show>
 
-                <Show when={session().status === "running"}>
+                <Show when={session().status === "running" && props.detail.elicitations().length === 0}>
                   <div class="flex items-center gap-2 px-1 text-xs text-sky-400">
                     <span class="h-2 w-2 animate-ping rounded-full bg-sky-400" />
                     <span>Agent is working…</span>
@@ -465,31 +466,51 @@ function LoadedSessionChat(props: {
             </div>
           </Show>
 
-          <Composer
-            session={session()}
-            queue={props.detail.queue()}
-            onOpenImage={setLightboxUrl}
-            onSend={() => {
-              setPinned(true);
-              queueMicrotask(() => scrollToBottom(true));
-            }}
-            onFocus={() => {
-              if (pinned()) queueMicrotask(() => scrollToBottom(false));
-            }}
-            onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
-            statusLine={
-              <Show when={bp.isWide()}>
-                <ComposerStatusLine
-                  session={session()}
-                  controls={controls}
-                  model={model.model()}
-                  modelName={model.modelName()}
-                  effort={model.effort()}
-                  effortName={model.effortName()}
-                />
-              </Show>
+          <Show
+            keyed
+            when={props.detail.elicitations()[0] ?? null}
+            fallback={
+              <Composer
+                session={session()}
+                queue={props.detail.queue()}
+                onOpenImage={setLightboxUrl}
+                onSend={() => {
+                  setPinned(true);
+                  queueMicrotask(() => scrollToBottom(true));
+                }}
+                onFocus={() => {
+                  if (pinned()) queueMicrotask(() => scrollToBottom(false));
+                }}
+                onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
+                statusLine={
+                  <Show when={bp.isWide()}>
+                    <ComposerStatusLine
+                      session={session()}
+                      controls={controls}
+                      model={model.model()}
+                      modelName={model.modelName()}
+                      effort={model.effort()}
+                      effortName={model.effortName()}
+                    />
+                  </Show>
+                }
+              />
             }
-          />
+          >
+            {(elicitation) => (
+              <div class="shrink-0 border-t border-sky-500/30 bg-background/95 px-3 py-2">
+                <div class="mx-auto w-full max-w-4xl">
+                  <ElicitationCard elicitation={elicitation} />
+                  <Show when={props.detail.elicitations().length > 1}>
+                    <div class="mt-1 text-center text-[11px] text-muted-foreground">
+                      {props.detail.elicitations().length - 1} more question
+                      {props.detail.elicitations().length - 1 === 1 ? "" : "s"} waiting
+                    </div>
+                  </Show>
+                </div>
+              </div>
+            )}
+          </Show>
         </div>
 
         <div data-segment-panel="diff" aria-hidden={segment() !== "diff" ? "true" : undefined} class={panelClass("diff")}>

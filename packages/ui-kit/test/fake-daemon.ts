@@ -5,7 +5,9 @@ import type {
   DaemonEvent,
   DaemonStatus,
   PendingApproval,
+  PendingElicitation,
   SessionSummary,
+  TimelineItem,
 } from "../src/daemon/generated/protocol";
 import type { Platform } from "../src/platform";
 
@@ -66,6 +68,9 @@ export interface FakeDaemonOptions {
   requireToken?: string;
   sessions?: SessionSummary[];
   approvals?: PendingApproval[];
+  elicitations?: PendingElicitation[];
+  /** Timeline returned with every session detail. */
+  timeline?: TimelineItem[];
   /** `/api/agents/catalog`; empty by default. */
   catalogs?: AgentModelCatalog[];
   /** Every request, with its parsed JSON body. */
@@ -115,8 +120,9 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
       if (!session) return json(404, { error: `session not found: ${id}` });
       return json(200, {
         session,
-        timeline: [],
+        timeline: options.timeline ?? [],
         approvals: options.approvals?.filter((a) => a.session_id === id) ?? [],
+        elicitations: options.elicitations?.filter((e) => e.session_id === id) ?? [],
         queued_prompts: [],
       });
     }
@@ -127,6 +133,8 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
         return json(200, options.sessions ?? []);
       case "/api/approvals":
         return json(200, options.approvals ?? []);
+      case "/api/elicitations":
+        return json(200, options.elicitations ?? []);
       case "/api/repos":
         return json(200, { repos: [], worktrees: [] });
       case "/api/agents/catalog":

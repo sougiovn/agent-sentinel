@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
-import type { PendingApproval, SessionSummary, TimelineItem } from "../src/daemon/generated/protocol";
+import type { PendingApproval, PendingElicitation, SessionSummary, TimelineItem } from "../src/daemon/generated/protocol";
 import { approvalsShellView } from "../src/features/approvals/Approvals";
 import type { FeatureSlots } from "../src/features/context";
 import { SentinelFeatures } from "../src/features/SentinelFeatures";
@@ -399,6 +399,181 @@ describe("approvals", () => {
     button(/Open chat/, $('[data-approval="r1"]')!).click();
     await chatFor("s1");
     expect(location.hash).toBe("#/session/s1");
+  });
+});
+
+describe("questions", () => {
+  const twoQuestions: PendingElicitation = {
+    request_id: "q1",
+    session_id: "s1",
+    message: "Questions",
+    requested_schema: {
+      type: "object",
+      properties: {
+        q0: {
+          type: "string",
+          title: "Color",
+          description: "Which color should the test banner use?",
+          oneOf: [
+            { const: "Red", title: "Red", description: "Use red." },
+            { const: "Blue", title: "Blue", description: "Use blue." },
+          ],
+        },
+        q0_custom: { type: "string", title: "Color (other)" },
+        q1: {
+          type: "array",
+          title: "Toppings",
+          description: "Which toppings should the test pizza include?",
+          items: {
+            anyOf: [
+              { const: "Cheese", title: "Cheese" },
+              { const: "Olives", title: "Olives" },
+              { const: "Mushrooms", title: "Mushrooms" },
+            ],
+          },
+        },
+        q1_custom: { type: "string", title: "Toppings (other)" },
+      },
+      required: [],
+    },
+    created_at_ms: 0,
+  };
+
+  async function openQuestions(list: PendingElicitation[]) {
+    history.replaceState(null, "", "#/approvals");
+    mount({ sessions: SESSIONS, elicitations: list });
+    await vi.waitFor(() => expect($$("[data-elicitation]")).toHaveLength(list.length));
+  }
+
+  const answers = () =>
+    requests
+      .filter((r) => r.method === "POST" && /\/elicitations\//.test(r.path))
+      .map((r) => [r.path, r.body]);
+
+  function labelWith(text: string, root: ParentNode): HTMLLabelElement {
+    const found = [...root.querySelectorAll("label")].find((l) => (l.textContent ?? "").includes(text));
+    if (!found) throw new Error(`no label "${text}"`);
+    return found as HTMLLabelElement;
+  }
+
+  test("asks one question at a time with radio/checkbox choices, then submits", async () => {
+    await openQuestions([twoQuestions]);
+    const card = $('[data-elicitation="q1"]')!;
+    expect(card.textContent).toContain("Color");
+    expect(card.textContent).toContain("1 of 2");
+    expect(buttons("Submit", card)).toHaveLength(0);
+    expect(button("Previous", card).disabled).toBe(true);
+    expect(card.querySelector("select")).toBeNull();
+    expect(card.querySelector('input[type="radio"]')).not.toBeNull();
+
+    tap(labelWith("Red", card));
+    tap(button("Next", card));
+    expect(card.textContent).toContain("Toppings");
+    expect(card.textContent).toContain("2 of 2");
+    expect(card.querySelector('input[type="checkbox"]')).not.toBeNull();
+    expect(buttons("Next", card)).toHaveLength(0);
+    expect(button("Submit", card)).not.toBeNull();
+
+    tap(labelWith("Olives", card));
+    tap(button("Submit", card));
+    await vi.waitFor(() =>
+      expect(answers()).toEqual([
+        [
+          "/api/sessions/s1/elicitations/q1",
+          { action: "accept", content: { q0: "Red", q1: ["Olives"] } },
+        ],
+      ]),
+    );
+  });
+
+  test("lets you skip with Next and go back with Previous", async () => {
+    await openQuestions([twoQuestions]);
+    const card = $('[data-elicitation="q1"]')!;
+    tap(button("Next", card));
+    tap(button("Previous", card));
+    expect(card.textContent).toContain("Color");
+    tap(button("Next", card));
+    tap(button("Submit", card));
+    await vi.waitFor(() =>
+      expect(answers()).toEqual([
+        ["/api/sessions/s1/elicitations/q1", { action: "accept", content: {} }],
+      ]),
+    );
+  });
+
+  test("uses the Other field as a free-text answer", async () => {
+    await openQuestions([twoQuestions]);
+    const card = $('[data-elicitation="q1"]')!;
+    tap(labelWith("Other", card));
+    typeInto(card.querySelector('input[type="text"]')!, "Purple");
+    tap(button("Next", card));
+    tap(button("Submit", card));
+    await vi.waitFor(() =>
+      expect(answers()).toEqual([
+        ["/api/sessions/s1/elicitations/q1", { action: "accept", content: { q0_custom: "Purple" } }],
+      ]),
+    );
+  });
+
+  test("blocks a required answer, and keeps Dismiss on every step", async () => {
+    const required: PendingElicitation = {
+      ...twoQuestions,
+      requested_schema: {
+        ...(twoQuestions.requested_schema as Record<string, unknown>),
+        required: ["q0"],
+      },
+    };
+    await openQuestions([required]);
+    const card = $('[data-elicitation="q1"]')!;
+    expect(button("Dismiss", card)).not.toBeNull();
+    tap(button("Next", card));
+    tap(button("Submit", card));
+    expect(answers()).toEqual([]);
+    expect(card.textContent).toContain("Answer");
+    expect(card.textContent).toContain("Color");
+
+    tap(button("Dismiss", card));
+    await vi.waitFor(() =>
+      expect(answers()).toEqual([["/api/sessions/s1/elicitations/q1", { action: "cancel", content: null }]]),
+    );
+  });
+
+  test("replaces the chat composer while a question is pending", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({ sessions: SESSIONS, elicitations: [twoQuestions] });
+    const chat = await vi.waitFor(() => {
+      const el = $('[data-session-chat="s1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect($('[data-elicitation="q1"]', chat)).not.toBeNull());
+    expect(chat.querySelector("textarea")).toBeNull();
+  });
+
+  test("keeps the questions and answers on the timeline item", async () => {
+    const item: TimelineItem = {
+      type: "elicitation_request",
+      request_id: "q1",
+      message: "Questions",
+      requested_schema: twoQuestions.requested_schema,
+      resolved_action: "accept",
+      resolved_content: { q0: "Red", q1: ["Olives"] },
+      ts_ms: 0,
+    };
+    history.replaceState(null, "", "#/session/s1");
+    mount({ sessions: SESSIONS, timeline: [item] });
+    const chat = await chatFor("s1");
+    await vi.waitFor(() => expect($('[data-elicitation-qa="q1"]', chat)).not.toBeNull());
+    tap($('[data-elicitation-qa="q1"]', chat)!);
+    const overlay = await vi.waitFor(() => {
+      const el = $('[data-overlay="dialog"], [data-overlay="sheet"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect(overlay.textContent).toContain("Red"));
+    expect(overlay.textContent).toContain("Olives");
+    expect(overlay.textContent).toContain("Color");
+    expect(overlay.textContent).toContain("Toppings");
   });
 });
 

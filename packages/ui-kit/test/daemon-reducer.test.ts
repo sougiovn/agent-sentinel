@@ -7,7 +7,7 @@ import { approval, room, roomMessage, session, terminal } from "./fixtures";
 type EventOf<T extends DaemonEvent["type"]> = Extract<DaemonEvent, { type: T }>;
 
 function withRoomDetail(s: DaemonState, roomId: string): RoomDetail {
-  const detail: RoomDetail = { room: room(roomId), messages: [], approvals: [] };
+  const detail: RoomDetail = { room: room(roomId), messages: [], approvals: [], elicitations: [] };
   s.rooms.push(detail.room);
   s.roomDetails[roomId] = detail;
   return detail;
@@ -96,6 +96,54 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
     reduceDaemonEvent(s, { type: "approval_requested", approval: approval("a", "r1") });
     reduceDaemonEvent(s, { type: "approval_requested", approval: approval("a", "r2") });
     expect(s.approvals.a!.map((x) => x.request_id)).toEqual(["r1", "r2"]);
+  },
+
+  elicitation_requested() {
+    const s = initialDaemonState();
+    const question = {
+      request_id: "q1",
+      session_id: "a",
+      message: "Pick one",
+      requested_schema: { type: "object", properties: {} },
+      created_at_ms: 0,
+    };
+    reduceDaemonEvent(s, { type: "elicitation_requested", elicitation: question });
+    reduceDaemonEvent(s, { type: "elicitation_requested", elicitation: question });
+    expect(s.elicitations.a!.map((x) => x.request_id)).toEqual(["q1"]);
+  },
+
+  elicitation_resolved() {
+    const s = initialDaemonState();
+    s.elicitations.a = [
+      {
+        request_id: "q1",
+        session_id: "a",
+        message: "Pick one",
+        requested_schema: { type: "object", properties: {} },
+        created_at_ms: 0,
+      },
+    ];
+    s.timelines.a = [
+      {
+        type: "elicitation_request",
+        request_id: "q1",
+        message: "Pick one",
+        requested_schema: { type: "object", properties: {} },
+        resolved_action: null,
+        ts_ms: 0,
+      },
+    ];
+    reduceDaemonEvent(s, {
+      type: "elicitation_resolved",
+      session_id: "a",
+      request_id: "q1",
+      action: "accept",
+      content: { q0: "Red" },
+    });
+    expect(s.elicitations.a).toEqual([]);
+    expect(s.timelines.a).toMatchObject([
+      { type: "elicitation_request", resolved_action: "accept", resolved_content: { q0: "Red" } },
+    ]);
   },
 
   approval_resolved() {

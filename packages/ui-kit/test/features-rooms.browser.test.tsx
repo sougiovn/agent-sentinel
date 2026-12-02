@@ -50,7 +50,7 @@ const BOTS: BotProfile[] = [
 ];
 
 function routesFor(summary: RoomSummary, messages: RoomMessage[] = []): Routes {
-  const detail: RoomDetail = { room: summary, messages, approvals: [] };
+  const detail: RoomDetail = { room: summary, messages, approvals: [], elicitations: [] };
   return {
     "GET /api/rooms": [summary],
     "GET /api/rooms/r1": detail,

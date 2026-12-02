@@ -64,7 +64,7 @@ function mount() {
           case "GET /api/rooms":
             return [ROOM];
           case "GET /api/rooms/r1":
-            return { room: ROOM, messages: [], approvals: [] } satisfies RoomDetail;
+            return { room: ROOM, messages: [], approvals: [], elicitations: [] } satisfies RoomDetail;
           case "GET /api/bots":
             return BOTS;
           case "GET /api/terminals":

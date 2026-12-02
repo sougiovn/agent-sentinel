@@ -22,6 +22,7 @@ describe("daemon state", () => {
       status: { pid: 1 } as DaemonStatus,
       sessions: [session("a")],
       approvals: [approval("a", "r1"), approval("b", "r2"), approval("a", "r3")],
+      elicitations: [],
       terminals: [terminal("t")],
       prs: [],
       tickets: [],
@@ -43,6 +44,7 @@ describe("daemon state", () => {
       session: session("a", { title: "t" }),
       timeline: [{ type: "turn_finished", stop_reason: "end_turn", ts_ms: 0 }],
       approvals: [approval("a", "r1")],
+      elicitations: [],
       queued_prompts: [],
     });
     expect(s.sessions).toHaveLength(1);
@@ -64,7 +66,7 @@ describe("daemon state", () => {
 
   test("room detail upserts the room too", () => {
     const s = initialDaemonState();
-    applyRoomDetail(s, { room: room("r"), messages: [], approvals: [] });
+    applyRoomDetail(s, { room: room("r"), messages: [], approvals: [], elicitations: [] });
     expect(s.rooms.map((r) => r.id)).toEqual(["r"]);
     expect(s.roomDetails.r).toBeDefined();
   });
