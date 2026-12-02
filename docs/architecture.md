@@ -101,6 +101,7 @@ The process that runs everything. `main.rs` parses flags, opens the store and co
 | `notify.rs` | `emit_notification` broadcasts `DaemonEvent::Notification` with its in-app `link` (`session_route`, `room_route`). `spawn_os_forwarder` turns those events into OS notifications through an `OsNotifier` (`SystemNotifier`: `mac-notification-sys` as the app's bundle id with `osascript` as fallback, `notify-send` on Linux), reading `notifications` per event and skipping while `FocusTracker` has a focused UI. A clicked macOS notification runs `open sentinel://{link}`. Because Notification Center reports clicks on the main run loop, `main.rs` runs tokio on another thread on macOS and pumps that loop (`pump_main_run_loop`) on the main thread. |
 | `remotes.rs` | `RemoteHostManager`: probes configured remote daemons and opens SSH tunnels to them. |
 | `diagnostics.rs` | Detects agent CLIs and ACP adapters, and can install an adapter. |
+| `catalog.rs` | `AgentCatalogs`: each agent's models, thinking levels and permission modes for the forms. Probes every installed ACP agent once a day through `CatalogProber` (a throwaway session), caches the result in `agent_catalogs`, and falls back to the latest session's options. |
 | `traits.rs` | The seams listed below. |
 
 #### Traits (`crates/daemon/src/traits.rs`)
@@ -138,9 +139,9 @@ Every view, the daemon client and the shell, shared by both apps. SolidJS 2 (`@s
 | `src/daemon/` | The daemon client: `client.ts` (route-checked `request`/`wsUrl`, `DaemonError`, `DaemonUnreachableError`), `endpoints.ts` (`ENDPOINTS` and `createDaemonApi`, one method per route), `events.ts` (the `/ws` stream), `state.ts` + `reducer.ts` + `store.ts` (the mirrored daemon state), `context.tsx` (`DaemonProvider` and the `use…` hooks), `connection.ts` (local and remote hosts), `recovery.ts` + `backoff.ts` (reconnecting), `version.ts` (protocol check), and `generated/` (section 6). |
 | `src/app/` | The shell: `SentinelApp.tsx` (`SentinelProviders`, `SentinelShell`), `navigation.ts` and `deep-link.ts` (view and selection in the URL hash), `route-selection.ts` (per-view selected item in the URL), `screens.tsx` (connecting, daemon error and token screens), `indicators.tsx` (connection badge, offline and protocol banners, host switcher button, Start daemon), `chips.tsx`, toasts. |
 | `src/features/` | One folder per feature: `sessions`, `chat`, `approvals`, `new-session`, `diff`, `terminal`, `prs`, `tickets`, `routines`, `repos`, `rooms`, `bots`, `settings`, `agents`, `remotes`, `palette`. `SentinelFeatures.tsx` provides the terminal drawer, bots manager and new-session overlay; `SentinelUi.tsx` puts every view in the shell and is what the apps render. |
-| `src/components/` | Primitives, overlays, bottom sheet, side drawer, split view, swipe-back view and tab pager. |
+| `src/components/` | Primitives, overlays, bottom sheet, side drawer, split view, swipe-back view and tab pager; `ListSkeleton` (placeholder rows until the first snapshot), `AgentIcon` (agent logos from `src/assets/agents/`) and `ModelEffortPicker` (model, effort and permission mode from the agent catalog). |
 | `src/hooks/` | Breakpoints (`useBreakpoint`; "wide" is Tailwind's `lg`, 64rem), media queries, `useHotkeys`, `useVisualViewport` (iOS keyboard). |
-| `src/lib/` | Formatting, markdown, mentions, timeline grouping, image resizing, swipe thresholds, device checks. |
+| `src/lib/` | Formatting, markdown, mentions, timeline grouping, image resizing, swipe thresholds, device checks; `agent-catalog.ts` (choices from the catalog) and `agent-modes.ts` (the agent's permission modes and the Shift+Tab cycle). |
 | `src/theme.css` | Theme tokens both apps import. |
 | `test/` | Vitest tests (section 7), with a fake daemon, fixtures and helpers. |
 
