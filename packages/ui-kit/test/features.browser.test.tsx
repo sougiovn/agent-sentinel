@@ -657,6 +657,102 @@ describe("questions", () => {
     );
   });
 
+  // As claude-agent-acp renders AskUserQuestion.
+  const claudeQuestion: PendingElicitation = {
+    request_id: "q1",
+    session_id: "s1",
+    message: "Which database should the service use?",
+    requested_schema: {
+      type: "object",
+      properties: {
+        question_0: {
+          type: "string",
+          title: "Database",
+          oneOf: [
+            { const: "Postgres", title: "Postgres" },
+            { const: "SQLite", title: "SQLite" },
+          ],
+        },
+        question_0_custom: { type: "string", title: "Other" },
+      },
+    },
+    created_at_ms: 0,
+  };
+
+  // As codex-acp renders request_user_input.
+  const codexQuestion: PendingElicitation = {
+    request_id: "q1",
+    session_id: "s1",
+    message: "Codex needs your input to continue.",
+    requested_schema: {
+      type: "object",
+      properties: {
+        env: {
+          type: "string",
+          title: "Which environment should I deploy to?",
+          description: "Environment",
+          oneOf: [
+            { const: "Staging", title: "Staging" },
+            { const: "None of the above", title: "None of the above" },
+          ],
+          _meta: { codex: { isOther: true, isSecret: false } },
+        },
+        env_note: {
+          type: "string",
+          title: "Additional answer or note",
+          _meta: { codex: { questionId: "env", role: "user_note", isSecret: false } },
+        },
+        token: { type: "string", title: "Deploy token", _meta: { codex: { isOther: false, isSecret: true } } },
+      },
+      required: ["env", "token"],
+    },
+    created_at_ms: 0,
+    expires_at_ms: Date.now() + 90_000,
+  };
+
+  test("answers a Claude AskUserQuestion", async () => {
+    await openQuestions([claudeQuestion]);
+    const card = $('[data-elicitation="q1"]')!;
+    expect(card.textContent).toContain("Which database should the service use?");
+    expect(card.textContent).not.toContain("1 of");
+    tap(labelWith("SQLite", card));
+    tap(button("Submit", card));
+    await vi.waitFor(() =>
+      expect(answers()).toEqual([
+        ["/api/sessions/s1/elicitations/q1", { action: "accept", content: { question_0: "SQLite" } }],
+      ]),
+    );
+  });
+
+  test("answers a Codex question with Other, a secret and a countdown", async () => {
+    await openQuestions([codexQuestion]);
+    const card = $('[data-elicitation="q1"]')!;
+    expect(card.textContent).toContain("1 of 2");
+    expect(card.textContent).not.toContain("None of the above");
+    expect(card.textContent).not.toContain("Additional answer or note");
+    expect($("[data-elicitation-countdown]", card)!.textContent).toMatch(/Expires in 1:[0-3]\d/);
+
+    tap(labelWith("Other", card));
+    typeInto(card.querySelector('input[type="text"]')!, "Local");
+    tap(button("Next", card));
+    expect(card.textContent).toContain("Deploy token");
+    tap(button("Submit", card));
+    expect(answers()).toEqual([]);
+
+    const secret = card.querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect(secret).not.toBeNull();
+    typeInto(secret, "s3cret");
+    tap(button("Submit", card));
+    await vi.waitFor(() =>
+      expect(answers()).toEqual([
+        [
+          "/api/sessions/s1/elicitations/q1",
+          { action: "accept", content: { env: "None of the above", env_note: "Local", token: "s3cret" } },
+        ],
+      ]),
+    );
+  });
+
   test("replaces the chat composer while a question is pending", async () => {
     history.replaceState(null, "", "#/session/s1");
     mount({ sessions: SESSIONS, elicitations: [twoQuestions] });
@@ -684,15 +780,24 @@ describe("questions", () => {
     const chat = await chatFor("s1");
     await vi.waitFor(() => expect($('[data-elicitation-qa="q1"]', chat)).not.toBeNull());
     tap($('[data-elicitation-qa="q1"]', chat)!);
-    const overlay = await vi.waitFor(() => {
-      const el = $('[data-overlay="dialog"], [data-overlay="sheet"]');
+    const shown = await vi.waitFor(() => {
+      // Wide screens expand the row in place, like a tool call; narrow ones open a sheet.
+      const el = wide
+        ? $('[data-elicitation-qa-inline="q1"]', chat)
+        : $('[data-overlay="dialog"], [data-overlay="sheet"]');
       expect(el).not.toBeNull();
       return el!;
     });
-    await vi.waitFor(() => expect(overlay.textContent).toContain("Red"));
-    expect(overlay.textContent).toContain("Olives");
-    expect(overlay.textContent).toContain("Color");
-    expect(overlay.textContent).toContain("Toppings");
+    if (wide) expect($('[data-overlay="dialog"], [data-overlay="sheet"]')).toBeNull();
+    await vi.waitFor(() => expect(shown.textContent).toContain("Red"));
+    expect(shown.textContent).toContain("Olives");
+    expect(shown.textContent).toContain("Color");
+    expect(shown.textContent).toContain("Toppings");
+
+    if (wide) {
+      tap($('[data-elicitation-qa="q1"]', chat)!);
+      await vi.waitFor(() => expect($('[data-elicitation-qa-inline="q1"]', chat)).toBeNull());
+    }
   });
 });
 
