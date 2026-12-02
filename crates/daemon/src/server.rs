@@ -16,11 +16,11 @@ use sentinel_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_fi
 use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_isolated_worktree};
 use sentinel_protocol::{
-    AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
-    CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus,
-    DiffScope, DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
+    AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest, CreateRoomRequest,
+    CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus, DiffScope,
+    DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
     PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest,
-    ResolveCommentRequest, RuntimeKind, SendRoomMessageRequest,
+    ResolveCommentRequest, ResolveElicitationRequest, RuntimeKind, SendRoomMessageRequest,
     SetSessionConfigOptionRequest, StageFileRequest, SyncBotFilesRequest, TerminalClientMsg,
     TerminalServerMsg, UpdateAgentConfigRequest, UpdateBotRequest, UpdateRoomRequest,
     WatchPrRequest,
@@ -31,13 +31,13 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::acp::detect_available_agents;
+use crate::catalog::AgentCatalogs;
 use crate::diagnostics::{install_acp_adapter, run_agent_diagnostics};
 use crate::engine::SentinelEngine;
 use crate::mux::MultiplexerRegistry;
 use crate::notify::FocusTracker;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
-use crate::catalog::AgentCatalogs;
 use crate::rooms::RoomManager;
 use crate::traits::{AgentRuntime, TerminalBackend, TerminalStreamEvent};
 
@@ -171,6 +171,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/hook", post(handle_hook))
         // Sessions & Approvals
         .route("/api/approvals", get(list_all_approvals))
+        .route("/api/elicitations", get(list_all_elicitations))
         .route("/api/sessions", get(list_sessions).post(create_session))
         .route("/api/sessions/{id}", get(get_session).delete(stop_session))
         .route(
@@ -181,20 +182,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/sessions/{id}/queue",
             axum::routing::delete(clear_prompt_queue),
         )
-        .route(
-            "/api/sessions/{id}/queue/drain",
-            post(drain_prompt_queue),
-        )
+        .route("/api/sessions/{id}/queue/drain", post(drain_prompt_queue))
         .route(
             "/api/sessions/{id}/queue/{queue_id}",
             axum::routing::delete(remove_queued_prompt),
         )
         .route("/api/sessions/{id}/cancel", post(cancel_turn))
         .route("/api/sessions/{id}/pause", post(pause_session))
-        .route(
-            "/api/sessions/{id}/config",
-            post(set_session_config_option),
-        )
+        .route("/api/sessions/{id}/config", post(set_session_config_option))
         .route(
             "/api/sessions/{id}/cleanup-worktree",
             post(cleanup_session_worktree),
@@ -202,6 +197,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/sessions/{id}/approvals/{request_id}",
             post(resolve_approval),
+        )
+        .route(
+            "/api/sessions/{id}/elicitations/{request_id}",
+            post(resolve_elicitation),
         )
         .route(
             "/api/sessions/{id}/promote-room",
@@ -212,16 +211,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/bots/sync-files", post(sync_bot_files))
         .route(
             "/api/bots/{id}",
-            get(get_bot)
-                .patch(update_bot)
-                .delete(delete_bot),
+            get(get_bot).patch(update_bot).delete(delete_bot),
         )
         .route("/api/rooms", get(list_rooms).post(create_room))
         .route(
             "/api/rooms/{id}",
-            get(get_room)
-                .patch(update_room)
-                .delete(delete_room),
+            get(get_room).patch(update_room).delete(delete_room),
         )
         .route("/api/rooms/{id}/members", post(add_room_member))
         .route(
@@ -247,10 +242,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/multiplexers/{name}/attach", post(attach_multiplexer))
         // Phase 2: Remote Hosts (Tailscale HTTP / SSH Tunnel)
         .route("/api/remotes", get(list_remotes).post(upsert_remote))
-        .route(
-            "/api/remotes/{id}",
-            axum::routing::delete(delete_remote),
-        )
+        .route("/api/remotes/{id}", axum::routing::delete(delete_remote))
         .route("/api/remotes/{id}/connect", post(connect_remote))
         .route("/api/remotes/{id}/disconnect", post(disconnect_remote))
         .route("/api/remotes/{id}/token", get(remote_token))
@@ -606,6 +598,17 @@ async fn list_all_approvals(
     Json(state.agents.list_all_approvals().await).into_response()
 }
 
+async fn list_all_elicitations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.agents.list_all_elicitations().await).into_response()
+}
+
 async fn create_session(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -880,9 +883,9 @@ async fn attach_multiplexer(
                 .into_response();
         }
     };
-    let cwd = body.cwd.unwrap_or_else(|| {
-        std::env::var("HOME").unwrap_or_else(|_| ".".into())
-    });
+    let cwd = body
+        .cwd
+        .unwrap_or_else(|| std::env::var("HOME").unwrap_or_else(|_| ".".into()));
     let title = match body.target.as_deref().filter(|t| !t.is_empty()) {
         Some(t) => format!("mux:{name} · {t}"),
         None => format!("mux:{name}"),
@@ -1396,6 +1399,30 @@ async fn resolve_approval(
     match state
         .agents
         .resolve_approval(&id, &request_id, req.option_id)
+        .await
+    {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn resolve_elicitation(
+    State(state): State<AppState>,
+    Path((id, request_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<ResolveElicitationRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state
+        .agents
+        .resolve_elicitation(&id, &request_id, req.action, req.content)
         .await
     {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
@@ -2359,19 +2386,23 @@ mod tests {
         assert_eq!(valid.len(), 1);
         assert_eq!(valid[0].mime_type, "image/jpeg");
 
-        assert!(validate_prompt_images(vec![PromptImage {
-            data_b64: BASE64.encode(b"hi"),
-            mime_type: "image/svg+xml".to_string(),
-            name: None,
-        }])
-        .is_err());
+        assert!(
+            validate_prompt_images(vec![PromptImage {
+                data_b64: BASE64.encode(b"hi"),
+                mime_type: "image/svg+xml".to_string(),
+                name: None,
+            }])
+            .is_err()
+        );
 
-        assert!(validate_prompt_images(vec![PromptImage {
-            data_b64: "not-valid-base64!!!".to_string(),
-            mime_type: "image/png".to_string(),
-            name: None,
-        }])
-        .is_err());
+        assert!(
+            validate_prompt_images(vec![PromptImage {
+                data_b64: "not-valid-base64!!!".to_string(),
+                mime_type: "image/png".to_string(),
+                name: None,
+            }])
+            .is_err()
+        );
 
         let too_many = (0..=MAX_PROMPT_IMAGES)
             .map(|_| PromptImage {
@@ -2387,7 +2418,10 @@ mod tests {
     fn parses_the_ui_focus_message() {
         let msg: EventsClientMsg =
             serde_json::from_str(r#"{"type":"client_state","focused":true}"#).unwrap();
-        assert!(matches!(msg, EventsClientMsg::ClientState { focused: true }));
+        assert!(matches!(
+            msg,
+            EventsClientMsg::ClientState { focused: true }
+        ));
         assert!(serde_json::from_str::<EventsClientMsg>(r#"{"type":"other"}"#).is_err());
     }
 }

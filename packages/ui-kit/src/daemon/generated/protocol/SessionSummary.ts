@@ -12,4 +12,4 @@ export type SessionSummary = { id: string, agent: AgentKind, runtime_kind: Runti
  * The agent's permission mode: the current `mode` option value once the session runs, the
  * requested one before. `None`: the agent's default (or it has no modes).
  */
-mode?: string | null, model?: string | null, effort?: string | null, native_session_id?: string | null, terminal_id?: string | null, worktree_path?: string | null, worktree_branch?: string | null, eval_cost_usd: number, eval_count: number, created_at_ms: number, updated_at_ms: number, last_error?: string | null, pending_approvals: number, queued_prompts: number, usage?: SessionUsage | null, config_options?: Array<SessionConfigOptionInfo>, };
+mode?: string | null, model?: string | null, effort?: string | null, native_session_id?: string | null, terminal_id?: string | null, worktree_path?: string | null, worktree_branch?: string | null, eval_cost_usd: number, eval_count: number, created_at_ms: number, updated_at_ms: number, last_error?: string | null, pending_approvals: number, pending_elicitations: number, queued_prompts: number, usage?: SessionUsage | null, config_options?: Array<SessionConfigOptionInfo>, };

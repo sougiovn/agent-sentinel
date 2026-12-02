@@ -8,10 +8,11 @@ use sentinel_core::bots::{discover_bot_spec_files, normalize_bot_handle};
 use sentinel_core::db::{RoomDbRow, RoomMemberDbRow, Store};
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, BotProfile, CreateBotRequest, CreateRoomRequest, DaemonEvent,
-    DeltaKind, PendingApproval, PromoteSessionToRoomRequest, RoomConcurrencyMode,
-    RoomDetail, RoomHandoffPause, RoomMemberSummary, RoomMessage, RoomSenderKind, RoomSummary,
-    SendRoomMessageRequest, SendRoomMessageResult, SessionStatus, SessionSummary,
-    SyncBotFilesRequest, SyncBotFilesResult, TimelineItem, UpdateBotRequest, UpdateRoomRequest,
+    DeltaKind, PendingApproval, PendingElicitation, PromoteSessionToRoomRequest,
+    RoomConcurrencyMode, RoomDetail, RoomHandoffPause, RoomMemberSummary, RoomMessage,
+    RoomSenderKind, RoomSummary, SendRoomMessageRequest, SendRoomMessageResult, SessionStatus,
+    SessionSummary, SyncBotFilesRequest, SyncBotFilesResult, TimelineItem, UpdateBotRequest,
+    UpdateRoomRequest,
 };
 use tokio::sync::{Mutex, broadcast};
 use tracing::{info, warn};
@@ -204,7 +205,11 @@ pub fn build_catchup_prompt(
         if !roster.is_empty() {
             out.push_str("\n<room_roster>\n");
             for (handle, name, role) in roster {
-                let marker = if handle == member_handle { " (you)" } else { "" };
+                let marker = if handle == member_handle {
+                    " (you)"
+                } else {
+                    ""
+                };
                 if role.trim().is_empty() {
                     out.push_str(&format!("- @{handle} ({name}){marker}\n"));
                 } else {
@@ -603,11 +608,19 @@ impl RoomManager {
             .into_iter()
             .filter(|a| member_session_ids.contains(&a.session_id))
             .collect();
+        let elicitations: Vec<PendingElicitation> = self
+            .agents
+            .list_all_elicitations()
+            .await
+            .into_iter()
+            .filter(|e| member_session_ids.contains(&e.session_id))
+            .collect();
 
         Ok(Some(RoomDetail {
             room: summary,
             messages,
             approvals,
+            elicitations,
         }))
     }
 
@@ -650,11 +663,7 @@ impl RoomManager {
         Ok(summary)
     }
 
-    pub async fn update_room(
-        &self,
-        room_id: &str,
-        req: UpdateRoomRequest,
-    ) -> Result<RoomSummary> {
+    pub async fn update_room(&self, room_id: &str, req: UpdateRoomRequest) -> Result<RoomSummary> {
         let mut row = self
             .store
             .get_room(room_id)?
@@ -1148,11 +1157,9 @@ impl RoomManager {
             .store
             .get_room_message_by_seq(&room.id, dispatch.trigger_seq)?
             .ok_or_else(|| anyhow!("trigger message seq={} not found", dispatch.trigger_seq))?;
-        let missed = self.store.list_room_messages_between(
-            &room.id,
-            member.last_seen_seq,
-            trigger.seq,
-        )?;
+        let missed =
+            self.store
+                .list_room_messages_between(&room.id, member.last_seen_seq, trigger.seq)?;
         let reply_target = match trigger.reply_to_msg_id.as_deref() {
             Some(rid) => self.store.get_room_message_by_id(rid)?,
             None => None,
@@ -1395,11 +1402,9 @@ impl RoomManager {
                 active.hop_count,
                 ts_ms,
             ) {
-                let _ = self.store.update_room_member_cursor(
-                    &room.id,
-                    &member.handle,
-                    saved_msg.seq,
-                );
+                let _ =
+                    self.store
+                        .update_room_member_cursor(&room.id, &member.handle, saved_msg.seq);
                 let _ = self.events.send(DaemonEvent::RoomMessageAdded {
                     room_id: room.id.clone(),
                     message: saved_msg.clone(),
@@ -1559,7 +1564,9 @@ impl RoomManager {
                 room_id: m.room_id,
                 bot_id: m.bot_id,
                 handle: m.handle.clone(),
-                name: bot.map(|b| b.name.clone()).unwrap_or_else(|| m.handle.clone()),
+                name: bot
+                    .map(|b| b.name.clone())
+                    .unwrap_or_else(|| m.handle.clone()),
                 avatar: bot
                     .map(|b| b.avatar.clone())
                     .unwrap_or_else(|| "🤖".to_string()),
@@ -1585,9 +1592,7 @@ impl RoomManager {
                     .and_then(|s| s.effort.clone())
                     .or_else(|| bot.and_then(|b| b.effort.clone())),
                 usage: sess.and_then(|s| s.usage.clone()),
-                config_options: sess
-                    .map(|s| s.config_options.clone())
-                    .unwrap_or_default(),
+                config_options: sess.map(|s| s.config_options.clone()).unwrap_or_default(),
                 pending_approvals: approvals,
             });
         }
@@ -1647,7 +1652,9 @@ fn default_color_for_agent(agent: AgentKind) -> &'static str {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use sentinel_protocol::{PromptImage, RuntimeKind, SendPromptResult, SessionDetail};
+    use sentinel_protocol::{
+        ElicitationAction, PromptImage, RuntimeKind, SendPromptResult, SessionDetail,
+    };
 
     struct MockAgentRuntime {
         store: Store,
@@ -1710,11 +1717,16 @@ mod tests {
                 session,
                 timeline,
                 approvals: Vec::new(),
+                elicitations: Vec::new(),
                 queued_prompts: Vec::new(),
             })
         }
 
         async fn list_all_approvals(&self) -> Vec<PendingApproval> {
+            Vec::new()
+        }
+
+        async fn list_all_elicitations(&self) -> Vec<PendingElicitation> {
             Vec::new()
         }
 
@@ -1774,6 +1786,16 @@ mod tests {
             Ok(())
         }
 
+        async fn resolve_elicitation(
+            &self,
+            _session_id: &str,
+            _request_id: &str,
+            _action: ElicitationAction,
+            _content: Option<serde_json::Value>,
+        ) -> Result<()> {
+            Ok(())
+        }
+
         async fn stop_session(&self, id: &str) -> Result<bool> {
             self.store.delete_session(id)
         }
@@ -1815,8 +1837,16 @@ mod tests {
             updated_at_ms: 1,
         };
         let roster = vec![
-            ("architect".into(), "Architect".into(), "Designs APIs".into()),
-            ("rust".into(), "Rust Expert".into(), "Implements backend crates".into()),
+            (
+                "architect".into(),
+                "Architect".into(),
+                "Designs APIs".into(),
+            ),
+            (
+                "rust".into(),
+                "Rust Expert".into(),
+                "Implements backend crates".into(),
+            ),
         ];
         let m1 = RoomMessage {
             room_id: "r1".into(),
@@ -2032,7 +2062,10 @@ mod tests {
         // Still only 2 dispatches because hop guard paused handoff to @arch.
         assert_eq!(mock.sent.lock().await.len(), 2);
         let detail = mgr.get_room_detail(&room.id).await.unwrap().unwrap();
-        let pause = detail.room.handoff_paused.expect("handoff should be paused");
+        let pause = detail
+            .room
+            .handoff_paused
+            .expect("handoff should be paused");
         assert_eq!(pause.pending_handles, vec!["arch"]);
 
         // 5. Human clicks Continue -> resumes @arch with hop reset to 0!
@@ -2053,12 +2086,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mock = Arc::new(MockAgentRuntime::new(store.clone()));
         let (events_tx, _) = broadcast::channel::<DaemonEvent>(64);
-        let mgr = RoomManager::new(
-            std::env::temp_dir(),
-            store.clone(),
-            mock.clone(),
-            events_tx,
-        );
+        let mgr = RoomManager::new(std::env::temp_dir(), store.clone(), mock.clone(), events_tx);
 
         let existing = mock
             .create_session(

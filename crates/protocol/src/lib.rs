@@ -220,6 +220,8 @@ pub struct SessionSummary {
     pub last_error: Option<String>,
     pub pending_approvals: usize,
     #[serde(default)]
+    pub pending_elicitations: usize,
+    #[serde(default)]
     pub queued_prompts: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<SessionUsage>,
@@ -254,6 +256,8 @@ pub struct SessionDetail {
     pub session: SessionSummary,
     pub timeline: Vec<TimelineItem>,
     pub approvals: Vec<PendingApproval>,
+    #[serde(default)]
+    pub elicitations: Vec<PendingElicitation>,
     #[serde(default)]
     pub queued_prompts: Vec<QueuedPrompt>,
 }
@@ -307,6 +311,38 @@ pub struct ResolveApprovalRequest {
     pub option_id: Option<String>,
 }
 
+/// A question an agent asked through ACP form elicitation and is waiting on.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct PendingElicitation {
+    pub request_id: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    /// The prompt shown above the form.
+    pub message: String,
+    /// The flat JSON Schema describing the form fields.
+    pub requested_schema: serde_json::Value,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationAction {
+    Accept,
+    Decline,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ResolveElicitationRequest {
+    pub action: ElicitationAction,
+    /// The form values for `accept`; must match the requested schema.
+    #[serde(default)]
+    pub content: Option<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum DeltaKind {
@@ -351,6 +387,20 @@ pub enum TimelineItem {
         options: Vec<PermissionOptionDto>,
         resolved_option_id: Option<String>,
         cancelled: bool,
+        ts_ms: i64,
+    },
+    /// An ACP form elicitation (an agent's question). `resolved_action` is `None` while it is
+    /// waiting for an answer; a daemon restart marks unanswered questions `cancel`. On accept,
+    /// `resolved_content` keeps the answers so the timeline can show them later.
+    ElicitationRequest {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_call_id: Option<String>,
+        message: String,
+        requested_schema: serde_json::Value,
+        resolved_action: Option<ElicitationAction>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolved_content: Option<serde_json::Value>,
         ts_ms: i64,
     },
     TurnFinished {
@@ -806,6 +856,17 @@ pub enum DaemonEvent {
         session_id: String,
         request_id: String,
         option_id: Option<String>,
+    },
+    ElicitationRequested {
+        elicitation: PendingElicitation,
+    },
+    ElicitationResolved {
+        session_id: String,
+        request_id: String,
+        action: ElicitationAction,
+        /// The accepted answers, so an open timeline can show them without a refetch.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<serde_json::Value>,
     },
     QueueUpdated {
         session_id: String,
@@ -1419,6 +1480,8 @@ pub struct RoomDetail {
     pub messages: Vec<RoomMessage>,
     #[serde(default)]
     pub approvals: Vec<PendingApproval>,
+    #[serde(default)]
+    pub elicitations: Vec<PendingElicitation>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1524,7 +1587,12 @@ mod tests {
         )
         .unwrap();
         match legacy_item {
-            TimelineItem::UserMessage { id, text, images, ts_ms } => {
+            TimelineItem::UserMessage {
+                id,
+                text,
+                images,
+                ts_ms,
+            } => {
                 assert_eq!(id, "u1");
                 assert_eq!(text, "legacy");
                 assert!(images.is_empty());

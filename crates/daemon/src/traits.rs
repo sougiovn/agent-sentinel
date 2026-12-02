@@ -1,8 +1,9 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use sentinel_protocol::{
-    AgentKind, CreateTerminalRequest, MultiplexerSessionInfo, PendingApproval,
-    PromptImage, SendPromptResult, SessionDetail, SessionSummary, TerminalSummary,
+    AgentKind, CreateTerminalRequest, ElicitationAction, MultiplexerSessionInfo, PendingApproval,
+    PendingElicitation, PromptImage, SendPromptResult, SessionDetail, SessionSummary,
+    TerminalSummary,
 };
 use tokio::sync::broadcast;
 
@@ -57,6 +58,7 @@ pub trait AgentRuntime: Send + Sync {
     async fn list_sessions(&self) -> Vec<SessionSummary>;
     async fn get_session(&self, id: &str) -> Option<SessionDetail>;
     async fn list_all_approvals(&self) -> Vec<PendingApproval>;
+    async fn list_all_elicitations(&self) -> Vec<PendingElicitation>;
     async fn send_prompt(
         &self,
         id: &str,
@@ -79,6 +81,13 @@ pub trait AgentRuntime: Send + Sync {
         session_id: &str,
         request_id: &str,
         option_id: Option<String>,
+    ) -> Result<()>;
+    async fn resolve_elicitation(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        action: ElicitationAction,
+        content: Option<serde_json::Value>,
     ) -> Result<()>;
     async fn stop_session(&self, id: &str) -> Result<bool>;
 }

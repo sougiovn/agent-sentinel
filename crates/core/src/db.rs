@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
-    ActivityItem, AgentKind, AgentModelCatalog, BotProfile, DraftRequest, HumanCommentRow, PendingApproval,
-    PrEventRow, PrListEntry, PrRow, PromptImage, RoomConcurrencyMode, RoomMessage,
-    RoomSenderKind, RoutineRunRow, RuntimeKind, SessionConfigOptionInfo, SessionStatus,
-    SessionSummary, SessionUsage, TicketRow, TimelineItem,
+    ActivityItem, AgentKind, AgentModelCatalog, BotProfile, DraftRequest, ElicitationAction,
+    HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptImage,
+    RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineRunRow, RuntimeKind,
+    SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TicketRow, TimelineItem,
 };
 
 pub const EVENTS_PER_PR: usize = 50;
@@ -462,7 +462,10 @@ impl Store {
 
     pub fn set_session_mode(&self, session_id: &str, mode: Option<&str>) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE sessions SET mode = ?2 WHERE session_id = ?1", params![session_id, mode])?;
+        conn.execute(
+            "UPDATE sessions SET mode = ?2 WHERE session_id = ?1",
+            params![session_id, mode],
+        )?;
         Ok(())
     }
 
@@ -614,9 +617,18 @@ impl Store {
 
     pub fn delete_session(&self, session_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM acp_events WHERE session_id = ?1", params![session_id])?;
-        conn.execute("DELETE FROM approvals WHERE session_id = ?1", params![session_id])?;
-        let n = conn.execute("DELETE FROM sessions WHERE session_id = ?1", params![session_id])?;
+        conn.execute(
+            "DELETE FROM acp_events WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        conn.execute(
+            "DELETE FROM approvals WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        let n = conn.execute(
+            "DELETE FROM sessions WHERE session_id = ?1",
+            params![session_id],
+        )?;
         Ok(n > 0)
     }
 
@@ -666,7 +678,12 @@ impl Store {
         .map_err(Into::into)
     }
 
-    pub fn append_acp_event(&self, session_id: &str, item: &TimelineItem, ts_ms: i64) -> Result<()> {
+    pub fn append_acp_event(
+        &self,
+        session_id: &str,
+        item: &TimelineItem,
+        ts_ms: i64,
+    ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let payload = serde_json::to_string(item)?;
         conn.execute(
@@ -679,7 +696,10 @@ impl Store {
     pub fn replace_acp_timeline(&self, session_id: &str, timeline: &[TimelineItem]) -> Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        tx.execute("DELETE FROM acp_events WHERE session_id = ?1", params![session_id])?;
+        tx.execute(
+            "DELETE FROM acp_events WHERE session_id = ?1",
+            params![session_id],
+        )?;
         for item in timeline {
             let payload = serde_json::to_string(item)?;
             let ts = match item {
@@ -688,6 +708,7 @@ impl Store {
                 | TimelineItem::AgentThought { ts_ms, .. }
                 | TimelineItem::ToolCall { ts_ms, .. }
                 | TimelineItem::PermissionRequest { ts_ms, .. }
+                | TimelineItem::ElicitationRequest { ts_ms, .. }
                 | TimelineItem::TurnFinished { ts_ms, .. }
                 | TimelineItem::Error { ts_ms, .. } => *ts_ms,
             };
@@ -707,7 +728,16 @@ impl Store {
         let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for raw in rows {
-            if let Ok(item) = serde_json::from_str::<TimelineItem>(&raw?) {
+            if let Ok(mut item) = serde_json::from_str::<TimelineItem>(&raw?) {
+                // A pending question has no live ACP responder after a reload, so it can only be
+                // shown as cancelled rather than left waiting forever.
+                if let TimelineItem::ElicitationRequest {
+                    resolved_action, ..
+                } = &mut item
+                    && resolved_action.is_none()
+                {
+                    *resolved_action = Some(ElicitationAction::Cancel);
+                }
                 out.push(item);
             }
         }
@@ -775,7 +805,9 @@ impl Store {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let existing: Option<String> = tx
-            .query_row("SELECT id FROM prs WHERE id = ?1", params![id], |r| r.get(0))
+            .query_row("SELECT id FROM prs WHERE id = ?1", params![id], |r| {
+                r.get(0)
+            })
             .optional()?;
         if existing.is_some() {
             tx.execute(
@@ -1040,14 +1072,21 @@ impl Store {
         for row in rows {
             let (pr_id, payload, reason) = row?;
             let item: ActivityItem = serde_json::from_str(&payload)?;
-            out.push(PendingItem { pr_id, item, reason });
+            out.push(PendingItem {
+                pr_id,
+                item,
+                reason,
+            });
         }
         Ok(out)
     }
 
     pub fn clear_pending(&self, session_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM pending_items WHERE session_id = ?1", params![session_id])?;
+        conn.execute(
+            "DELETE FROM pending_items WHERE session_id = ?1",
+            params![session_id],
+        )?;
         Ok(())
     }
 
@@ -1082,7 +1121,11 @@ impl Store {
                     |r| r.get(0),
                 )
                 .optional()?;
-            let gh_res = if resolved_inline.contains(&it.id) { 1 } else { 0 };
+            let gh_res = if resolved_inline.contains(&it.id) {
+                1
+            } else {
+                0
+            };
             let kind = serde_json::to_value(&it.kind)?
                 .as_str()
                 .unwrap_or("comment")
@@ -1324,7 +1367,10 @@ impl Store {
 
     pub fn set_ticket_pr(&self, key: &str, pr_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE tickets SET pr_id = ?2 WHERE key = ?1", params![key, pr_id])?;
+        conn.execute(
+            "UPDATE tickets SET pr_id = ?2 WHERE key = ?1",
+            params![key, pr_id],
+        )?;
         Ok(())
     }
 
@@ -1341,13 +1387,22 @@ impl Store {
 
     pub fn dismiss_ticket(&self, key: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        let n = conn.execute("UPDATE tickets SET dismissed = 1 WHERE key = ?1", params![key])?;
+        let n = conn.execute(
+            "UPDATE tickets SET dismissed = 1 WHERE key = ?1",
+            params![key],
+        )?;
         Ok(n > 0)
     }
 
     // ---- Routines ----
 
-    pub fn upsert_routine(&self, id: &str, dir: &str, name: &str, now_ms: i64) -> Result<RoutineDbRow> {
+    pub fn upsert_routine(
+        &self,
+        id: &str,
+        dir: &str,
+        name: &str,
+        now_ms: i64,
+    ) -> Result<RoutineDbRow> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
@@ -1552,7 +1607,8 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         agent,
         runtime_kind: RuntimeKind::from_str_loose(&runtime_str),
         cwd: cwd.clone(),
-        title: title.unwrap_or_else(|| format!("{} · {}", agent.display_name(), &id[..id.len().min(8)])),
+        title: title
+            .unwrap_or_else(|| format!("{} · {}", agent.display_name(), &id[..id.len().min(8)])),
         status,
         paused: paused != 0,
         mode,
@@ -1568,6 +1624,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         updated_at_ms: updated_at.unwrap_or(0),
         last_error,
         pending_approvals: pending_approvals.max(0) as usize,
+        pending_elicitations: 0,
         queued_prompts: 0,
         usage,
         config_options,
@@ -1750,7 +1807,9 @@ impl Store {
             |r| r.get(0),
         )?;
         if in_use > 0 {
-            anyhow::bail!("bot is currently a member of {in_use} room(s); remove it from rooms first");
+            anyhow::bail!(
+                "bot is currently a member of {in_use} room(s); remove it from rooms first"
+            );
         }
         let n = conn.execute("DELETE FROM bots WHERE id = ?1", params![id])?;
         Ok(n > 0)
@@ -1893,7 +1952,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn remove_room_member(&self, room_id: &str, handle: &str) -> Result<Option<RoomMemberDbRow>> {
+    pub fn remove_room_member(
+        &self,
+        room_id: &str,
+        handle: &str,
+    ) -> Result<Option<RoomMemberDbRow>> {
         let conn = self.conn.lock().unwrap();
         let existing = conn
             .prepare(
@@ -2010,11 +2073,7 @@ impl Store {
         Ok(rows)
     }
 
-    pub fn get_room_message_by_seq(
-        &self,
-        room_id: &str,
-        seq: i64,
-    ) -> Result<Option<RoomMessage>> {
+    pub fn get_room_message_by_seq(&self, room_id: &str, seq: i64) -> Result<Option<RoomMessage>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
@@ -2127,8 +2186,11 @@ mod tests {
     fn upgrades_v10_schema_additively_to_latest() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])
-            .unwrap();
+        conn.execute(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
         for (idx, sql) in MIGRATIONS[..10].iter().enumerate() {
             conn.execute_batch(sql).unwrap();
             conn.execute(
@@ -2184,7 +2246,9 @@ mod tests {
             cached_read_tokens: Some(12_000),
             cached_write_tokens: Some(2_000),
         };
-        store.update_session_usage("manual-1", &usage, 2500).unwrap();
+        store
+            .update_session_usage("manual-1", &usage, 2500)
+            .unwrap();
         let cfg_opts = vec![SessionConfigOptionInfo {
             id: "model".into(),
             name: "Model".into(),
@@ -2209,8 +2273,17 @@ mod tests {
             .unwrap()
             .expect("the session reported options");
         assert_eq!(latest, cfg_opts);
-        let other = if loaded.agent == AgentKind::Codex { AgentKind::Claude } else { AgentKind::Codex };
-        assert!(store.latest_session_config_options(other).unwrap().is_none());
+        let other = if loaded.agent == AgentKind::Codex {
+            AgentKind::Claude
+        } else {
+            AgentKind::Codex
+        };
+        assert!(
+            store
+                .latest_session_config_options(other)
+                .unwrap()
+                .is_none()
+        );
 
         store.delete_pr("github.com/a/b#1").unwrap();
         assert!(store.get_session("manual-1").unwrap().is_some());
@@ -2218,10 +2291,20 @@ mod tests {
 
         // Web Push subscription persistence
         store
-            .upsert_push_subscription("https://push.example/1", "p256dh-val", "auth-val", Some("iPhone"), 3000)
+            .upsert_push_subscription(
+                "https://push.example/1",
+                "p256dh-val",
+                "auth-val",
+                Some("iPhone"),
+                3000,
+            )
             .unwrap();
         assert_eq!(store.count_push_subscriptions().unwrap(), 1);
-        assert!(store.delete_push_subscription("https://push.example/1").unwrap());
+        assert!(
+            store
+                .delete_push_subscription("https://push.example/1")
+                .unwrap()
+        );
         assert_eq!(store.count_push_subscriptions().unwrap(), 0);
     }
 
@@ -2247,7 +2330,10 @@ mod tests {
         assert_eq!(mode("ask"), None);
         assert_eq!(mode("edit").as_deref(), Some("acceptEdits"));
         assert_eq!(mode("all").as_deref(), Some("auto"));
-        assert_eq!(store.get_bot("b1").unwrap().unwrap().mode.as_deref(), Some("acceptEdits"));
+        assert_eq!(
+            store.get_bot("b1").unwrap().unwrap().mode.as_deref(),
+            Some("acceptEdits")
+        );
     }
 
     #[test]
@@ -2278,7 +2364,12 @@ mod tests {
         let (loaded, at) = store.get_agent_catalog(AgentKind::Codex).unwrap().unwrap();
         assert_eq!(at, 20);
         assert_eq!(loaded, catalog);
-        assert!(store.get_agent_catalog(AgentKind::Claude).unwrap().is_none());
+        assert!(
+            store
+                .get_agent_catalog(AgentKind::Claude)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -2306,7 +2397,10 @@ mod tests {
         };
         store.upsert_bot(&bot).unwrap();
         assert_eq!(store.list_bots().unwrap().len(), 1);
-        assert_eq!(store.get_bot_by_slug("architect").unwrap().unwrap().id, "bot-1");
+        assert_eq!(
+            store.get_bot_by_slug("architect").unwrap().unwrap().id,
+            "bot-1"
+        );
 
         store
             .upsert_session(
@@ -2402,8 +2496,13 @@ mod tests {
             .unwrap();
 
         assert_eq!((m1.seq, m2.seq, m3.seq), (1, 2, 3));
-        store.update_room_member_cursor("room-1", "architect", 2).unwrap();
-        assert_eq!(store.list_room_members("room-1").unwrap()[0].last_seen_seq, 2);
+        store
+            .update_room_member_cursor("room-1", "architect", 2)
+            .unwrap();
+        assert_eq!(
+            store.list_room_members("room-1").unwrap()[0].last_seen_seq,
+            2
+        );
 
         let delta = store.list_room_messages_between("room-1", 0, 3).unwrap();
         assert_eq!(delta.len(), 2);
@@ -2419,7 +2518,16 @@ mod tests {
     fn handed_off_session_resumes_its_own_conversation() {
         let store = Store::open_in_memory().unwrap();
         store
-            .upsert_pr("github.com/a/b#1", "https://github.com/a/b/pull/1", AgentKind::Claude, "claude-sid", "/r", 1, None, None)
+            .upsert_pr(
+                "github.com/a/b#1",
+                "https://github.com/a/b/pull/1",
+                AgentKind::Claude,
+                "claude-sid",
+                "/r",
+                1,
+                None,
+                None,
+            )
             .unwrap();
         let s = store.get_session("claude-sid").unwrap().unwrap();
         assert_eq!(s.native_session_id.as_deref(), Some("claude-sid"));
@@ -2428,9 +2536,66 @@ mod tests {
             .update_session_runtime_state("claude-sid", "idle", false, Some("acp-native"), None, 2)
             .unwrap();
         store
-            .upsert_pr("github.com/a/b#2", "https://github.com/a/b/pull/2", AgentKind::Claude, "claude-sid", "/r", 3, None, None)
+            .upsert_pr(
+                "github.com/a/b#2",
+                "https://github.com/a/b/pull/2",
+                AgentKind::Claude,
+                "claude-sid",
+                "/r",
+                3,
+                None,
+                None,
+            )
             .unwrap();
         let s = store.get_session("claude-sid").unwrap().unwrap();
         assert_eq!(s.native_session_id.as_deref(), Some("acp-native"));
+    }
+
+    #[test]
+    fn reload_cancels_unanswered_elicitations() {
+        let store = Store::open_in_memory().unwrap();
+        let pending = TimelineItem::ElicitationRequest {
+            request_id: "q1".into(),
+            tool_call_id: None,
+            message: "Pick one".into(),
+            requested_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            resolved_action: None,
+            resolved_content: None,
+            ts_ms: 5,
+        };
+        store.append_acp_event("s1", &pending, 5).unwrap();
+        let loaded = store.load_acp_timeline("s1").unwrap();
+        match &loaded[0] {
+            TimelineItem::ElicitationRequest {
+                resolved_action, ..
+            } => assert_eq!(*resolved_action, Some(ElicitationAction::Cancel)),
+            other => panic!("expected elicitation request, got {other:?}"),
+        }
+
+        let answered = TimelineItem::ElicitationRequest {
+            request_id: "q2".into(),
+            tool_call_id: None,
+            message: "Pick one".into(),
+            requested_schema: serde_json::json!({ "type": "object", "properties": {} }),
+            resolved_action: Some(ElicitationAction::Accept),
+            resolved_content: Some(serde_json::json!({ "color": "Blue" })),
+            ts_ms: 6,
+        };
+        store.append_acp_event("s1", &answered, 6).unwrap();
+        let loaded = store.load_acp_timeline("s1").unwrap();
+        match &loaded[1] {
+            TimelineItem::ElicitationRequest {
+                resolved_action,
+                resolved_content,
+                ..
+            } => {
+                assert_eq!(*resolved_action, Some(ElicitationAction::Accept));
+                assert_eq!(
+                    resolved_content.as_ref(),
+                    Some(&serde_json::json!({ "color": "Blue" }))
+                );
+            }
+            other => panic!("expected elicitation request, got {other:?}"),
+        }
     }
 }

@@ -21,27 +21,107 @@ macro_rules! types {
 
 types!(
     // crates/protocol
-    AgentKind, RuntimeKind, SessionStatus, CreateSessionRequest,
-    SetSessionConfigOptionRequest, SessionConfigChoice,
-    SessionConfigOptionInfo, SessionUsage, SessionSummary, QueuedPrompt, SendPromptResult,
-    SessionDetail, PromptImage, PromptRequest, PermissionOptionDto, PendingApproval,
-    ResolveApprovalRequest, DeltaKind, TimelineItem, CreateTerminalRequest, TerminalSummary,
-    ItemKind, ActivityItem, PrRow, PrListEntry, WatchPrRequest, WatchPrResult, MyPr,
-    HumanCommentRow, DraftRequest, ResolveCommentRequest, PrEventRow, TicketRow, RoutineRunRow,
-    RoutineListEntry, RunRoutineResult, WorktreeEntry, RepoEntry, RepoView, RefreshResult,
-    AgentAvailability, AgentCatalogSource, AgentModelCatalog, JiraStatusInfo, RoutinesStatusInfo, DaemonStatus, DaemonEvent,
-    AgentDiagnostic, UpdateAgentConfigRequest, InstallAdapterResult, MultiplexerSessionInfo,
-    MultiplexerInfo, AttachMultiplexerRequest, RemoteTransport, RemoteHostConfig,
-    RemoteHostStatus, DiffScope, DiffFileSummary, DiffLine, DiffHunk, FileDiffDetail,
-    SessionDiffSummary, StageFileRequest, PushVapidInfo, PushSubscribeRequest,
-    PushUnsubscribeRequest, PushTestResult, TerminalServerMsg, TerminalClientMsg, EventsClientMsg,
-    RoomConcurrencyMode, RoomSenderKind, BotProfile, CreateBotRequest, UpdateBotRequest,
-    SyncBotFilesRequest, SyncBotFilesResult, RoomMemberSummary, RoomMessage, RoomHandoffPause,
-    RoomSummary, RoomDetail, CreateRoomRequest, UpdateRoomRequest, AddRoomMemberRequest,
-    SendRoomMessageRequest, SendRoomMessageResult, PromoteSessionToRoomRequest,
+    AgentKind,
+    RuntimeKind,
+    SessionStatus,
+    CreateSessionRequest,
+    SetSessionConfigOptionRequest,
+    SessionConfigChoice,
+    SessionConfigOptionInfo,
+    SessionUsage,
+    SessionSummary,
+    QueuedPrompt,
+    SendPromptResult,
+    SessionDetail,
+    PromptImage,
+    PromptRequest,
+    PermissionOptionDto,
+    PendingApproval,
+    PendingElicitation,
+    ElicitationAction,
+    ResolveApprovalRequest,
+    ResolveElicitationRequest,
+    DeltaKind,
+    TimelineItem,
+    CreateTerminalRequest,
+    TerminalSummary,
+    ItemKind,
+    ActivityItem,
+    PrRow,
+    PrListEntry,
+    WatchPrRequest,
+    WatchPrResult,
+    MyPr,
+    HumanCommentRow,
+    DraftRequest,
+    ResolveCommentRequest,
+    PrEventRow,
+    TicketRow,
+    RoutineRunRow,
+    RoutineListEntry,
+    RunRoutineResult,
+    WorktreeEntry,
+    RepoEntry,
+    RepoView,
+    RefreshResult,
+    AgentAvailability,
+    AgentCatalogSource,
+    AgentModelCatalog,
+    JiraStatusInfo,
+    RoutinesStatusInfo,
+    DaemonStatus,
+    DaemonEvent,
+    AgentDiagnostic,
+    UpdateAgentConfigRequest,
+    InstallAdapterResult,
+    MultiplexerSessionInfo,
+    MultiplexerInfo,
+    AttachMultiplexerRequest,
+    RemoteTransport,
+    RemoteHostConfig,
+    RemoteHostStatus,
+    DiffScope,
+    DiffFileSummary,
+    DiffLine,
+    DiffHunk,
+    FileDiffDetail,
+    SessionDiffSummary,
+    StageFileRequest,
+    PushVapidInfo,
+    PushSubscribeRequest,
+    PushUnsubscribeRequest,
+    PushTestResult,
+    TerminalServerMsg,
+    TerminalClientMsg,
+    EventsClientMsg,
+    RoomConcurrencyMode,
+    RoomSenderKind,
+    BotProfile,
+    CreateBotRequest,
+    UpdateBotRequest,
+    SyncBotFilesRequest,
+    SyncBotFilesResult,
+    RoomMemberSummary,
+    RoomMessage,
+    RoomHandoffPause,
+    RoomSummary,
+    RoomDetail,
+    CreateRoomRequest,
+    UpdateRoomRequest,
+    AddRoomMemberRequest,
+    SendRoomMessageRequest,
+    SendRoomMessageResult,
+    PromoteSessionToRoomRequest,
     // crates/core/src/config.rs
-    SentinelConfig, EvaluatorConfig, AgentCmdConfig, AgentsConfig, SpawnConfig, NewWatchConfig,
-    JiraConfig, RoutinesConfig, NotificationsConfig,
+    SentinelConfig,
+    EvaluatorConfig,
+    AgentCmdConfig,
+    AgentsConfig,
+    SpawnConfig,
+    NewWatchConfig,
+    JiraConfig,
+    RoutinesConfig,
+    NotificationsConfig,
 );
 
 const HEADER: &str = "// Generated from crates/protocol and crates/core/src/config.rs. Do not edit.\n// Regenerate: UPDATE_BINDINGS=1 cargo test -p sentinel-core --test bindings\n";
@@ -65,7 +145,11 @@ fn read_dir_files(dir: &Path) -> BTreeMap<String, String> {
             if p.is_dir() {
                 walk(base, &p, out);
             } else {
-                let rel = p.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                let rel = p
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 out.insert(rel, fs::read_to_string(&p).unwrap());
             }
         }
@@ -120,7 +204,12 @@ fn typescript_protocol_is_current() {
         .iter()
         .filter(|(n, b)| current.get(*n) != Some(*b))
         .map(|(n, _)| n.as_str())
-        .chain(current.keys().filter(|n| !generated.contains_key(*n)).map(String::as_str))
+        .chain(
+            current
+                .keys()
+                .filter(|n| !generated.contains_key(*n))
+                .map(String::as_str),
+        )
         .collect();
     assert!(
         stale.is_empty(),
@@ -141,7 +230,11 @@ fn every_public_type_is_exported() {
         .filter_map(|l| {
             l.strip_prefix("pub struct ")
                 .or_else(|| l.strip_prefix("pub enum "))
-                .map(|rest| rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap())
+                .map(|rest| {
+                    rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .next()
+                        .unwrap()
+                })
         })
         .collect();
     let exported: BTreeSet<&str> = EXPORTED.iter().copied().collect();
