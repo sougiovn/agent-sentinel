@@ -20,7 +20,7 @@ phone / laptop ──HTTPS──▶ reverse proxy (tailscale serve, Caddy, nginx
 Read this before exposing anything.
 
 - **The daemon only binds loopback.** It refuses a `--listen` address other than `127.0.0.1`/`::1`. Anything that reaches it from another machine goes through a proxy you run.
-- **Whoever has the token controls the agents.** The HTTP API starts agent sessions, answers their permission requests and opens terminals. An agent in `auto_all` permission mode runs commands without asking. So a leaked token means command execution on the server as your user.
+- **Whoever has the token controls the agents.** The HTTP API starts agent sessions, answers their permission requests and opens terminals. An agent in a permissive mode of its own (Claude Code's `auto` or `bypassPermissions`) runs commands without asking. So a leaked token means command execution on the server as your user.
 - **A token is always required unless you opt out.** With `--listen` and no `--token`, the daemon generates one at start and writes it to `$SENTINEL_HOME/daemon-connection.json` (mode `0600`). On a server, pass a fixed `--token` (or `SENTINEL_DAEMON_TOKEN`) so the URL you saved on your phone survives restarts. `--no-auth` turns the check off; use it only behind a proxy that authenticates every request itself.
 - **The token is accepted as `?token=` as well as `Authorization: Bearer`.** The PWA and WebSockets use the query form, so the token can end up in proxy access logs and browser history. Keep the proxy private to your tailnet or your own users, and don't turn on request logging with full URLs.
 - **The Unix socket has no token.** `sentinel.sock` is `0600`; anyone who can open it already runs as you.

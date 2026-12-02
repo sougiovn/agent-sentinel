@@ -6,14 +6,13 @@ import { useDaemon } from "../../daemon/context";
 import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
 import { usePlatform } from "../../platform";
 import { useFeatures } from "../context";
-import { PERMISSION_MODES, useSessionControls } from "./StatusLine";
+import { useSessionControls } from "./StatusLine";
 import {
   agentShortName,
   contextUsagePercent,
   folderName,
   formatCost,
   formatTokenCount,
-  permissionModeLabel,
 } from "../../lib/format";
 
 function message(err: unknown): string {
@@ -90,30 +89,57 @@ export function DrawerTriggerButton(props: { percent: number | null; onClick: ()
   );
 }
 
+/** Buttons for each of the agent's permission modes; a note when the agent has none. */
+export function AgentModeChoices(props: {
+  option: SessionConfigOptionInfo | null;
+  disabled?: boolean;
+  onPick: (value: string) => void;
+  label: string;
+  compact?: boolean;
+}) {
+  return (
+    <Show
+      when={props.option}
+      fallback={<p class="text-xs text-muted-foreground">This agent has no permission modes; it asks for every tool it needs.</p>}
+    >
+      {(opt) => (
+        <div role="group" aria-label={props.label} class="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+          <For each={opt().options} keyed={(c) => c.value}>
+            {(choice) => (
+              <button
+                type="button"
+                data-agent-mode={choice().value}
+                aria-pressed={opt().current_value === choice().value ? "true" : "false"}
+                disabled={props.disabled}
+                title={choice().description ?? undefined}
+                onClick={() => opt().current_value !== choice().value && props.onPick(choice().value)}
+                class={[
+                  "cursor-pointer touch-manipulation border font-semibold transition-colors disabled:opacity-50",
+                  props.compact ? "rounded-lg py-1.5 text-[11px]" : "rounded-xl py-2.5 text-xs",
+                  opt().current_value === choice().value
+                    ? "border-primary bg-accent text-foreground"
+                    : "border-border bg-background text-muted-foreground hover:text-foreground active:text-foreground",
+                ].join(" ")}
+              >
+                {choice().name}
+              </button>
+            )}
+          </For>
+        </div>
+      )}
+    </Show>
+  );
+}
+
 export function PermissionModePicker(props: { session: SessionSummary }) {
   const controls = useSessionControls(() => props.session);
   return (
-    <div role="group" aria-label="Permission mode" class="grid grid-cols-3 gap-1.5">
-      <For each={PERMISSION_MODES}>
-        {(mode) => (
-          <button
-            type="button"
-            data-permission-mode={mode}
-            aria-pressed={props.session.permission_mode === mode ? "true" : "false"}
-            disabled={controls.modeBusy() || props.session.status === "exited"}
-            onClick={() => void controls.setMode(mode)}
-            class={[
-              "cursor-pointer touch-manipulation rounded-xl border py-2.5 text-xs font-semibold transition-colors disabled:opacity-50",
-              props.session.permission_mode === mode
-                ? "border-primary bg-accent text-foreground"
-                : "border-border bg-background text-muted-foreground hover:text-foreground active:text-foreground",
-            ].join(" ")}
-          >
-            {permissionModeLabel(mode)}
-          </button>
-        )}
-      </For>
-    </div>
+    <AgentModeChoices
+      label="Permission mode"
+      option={controls.mode()}
+      disabled={controls.configBusyId() !== null || props.session.status === "exited"}
+      onPick={controls.setMode}
+    />
   );
 }
 

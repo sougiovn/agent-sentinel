@@ -45,7 +45,6 @@ import type {
   SessionDetail,
   SessionDiffSummary,
   SessionSummary,
-  SetPermissionModeRequest,
   SetSessionConfigOptionRequest,
   StageFileRequest,
   SyncBotFilesRequest,
@@ -65,15 +64,15 @@ type WithDefaults<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
 
 export type CreateSessionBody = WithDefaults<
   CreateSessionRequest,
-  "runtime_kind" | "permission_mode" | "isolate_worktree"
+  "runtime_kind" | "mode" | "isolate_worktree"
 >;
 export type PromptBody = WithDefaults<PromptRequest, "text">;
 export type CreateTerminalBody = WithDefaults<CreateTerminalRequest, "cols" | "rows">;
-export type WatchPrBody = WithDefaults<WatchPrRequest, "include_existing" | "start_now">;
+export type WatchPrBody = WithDefaults<WatchPrRequest, "include_existing" | "start_now" | "mode">;
 export type RemoteHostBody = WithDefaults<RemoteHostConfig, "transport" | "remotePort">;
 export type CreateBotBody = WithDefaults<
   CreateBotRequest,
-  "avatar" | "color" | "permission_mode" | "role" | "can_edit" | "instructions_md"
+  "avatar" | "color" | "mode" | "role" | "can_edit" | "instructions_md"
 >;
 export type SyncBotFilesBody = WithDefaults<SyncBotFilesRequest, "overwrite_existing">;
 export type CreateRoomBody = WithDefaults<
@@ -151,7 +150,6 @@ export const ENDPOINTS = {
   removeQueuedPrompt: ["DELETE", "/api/sessions/{id}/queue/{queue_id}"],
   cancelTurn: ["POST", "/api/sessions/{id}/cancel"],
   pauseSession: ["POST", "/api/sessions/{id}/pause"],
-  setPermissionMode: ["POST", "/api/sessions/{id}/permission-mode"],
   setSessionConfigOption: ["POST", "/api/sessions/{id}/config"],
   cleanupWorktree: ["POST", "/api/sessions/{id}/cleanup-worktree"],
 
@@ -295,8 +293,6 @@ export function createDaemonApi(client: DaemonClient) {
     cancelTurn: (id: string): Promise<OkResult> => call(E.cancelTurn, { params: { id } }),
     pauseSession: (id: string, paused: boolean): Promise<OkResult> =>
       call(E.pauseSession, { params: { id }, body: { paused } satisfies PauseBody }),
-    setPermissionMode: (id: string, body: SetPermissionModeRequest): Promise<OkResult> =>
-      call(E.setPermissionMode, { params: { id }, body }),
     setSessionConfigOption: (id: string, body: SetSessionConfigOptionRequest): Promise<SessionSummary> =>
       call(E.setSessionConfigOption, { params: { id }, body }),
     cleanupWorktree: (id: string): Promise<CleanupWorktreeResult> => call(E.cleanupWorktree, { params: { id } }),

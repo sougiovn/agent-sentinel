@@ -107,7 +107,7 @@ The process that runs everything. `main.rs` parses flags, opens the store and co
 
 | Trait | Purpose | Implementations |
 | --- | --- | --- |
-| `AgentRuntime` | Create and list agent sessions, send prompts and manage the per-session queue, cancel, pause, permission mode, ACP config options, resolve approvals, stop. Used by the engine and the room manager so they do not depend on ACP details. | `AcpRuntimeManager` (`acp.rs`) |
+| `AgentRuntime` | Create and list agent sessions, send prompts and manage the per-session queue, cancel, pause, ACP config options (the agent's permission mode among them), resolve approvals, stop. Used by the engine and the room manager so they do not depend on ACP details. | `AcpRuntimeManager` (`acp.rs`) |
 | `TerminalBackend` | Spawn, list, snapshot, subscribe to output, write input, resize and kill interactive terminals. | `EmbeddedGhosttyBackend` (`pty.rs`) |
 | `MultiplexerPowerUp` | Detect an external multiplexer, list its sessions, and produce the command that attaches to one (`attach_command`). `supports_embed_attach` says whether that command can run inside an embedded terminal. | `RexPowerUp`, `HerdrPowerUp`, `HcPowerUp`, `TmuxPowerUp` (`mux.rs`) |
 
@@ -205,11 +205,8 @@ Jira follows the same pattern (`poll_jira` creates a session for a picked ticket
 
 ### 3.3 Approval request
 
-1. During a turn the agent sends an ACP `session/request_permission` request. `handle_permission_request` reads the session's `permission_mode`:
-   - `auto_all` picks an allow option immediately.
-   - `auto_edit` auto-approves read and edit tool calls and asks for the rest.
-   - `ask` always asks.
-2. When asking, the daemon stores a `PendingApproval` in the session state with a oneshot responder, appends a `PermissionRequest` timeline item, saves the approval to the `approvals` table, sets the status to `WaitingApproval`, and emits `TimelineItem`, `ApprovalRequested` and `SessionUpdated`. The ACP request stays open and the agent waits.
+1. During a turn the agent sends an ACP `session/request_permission` request; its own permission mode (an ACP config option) decides when. Sentinel never answers one itself.
+2. The daemon stores a `PendingApproval` in the session state with a oneshot responder, appends a `PermissionRequest` timeline item, saves the approval to the `approvals` table, sets the status to `WaitingApproval`, and emits `TimelineItem`, `ApprovalRequested` and `SessionUpdated`. The ACP request stays open and the agent waits.
 3. `emit_notification` broadcasts `Notification { event: "approvalNeeded" }`. `WebPushService` forwards it as a Web Push message, and the OS forwarder in `notify.rs` sends an OS notification if `notifications` allows it and no UI window is focused.
 4. The user picks one of the agent's options, or Deny: `POST /api/sessions/{id}/approvals/{request_id}` with an option id (or `null` to cancel). The UI only offers option ids the agent sent, since any other id reaches the agent as a cancellation while the timeline records it as chosen; it adds a Deny (`null`) only when the agent offered no reject option. `AgentRuntime::resolve_approval` marks the timeline item, updates `approvals`, sends the choice through the oneshot responder to the waiting ACP handler, and emits `ApprovalResolved` and `SessionUpdated`. `GET /api/approvals` lists everything pending across sessions.
 
@@ -266,6 +263,8 @@ The same axum router (`build_router`) is served on two listeners.
 | 12 | `push_subscriptions` table. |
 | 13 | `sessions.usage_json` (token usage). |
 | 14 | `sessions.config_options_json`; tables `bots`, `rooms`, `room_members`, `room_messages` (+ index `room_messages_room_ts`). |
+| 15 | `agent_catalogs` table (each agent's probed models, thinking levels and modes). |
+| 16 | `sessions.mode` and `bots.mode`: the agent's own permission mode, filled from `permission_mode` (`auto_edit` → `acceptEdits`, `auto_all` → `auto`), which is no longer used. |
 
 Sessions created by a PR watch, a ticket or a routine are pruned when their owner row goes away; sessions with `manual = 1` survive.
 

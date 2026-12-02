@@ -17,7 +17,10 @@ export function ModelEffortPicker(props: {
   effort: string;
   onModel: (value: string) => void;
   onEffort: (value: string) => void;
-  /** Prefix for the two select ids (`{id}-model`, `{id}-effort`). */
+  /** The agent's permission mode; the mode select shows only when `onMode` is given. */
+  mode?: string;
+  onMode?: (value: string) => void;
+  /** Prefix for the select ids (`{id}-model`, `{id}-effort`, `{id}-mode`). */
   id: string;
   defaultValue?: string;
   disabled?: boolean;
@@ -32,6 +35,7 @@ export function ModelEffortPicker(props: {
   const models = createMemo(() => choicesWithCurrent(catalog().models, props.model, isDefault(props.model)));
   const efforts = createMemo(() => effortChoices(catalog(), props.model));
   const effortList = createMemo(() => choicesWithCurrent(efforts(), props.effort, isDefault(props.effort)));
+  const modeList = createMemo(() => choicesWithCurrent(catalog().modes, props.mode ?? "", isDefault(props.mode ?? "")));
   const selected = (list: () => ReturnType<typeof models>, v: string) =>
     isDefault(v) ? dflt() : (findChoice(list(), v)?.value ?? v);
   const defaultLabel = (value: string | null | undefined, list: () => ReturnType<typeof models>) => {
@@ -96,11 +100,36 @@ export function ModelEffortPicker(props: {
     </Show>
   );
 
+  // Agents without modes (none reported) leave it out: they ask for every tool.
+  const modeField = (
+    <Show when={props.onMode && modeList().length > 0}>
+      <div>
+        <label for={`${props.id}-mode`} class={LABEL_CLS}>
+          Permission mode
+        </label>
+        <select
+          id={`${props.id}-mode`}
+          data-mode-picker={props.agent}
+          value={selected(modeList, props.mode ?? "")}
+          disabled={props.disabled}
+          onChange={(e) => props.onMode?.(e.currentTarget.value)}
+          class={INPUT_CLS}
+        >
+          <option value={dflt()}>{defaultLabel(catalog().default_mode, modeList)}</option>
+          <For each={modeList()} keyed={(c) => c.value}>
+            {(c) => <option value={c().value}>{c().name}</option>}
+          </For>
+        </select>
+      </div>
+    </Show>
+  );
+
   return (
-    <Show when={!props.bare} fallback={<>{modelField}{effortField}</>}>
+    <Show when={!props.bare} fallback={<>{modelField}{effortField}{modeField}</>}>
       <div class="grid gap-3 sm:grid-cols-2">
         {modelField}
         {effortField}
+        {modeField}
       </div>
     </Show>
   );

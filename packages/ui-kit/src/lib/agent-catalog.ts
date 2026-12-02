@@ -10,6 +10,8 @@ export function catalogFor(catalogs: AgentModelCatalog[], agent: AgentKind | str
       efforts_by_model: {},
       efforts: [],
       default_effort: null,
+      modes: [],
+      default_mode: null,
       source: "none",
       updated_at_ms: null,
       probing: false,

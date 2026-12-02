@@ -17,7 +17,11 @@ default_model?: string | null,
 /**
  * Thinking levels per model `value`; a model missing here offers `efforts`.
  */
-efforts_by_model: { [key in string]: Array<SessionConfigChoice> }, efforts: Array<SessionConfigChoice>, default_effort?: string | null, source: AgentCatalogSource, updated_at_ms?: number | null, 
+efforts_by_model: { [key in string]: Array<SessionConfigChoice> }, efforts: Array<SessionConfigChoice>, default_effort?: string | null, 
+/**
+ * The agent's permission modes (its ACP `mode` option), and the one a session starts in.
+ */
+modes: Array<SessionConfigChoice>, default_mode?: string | null, source: AgentCatalogSource, updated_at_ms?: number | null, 
 /**
  * A probe is running; an `agent_catalogs_changed` event follows when it ends.
  */

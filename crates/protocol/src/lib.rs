@@ -74,30 +74,13 @@ impl RuntimeKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionMode {
-    #[default]
-    Ask,
-    AutoEdit,
-    AutoAll,
-}
-
-impl PermissionMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ask => "ask",
-            Self::AutoEdit => "auto_edit",
-            Self::AutoAll => "auto_all",
-        }
-    }
-
-    pub fn from_str_loose(s: &str) -> Self {
-        match s {
-            "auto_edit" => Self::AutoEdit,
-            "auto_all" => Self::AutoAll,
-            _ => Self::Ask,
-        }
+/// The agent mode that replaces one of Sentinel's former permission modes (`ask`, `auto_edit`,
+/// `auto_all`), for bot files and rows written before agents' own modes were used.
+pub fn agent_mode_from_legacy_permission_mode(value: &str) -> Option<&'static str> {
+    match value.trim() {
+        "auto_edit" => Some("acceptEdits"),
+        "auto_all" => Some("auto"),
+        _ => None,
     }
 }
 
@@ -123,8 +106,8 @@ pub struct CreateSessionRequest {
     #[ts(optional, as = "Option<RuntimeKind>")]
     pub runtime_kind: RuntimeKind,
     #[serde(default)]
-    #[ts(optional, as = "Option<PermissionMode>")]
-    pub permission_mode: PermissionMode,
+    /// The agent's own permission mode (an ACP `mode` option value); `None` keeps its default.
+    pub mode: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
@@ -134,12 +117,6 @@ pub struct CreateSessionRequest {
     pub isolate_worktree: bool,
     #[serde(default)]
     pub worktree_branch: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(optional_fields = nullable)]
-pub struct SetPermissionModeRequest {
-    pub permission_mode: PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -227,7 +204,9 @@ pub struct SessionSummary {
     pub title: String,
     pub status: SessionStatus,
     pub paused: bool,
-    pub permission_mode: PermissionMode,
+    /// The agent's permission mode: the current `mode` option value once the session runs, the
+    /// requested one before. `None`: the agent's default (or it has no modes).
+    pub mode: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub native_session_id: Option<String>,
@@ -518,6 +497,9 @@ pub struct WatchPrRequest {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// The new session's permission mode (an agent `mode` value); `None` keeps the agent's default.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -738,6 +720,10 @@ pub struct AgentModelCatalog {
     pub efforts_by_model: BTreeMap<String, Vec<SessionConfigChoice>>,
     pub efforts: Vec<SessionConfigChoice>,
     pub default_effort: Option<String>,
+    /// The agent's permission modes (its ACP `mode` option), and the one a session starts in.
+    #[serde(default)]
+    pub modes: Vec<SessionConfigChoice>,
+    pub default_mode: Option<String>,
     pub source: AgentCatalogSource,
     pub updated_at_ms: Option<i64>,
     /// A probe is running; an `agent_catalogs_changed` event follows when it ends.
@@ -1218,8 +1204,9 @@ pub struct BotProfile {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    #[serde(default)]
-    pub permission_mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The agent's own permission mode (an ACP `mode` option value); `None` keeps its default.
+    pub mode: Option<String>,
     #[serde(default)]
     pub role: String,
     #[serde(default = "default_true")]
@@ -1263,8 +1250,8 @@ pub struct CreateBotRequest {
     #[serde(default)]
     pub effort: Option<String>,
     #[serde(default)]
-    #[ts(optional, as = "Option<PermissionMode>")]
-    pub permission_mode: PermissionMode,
+    /// The agent's own permission mode (an ACP `mode` option value); `None` keeps its default.
+    pub mode: Option<String>,
     #[serde(default)]
     #[ts(optional, as = "Option<String>")]
     pub role: String,
@@ -1295,7 +1282,7 @@ pub struct UpdateBotRequest {
     #[serde(default)]
     pub effort: Option<Option<String>>,
     #[serde(default)]
-    pub permission_mode: Option<PermissionMode>,
+    pub mode: Option<Option<String>>,
     #[serde(default)]
     pub role: Option<String>,
     #[serde(default)]
@@ -1340,7 +1327,8 @@ pub struct RoomMemberSummary {
     pub last_seen_seq: i64,
     pub joined_at_ms: i64,
     pub status: SessionStatus,
-    pub permission_mode: PermissionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

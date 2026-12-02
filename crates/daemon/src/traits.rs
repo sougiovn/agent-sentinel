@@ -1,7 +1,7 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use sentinel_protocol::{
-    AgentKind, CreateTerminalRequest, MultiplexerSessionInfo, PendingApproval, PermissionMode,
+    AgentKind, CreateTerminalRequest, MultiplexerSessionInfo, PendingApproval,
     PromptImage, SendPromptResult, SessionDetail, SessionSummary, TerminalSummary,
 };
 use tokio::sync::broadcast;
@@ -47,7 +47,7 @@ pub trait AgentRuntime: Send + Sync {
         agent: AgentKind,
         cwd: String,
         title: Option<String>,
-        permission_mode: PermissionMode,
+        mode: Option<String>,
         model: Option<String>,
         effort: Option<String>,
         worktree_path: Option<String>,
@@ -68,7 +68,6 @@ pub trait AgentRuntime: Send + Sync {
     async fn drain_prompt_queue(&self, session_id: &str) -> Result<bool>;
     async fn cancel_turn(&self, id: &str) -> Result<()>;
     async fn set_paused(&self, id: &str, paused: bool) -> Result<()>;
-    async fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<()>;
     async fn set_config_option(
         &self,
         id: &str,

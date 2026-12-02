@@ -21,7 +21,7 @@ function config(): SentinelConfig {
     spawn: { layout: "tiled", maxPanesPerTab: 4, maxConcurrent: 0, busyTimeoutMin: 60, startTimeoutSec: 300, sessionName: "sentinel" },
     fixPromptTemplate: "fix {{pr}}",
     introPromptTemplate: "hi",
-    newWatch: { onlyMine: true, repoRoots: ["~/work"], model: "", effort: "", startNow: false, includeExisting: false },
+    newWatch: { onlyMine: true, repoRoots: ["~/work"], model: "", effort: "", agentMode: "", startNow: false, includeExisting: false },
     jira: {
       enabled: false,
       command: "acli",
@@ -31,6 +31,7 @@ function config(): SentinelConfig {
       cwd: "",
       model: "",
       effort: "",
+      agentMode: "",
       mode: "pr-watch",
       transitionTo: "",
       reviewStatus: "",
@@ -39,7 +40,7 @@ function config(): SentinelConfig {
       finalStatuses: [],
       promptTemplate: "",
     },
-    routines: { enabled: true, tickSec: 30, session: "new", overlap: "skip", model: "", effort: "", promptTemplate: "" },
+    routines: { enabled: true, tickSec: 30, session: "new", overlap: "skip", model: "", effort: "", agentMode: "", promptTemplate: "" },
     notifications: { enabled: true, method: "osascript", events: { approval: true, error: false } },
     remotes: [],
   };
@@ -195,7 +196,7 @@ describe("config fields", () => {
     };
     walk(cfg as unknown as Record<string, unknown>, "");
     // A model/effort pair is one field that edits both paths.
-    const paths = new Set(CONFIG_FIELDS.flatMap((f) => (f.effortPath ? [f.path, f.effortPath] : [f.path])));
+    const paths = new Set(CONFIG_FIELDS.flatMap((f) => [f.path, f.effortPath, f.modePath].filter((p): p is string => Boolean(p))));
     expect(leaves.filter((p) => !paths.has(p))).toEqual([]);
     expect(paths.has("notifications.events")).toBe(true);
   });

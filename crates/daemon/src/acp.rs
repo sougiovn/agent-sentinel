@@ -7,7 +7,7 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, ImageContent, InitializeRequest, LoadSessionRequest, Meta,
-    NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+    NewSessionRequest, PromptRequest, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
     SessionConfigKind, SessionConfigOption as AcpConfigOption, SessionConfigOptionCategory,
     SessionConfigSelectOptions, SessionId as AcpSessionId, SessionNotification, SessionUpdate,
@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use sentinel_core::config::SentinelConfig;
 use sentinel_core::db::Store;
 use sentinel_protocol::{
-    AgentAvailability, AgentKind, DaemonEvent, DeltaKind, PendingApproval, PermissionMode,
+    AgentAvailability, AgentKind, DaemonEvent, DeltaKind, PendingApproval,
     PermissionOptionDto, PromptImage, QueuedPrompt, RuntimeKind, SendPromptResult,
     SessionConfigChoice, SessionConfigOptionInfo, SessionDetail, SessionStatus, SessionSummary,
     SessionUsage, TimelineItem,
@@ -478,7 +478,7 @@ impl AgentRuntime for AcpRuntimeManager {
         agent: AgentKind,
         cwd: String,
         title: Option<String>,
-        permission_mode: PermissionMode,
+        mode: Option<String>,
         model: Option<String>,
         effort: Option<String>,
         worktree_path: Option<String>,
@@ -502,7 +502,7 @@ impl AgentRuntime for AcpRuntimeManager {
             RuntimeKind::Acp,
             &cwd,
             Some(&resolved_title),
-            permission_mode,
+            mode.as_deref(),
             model.as_deref(),
             effort.as_deref(),
             worktree_path.as_deref(),
@@ -519,7 +519,7 @@ impl AgentRuntime for AcpRuntimeManager {
             title: resolved_title,
             status: SessionStatus::Starting,
             paused: false,
-            permission_mode,
+            mode,
             model,
             effort,
             native_session_id: None,
@@ -554,22 +554,6 @@ impl AgentRuntime for AcpRuntimeManager {
         all
     }
 
-    async fn set_permission_mode(&self, id: &str, mode: PermissionMode) -> Result<()> {
-        self.store.set_session_permission_mode(id, mode)?;
-        if let Some(managed) = self.sessions.read().await.get(id) {
-            let mut st = managed.state.lock().await;
-            st.summary.permission_mode = mode;
-            st.summary.updated_at_ms = now_ms();
-            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
-                session: st.summary.clone(),
-            });
-        } else if let Some(summary) = self.store.get_session(id)? {
-            let _ = self
-                .daemon_events
-                .send(DaemonEvent::SessionUpdated { session: summary });
-        }
-        Ok(())
-    }
 
     async fn set_config_option(
         &self,
@@ -893,39 +877,7 @@ async fn handle_permission_request(
     store: &Store,
     events: &broadcast::Sender<DaemonEvent>,
 ) {
-    let perm_mode = target.state.lock().await.summary.permission_mode;
-
-    // Honor per-session permission policy (`AutoAll` / `AutoEdit`) automatically.
-    let auto_approve = match perm_mode {
-        PermissionMode::AutoAll => true,
-        PermissionMode::AutoEdit => {
-            let kind_dbg = format!("{:?}", request.tool_call.fields.kind).to_lowercase();
-            kind_dbg.contains("edit") || kind_dbg.contains("read")
-        }
-        PermissionMode::Ask => false,
-    };
-
-    if auto_approve {
-        let chosen = [
-            PermissionOptionKind::AllowOnce,
-            PermissionOptionKind::AllowAlways,
-        ]
-        .iter()
-        .find_map(|kind| {
-            request
-                .options
-                .iter()
-                .find(|opt| opt.kind == *kind)
-                .map(|opt| opt.option_id.clone())
-        });
-        let outcome = match chosen {
-            Some(id) => RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(id)),
-            None => RequestPermissionOutcome::Cancelled,
-        };
-        let _ = responder.respond(RequestPermissionResponse::new(outcome));
-        return;
-    }
-
+    // The agent's own permission mode decides when it asks; every request it sends is the user's.
     let req_id = Uuid::new_v4().to_string();
     let ts = now_ms();
     let options: Vec<PermissionOptionDto> = request
@@ -1177,13 +1129,27 @@ async fn run_acp_session(
 
     // If the session was created with an explicit model/effort preference that differs
     // from the agent's default, apply it via ACP session/set_config_option right away.
-    let (requested_model, requested_effort) = {
+    let (requested_model, requested_effort, requested_mode) = {
         let st = conn_state.lock().await;
-        (st.summary.model.clone(), st.summary.effort.clone())
+        (st.summary.model.clone(), st.summary.effort.clone(), st.summary.mode.clone())
     };
     if let Some(req_model) = requested_model
         && let Some((cfg_id, target_val)) =
             find_matching_config_value(&resolved_config_opts, "model", &req_model)
+        && let Ok(resp) = cx
+            .send_request(AcpSetConfigOptionRequest::new(
+                native_sid.clone(),
+                cfg_id,
+                target_val.as_str(),
+            ))
+            .block_task()
+            .await
+    {
+        resolved_config_opts = convert_acp_config_options(&resp.config_options);
+    }
+    if let Some(req_mode) = requested_mode
+        && let Some((cfg_id, target_val)) =
+            find_matching_config_value(&resolved_config_opts, "mode", &req_mode)
         && let Ok(resp) = cx
             .send_request(AcpSetConfigOptionRequest::new(
                 native_sid.clone(),
@@ -1239,6 +1205,7 @@ async fn run_acp_session(
         if !opts_snap.is_empty() {
             let _ = conn_store.update_session_config_options(&conn_sid, &opts_snap, ts);
         }
+        let _ = conn_store.set_session_mode(&conn_sid, st.summary.mode.as_deref());
         let _ = conn_events.send(DaemonEvent::SessionUpdated {
             session: st.summary.clone(),
         });
@@ -1984,6 +1951,7 @@ async fn handle_session_update(
             if !opts_snap.is_empty() {
                 let _ = store.update_session_config_options(session_id, &opts_snap, ts);
             }
+            let _ = store.set_session_mode(session_id, updated.mode.as_deref());
             let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
         }
         _ => {}
@@ -2089,6 +2057,10 @@ fn apply_config_options_to_summary(
     if let Some(effort_opt) = opts.iter().find(|o| is_config_category(o, "thought_level")) {
         summary.effort = Some(selected_choice_label(effort_opt));
     }
+    // The value, not the label: forms and the status line match it against the mode choices.
+    if let Some(mode_opt) = opts.iter().find(|o| is_config_category(o, "mode")) {
+        summary.mode = Some(mode_opt.current_value.clone());
+    }
     summary.config_options = opts;
 }
 
@@ -2135,6 +2107,7 @@ async fn execute_set_config_option(
     if !opts_snap.is_empty() {
         let _ = store.update_session_config_options(session_id, &opts_snap, ts);
     }
+    let _ = store.set_session_mode(session_id, updated.mode.as_deref());
     let _ = events.send(DaemonEvent::SessionUpdated {
         session: updated.clone(),
     });
@@ -2241,7 +2214,7 @@ mod tests {
             title: "Test".into(),
             status: SessionStatus::Idle,
             paused: false,
-            permission_mode: PermissionMode::Ask,
+            mode: None,
             model: None,
             effort: None,
             native_session_id: None,

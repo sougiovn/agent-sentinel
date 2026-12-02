@@ -181,6 +181,8 @@ export function ConfigFieldInput(props: {
             effort={String(props.valueOf?.(f().effortPath ?? "") ?? "")}
             onModel={(v) => props.onChange(v)}
             onEffort={(v) => f().effortPath && props.onChangePath?.(f().effortPath!, v)}
+            mode={f().modePath ? String(props.valueOf?.(f().modePath!) ?? "") : undefined}
+            onMode={f().modePath ? (v) => props.onChangePath?.(f().modePath!, v) : undefined}
           />
         </Match>
         <Match when={f().kind === "text"}>

@@ -20,7 +20,7 @@ use sentinel_protocol::{
     CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus,
     DiffScope, DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
     PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest,
-    ResolveCommentRequest, RuntimeKind, SendRoomMessageRequest, SetPermissionModeRequest,
+    ResolveCommentRequest, RuntimeKind, SendRoomMessageRequest,
     SetSessionConfigOptionRequest, StageFileRequest, SyncBotFilesRequest, TerminalClientMsg,
     TerminalServerMsg, UpdateAgentConfigRequest, UpdateBotRequest, UpdateRoomRequest,
     WatchPrRequest,
@@ -191,10 +191,6 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/sessions/{id}/cancel", post(cancel_turn))
         .route("/api/sessions/{id}/pause", post(pause_session))
-        .route(
-            "/api/sessions/{id}/permission-mode",
-            post(set_permission_mode),
-        )
         .route(
             "/api/sessions/{id}/config",
             post(set_session_config_option),
@@ -676,7 +672,7 @@ async fn create_session(
             req.agent,
             effective_cwd,
             req.title,
-            req.permission_mode,
+            req.mode,
             req.model,
             req.effort,
             wt_path,
@@ -688,30 +684,6 @@ async fn create_session(
         Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-async fn set_permission_mode(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
-    Json(body): Json<SetPermissionModeRequest>,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
-        return resp;
-    }
-    match state
-        .agents
-        .set_permission_mode(&id, body.permission_mode)
-        .await
-    {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),

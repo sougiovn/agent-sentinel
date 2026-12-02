@@ -73,6 +73,7 @@ pub fn catalog_from_options(
 ) -> AgentModelCatalog {
     let model = find_category(options, "model");
     let effort = find_category(options, "thought_level");
+    let mode = find_category(options, "mode");
     AgentModelCatalog {
         agent,
         models: model.map(|m| m.options.clone()).unwrap_or_default(),
@@ -80,6 +81,8 @@ pub fn catalog_from_options(
         efforts_by_model,
         efforts: effort.map(|e| e.options.clone()).unwrap_or_default(),
         default_effort: effort.map(|e| e.current_value.clone()),
+        modes: mode.map(|m| m.options.clone()).unwrap_or_default(),
+        default_mode: mode.map(|m| m.current_value.clone()),
         source,
         updated_at_ms,
         probing: false,
@@ -256,7 +259,7 @@ impl AgentCatalogs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sentinel_protocol::{PermissionMode, RuntimeKind};
+    use sentinel_protocol::RuntimeKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn choice(value: &str) -> SessionConfigChoice {
@@ -283,6 +286,7 @@ mod tests {
         vec![
             option("model", "model", "opus", &["opus", "sonnet"]),
             option("effort", "thought_level", "high", &["low", "high"]),
+            option("mode", "mode", "default", &["default", "acceptEdits", "plan"]),
         ]
     }
 
@@ -345,6 +349,8 @@ mod tests {
         assert_eq!(c.default_model.as_deref(), Some("opus"));
         assert_eq!(c.efforts.len(), 2);
         assert_eq!(c.default_effort.as_deref(), Some("high"));
+        assert_eq!(c.modes.len(), 3);
+        assert_eq!(c.default_mode.as_deref(), Some("default"));
         let empty = empty_catalog(AgentKind::Codex);
         assert!(empty.models.is_empty() && empty.default_model.is_none());
         assert_eq!(empty.source, AgentCatalogSource::None);
@@ -361,7 +367,7 @@ mod tests {
                 RuntimeKind::Acp,
                 "/tmp",
                 None,
-                PermissionMode::Ask,
+                None,
                 None,
                 None,
                 None,

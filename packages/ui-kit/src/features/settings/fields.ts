@@ -28,6 +28,8 @@ export interface ConfigField {
   /** `modelEffort`: the agent whose catalog the pickers offer, and the path of the paired effort. */
   agent?: AgentKind;
   effortPath?: string;
+  /** `modelEffort`: the path of the paired permission mode, when the setting has one. */
+  modePath?: string;
 }
 
 export interface ConfigSection {
@@ -133,10 +135,11 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
           { path: "newWatch.repoRoots", label: "Repo roots (comma-separated paths)", kind: "list", mono: true, wide: true },
           {
             path: "newWatch.model",
-            label: "Default model and effort (Claude Code; another agent starts on its own default)",
+            label: "Default model, effort and permission mode (Claude Code; another agent starts on its own defaults)",
             kind: "modelEffort",
             agent: "claude",
             effortPath: "newWatch.effort",
+            modePath: "newWatch.agentMode",
             wide: true,
           },
           { path: "newWatch.onlyMine", label: "Only list my PRs", kind: "bool" },
@@ -181,10 +184,11 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
           { path: "jira.finalStatuses", label: "Final statuses (comma-separated)", kind: "list", wide: true },
           {
             path: "jira.model",
-            label: "Model and effort (Claude Code)",
+            label: "Model, effort and permission mode (Claude Code)",
             kind: "modelEffort",
             agent: "claude",
             effortPath: "jira.effort",
+            modePath: "jira.agentMode",
             wide: true,
           },
           { path: "jira.promptTemplate", label: "Ticket prompt template", kind: "textarea", wide: true },
@@ -219,10 +223,11 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
           },
           {
             path: "routines.model",
-            label: "Default model and effort (Claude Code)",
+            label: "Default model, effort and permission mode (Claude Code)",
             kind: "modelEffort",
             agent: "claude",
             effortPath: "routines.effort",
+            modePath: "routines.agentMode",
             wide: true,
           },
           { path: "routines.promptTemplate", label: "Routine prompt template", kind: "textarea", wide: true },
@@ -287,12 +292,12 @@ export function setConfigValue(cfg: SentinelConfig, path: string, value: unknown
 export function fieldForError(error: string): ConfigField | null {
   const path = /^\s*([A-Za-z][\w.]*)\s+must\b/.exec(error)?.[1];
   if (!path) return null;
-  return CONFIG_FIELDS.find((f) => f.path === path || f.effortPath === path) ?? null;
+  return CONFIG_FIELDS.find((f) => f.path === path || f.effortPath === path || f.modePath === path) ?? null;
 }
 
 export function groupOfField(path: string): ConfigGroupId | null {
   for (const g of CONFIG_GROUPS) {
-    if (g.sections.some((s) => s.fields.some((f) => f.path === path || f.effortPath === path))) return g.id;
+    if (g.sections.some((s) => s.fields.some((f) => f.path === path || f.effortPath === path || f.modePath === path))) return g.id;
   }
   return null;
 }

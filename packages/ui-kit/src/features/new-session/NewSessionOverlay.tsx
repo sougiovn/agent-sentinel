@@ -7,7 +7,7 @@ import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import { isTerminalSummary } from "../../daemon/endpoints";
-import type { AgentAvailability, AgentKind, PermissionMode } from "../../daemon/generated/protocol";
+import type { AgentAvailability, AgentKind } from "../../daemon/generated/protocol";
 import { upsertSession, upsertTerminal } from "../../daemon/state";
 import { agentDisplayName, folderName } from "../../lib/format";
 import { useFeatures } from "../context";
@@ -21,12 +21,6 @@ const DEFAULT_AGENTS: AgentAvailability[] = [
   { agent: "opencode", command: "opencode acp", available: true, acp_supported: true },
   { agent: "codex", command: "codex", available: true, acp_supported: true },
   { agent: "claude", command: "claude", available: true, acp_supported: true },
-];
-
-const PERMISSION_MODES: Array<{ value: PermissionMode; label: string; desc: string }> = [
-  { value: "ask", label: "Ask", desc: "Approve tools" },
-  { value: "auto_edit", label: "Auto-Edit", desc: "Auto file edits" },
-  { value: "auto_all", label: "Auto-All", desc: "Auto all tools" },
 ];
 
 const MODES: Array<{ id: CreateMode; label: string; desc: string }> = [
@@ -53,7 +47,7 @@ export function NewSessionOverlay() {
 
   const [mode, setMode] = createSignal<CreateMode>("acp");
   const [agent, setAgent] = createSignal<AgentKind>("claude");
-  const [permissionMode, setPermissionMode] = createSignal<PermissionMode>("ask");
+  const [agentMode, setAgentMode] = createSignal("");
   const [cwd, setCwd] = createSignal("");
   const [title, setTitle] = createSignal("");
   const [model, setModel] = createSignal("");
@@ -125,7 +119,7 @@ export function NewSessionOverlay() {
         cwd: dir,
         title: title().trim() || undefined,
         runtime_kind: acp ? "acp" : "pty_tui",
-        permission_mode: permissionMode(),
+        mode: acp ? agentMode().trim() || undefined : undefined,
         model: acp ? model().trim() || undefined : undefined,
         effort: acp ? effort().trim() || undefined : undefined,
         isolate_worktree: isolateWorktree() || undefined,
@@ -264,6 +258,7 @@ export function NewSessionOverlay() {
                       // Models and levels differ per agent.
                       setModel("");
                       setEffort("");
+                      setAgentMode("");
                     }}
                     class={["flex flex-col gap-1 p-3", choiceCls(agent() === info().agent), info().available ? "" : "opacity-55"].join(" ")}
                   >
@@ -282,26 +277,6 @@ export function NewSessionOverlay() {
           </div>
         </Show>
 
-        <Show when={mode() === "acp"}>
-          <div>
-            <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Permission mode</label>
-            <div class="grid grid-cols-3 gap-1.5">
-              <For each={PERMISSION_MODES}>
-                {(pm) => (
-                  <button
-                    type="button"
-                    aria-pressed={permissionMode() === pm.value ? "true" : "false"}
-                    onClick={() => setPermissionMode(pm.value)}
-                    class={["flex flex-col px-2.5 py-2", choiceCls(permissionMode() === pm.value)].join(" ")}
-                  >
-                    <span class="text-xs font-semibold text-foreground">{pm.label}</span>
-                    <span class="text-[10px] text-muted-foreground">{pm.desc}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </div>
-        </Show>
 
         <div>
           <label class="mb-1.5 block text-xs font-medium text-muted-foreground" for="new-session-cwd">
@@ -391,6 +366,8 @@ export function NewSessionOverlay() {
               effort={effort()}
               onModel={setModel}
               onEffort={setEffort}
+              mode={agentMode()}
+              onMode={setAgentMode}
             />
           </Show>
         </div>

@@ -8,7 +8,7 @@ use sentinel_core::bots::{discover_bot_spec_files, normalize_bot_handle};
 use sentinel_core::db::{RoomDbRow, RoomMemberDbRow, Store};
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, BotProfile, CreateBotRequest, CreateRoomRequest, DaemonEvent,
-    DeltaKind, PendingApproval, PermissionMode, PromoteSessionToRoomRequest, RoomConcurrencyMode,
+    DeltaKind, PendingApproval, PromoteSessionToRoomRequest, RoomConcurrencyMode,
     RoomDetail, RoomHandoffPause, RoomMemberSummary, RoomMessage, RoomSenderKind, RoomSummary,
     SendRoomMessageRequest, SendRoomMessageResult, SessionStatus, SessionSummary,
     SyncBotFilesRequest, SyncBotFilesResult, TimelineItem, UpdateBotRequest, UpdateRoomRequest,
@@ -392,7 +392,7 @@ impl RoomManager {
             agent: req.agent,
             model: req.model.filter(|s| !s.trim().is_empty()),
             effort: req.effort.filter(|s| !s.trim().is_empty()),
-            permission_mode: req.permission_mode,
+            mode: req.mode.filter(|s| !s.trim().is_empty()),
             role: req.role.trim().to_string(),
             can_edit: req.can_edit,
             instructions_md: req.instructions_md,
@@ -442,8 +442,8 @@ impl RoomManager {
         if let Some(effort) = req.effort {
             bot.effort = effort.filter(|s| !s.trim().is_empty());
         }
-        if let Some(pm) = req.permission_mode {
-            bot.permission_mode = pm;
+        if let Some(mode) = req.mode {
+            bot.mode = mode.filter(|s| !s.trim().is_empty());
         }
         if let Some(role) = req.role {
             bot.role = role.trim().to_string();
@@ -496,7 +496,7 @@ impl RoomManager {
                     existing.agent = spec.agent;
                     existing.model = spec.model;
                     existing.effort = spec.effort;
-                    existing.permission_mode = spec.permission_mode;
+                    existing.mode = spec.mode;
                     existing.role = spec.role;
                     existing.can_edit = spec.can_edit;
                     existing.instructions_md = spec.instructions_md;
@@ -517,7 +517,7 @@ impl RoomManager {
                     agent: spec.agent,
                     model: spec.model,
                     effort: spec.effort,
-                    permission_mode: spec.permission_mode,
+                    mode: spec.mode,
                     role: spec.role,
                     can_edit: spec.can_edit,
                     instructions_md: spec.instructions_md,
@@ -760,7 +760,7 @@ impl RoomManager {
             sentinel_protocol::RuntimeKind::Acp,
             &room.cwd,
             Some(&format!("{} (@{handle})", room.title)),
-            bot.permission_mode,
+            bot.mode.as_deref(),
             bot.model.as_deref(),
             bot.effort.as_deref(),
             room.worktree_path.as_deref(),
@@ -845,7 +845,7 @@ impl RoomManager {
                     agent: sess.agent,
                     model: sess.model.clone(),
                     effort: sess.effort.clone(),
-                    permission_mode: sess.permission_mode,
+                    mode: sess.mode.clone(),
                     role: format!("Primary {} assistant", sess.agent.display_name()),
                     can_edit: true,
                     instructions_md: String::new(),
@@ -1575,10 +1575,9 @@ impl RoomManager {
                 last_seen_seq: m.last_seen_seq,
                 joined_at_ms: m.joined_at_ms,
                 status: sess.map(|s| s.status).unwrap_or(SessionStatus::Idle),
-                permission_mode: sess
-                    .map(|s| s.permission_mode)
-                    .or_else(|| bot.map(|b| b.permission_mode))
-                    .unwrap_or(PermissionMode::Ask),
+                mode: sess
+                    .and_then(|s| s.mode.clone())
+                    .or_else(|| bot.and_then(|b| b.mode.clone())),
                 model: sess
                     .and_then(|s| s.model.clone())
                     .or_else(|| bot.and_then(|b| b.model.clone())),
@@ -1674,7 +1673,7 @@ mod tests {
             agent: AgentKind,
             cwd: String,
             title: Option<String>,
-            permission_mode: PermissionMode,
+            mode: Option<String>,
             model: Option<String>,
             effort: Option<String>,
             worktree_path: Option<String>,
@@ -1689,7 +1688,7 @@ mod tests {
                 RuntimeKind::Acp,
                 &cwd,
                 title.as_deref(),
-                permission_mode,
+                mode.as_deref(),
                 model.as_deref(),
                 effort.as_deref(),
                 worktree_path.as_deref(),
@@ -1755,10 +1754,6 @@ mod tests {
             Ok(())
         }
 
-        async fn set_permission_mode(&self, _id: &str, _mode: PermissionMode) -> Result<()> {
-            Ok(())
-        }
-
         async fn set_config_option(
             &self,
             id: &str,
@@ -1811,7 +1806,7 @@ mod tests {
             agent: AgentKind::Agy,
             model: None,
             effort: None,
-            permission_mode: PermissionMode::Ask,
+            mode: None,
             role: "Implements backend crates".into(),
             can_edit: true,
             instructions_md: "Write idiomatic Rust.".into(),
@@ -1909,7 +1904,7 @@ mod tests {
                 agent: AgentKind::Agy,
                 model: None,
                 effort: None,
-                permission_mode: PermissionMode::Ask,
+                mode: None,
                 role: "System designer".into(),
                 can_edit: false,
                 instructions_md: "Be concise.".into(),
@@ -1925,7 +1920,7 @@ mod tests {
                 agent: AgentKind::Opencode,
                 model: None,
                 effort: None,
-                permission_mode: PermissionMode::AutoEdit,
+                mode: Some("acceptEdits".into()),
                 role: "Code author".into(),
                 can_edit: true,
                 instructions_md: "Write tests.".into(),
@@ -2071,7 +2066,7 @@ mod tests {
                 AgentKind::Agy,
                 "/tmp/notes".into(),
                 Some("Architecture Notes".into()),
-                PermissionMode::Ask,
+                None,
                 Some("Gemini 4 Neon".into()),
                 Some("High".into()),
                 None,
@@ -2113,7 +2108,7 @@ mod tests {
                 agent: AgentKind::Opencode,
                 model: None,
                 effort: None,
-                permission_mode: PermissionMode::Ask,
+                mode: None,
                 role: "Reviews outlines".into(),
                 can_edit: false,
                 instructions_md: "Review critically.".into(),

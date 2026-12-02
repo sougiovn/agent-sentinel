@@ -6,7 +6,7 @@ import type { SessionConfigOptionInfo, SessionSummary } from "../src/daemon/gene
 import type { FeatureSlots } from "../src/features/context";
 import { SentinelFeatures } from "../src/features/SentinelFeatures";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
-import { nextPermissionMode } from "../src/features/chat/StatusLine";
+import { nextMode } from "../src/lib/agent-modes";
 import { FakeWebSocket, fakeConnection, fakePlatform, type FakeRequest } from "./fake-daemon";
 import { session } from "./fixtures";
 
@@ -35,6 +35,20 @@ const EFFORT: SessionConfigOptionInfo = {
   ],
 };
 
+const MODE: SessionConfigOptionInfo = {
+  id: "mode",
+  name: "Mode",
+  category: "mode",
+  current_value: "default",
+  options: [
+    { value: "default", name: "Default" },
+    { value: "acceptEdits", name: "Accept Edits" },
+    { value: "plan", name: "Plan" },
+    { value: "auto", name: "Auto" },
+    { value: "bypassPermissions", name: "Bypass Permissions" },
+  ],
+};
+
 let container: HTMLDivElement;
 let dispose: (() => void) | undefined;
 let requests: FakeRequest[];
@@ -47,8 +61,7 @@ function mount(extra: Partial<SessionSummary> = {}) {
   requests = [];
   current = session("s1", {
     agent: "claude",
-    permission_mode: "ask",
-    config_options: [MODEL, EFFORT],
+    config_options: [MODEL, EFFORT, MODE],
     usage: { context_used: 42_000, context_size: 100_000 },
     ...extra,
   } as Partial<SessionSummary>);
@@ -58,16 +71,14 @@ function mount(extra: Partial<SessionSummary> = {}) {
     requests,
     sessions: [current],
     handle: (req) => {
-      if (req.method === "POST" && req.path === "/api/sessions/s1/permission-mode") {
-        current.permission_mode = (req.body as Pick<SessionSummary, "permission_mode">).permission_mode;
-        return { ok: true };
-      }
       if (req.method === "POST" && req.path === "/api/sessions/s1/config") {
         const { config_id, value } = req.body as { config_id: string; value: string };
-        return {
-          ...current,
-          config_options: [MODEL, EFFORT].map((o) => (o.id === config_id ? { ...o, current_value: value } : o)),
-        };
+        // Like the daemon: the session keeps the option it was given, also for later refetches
+        // (the fake serves this same object).
+        current.config_options = (current.config_options ?? []).map((o) =>
+          o.id === config_id ? { ...o, current_value: value } : o,
+        );
+        return current;
       }
       return undefined;
     },
@@ -111,10 +122,15 @@ afterEach(() => {
   history.replaceState(null, "", location.pathname + location.search);
 });
 
-test("permission modes cycle ask → auto_edit → auto_all → ask", () => {
-  expect(nextPermissionMode("ask")).toBe("auto_edit");
-  expect(nextPermissionMode("auto_edit")).toBe("auto_all");
-  expect(nextPermissionMode("auto_all")).toBe("ask");
+const modeSets = () => sent("POST", "/api/sessions/s1/config").filter((r) => (r.body as { config_id: string }).config_id === "mode");
+
+test("the agent's modes cycle in order and never into bypassPermissions", () => {
+  expect(nextMode(MODE.options, "default")).toBe("acceptEdits");
+  expect(nextMode(MODE.options, "plan")).toBe("auto");
+  expect(nextMode(MODE.options, "auto")).toBe("default");
+  // From the bypass mode (picked in the menu), the cycle starts over.
+  expect(nextMode(MODE.options, "bypassPermissions")).toBe("default");
+  expect(nextMode([], "default")).toBeNull();
 });
 
 describe.runIf(wide)("composer status line (wide)", () => {
@@ -126,7 +142,7 @@ describe.runIf(wide)("composer status line (wide)", () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    expect($("[data-composer-mode]", line)?.textContent).toContain("ask");
+    expect($("[data-composer-mode]", line)?.textContent).toContain("Default");
     expect($('[data-status-line-item="model"]', line)?.textContent).toContain("Opus");
     expect($('[data-status-line-item="effort"]', line)?.textContent).toContain("effort: high");
     expect($('[data-status-line-item="context"]', line)?.textContent).toBe("42% ctx");
@@ -134,20 +150,42 @@ describe.runIf(wide)("composer status line (wide)", () => {
     expect($('header [role="group"][aria-label="Permission mode"]')).toBeNull();
   });
 
-  test("clicking the mode chip and Shift+Tab in the prompt box cycle the mode", async () => {
+  test("clicking the mode chip and Shift+Tab in the prompt box cycle the agent's modes", async () => {
     mount();
     const box = await promptBox();
     const chip = await vi.waitFor(() => $("[data-composer-mode]")!);
     chip.click();
-    await vi.waitFor(() => expect($("[data-composer-mode]")?.dataset.composerMode).toBe("auto_edit"));
-    expect(sent("POST", "/api/sessions/s1/permission-mode").map((r) => r.body)).toEqual([{ permission_mode: "auto_edit" }]);
+    await vi.waitFor(() => expect($("[data-composer-mode]")?.dataset.composerMode).toBe("acceptEdits"));
+    expect(modeSets().map((r) => r.body)).toEqual([{ config_id: "mode", value: "acceptEdits" }]);
 
     box.focus();
     const event = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
     box.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
-    await vi.waitFor(() => expect($("[data-composer-mode]")?.dataset.composerMode).toBe("auto_all"));
-    expect(sent("POST", "/api/sessions/s1/permission-mode").at(-1)?.body).toEqual({ permission_mode: "auto_all" });
+    await vi.waitFor(() => expect($("[data-composer-mode]")?.dataset.composerMode).toBe("plan"));
+    expect(modeSets().at(-1)?.body).toEqual({ config_id: "mode", value: "plan" });
+  });
+
+  test("the mode menu reaches every mode, bypassPermissions included", async () => {
+    mount();
+    await promptBox();
+    (await vi.waitFor(() => $('[data-status-line-item="mode"]')!)).click();
+    flush();
+    const bypass = await vi.waitFor(() => {
+      const el = $('[data-status-line-menu="mode"] [data-status-line-option="bypassPermissions"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    bypass.click();
+    await vi.waitFor(() => expect($("[data-composer-mode]")?.dataset.composerMode).toBe("bypassPermissions"));
+    expect(modeSets().map((r) => r.body)).toEqual([{ config_id: "mode", value: "bypassPermissions" }]);
+  });
+
+  test("an agent without modes gets no mode chip", async () => {
+    mount({ config_options: [MODEL, EFFORT] } as Partial<SessionSummary>);
+    await promptBox();
+    await vi.waitFor(() => expect($('[data-status-line-item="model"]')).not.toBeNull());
+    expect($("[data-composer-mode]")).toBeNull();
   });
 
   test("Shift+Tab outside the prompt box leaves the mode alone", async () => {
@@ -156,7 +194,7 @@ describe.runIf(wide)("composer status line (wide)", () => {
     await vi.waitFor(() => $("[data-composer-mode]")!);
     shiftTab(document.body);
     await new Promise((r) => setTimeout(r, 50));
-    expect(sent("POST", "/api/sessions/s1/permission-mode")).toHaveLength(0);
+    expect(modeSets()).toHaveLength(0);
   });
 
   test("picking a model and an effort from their menus sets the config option", async () => {
@@ -205,6 +243,6 @@ describe.runIf(!wide)("composer status line (narrow)", () => {
     expect($("[data-header-model]")?.textContent).toContain("Opus");
     shiftTab(box);
     await new Promise((r) => setTimeout(r, 50));
-    expect(sent("POST", "/api/sessions/s1/permission-mode")).toHaveLength(0);
+    expect(modeSets()).toHaveLength(0);
   });
 });

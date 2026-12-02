@@ -79,7 +79,6 @@ export const DAEMON_ROUTES = [
   ["POST", "/api/sessions/{id}/cleanup-worktree"],
   ["POST", "/api/sessions/{id}/config"],
   ["POST", "/api/sessions/{id}/pause"],
-  ["POST", "/api/sessions/{id}/permission-mode"],
   ["POST", "/api/sessions/{id}/promote-room"],
   ["POST", "/api/sessions/{id}/prompt"],
   ["POST", "/api/sessions/{id}/queue/drain"],

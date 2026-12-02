@@ -225,6 +225,8 @@ pub struct NewWatchConfig {
     pub repo_roots: Vec<String>,
     pub model: String,
     pub effort: String,
+    /// The agent permission mode new watch sessions start in; `default` keeps the agent's.
+    pub agent_mode: String,
     pub start_now: bool,
     pub include_existing: bool,
 }
@@ -236,6 +238,7 @@ impl Default for NewWatchConfig {
             repo_roots: vec!["~/work".into()],
             model: AGENT_DEFAULT.into(),
             effort: AGENT_DEFAULT.into(),
+            agent_mode: AGENT_DEFAULT.into(),
             start_now: true,
             include_existing: true,
         }
@@ -254,6 +257,8 @@ pub struct JiraConfig {
     pub cwd: String,
     pub model: String,
     pub effort: String,
+    /// The permission mode ticket sessions start in; `default` keeps the agent's.
+    pub agent_mode: String,
     pub mode: String,
     pub transition_to: String,
     pub review_status: String,
@@ -274,6 +279,7 @@ impl Default for JiraConfig {
             cwd: "~/work".into(),
             model: AGENT_DEFAULT.into(),
             effort: AGENT_DEFAULT.into(),
+            agent_mode: AGENT_DEFAULT.into(),
             mode: "pr-watch".into(),
             transition_to: "In Progress".into(),
             review_status: "In Review".into(),
@@ -295,6 +301,8 @@ pub struct RoutinesConfig {
     pub overlap: String,
     pub model: String,
     pub effort: String,
+    /// The permission mode routine sessions start in; `default` keeps the agent's.
+    pub agent_mode: String,
     pub prompt_template: String,
 }
 
@@ -307,6 +315,7 @@ impl Default for RoutinesConfig {
             overlap: "skip".into(),
             model: AGENT_DEFAULT.into(),
             effort: AGENT_DEFAULT.into(),
+            agent_mode: AGENT_DEFAULT.into(),
             prompt_template: DEFAULT_ROUTINE_TEMPLATE.into(),
         }
     }

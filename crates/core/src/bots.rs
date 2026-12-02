@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use sentinel_protocol::{AgentKind, CreateBotRequest, PermissionMode};
+use sentinel_protocol::{AgentKind, CreateBotRequest, agent_mode_from_legacy_permission_mode};
 use serde::Deserialize;
 
 const RESERVED_HANDLES: &[&str] = &["all", "everyone", "here", "human", "user", "system"];
@@ -47,6 +47,9 @@ struct BotFileFrontmatter {
     agent: Option<String>,
     model: Option<String>,
     effort: Option<String>,
+    /// The agent's own permission mode (e.g. `acceptEdits`).
+    mode: Option<String>,
+    /// Before agents' own modes: `ask`, `auto_edit` or `auto_all`, mapped to a `mode`.
     permission_mode: Option<String>,
     role: Option<String>,
     can_edit: Option<bool>,
@@ -76,11 +79,12 @@ pub fn parse_bot_spec_file(path: &Path) -> Result<CreateBotRequest> {
         .as_deref()
         .and_then(AgentKind::from_str_loose)
         .unwrap_or(AgentKind::Agy);
-    let permission_mode = fm
-        .permission_mode
-        .as_deref()
-        .map(PermissionMode::from_str_loose)
-        .unwrap_or_default();
+    let mode = fm.mode.filter(|s| !s.trim().is_empty()).or_else(|| {
+        fm.permission_mode
+            .as_deref()
+            .and_then(agent_mode_from_legacy_permission_mode)
+            .map(str::to_string)
+    });
 
     Ok(CreateBotRequest {
         slug,
@@ -96,7 +100,7 @@ pub fn parse_bot_spec_file(path: &Path) -> Result<CreateBotRequest> {
         agent,
         model: fm.model.filter(|s| !s.trim().is_empty()),
         effort: fm.effort.filter(|s| !s.trim().is_empty()),
-        permission_mode,
+        mode,
         role: fm.role.unwrap_or_default().trim().to_string(),
         can_edit: fm.can_edit.unwrap_or(true),
         instructions_md: body.trim().to_string(),

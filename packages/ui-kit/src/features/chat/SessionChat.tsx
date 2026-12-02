@@ -11,7 +11,6 @@ import {
   agentShortName,
   contextUsagePercent,
   folderName,
-  permissionModeLabel,
   repoGroupFromPrId,
   statusDotClass,
 } from "../../lib/format";
@@ -23,6 +22,7 @@ import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
 import { Composer } from "./Composer";
 import { attachDrawerSwipe } from "./drawer-swipe";
 import { DrawerTriggerButton, PermissionModePicker, SessionInfoOverlay, sessionModel } from "./SessionInfo";
+import { modeName } from "../../lib/agent-modes";
 import { ComposerStatusLine, useSessionControls } from "./StatusLine";
 import { ChatTimelineSkeleton, ImageLightbox, StepsOverlay, TimelineEntries } from "./timeline";
 
@@ -417,7 +417,8 @@ function LoadedSessionChat(props: {
                       <Show when={!props.detail.error()}>
                         <div data-chat-empty="" class="flex flex-col items-center justify-center gap-2 py-12 text-center">
                           <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-emerald-400">
-                            {agentShortName(session().agent)} · {permissionModeLabel(session().permission_mode)}
+                            {agentShortName(session().agent)}
+                            <Show when={controls.mode()}>{(m) => <> · {modeName(m().options, m().current_value)}</>}</Show>
                           </div>
                           <div class="text-sm font-medium text-foreground">Ready for your prompt</div>
                           <div class="max-w-xs break-all font-mono text-[11px] text-muted-foreground">{session().cwd}</div>

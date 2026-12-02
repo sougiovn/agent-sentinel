@@ -4,13 +4,14 @@ import { CopyButton } from "../../components/links";
 import { Overlay } from "../../components/Overlay";
 import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { PermissionMode, RoomMemberSummary, RoomSummary, UpdateRoomRequest } from "../../daemon/generated/protocol";
+import type { RoomMemberSummary, RoomSummary, UpdateRoomRequest } from "../../daemon/generated/protocol";
 import { upsertRoom } from "../../daemon/state";
-import { agentShortName, folderName, permissionModeLabel } from "../../lib/format";
+import { modeOption } from "../../lib/agent-modes";
+import { agentShortName, folderName } from "../../lib/format";
+import { AgentModeChoices } from "../chat/SessionInfo";
 import { botColorStyle } from "../../lib/mentions";
 import { useOpenBotsManager } from "../bots/controller";
 
-const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
 export const ROOM_HOP_CHOICES = [3, 6, 10, 15];
 
 function message(err: unknown): string {
@@ -184,28 +185,16 @@ function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRem
         </Show>
       </div>
 
-      <div role="group" aria-label={`Permission mode of @${props.member.handle}`} class="grid grid-cols-3 gap-1">
-        <For each={PERMISSION_MODES}>
-          {(mode) => (
-            <button
-              type="button"
-              disabled={busy()}
-              data-permission-mode={mode}
-              aria-pressed={props.member.permission_mode === mode ? "true" : "false"}
-              onClick={() => {
-                if (props.member.permission_mode === mode) return;
-                void call(() => daemon.api.setPermissionMode(props.member.session_id, { permission_mode: mode }));
-              }}
-              class={[
-                "cursor-pointer touch-manipulation rounded-lg border py-1.5 text-[11px] font-semibold transition-colors",
-                props.member.permission_mode === mode ? "border-primary bg-accent text-foreground" : "border-border/70 bg-card/50 text-muted-foreground",
-              ].join(" ")}
-            >
-              {permissionModeLabel(mode)}
-            </button>
-          )}
-        </For>
-      </div>
+      <AgentModeChoices
+        compact
+        label={`Permission mode of @${props.member.handle}`}
+        option={modeOption(props.member.config_options)}
+        disabled={busy()}
+        onPick={(value) => {
+          const opt = modeOption(props.member.config_options);
+          if (opt) void call(() => daemon.api.setSessionConfigOption(props.member.session_id, { config_id: opt.id, value }));
+        }}
+      />
     </div>
   );
 }

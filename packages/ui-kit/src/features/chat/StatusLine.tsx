@@ -2,44 +2,26 @@ import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "@
 import { Show, createMemo, createSignal, type Accessor } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { useDaemon } from "../../daemon/context";
-import type { PermissionMode, SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
+import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
 import { upsertSession } from "../../daemon/state";
-import { contextUsagePercent, permissionModeLabel } from "../../lib/format";
-
-export const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
-
-export function nextPermissionMode(mode: PermissionMode): PermissionMode {
-  return PERMISSION_MODES[(PERMISSION_MODES.indexOf(mode) + 1) % PERMISSION_MODES.length]!;
-}
+import { modeName, modeOption, modeTone, nextMode } from "../../lib/agent-modes";
+import { contextUsagePercent } from "../../lib/format";
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Changing a session's permission mode and its ACP config options (model, thinking level). */
+/** Changing a session's ACP config options: the agent's permission mode, model, thinking level. */
 export function useSessionControls(session: Accessor<SessionSummary>) {
   const daemon = useDaemon();
   const toasts = useToasts();
-  const [modeBusy, setModeBusy] = createSignal(false);
   const [configBusyId, setConfigBusyId] = createSignal<string | null>(null);
+  const mode = createMemo(() => modeOption(session().config_options));
 
-  async function setMode(mode: PermissionMode) {
-    const s = session();
-    if (modeBusy() || s.permission_mode === mode || s.status === "exited") return;
-    setModeBusy(true);
-    try {
-      await daemon.api.setPermissionMode(s.id, { permission_mode: mode });
-      // The endpoint only answers ok; `session_updated` follows, but a quick second Shift+Tab
-      // should cycle from the mode just set.
-      daemon.update((d) => {
-        const row = d.sessions.find((x) => x.id === s.id);
-        if (row) row.permission_mode = mode;
-      });
-    } catch (err) {
-      toasts.error(message(err));
-    } finally {
-      setModeBusy(false);
-    }
+  function setMode(value: string) {
+    const opt = mode();
+    if (!opt || opt.current_value === value || session().status === "exited") return;
+    void selectConfig(opt.id, value);
   }
 
   async function selectConfig(configId: string, value: string): Promise<boolean> {
@@ -58,9 +40,16 @@ export function useSessionControls(session: Accessor<SessionSummary>) {
   }
 
   return {
-    modeBusy,
+    /** The agent's permission-mode option; null when the agent has no modes. */
+    mode,
+    modeBusy: () => configBusyId() !== null && configBusyId() === mode()?.id,
     setMode,
-    cycleMode: () => setMode(nextPermissionMode(session().permission_mode)),
+    /** Moves to the next mode, as Shift+Tab does in Claude Code (never into bypassPermissions). */
+    cycleMode() {
+      const opt = mode();
+      const next = opt ? nextMode(opt.options, opt.current_value) : null;
+      if (next) setMode(next);
+    },
     configBusyId,
     selectConfig,
   };
@@ -68,16 +57,10 @@ export function useSessionControls(session: Accessor<SessionSummary>) {
 
 export type SessionControls = ReturnType<typeof useSessionControls>;
 
-const MODE_CHIP: Record<PermissionMode, string> = {
-  ask: "bg-accent text-foreground",
-  auto_edit: "bg-sky-500/20 text-sky-300",
-  auto_all: "bg-amber-500/20 text-amber-300",
-};
-
 const ITEM_CLS = "text-muted-foreground hover:bg-accent/60 hover:text-foreground disabled:opacity-50";
 
 function ConfigMenu(props: {
-  kind: "model" | "effort";
+  kind: "model" | "effort" | "mode";
   option: SessionConfigOptionInfo | null;
   /** What to show when the agent offers no choices. */
   fallbackName: string | null;
@@ -87,7 +70,8 @@ function ConfigMenu(props: {
     const opt = props.option;
     return (opt && (opt.options.find((c) => c.value === opt.current_value)?.name || opt.current_value)) ?? props.fallbackName;
   };
-  const label = () => (props.kind === "model" ? name() : `effort: ${name()}`);
+  const label = () => (props.kind === "model" ? name() : props.kind === "effort" ? `effort: ${name()}` : null);
+  const aria = () => (props.kind === "model" ? `Model: ${name()}` : props.kind === "effort" ? `Effort: ${name()}` : "All permission modes");
   return (
     <Show when={name()}>
       <Show
@@ -103,10 +87,12 @@ function ConfigMenu(props: {
             <MenuTrigger
               data-status-line-item={props.kind}
               disabled={props.controls.configBusyId() !== null}
-              aria-label={props.kind === "model" ? `Model: ${name()}` : `Effort: ${name()}`}
+              aria-label={aria()}
               class={`flex min-w-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 ${ITEM_CLS}`}
             >
-              <span class="truncate">{props.controls.configBusyId() === opt().id ? "Switching…" : label()}</span>
+              <Show when={label()}>
+                {(l) => <span class="truncate">{props.controls.configBusyId() === opt().id ? "Switching…" : l()}</span>}
+              </Show>
               <span aria-hidden="true">▾</span>
             </MenuTrigger>
             <MenuContent
@@ -150,8 +136,9 @@ function ConfigMenu(props: {
 }
 
 /**
- * The line under the prompt box on wide screens, like Claude Code's status line: permission
- * mode (click or Shift+Tab in the box cycles it), model and thinking level, context used.
+ * The line under the prompt box on wide screens, like Claude Code's status line: the agent's
+ * permission mode (click or Shift+Tab in the box cycles it, the menu lists them all), model and
+ * thinking level, context used.
  */
 export function ComposerStatusLine(props: {
   session: SessionSummary;
@@ -162,21 +149,27 @@ export function ComposerStatusLine(props: {
   effortName: string | null;
 }) {
   const percent = createMemo(() => contextUsagePercent(props.session.usage));
-  const mode = () => props.session.permission_mode;
   return (
     <div data-composer-status-line="" class="flex min-w-0 items-center gap-1 pt-1.5 font-mono text-[11px] text-muted-foreground">
-      <button
-        type="button"
-        data-composer-mode={mode()}
-        disabled={props.controls.modeBusy() || props.session.status === "exited"}
-        onClick={() => void props.controls.cycleMode()}
-        aria-label={`Permission mode: ${permissionModeLabel(mode())}. Click or press Shift+Tab to change.`}
-        title="Click or Shift+Tab to cycle: ask → auto_edit → auto_all"
-        class={`shrink-0 cursor-pointer rounded px-1.5 py-0.5 font-semibold transition-colors disabled:opacity-50 ${MODE_CHIP[mode()]}`}
-      >
-        ⏵⏵ {mode()}
-      </button>
-      <span class="shrink-0 opacity-70">shift+tab</span>
+      <Show when={props.controls.mode()}>
+        {(opt) => (
+          <>
+            <button
+              type="button"
+              data-composer-mode={opt().current_value}
+              disabled={props.controls.configBusyId() !== null || props.session.status === "exited"}
+              onClick={() => props.controls.cycleMode()}
+              aria-label={`Permission mode: ${modeName(opt().options, opt().current_value)}. Click or press Shift+Tab for the next one.`}
+              title="Click or Shift+Tab for the next mode"
+              class={`shrink-0 cursor-pointer rounded px-1.5 py-0.5 font-semibold transition-colors disabled:opacity-50 ${modeTone(opt().current_value)}`}
+            >
+              ⏵⏵ {modeName(opt().options, opt().current_value)}
+            </button>
+            <ConfigMenu kind="mode" option={opt()} fallbackName={null} controls={props.controls} />
+            <span class="shrink-0 opacity-70">shift+tab</span>
+          </>
+        )}
+      </Show>
       <span class="min-w-0 flex-1" />
       <ConfigMenu kind="model" option={props.model} fallbackName={props.modelName} controls={props.controls} />
       <ConfigMenu kind="effort" option={props.effort} fallbackName={props.effortName} controls={props.controls} />

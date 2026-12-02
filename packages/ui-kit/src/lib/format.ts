@@ -1,4 +1,4 @@
-import type { AgentKind, PermissionMode, SessionStatus, SessionUsage } from "../daemon/generated/protocol";
+import type { AgentKind, SessionStatus, SessionUsage } from "../daemon/generated/protocol";
 
 export type BadgeVariant = "default" | "secondary" | "success" | "warning" | "destructive" | "info";
 
@@ -188,16 +188,6 @@ export function agentShortName(agent: AgentKind | string): string {
   return agent;
 }
 
-export function permissionModeLabel(mode: PermissionMode): string {
-  switch (mode) {
-    case "ask":
-      return "Ask";
-    case "auto_edit":
-      return "Auto-Edit";
-    case "auto_all":
-      return "Auto-All";
-  }
-}
 
 export function stringifyCompact(val: unknown): string {
   if (val === null || val === undefined) return "";

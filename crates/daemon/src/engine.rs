@@ -21,7 +21,7 @@ use sentinel_core::routines::{
 };
 use sentinel_core::worktrees::{build_repo_view, expand_home};
 use sentinel_protocol::{
-    ActivityItem, AgentKind, DaemonEvent, ItemKind, JiraStatusInfo, MyPr, PermissionMode,
+    ActivityItem, AgentKind, DaemonEvent, ItemKind, JiraStatusInfo, MyPr,
     RefreshResult, RepoView, RoutineListEntry, RoutinesStatusInfo, RunRoutineResult, SessionStatus,
     WatchPrRequest, WatchPrResult,
 };
@@ -361,7 +361,7 @@ impl SentinelEngine {
                         req.agent,
                         req.cwd.clone(),
                         Some(format!("{}#{}", parsed.repo, parsed.number)),
-                        PermissionMode::Ask,
+                        req.mode.clone(),
                         req.model.clone(),
                         req.effort.clone(),
                         None,
@@ -868,7 +868,7 @@ impl SentinelEngine {
                     AgentKind::Claude,
                     cwd,
                     Some(format!("{}: {}", t.key, t.summary)),
-                    PermissionMode::Ask,
+                    agent_pref(&cfg.jira.agent_mode),
                     model,
                     effort,
                     None,
@@ -1077,7 +1077,7 @@ impl SentinelEngine {
                 AgentKind::Claude,
                 def.cwd.clone(),
                 Some(format!("routine: {}", def.name)),
-                PermissionMode::Ask,
+                agent_pref(&cfg.routines.agent_mode),
                 model,
                 effort,
                 None,
@@ -1189,4 +1189,10 @@ impl SentinelEngine {
             .collect();
         build_repo_view(&roots, &prs, &tickets).await
     }
+}
+
+/// A model, effort or mode setting, where `"default"` (or blank) leaves the agent's own.
+fn agent_pref(value: &str) -> Option<String> {
+    let v = value.trim();
+    (!v.is_empty() && v != sentinel_core::config::AGENT_DEFAULT).then(|| v.to_string())
 }

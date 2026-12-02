@@ -14,7 +14,7 @@ import { prHash } from "../../app/route-selection";
 const FALLBACK_AGENTS: AgentKind[] = ["claude", "codex", "opencode", "agy"];
 const NEW_SESSION = "";
 
-type Field = "model" | "effort" | "startNow" | "includeExisting";
+type Field = "model" | "effort" | "mode" | "startNow" | "includeExisting";
 
 const LABEL_CLS = "mb-1.5 block text-xs font-medium text-muted-foreground";
 const CHECK_CLS = "flex cursor-pointer touch-manipulation items-center gap-2 text-xs text-foreground pointer-coarse:min-h-10";
@@ -45,6 +45,7 @@ export function WatchPrOverlay(props: {
   const [cwd, setCwd] = createSignal("~");
   const [model, setModel] = createSignal("");
   const [effort, setEffort] = createSignal("");
+  const [agentMode, setAgentMode] = createSignal("");
   const [includeExisting, setIncludeExisting] = createSignal(true);
   const [startNow, setStartNow] = createSignal(true);
   const [submitting, setSubmitting] = createSignal(false);
@@ -84,6 +85,7 @@ export function WatchPrOverlay(props: {
       if (!nw) return;
       if (!touched.has("model")) setModel(nw.model ?? "");
       if (!touched.has("effort")) setEffort(nw.effort ?? "");
+      if (!touched.has("mode")) setAgentMode(nw.agentMode ?? "");
       if (!touched.has("startNow")) setStartNow(nw.startNow);
       if (!touched.has("includeExisting")) setIncludeExisting(nw.includeExisting);
     } catch {
@@ -129,6 +131,7 @@ export function WatchPrOverlay(props: {
         session_id: sessionId() || null,
         model: model().trim() || null,
         effort: effort().trim() || null,
+        mode: agentMode().trim() && agentMode() !== "default" ? agentMode().trim() : null,
         include_existing: includeExisting(),
         start_now: startNow(),
       });
@@ -277,8 +280,10 @@ export function WatchPrOverlay(props: {
                       // Models and levels differ per agent.
                       touched.add("model");
                       touched.add("effort");
+                      touched.add("mode");
                       setModel("");
                       setEffort("");
+                      setAgentMode("");
                     }}
                     class={[
                       "flex min-w-0 cursor-pointer touch-manipulation items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs font-semibold transition-colors disabled:cursor-default disabled:opacity-50",
@@ -328,6 +333,11 @@ export function WatchPrOverlay(props: {
             onEffort={(v) => {
               touched.add("effort");
               setEffort(v);
+            }}
+            mode={agentMode()}
+            onMode={(v) => {
+              touched.add("mode");
+              setAgentMode(v);
             }}
           />
         </div>

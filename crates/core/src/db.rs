@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
     ActivityItem, AgentKind, AgentModelCatalog, BotProfile, DraftRequest, HumanCommentRow, PendingApproval,
-    PermissionMode, PrEventRow, PrListEntry, PrRow, PromptImage, RoomConcurrencyMode, RoomMessage,
+    PrEventRow, PrListEntry, PrRow, PromptImage, RoomConcurrencyMode, RoomMessage,
     RoomSenderKind, RoutineRunRow, RuntimeKind, SessionConfigOptionInfo, SessionStatus,
     SessionSummary, SessionUsage, TicketRow, TimelineItem,
 };
@@ -297,6 +297,13 @@ const MIGRATIONS: &[&str] = &[
       probed_at INTEGER NOT NULL
     );
     "#,
+    // 16 — Agents' own permission modes replace Sentinel's `permission_mode` (left unused)
+    r#"
+    ALTER TABLE sessions ADD COLUMN mode TEXT;
+    UPDATE sessions SET mode = CASE permission_mode WHEN 'auto_edit' THEN 'acceptEdits' WHEN 'auto_all' THEN 'auto' END;
+    ALTER TABLE bots ADD COLUMN mode TEXT;
+    UPDATE bots SET mode = CASE permission_mode WHEN 'auto_edit' THEN 'acceptEdits' WHEN 'auto_all' THEN 'auto' END;
+    "#,
 ];
 
 #[derive(Debug, Clone)]
@@ -406,7 +413,7 @@ impl Store {
         runtime_kind: RuntimeKind,
         cwd: &str,
         title: Option<&str>,
-        permission_mode: PermissionMode,
+        mode: Option<&str>,
         model: Option<&str>,
         effort: Option<&str>,
         worktree_path: Option<&str>,
@@ -419,7 +426,7 @@ impl Store {
             r#"
             INSERT INTO sessions (
               session_id, agent, cwd, state, paused, agent_running, started,
-              model, effort, runtime_kind, permission_mode, worktree_path, worktree_branch,
+              model, effort, runtime_kind, mode, worktree_path, worktree_branch,
               title, created_at, updated_at, manual
             ) VALUES (?1, ?2, ?3, 'idle', 0, 0, 1, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)
             ON CONFLICT(session_id) DO UPDATE SET
@@ -428,7 +435,7 @@ impl Store {
               model = COALESCE(excluded.model, sessions.model),
               effort = COALESCE(excluded.effort, sessions.effort),
               runtime_kind = excluded.runtime_kind,
-              permission_mode = excluded.permission_mode,
+              mode = excluded.mode,
               worktree_path = COALESCE(excluded.worktree_path, sessions.worktree_path),
               worktree_branch = COALESCE(excluded.worktree_branch, sessions.worktree_branch),
               title = COALESCE(excluded.title, sessions.title),
@@ -442,7 +449,7 @@ impl Store {
                 model,
                 effort,
                 runtime_kind.as_str(),
-                permission_mode.as_str(),
+                mode,
                 worktree_path,
                 worktree_branch,
                 title,
@@ -453,16 +460,9 @@ impl Store {
         Ok(())
     }
 
-    pub fn set_session_permission_mode(
-        &self,
-        session_id: &str,
-        mode: PermissionMode,
-    ) -> Result<()> {
+    pub fn set_session_mode(&self, session_id: &str, mode: Option<&str>) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE sessions SET permission_mode = ?2 WHERE session_id = ?1",
-            params![session_id, mode.as_str()],
-        )?;
+        conn.execute("UPDATE sessions SET mode = ?2 WHERE session_id = ?1", params![session_id, mode])?;
         Ok(())
     }
 
@@ -626,7 +626,7 @@ impl Store {
             r#"
             SELECT
               s.session_id, s.agent, s.runtime_kind, s.cwd, s.title, s.state,
-              s.paused, s.permission_mode, s.model, s.effort, s.native_session_id,
+              s.paused, s.mode, s.model, s.effort, s.native_session_id,
               s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
@@ -650,7 +650,7 @@ impl Store {
             r#"
             SELECT
               s.session_id, s.agent, s.runtime_kind, s.cwd, s.title, s.state,
-              s.paused, s.permission_mode, s.model, s.effort, s.native_session_id,
+              s.paused, s.mode, s.model, s.effort, s.native_session_id,
               s.worktree_path, s.worktree_branch,
               s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
@@ -1514,7 +1514,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
     let title: Option<String> = r.get(4)?;
     let state_str: String = r.get(5)?;
     let paused: i64 = r.get(6)?;
-    let perm_str: String = r.get(7)?;
+    let mode: Option<String> = r.get(7)?;
     let model: Option<String> = r.get(8)?;
     let effort: Option<String> = r.get(9)?;
     let native_session_id: Option<String> = r.get(10)?;
@@ -1555,7 +1555,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         title: title.unwrap_or_else(|| format!("{} · {}", agent.display_name(), &id[..id.len().min(8)])),
         status,
         paused: paused != 0,
-        permission_mode: PermissionMode::from_str_loose(&perm_str),
+        mode,
         model,
         effort,
         native_session_id,
@@ -1670,7 +1670,7 @@ impl Store {
     pub fn list_bots(&self) -> Result<Vec<BotProfile>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, slug, name, avatar, color, agent, model, effort, permission_mode,
+            "SELECT id, slug, name, avatar, color, agent, model, effort, mode,
                     role, can_edit, instructions_md, instructions_path, created_at, updated_at
              FROM bots ORDER BY name COLLATE NOCASE ASC",
         )?;
@@ -1683,7 +1683,7 @@ impl Store {
     pub fn get_bot(&self, id: &str) -> Result<Option<BotProfile>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, slug, name, avatar, color, agent, model, effort, permission_mode,
+            "SELECT id, slug, name, avatar, color, agent, model, effort, mode,
                     role, can_edit, instructions_md, instructions_path, created_at, updated_at
              FROM bots WHERE id = ?1",
         )?;
@@ -1693,7 +1693,7 @@ impl Store {
     pub fn get_bot_by_slug(&self, slug: &str) -> Result<Option<BotProfile>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, slug, name, avatar, color, agent, model, effort, permission_mode,
+            "SELECT id, slug, name, avatar, color, agent, model, effort, mode,
                     role, can_edit, instructions_md, instructions_path, created_at, updated_at
              FROM bots WHERE slug = ?1",
         )?;
@@ -1704,7 +1704,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO bots (
-                id, slug, name, avatar, color, agent, model, effort, permission_mode,
+                id, slug, name, avatar, color, agent, model, effort, mode,
                 role, can_edit, instructions_md, instructions_path, created_at, updated_at
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
              ON CONFLICT(id) DO UPDATE SET
@@ -1715,7 +1715,7 @@ impl Store {
                 agent = excluded.agent,
                 model = excluded.model,
                 effort = excluded.effort,
-                permission_mode = excluded.permission_mode,
+                mode = excluded.mode,
                 role = excluded.role,
                 can_edit = excluded.can_edit,
                 instructions_md = excluded.instructions_md,
@@ -1730,7 +1730,7 @@ impl Store {
                 bot.agent.as_str(),
                 bot.model,
                 bot.effort,
-                bot.permission_mode.as_str(),
+                bot.mode,
                 bot.role,
                 if bot.can_edit { 1 } else { 0 },
                 bot.instructions_md,
@@ -2051,7 +2051,6 @@ impl Store {
 
 fn map_bot_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotProfile> {
     let agent_s: String = r.get(5)?;
-    let perm_s: String = r.get(8)?;
     Ok(BotProfile {
         id: r.get(0)?,
         slug: r.get(1)?,
@@ -2061,7 +2060,7 @@ fn map_bot_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotProfile> {
         agent: AgentKind::from_str_loose(&agent_s).unwrap_or(AgentKind::Agy),
         model: r.get(6)?,
         effort: r.get(7)?,
-        permission_mode: PermissionMode::from_str_loose(&perm_s),
+        mode: r.get(8)?,
         role: r.get(9)?,
         can_edit: r.get::<_, i64>(10)? != 0,
         instructions_md: r.get(11)?,
@@ -2151,7 +2150,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -2164,7 +2163,7 @@ mod tests {
                 RuntimeKind::Acp,
                 "/tmp/repo",
                 Some("My manual chat"),
-                PermissionMode::Ask,
+                None,
                 None,
                 None,
                 None,
@@ -2227,6 +2226,31 @@ mod tests {
     }
 
     #[test]
+    fn maps_sentinel_permission_modes_to_agent_modes() {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..15] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta (key, value) VALUES ('schema_version', '15');
+             INSERT INTO sessions (session_id, agent, cwd, permission_mode) VALUES
+               ('ask', 'claude', '/tmp', 'ask'),
+               ('edit', 'claude', '/tmp', 'auto_edit'),
+               ('all', 'claude', '/tmp', 'auto_all');
+             INSERT INTO bots (id, slug, name, agent, permission_mode, created_at, updated_at)
+               VALUES ('b1', 'b1', 'B1', 'claude', 'auto_edit', 0, 0);",
+        )
+        .unwrap();
+        let store = Store::init(conn).unwrap();
+        let mode = |id: &str| store.get_session(id).unwrap().unwrap().mode;
+        assert_eq!(mode("ask"), None);
+        assert_eq!(mode("edit").as_deref(), Some("acceptEdits"));
+        assert_eq!(mode("all").as_deref(), Some("auto"));
+        assert_eq!(store.get_bot("b1").unwrap().unwrap().mode.as_deref(), Some("acceptEdits"));
+    }
+
+    #[test]
     fn stores_one_probed_catalog_per_agent() {
         let store = Store::init(Connection::open_in_memory().unwrap()).unwrap();
         assert!(store.get_agent_catalog(AgentKind::Codex).unwrap().is_none());
@@ -2242,6 +2266,8 @@ mod tests {
             efforts_by_model: Default::default(),
             efforts: Vec::new(),
             default_effort: None,
+            modes: Vec::new(),
+            default_mode: None,
             source: sentinel_protocol::AgentCatalogSource::Probe,
             updated_at_ms: Some(10),
             probing: false,
@@ -2259,7 +2285,7 @@ mod tests {
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 15);
+        assert_eq!(store.schema_version().unwrap(), 16);
 
         let bot = BotProfile {
             id: "bot-1".into(),
@@ -2270,7 +2296,7 @@ mod tests {
             agent: AgentKind::Agy,
             model: Some("gemini-4-neon".into()),
             effort: Some("high".into()),
-            permission_mode: PermissionMode::Ask,
+            mode: Some("plan".into()),
             role: "System architecture and design".into(),
             can_edit: false,
             instructions_md: "Design clean systems.".into(),
@@ -2289,7 +2315,7 @@ mod tests {
                 RuntimeKind::Acp,
                 "/tmp/proj",
                 Some("Architect"),
-                PermissionMode::Ask,
+                None,
                 Some("gemini-4-neon"),
                 Some("high"),
                 None,

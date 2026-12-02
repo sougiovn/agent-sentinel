@@ -77,7 +77,7 @@ sentinel watch <pr> [<pr>...] [--agent claude|codex|agy|opencode] [--session <id
 
 The desktop app can watch one of your PRs with a new session. It lists your open PRs with `gh search prs --author=@me --state=open` (up to 200; `newWatch.onlyMine: false` uses `--involves=@me`), marking those Sentinel already watches. The request carries the agent, directory, model and effort, and two switches:
 
-- **Start now:** Sentinel creates the ACP session right away (permission mode `ask`, titled `repo#number`) and sends it `introPromptTemplate`, which tells the agent to check out the PR branch, read the change and wait. The PR's history records `session_started`. Without it, nothing starts until a poll finds something to fix.
+- **Start now:** Sentinel creates the ACP session right away (in the picked permission mode, titled `repo#number`) and sends it `introPromptTemplate`, which tells the agent to check out the PR branch, read the change and wait. The PR's history records `session_started`. Without it, nothing starts until a poll finds something to fix.
 - **Include existing:** the same as `--include-existing`.
 
 ## Polling
@@ -190,7 +190,7 @@ Sentinel can also start work for you. Write a Jira ticket, assign it to yourself
 
 - **Reading Jira:** through the Atlassian CLI (`jira.command`, default `acli`), which must be logged in (`acli jira auth login`). Each poll runs `acli jira workitem search --json --paginate` with `assignee = currentUser() AND labels = "<label>" AND status IN (<jira.statuses>) ORDER BY created ASC`, by default `"To Do", "In Progress"`. Ticket URLs use the site from `acli jira auth status`. Descriptions in Atlassian Document Format are flattened to text, keeping links, cards, mentions and lists.
 - **Own interval:** `jira.pollIntervalSec` (default 600s, minimum 60), separate from the PR poll. The first Jira poll runs about 5 seconds after the daemon starts. The loop keeps ticking while Jira is off, so turning it on takes effect within one interval. `sentinel tickets check` and the manual refresh poll Jira now.
-- **One session per ticket:** a new ticket gets a row in `tickets` and a new Claude session that starts in `jira.cwd` (default `~/work`), titled `KEY: summary`, with permission mode `ask` and `jira.model` / `jira.effort` (`default` leaves the agent's own). That row means Sentinel never starts a second session for the ticket, even though an In Progress ticket still matches the query. Dismissing a ticket only hides it.
+- **One session per ticket:** a new ticket gets a row in `tickets` and a new Claude session that starts in `jira.cwd` (default `~/work`), titled `KEY: summary`, with `jira.model`, `jira.effort` and `jira.agentMode` (`default` leaves the agent's own). That row means Sentinel never starts a second session for the ticket, even though an In Progress ticket still matches the query. Dismissing a ticket only hides it.
 - **The prompt:** `jira.promptTemplate`, with placeholders `{{key}}`, `{{url}}`, `{{summary}}`, `{{description}}` (cut at 8,000 characters), `{{cwd}}`, `{{modeInstructions}}` and `{{sessionId}}` (Sentinel's id for the ticket session). The default tells the agent to work out the repository from the ticket and to ask you if it isn't sure or the repository isn't available locally.
 - **Modes (`jira.mode`):** `{{modeInstructions}}` depends on the mode.
   - `pr-watch` (default): implement, open a PR, then run `sentinel watch <pr> --session <id>` from the same session (the prompt names Sentinel's session id, since the agent's own id differs). The PR is attached to the ticket, and Sentinel moves the ticket to `jira.reviewStatus` (default `In Review`) and marks it `in_review`, or `transition_failed` if the move fails. This happens for the ticket's first PR only. Leave `jira.reviewStatus` empty to skip it. When a poll later finds that PR merged, Sentinel moves the ticket to `jira.mergedStatus` (default `Done`) and marks it `done`; when it finds the PR closed without merging, it moves the ticket to `jira.closedStatus` (default `In Progress`) and marks it `started`. Either way the PR stops being watched. Leave either field empty to skip that move.
@@ -227,7 +227,7 @@ Scheduled tasks that Sentinel runs in a new Claude session on a cron schedule, w
 - **New routines:** only times after the routine was first seen count. A routine added at 09:00 with an 08:00 schedule waits for the next 08:00. Run it by hand to start it now.
 - **Running by hand:** `sentinel routines run <id>`. A manual run doesn't change the schedule.
 - **Sessions (`routines.session`):** `new` (default) uses a new Sentinel session for every run. `reuse` uses the routine's previous Sentinel session id.
-- **The prompt:** `routines.promptTemplate`, with placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}` (the scheduled time, or "a manual run requested at …"), `{{dir}}`, `{{cwd}}` and `{{instructions}}` (the body of `ROUTINE.md`). The session is titled `routine: <name>` and uses permission mode `ask`.
+- **The prompt:** `routines.promptTemplate`, with placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}` (the scheduled time, or "a manual run requested at …"), `{{dir}}`, `{{cwd}}` and `{{instructions}}` (the body of `ROUTINE.md`). The session is titled `routine: <name>` and starts in `routines.agentMode` (`default`: the agent's own).
 - **Invalid routines:** a bad directory name, a missing `ROUTINE.md`, bad YAML, a missing field or a bad cron expression shows the routine as `invalid` with the reason in `sentinel routines` and the apps. The routine never runs until it is fixed. `sentinel routines check` validates every routine and exits 1 if any is invalid.
 - **Changes:** the folder is rescanned on every tick and every listing, so edits apply without a reload. Editing `ROUTINE.md` keeps the routine's history, so changing its schedule can't cause a second run for a time that already ran. Deleting a directory makes the routine disappear from the list.
 - **History:** the routine row keeps the latest run's session, status and reason; `routine_runs` keeps the newest 20 runs (the time it was for, manual or scheduled, session, status, reason).
@@ -273,17 +273,14 @@ Every agent session runs through the Agent Client Protocol: Sentinel starts an A
 
 ### Permission modes and approvals
 
-Each session has a permission mode, set at creation and changeable at any time (`POST /api/sessions/{id}/permission-mode`). It decides what happens when the agent asks for permission to run a tool:
+Sentinel uses each agent's own permission modes and never answers a permission request itself. An agent that has modes advertises them as its ACP `mode` option (Claude Code: `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`), and the mode decides when it asks; your own agent settings (for Claude Code, `~/.claude/settings.json` and the project's settings, with their allow and deny rules, hooks and sandbox) still apply.
 
-| Mode | Behaviour |
-| --- | --- |
-| `ask` (default) | Every request becomes a pending approval for you to answer |
-| `auto_edit` | Requests for edit and read tools are allowed automatically; everything else asks |
-| `auto_all` | Every request is allowed automatically |
+- A session starts in the `mode` it was created with (`POST /api/sessions`, the watch request, a bot, or `newWatch.agentMode`, `jira.agentMode`, `routines.agentMode`), applied after `session/new` like model and effort; without one it starts in the agent's default.
+- The mode changes like any config option (`POST /api/sessions/{id}/config`); an agent that switches mode by itself (leaving plan mode, say) updates the session too.
+- An agent without modes asks for every tool it needs.
+- Sessions and bots saved with Sentinel's former modes keep their meaning: `auto_edit` became `acceptEdits` and `auto_all` became `auto` (migration 16); `ask` became the agent's default. Bot files may still say `permission_mode: auto_edit` or `auto_all`; `mode:` takes the agent's value directly.
 
-Automatic approval picks the agent's "allow once" option, or "allow always" when that is the only allow option.
-
-A request that needs you:
+Every request the agent sends:
 - is added to the timeline and to the pending approvals (`GET /api/approvals` lists them across all sessions), and the session's status becomes `waiting_approval`;
 - sends an `approvalNeeded` notification and a Web Push;
 - waits until you pick one of the agent's options (`POST /api/sessions/{id}/approvals/{requestId}` with `option_id`) or dismiss it (no option, which cancels the request).
@@ -321,7 +318,7 @@ A bot is a reusable persona: handle (slug), display name, avatar, colour, agent,
 - Bots are created and edited over the API (`/api/bots`) or from Markdown files:
   - `$SENTINEL_HOME/bots/<slug>.md` for global bots;
   - `<repo>/.sentinel/bots/<slug>.md` for a repository's bots.
-- **Bot files:** optional YAML frontmatter with `slug`, `name`, `avatar`, `color`, `agent`, `model`, `effort`, `permission_mode`, `role` and `can_edit`, then the instructions. The slug defaults to the file name, the name to the title-cased slug, the agent to `agy`, the permission mode to `ask`.
+- **Bot files:** optional YAML frontmatter with `slug`, `name`, `avatar`, `color`, `agent`, `model`, `effort`, `mode` (the agent's permission mode; the former `permission_mode: auto_edit`/`auto_all` still map to `acceptEdits`/`auto`), `role` and `can_edit`, then the instructions. The slug defaults to the file name, the name to the title-cased slug, the agent to `agy`, the mode to the agent's default.
 
   ```md
   ---
@@ -503,7 +500,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 | Group | Routes |
 | --- | --- |
 | Daemon | `GET /api/health`, `GET /api/status`, `GET`/`PUT /api/config`, `POST /api/reload`, `POST /api/stop`, `POST /api/hook` |
-| Sessions | `GET`/`POST /api/sessions` (`?include_room_members=true`), `GET`/`DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/prompt`, `DELETE /api/sessions/{id}/queue`, `POST /api/sessions/{id}/queue/drain`, `DELETE /api/sessions/{id}/queue/{queueId}`, `POST /api/sessions/{id}/cancel`, `POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/permission-mode`, `POST /api/sessions/{id}/config`, `POST /api/sessions/{id}/cleanup-worktree`, `POST /api/sessions/{id}/promote-room` |
+| Sessions | `GET`/`POST /api/sessions` (`?include_room_members=true`), `GET`/`DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/prompt`, `DELETE /api/sessions/{id}/queue`, `POST /api/sessions/{id}/queue/drain`, `DELETE /api/sessions/{id}/queue/{queueId}`, `POST /api/sessions/{id}/cancel`, `POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/config`, `POST /api/sessions/{id}/cleanup-worktree`, `POST /api/sessions/{id}/promote-room` |
 | Approvals | `GET /api/approvals`, `POST /api/sessions/{id}/approvals/{requestId}` |
 | Bots | `GET`/`POST /api/bots`, `POST /api/bots/sync-files`, `GET`/`PATCH`/`DELETE /api/bots/{id}` |
 | Rooms | `GET`/`POST /api/rooms`, `GET`/`PATCH`/`DELETE /api/rooms/{id}`, `POST /api/rooms/{id}/members`, `DELETE /api/rooms/{id}/members/{handle}`, `POST /api/rooms/{id}/messages`, `POST /api/rooms/{id}/stop`, `POST /api/rooms/{id}/continue` |
@@ -701,7 +698,7 @@ On wide screens the most recently active session opens automatically when none i
 
 The header has the title (tap it for the [session info sheet](#session-info-sheet)) with agent, status, model and effort (narrow screens only; wide screens show them in the composer's status line), worktree branch and a paused badge, and a round button whose ring shows how full the context window is (amber from 70%, red from 90%). That button opens the Actions drawer. On wide screens the header also has the Chat / Diff / Term switch. Linked PRs and tickets show as chips that jump to them.
 
-Actions drawer (round button, or swipe left on the chat): **View diff**, **Terminal** (a green dot means a shell is attached), **Back to chat** while one of those is open, and the permission mode.
+Actions drawer (round button, or swipe left on the chat): **View diff**, **Terminal** (a green dot means a shell is attached), **Back to chat** while one of those is open, and the agent's permission modes.
 
 Timeline:
 
@@ -719,7 +716,7 @@ Composer:
 - Images: the attach button, or pasting an image. At most eight per message. PNG, JPEG, WebP and GIF up to 600 KB and 1600 px on the longest side are sent as they are, and GIFs up to 4 MB; anything else is scaled to 1600 px and recompressed as JPEG.
 - Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A tray lists queued messages; per message you can remove it or move it back into the composer to edit it. **Clear** empties the queue, and **▶ Run next** starts it when the agent is idle but messages remain. The queue is held by the daemon.
 - While a turn is running, a stop button cancels it.
-- Status line (wide screens), under the prompt box like Claude Code's: the permission mode (`ask`, `auto_edit`, `auto_all`; click it, or press Shift+Tab in the prompt box, to move to the next one), the model and the thinking level (each opens a menu of the agent's choices; plain text when the agent offers one or none, and the thinking level is left out when the agent reports none), and the context window used in percent. Narrow screens set these in the session info sheet and the Actions drawer.
+- Status line (wide screens), under the prompt box like Claude Code's: the agent's permission mode (click it, or press Shift+Tab in the prompt box, for the next one, in the agent's order and never into `bypassPermissions`; the ▾ next to it lists every mode, `bypassPermissions` included; absent for an agent without modes), the model and the thinking level (each opens a menu of the agent's choices; plain text when the agent offers one or none, and the thinking level is left out when the agent reports none), and the context window used in percent. Narrow screens set these in the session info sheet and the Actions drawer.
 
 Diff and Term: Diff shows the [diff viewer](#diff-viewer) for the session's directory, with the linked PR's human comments inline. Term opens a shell in the session's directory, embedded in the chat; it stays attached when you switch back to Chat.
 
@@ -740,7 +737,7 @@ Opened from **+ New Session**, the Sessions view's **+ New**, the palette, More,
 | Bot Room | A [room](#bots-and-rooms) with the bots you pick and a maximum of bot-to-bot hops (3, 6, 10 or 15; default 6) |
 | PTY TUI | The agent's own CLI in an embedded terminal; it opens in the terminal, not as a session |
 
-Fields: the agent (each shows its logo, its command and "ready" or "off"), the permission mode (1:1 Chat only: Ask, Auto-Edit, Auto-All), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), an optional title, and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none; switching agent resets both). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
+Fields: the agent (each shows its logo, its command and "ready" or "off"), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), an optional title, and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none), and the agent's permission mode (left out for an agent without modes); switching agent resets all three. The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
 
 ### Approvals
 
@@ -805,7 +802,7 @@ A **room** puts several bots in one chat, working on one directory. A **bot** is
 Bots manager (**🤖 Bots** in the Sessions view, or from a room):
 
 - Lists the bots with avatar, handle, role, agent, permission mode and model.
-- **+ New bot** creates one. Fields: display name, handle (the `@tag`: lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the agent (with its logo), the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), the default permission mode, "Can edit files" (stored, not enforced yet), an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
+- **+ New bot** creates one. Fields: display name, handle (the `@tag`: lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the agent (with its logo), the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), the agent's permission mode, "Can edit files" (stored, not enforced yet), an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
 - A bot can be edited or deleted.
 - **Import .md** imports the Markdown bot specs in `~/.config/sentinel/bots/*.md` and the open session's or room's folder, without overwriting existing bots.
 
@@ -871,7 +868,7 @@ These are all the shortcuts the UI defines. "Cmd/Ctrl" is Cmd on macOS and Ctrl 
 | Enter | Command palette | Run the selected item |
 | Esc | Command palette, dialogs | Close it |
 | Cmd/Ctrl+Enter | Session or room composer | Send the message |
-| Shift+Tab | Session prompt box, wide screens | Next permission mode (`ask` → `auto_edit` → `auto_all`) |
+| Shift+Tab | Session prompt box, wide screens | The agent's next permission mode (skips `bypassPermissions`) |
 | Arrow Up / Arrow Down | Room composer, while the `@` list is open | Move through the bots |
 | Enter or Tab | Room composer, while the `@` list is open | Insert the highlighted `@handle` |
 | `j` / `k` | Diff viewer, wide screens (not in a text field, no modifier) | Next or previous file |
@@ -935,6 +932,7 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `newWatch.onlyMine` | boolean | `true` | PR picker lists only PRs you authored; `false` = any open PR involving you |
 | `newWatch.repoRoots` | string list | `["~/work"]` | Scanned two levels deep for the [repos view](#worktree-isolation) |
 | `newWatch.model` / `newWatch.effort` | string | `"default"` / `"default"` | Defaults for the watch form in the apps; Settings picks them from Claude Code's [model catalog](#model-effort-and-other-options) |
+| `newWatch.agentMode` | string | `"default"` | The permission mode new watch sessions start in (an agent `mode` value); `default` keeps the agent's own |
 | `newWatch.startNow` | boolean | `true` | Default for the watch form's "start now" |
 | `newWatch.includeExisting` | boolean | `true` | Default for the watch form's "include existing" |
 | `jira.enabled` | boolean | `false` | Pick up Jira tickets (see [Jira tickets](#jira-tickets)) |
@@ -944,6 +942,7 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `jira.statuses` | string list | `["To Do", "In Progress"]` | Ticket statuses picked up. Must not be empty |
 | `jira.cwd` | string | `"~/work"` | Directory the ticket session starts in; `~` is expanded |
 | `jira.model` / `jira.effort` | string | `"default"` / `"default"` | `default` keeps the agent's own; Settings picks them from Claude Code's model catalog |
+| `jira.agentMode` | string | `"default"` | The permission mode ticket sessions start in; `default` keeps Claude Code's own |
 | `jira.mode` | string | `"pr-watch"` | `pr-watch`, `pr` or `plan` |
 | `jira.transitionTo` | string | `"In Progress"` | Status to move a ticket to once its session starts; `""` = never |
 | `jira.reviewStatus` | string | `"In Review"` | Status once its session hands off a PR (`pr-watch`); `""` = never |
@@ -956,6 +955,7 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `routines.session` | string | `"new"` | `new` or `reuse` |
 | `routines.overlap` | string | `"skip"` | `skip` or `queue`. Validated, but the daemon doesn't use it yet |
 | `routines.model` / `routines.effort` | string | `"default"` / `"default"` | Used when `ROUTINE.md` sets none; `default` keeps the agent's own; Settings picks them from Claude Code's model catalog |
+| `routines.agentMode` | string | `"default"` | The permission mode routine sessions start in; `default` keeps Claude Code's own |
 | `routines.promptTemplate` | string | built-in | Placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}`, `{{dir}}`, `{{cwd}}`, `{{instructions}}` |
 | `notifications.enabled` | boolean | `true` | Native OS [notifications](#notifications) |
 | `notifications.method` | string | `"auto"` | macOS only. `auto` sends as the desktop app, falling back to `osascript`; `osascript` always uses Script Editor. Any other value (such as the old `terminal-notifier`) means `auto` |
@@ -1002,7 +1002,7 @@ Database tables (`crates/core/src/db.rs`, versioned migrations in `meta.schema_v
 | `prs` | One row per watched PR: URL, title, agent, session, directory, registration and last check time, status, reason, mergeable state, base branch, evaluator cost |
 | `seen_items` | Item IDs already handled, per PR |
 | `pending_items` | Flagged items waiting for delivery, with the evaluator's reason |
-| `sessions` | Per session: agent, runtime, directory, title, state, paused, permission mode, model, effort, native ACP session id, worktree, whether you started it by hand, usage, config options, evaluator cost, last error |
+| `sessions` | Per session: agent, runtime, directory, title, state, paused, the agent's permission mode (`mode`; `permission_mode` is no longer used), model, effort, native ACP session id, worktree, whether you started it by hand, usage, config options, evaluator cost, last error |
 | `acp_events` | Each session's timeline |
 | `approvals` | Permission requests and how they were answered |
 | `events` | Per-PR history, trimmed to the newest 50 |

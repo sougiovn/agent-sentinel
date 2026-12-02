@@ -553,6 +553,7 @@ async fn main() -> Result<()> {
                 start_now: false,
                 model: None,
                 effort: None,
+                mode: None,
             };
             let body = serde_json::to_string(&req)?;
             let results: Vec<WatchPrResult> =

@@ -13,7 +13,7 @@ const ARCHITECT = {
   avatar: "🏗️",
   color: "sky",
   agent: "claude",
-  permission_mode: "ask",
+  mode: null,
   role: "Designs APIs",
   can_edit: true,
   instructions_md: "Think first.",
@@ -101,7 +101,7 @@ describe("bots manager", () => {
       name: "Rust Expert",
       role: "Fixes lifetimes",
       agent: "codex",
-      permission_mode: "ask",
+      mode: null,
     });
     await waitFor(() => expect($$("[data-bot-id]").length).toBe(2));
   });

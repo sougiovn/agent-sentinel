@@ -28,7 +28,7 @@ function member(handle: string, extra: Partial<RoomMemberSummary> = {}): RoomMem
     last_seen_seq: 0,
     joined_at_ms: 0,
     status: "idle",
-    permission_mode: "ask",
+    mode: null,
     pending_approvals: 0,
     ...extra,
   } as RoomMemberSummary;

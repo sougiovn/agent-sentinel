@@ -21,8 +21,8 @@ macro_rules! types {
 
 types!(
     // crates/protocol
-    AgentKind, RuntimeKind, PermissionMode, SessionStatus, CreateSessionRequest,
-    SetPermissionModeRequest, SetSessionConfigOptionRequest, SessionConfigChoice,
+    AgentKind, RuntimeKind, SessionStatus, CreateSessionRequest,
+    SetSessionConfigOptionRequest, SessionConfigChoice,
     SessionConfigOptionInfo, SessionUsage, SessionSummary, QueuedPrompt, SendPromptResult,
     SessionDetail, PromptImage, PromptRequest, PermissionOptionDto, PendingApproval,
     ResolveApprovalRequest, DeltaKind, TimelineItem, CreateTerminalRequest, TerminalSummary,

@@ -272,7 +272,7 @@ describe("watch overlay", () => {
       sessions: SESSIONS,
       prs: [...PRS],
       myPrs: [myPr("acme", "api", 40), myPr("acme", "api", 12, { watched: true })],
-      catalogs: [agentCatalog("codex", { "gpt-5": ["low", "high"], "gpt-5-mini": ["low"] })],
+      catalogs: [agentCatalog("codex", { "gpt-5": ["low", "high"], "gpt-5-mini": ["low"] }, { modes: [{ value: "read-only", name: "Read Only" }, { value: "auto", name: "Auto" }], default_mode: "auto" })],
       handle: (req: { method: string; path: string }) => {
         if (req.method !== "POST" || req.path !== "/api/prs/watch") return undefined;
         data.prs = [...PRS, prEntry(newId, { title: "Fresh PR" })];
@@ -306,6 +306,10 @@ describe("watch overlay", () => {
     const effort = $("#watch-pr-effort", form) as HTMLSelectElement;
     expect([...effort.options].map((o) => o.value)).toEqual(["", "low", "high"]);
     choose(effort, "high");
+    // The agent's own permission modes, "Default" naming the one it starts in.
+    const mode = $("#watch-pr-mode", form) as HTMLSelectElement;
+    expect([...mode.options].map((o) => o.textContent)).toEqual(["Default (Auto)", "Read Only", "Auto"]);
+    choose(mode, "read-only");
     toggle($("#watch-pr-start-now", form) as HTMLInputElement);
     toggle($("#watch-pr-include-existing", form) as HTMLInputElement);
     tap(button("Watch"));
@@ -318,6 +322,7 @@ describe("watch overlay", () => {
       session_id: null,
       model: "gpt-5",
       effort: "high",
+      mode: "read-only",
       include_existing: false,
       start_now: false,
     });

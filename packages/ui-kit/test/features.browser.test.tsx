@@ -409,7 +409,7 @@ describe("new session", () => {
       sessions: SESSIONS,
       catalogs: [
         agentCatalog("claude", { sonnet: ["low", "high"] }),
-        agentCatalog("codex", { "gpt-5": ["minimal", "high"], "gpt-5-mini": [] }),
+        agentCatalog("codex", { "gpt-5": ["minimal", "high"], "gpt-5-mini": [] }, { modes: [{ value: "read-only", name: "Read Only" }, { value: "auto", name: "Auto" }], default_mode: "auto" }),
       ],
       handle: (req) => (req.method === "POST" && req.path === "/api/sessions" ? created : undefined),
     });
@@ -439,6 +439,7 @@ describe("new session", () => {
     choose($("#new-session-model", form) as HTMLSelectElement, "gpt-5");
     expect(($("#new-session-effort", form) as HTMLSelectElement).value).toBe("");
     choose($("#new-session-effort", form) as HTMLSelectElement, "high");
+    choose($("#new-session-mode", form) as HTMLSelectElement, "read-only");
     typeInto($("#new-session-cwd", form) as HTMLInputElement, "/work/new");
     button("Start ACP session").click();
 
@@ -448,8 +449,8 @@ describe("new session", () => {
       cwd: "/work/new",
       model: "gpt-5",
       effort: "high",
+      mode: "read-only",
       runtime_kind: "acp",
-      permission_mode: "ask",
     });
     await chatFor("s9");
     expect(location.hash).toBe("#/session/s9");

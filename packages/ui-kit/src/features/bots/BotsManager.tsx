@@ -7,15 +7,14 @@ import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { AgentKind, BotProfile, PermissionMode } from "../../daemon/generated/protocol";
-import { agentShortName, permissionModeLabel } from "../../lib/format";
+import type { AgentKind, BotProfile } from "../../daemon/generated/protocol";
+import { agentShortName } from "../../lib/format";
 import { botColorStyle } from "../../lib/mentions";
 import { BotsManagerContext, createBotsManagerController, type BotsManagerController } from "./controller";
 
 const AVATARS = ["🤖", "🏗️", "🦀", "🎨", "🔍", "⚡", "🛡️", "🧪", "📝", "🧠", "🚀", "🔧"];
 const COLORS = ["emerald", "sky", "amber", "violet", "rose", "cyan"];
 const AGENTS: AgentKind[] = ["agy", "opencode", "codex", "claude"];
-const PERMISSION_MODES: PermissionMode[] = ["ask", "auto_edit", "auto_all"];
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -38,7 +37,7 @@ interface BotDraft {
   agent: AgentKind;
   model: string;
   effort: string;
-  permissionMode: PermissionMode;
+  mode: string;
   avatar: string;
   color: string;
   canEdit: boolean;
@@ -53,7 +52,7 @@ function draftOf(bot: BotProfile | null): BotDraft {
     agent: bot?.agent ?? "claude",
     model: bot?.model ?? "",
     effort: bot?.effort ?? "",
-    permissionMode: bot?.permission_mode ?? "ask",
+    mode: bot?.mode ?? "",
     avatar: bot?.avatar ?? "🤖",
     color: bot?.color ?? "emerald",
     canEdit: bot?.can_edit ?? true,
@@ -131,7 +130,7 @@ function BotCard(props: { bot: BotProfile; busy: boolean; onEdit: () => void; on
         <Badge variant="default" class="font-mono">
           {agentShortName(props.bot.agent)}
         </Badge>
-        <Badge variant="secondary">{permissionModeLabel(props.bot.permission_mode)}</Badge>
+        <Show when={props.bot.mode}>{(m) => <Badge variant="secondary">{m()}</Badge>}</Show>
         <Show when={props.bot.model}>{(m) => <Badge variant="secondary" class="font-mono">{m()}</Badge>}</Show>
         <Show when={props.bot.instructions_md.trim().length > 0}>
           <Badge variant="info">AGENT.md ({props.bot.instructions_md.trim().length} chars)</Badge>
@@ -196,7 +195,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
       agent: d.agent,
       model: d.model.trim() || null,
       effort: d.effort.trim() || null,
-      permission_mode: d.permissionMode,
+      mode: d.mode.trim() || null,
       role: d.role.trim(),
       can_edit: d.canEdit,
       instructions_md: d.instructions,
@@ -365,7 +364,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                       type="button"
                       data-bot-agent={a}
                       aria-pressed={draft().agent === a ? "true" : "false"}
-                      onClick={() => draft().agent !== a && patch({ agent: a, model: "", effort: "" })}
+                      onClick={() => draft().agent !== a && patch({ agent: a, model: "", effort: "", mode: "" })}
                       class={["flex min-w-0 items-center justify-center gap-1.5 py-2 font-mono", choiceCls(draft().agent === a)].join(" ")}
                     >
                       <AgentIcon agent={a} />
@@ -384,24 +383,9 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                 effort={draft().effort}
                 onModel={(model) => patch({ model })}
                 onEffort={(effort) => patch({ effort })}
+                mode={draft().mode}
+                onMode={(mode) => patch({ mode })}
               />
-            </div>
-            <div>
-              <span class="mb-1.5 block text-xs font-medium text-muted-foreground">Default permission mode</span>
-              <div class="grid grid-cols-3 gap-1.5">
-                <For each={PERMISSION_MODES}>
-                  {(pm) => (
-                    <button
-                      type="button"
-                      aria-pressed={draft().permissionMode === pm ? "true" : "false"}
-                      onClick={() => patch({ permissionMode: pm })}
-                      class={["py-2", choiceCls(draft().permissionMode === pm)].join(" ")}
-                    >
-                      {permissionModeLabel(pm)}
-                    </button>
-                  )}
-                </For>
-              </div>
             </div>
             <label class="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-background px-3 py-2">
               <div class="text-xs">
