@@ -293,14 +293,22 @@ Pending approvals are held by the running worker; a daemon restart cancels them.
 
 Agents can ask structured questions, not just permissions. Sentinel advertises ACP form elicitation and renders the question's JSON Schema as fields.
 
+| Agent | What asks | Notes |
+| --- | --- | --- |
+| OpenCode | its `question` tool | |
+| Claude Code | the `AskUserQuestion` tool | `claude-agent-acp` enables the tool only for clients with form elicitation, which Sentinel advertises. Option previews aren't shown. |
+| Codex | `request_user_input`, and its async questions | Codex asks only in its Plan collaboration mode. Every question is required. Async questions let Codex keep working; `codex-acp` sends the answer as a new message. |
+
 - The request is added to the timeline and to the pending questions (`GET /api/elicitations` lists them across all sessions), and the session summary counts it in `pending_elicitations`.
 - The chat replaces the composer with the question wizard, so no prompt can be sent while an agent waits for an answer; the Approvals view lists the same questions with permission requests.
-- One question is shown at a time. Previous/Next move between them (skipping is allowed), Submit appears on the last step, and Dismiss is always available. Choices are radio buttons for single selection and checkboxes for multi-select; an optional Other field accepts a free-text answer.
+- One question is shown at a time. Previous/Next move between them (skipping is allowed unless the question is required), Submit appears on the last step, and Dismiss is always available. Choices are radio buttons for single selection and checkboxes for multi-select; an optional Other field accepts a free-text answer. The wizard pairs each question with its free-text field: `<name>_custom` (OpenCode, Claude) or Codex's `<id>_note`, whose "None of the above" option becomes Other.
+- Answers Codex marks secret use a password field and are stored as `••••••` on the timeline; only the agent gets the real answer.
+- A question with a deadline (Codex's `autoResolutionMs`) shows an "Expires in m:ss" countdown. When the deadline passes, or the agent withdraws the question (`$/cancel_request`), it leaves the wizard and is marked `cancel` on the timeline.
 - Answering posts `POST /api/sessions/{id}/elicitations/{requestId}` with `{"action":"accept","content":{…}}`; Dismiss posts `cancel`.
 - Fields may be strings, numbers, integers, booleans, string enums, or multi-select string arrays, all flat properties of an object schema.
 - Questions are held by the running worker and are marked `cancel` in the timeline when the turn is cancelled or the daemon restarts. Only form-mode elicitation is advertised; URL-mode requests are declined.
 - Sends an `elicitationNeeded` notification and a Web Push.
-- The timeline keeps the questions and the accepted answers, so tapping the question row reopens the Q&A after the wizard is gone.
+- The timeline keeps the questions and the accepted answers, so tapping the question row reopens the Q&A after the wizard is gone. On wide screens the row expands in place, like a tool call, and a second tap collapses it; on narrow screens it opens a sheet.
 
 PR, ticket and routine sessions start in `ask` mode, so an agent working in the background waits for you at its first tool request. Change the session's mode if you want it to run unattended.
 
