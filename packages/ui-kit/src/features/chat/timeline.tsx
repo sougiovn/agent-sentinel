@@ -138,8 +138,41 @@ function PermissionRow(props: { item: Item<"permission_request">; class?: string
   );
 }
 
+function ElicitationAnswers(props: { item: Item<"elicitation_request"> }) {
+  const answers = createMemo(() => elicitationAnswers(props.item));
+  const pending = () => props.item.resolved_action === null;
+  return (
+    <div class="space-y-2">
+      <For each={answers()}>
+        {(pair) => (
+          <div class="rounded-lg border border-border/70 bg-background/60 p-3">
+            <div class="text-xs font-semibold text-foreground">{pair.question}</div>
+            <Show when={pair.description}>
+              {(text) => <div class="mt-0.5 text-[11px] text-muted-foreground">{text()}</div>}
+            </Show>
+            <div class={["mt-1 break-words text-sm", pending() ? "text-muted-foreground" : "text-foreground"]}>
+              {pending() ? "Waiting for an answer" : pair.answer}
+            </div>
+          </div>
+        )}
+      </For>
+      <Show when={answers().length === 0}>
+        <div class="text-xs text-muted-foreground">No questions were recorded.</div>
+      </Show>
+      <Show when={props.item.resolved_action === "decline" || props.item.resolved_action === "cancel"}>
+        <div class="text-xs text-muted-foreground">
+          {props.item.resolved_action === "decline" ? "Declined without an answer." : "Dismissed without an answer."}
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+/** Wide screens expand the Q&A in place, like a tool call; narrow screens open it in a sheet. */
 function ElicitationRow(props: { item: Item<"elicitation_request">; class?: string }) {
+  const bp = useBreakpoint();
   const [open, setOpen] = createSignal(false);
+  const inline = () => bp.isWide();
   const status = () => {
     switch (props.item.resolved_action) {
       case "accept":
@@ -152,21 +185,20 @@ function ElicitationRow(props: { item: Item<"elicitation_request">; class?: stri
         return { label: "waiting", variant: "warning" as const };
     }
   };
-  const answers = createMemo(() => elicitationAnswers(props.item));
   const headline = createMemo(() => elicitationHeadline(props.item));
-  const pending = () => props.item.resolved_action === null;
   const description = createMemo(() => {
     const message = props.item.message.trim();
     return message.length > 0 && !/^questions?$/i.test(message) ? message : undefined;
   });
 
   return (
-    <>
+    <div class="overflow-hidden">
       <button
         type="button"
         data-timeline="elicitation_request"
         data-elicitation-qa={props.item.request_id}
-        onClick={() => setOpen(true)}
+        aria-expanded={inline() ? (open() ? "true" : "false") : undefined}
+        onClick={() => setOpen((v) => !v)}
         class={[
           "flex w-full cursor-pointer items-center justify-between gap-2 border border-sky-500/30 bg-sky-950/20 px-3 text-left text-xs transition-colors hover:bg-accent/40 active:bg-accent/50",
           props.class ?? "rounded-lg py-1.5",
@@ -178,43 +210,35 @@ function ElicitationRow(props: { item: Item<"elicitation_request">; class?: stri
         </span>
         <span class="flex shrink-0 items-center gap-1.5">
           <Badge variant={status().variant}>{status().label}</Badge>
-          <span class="text-sm leading-none text-muted-foreground/70">›</span>
+          <span class="text-sm leading-none text-muted-foreground/70">
+            {inline() ? (open() ? "▾" : "▸") : "›"}
+          </span>
         </span>
       </button>
 
+      <Show when={inline() && open()}>
+        <div
+          data-elicitation-qa-inline={props.item.request_id}
+          class="mt-1.5 space-y-2 rounded-xl border border-border/60 bg-background/40 p-2"
+        >
+          <Show when={description()}>
+            {(text) => <div class="px-1 text-xs text-muted-foreground">{text()}</div>}
+          </Show>
+          <ElicitationAnswers item={props.item} />
+        </div>
+      </Show>
+
       <Overlay
-        open={open()}
+        open={!inline() && open()}
         onOpenChange={setOpen}
         title="Question"
         description={description()}
         size="lg"
         tall
       >
-        <div class="space-y-2">
-          <For each={answers()}>
-            {(pair) => (
-              <div class="rounded-lg border border-border/70 bg-background/60 p-3">
-                <div class="text-xs font-semibold text-foreground">{pair.question}</div>
-                <Show when={pair.description}>
-                  {(text) => <div class="mt-0.5 text-[11px] text-muted-foreground">{text()}</div>}
-                </Show>
-                <div class={["mt-1 break-words text-sm", pending() ? "text-muted-foreground" : "text-foreground"]}>
-                  {pending() ? "Waiting for an answer" : pair.answer}
-                </div>
-              </div>
-            )}
-          </For>
-          <Show when={answers().length === 0}>
-            <div class="text-xs text-muted-foreground">No questions were recorded.</div>
-          </Show>
-          <Show when={props.item.resolved_action === "decline" || props.item.resolved_action === "cancel"}>
-            <div class="text-xs text-muted-foreground">
-              {props.item.resolved_action === "decline" ? "Declined without an answer." : "Dismissed without an answer."}
-            </div>
-          </Show>
-        </div>
+        <ElicitationAnswers item={props.item} />
       </Overlay>
-    </>
+    </div>
   );
 }
 
