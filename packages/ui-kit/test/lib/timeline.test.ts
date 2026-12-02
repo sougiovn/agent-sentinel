@@ -1,6 +1,22 @@
 import { describe, expect, test } from "vitest";
 import type { TimelineItem } from "../../src/daemon/generated/protocol";
-import { formatActivityGroupSummary, groupTimelineItems } from "../../src/lib/timeline";
+import { formatActivityGroupSummary, groupTimelineItems, sentinelPromptLabel } from "../../src/lib/timeline";
+
+describe("sentinel prompt label", () => {
+  test("is null for the user's own prompts, including ones stored without a source", () => {
+    expect(sentinelPromptLabel("user")).toBeNull();
+    expect(sentinelPromptLabel(undefined)).toBeNull();
+    expect(sentinelPromptLabel(null)).toBeNull();
+  });
+
+  test("names why Sentinel sent the prompt", () => {
+    expect(sentinelPromptLabel("pr_fix")).toBe("PR fix");
+    expect(sentinelPromptLabel("pr_handoff")).toBe("PR handoff");
+    expect(sentinelPromptLabel("ticket")).toBe("Ticket");
+    expect(sentinelPromptLabel("routine")).toBe("Routine");
+    expect(sentinelPromptLabel("room")).toBe("Room");
+  });
+});
 
 describe("timeline grouping", () => {
   test("groups consecutive thoughts and tool calls between user and agent messages", () => {

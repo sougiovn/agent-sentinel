@@ -260,6 +260,72 @@ describe("chat", () => {
     expect($('[data-queued-prompt="q1"]', chat)?.textContent).toContain("fix the tests");
   });
 
+  test("Sentinel's prompts show as a collapsed Sentinel bubble, apart from the user's", async () => {
+    const longPrompt = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: address the review comment.`).join("\n");
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      timeline: [
+        { type: "user_message", id: "u1", text: longPrompt, source: "pr_fix", ts_ms: 1000 },
+        { type: "user_message", id: "u2", text: "my own follow-up", ts_ms: 2000 },
+      ],
+    });
+    const chat = await chatFor("s1");
+    const bubble = await vi.waitFor(() => {
+      const el = $('[data-timeline="sentinel_prompt"]', chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    expect(bubble.getAttribute("data-prompt-source")).toBe("pr_fix");
+    expect($("[data-sentinel-icon]", bubble)).not.toBeNull();
+    expect(bubble.textContent).toContain("Sentinel");
+    expect(bubble.textContent).toContain("PR fix");
+    expect($$('[data-timeline="user_message"]', chat)).toHaveLength(1);
+    expect($('[data-timeline="user_message"]', chat)!.textContent).toContain("my own follow-up");
+
+    const text = $("[data-sentinel-prompt-text]", bubble)!;
+    const collapsedHeight = text.clientHeight;
+    expect(collapsedHeight).toBeGreaterThan(0);
+    expect(text.scrollHeight).toBeGreaterThan(collapsedHeight);
+
+    const toggle = $("button[aria-expanded]", bubble)!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    tap(text);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(text.clientHeight).toBeGreaterThan(collapsedHeight);
+    expect(text.scrollHeight).toBe(text.clientHeight);
+
+    tap(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  test("queued prompts from Sentinel are tagged", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "GET" && req.path === "/api/sessions/s1"
+          ? {
+              session: SESSIONS.find((s) => s.id === "s1"),
+              timeline: [],
+              approvals: [],
+              queued_prompts: [
+                { id: "q1", text: "Run the nightly routine", source: "routine", created_at_ms: 1 },
+                { id: "q2", text: "mine", created_at_ms: 2 },
+              ],
+            }
+          : undefined,
+    });
+    const chat = await chatFor("s1");
+    await vi.waitFor(() => expect($('[data-queued-prompt="q1"]', chat)).not.toBeNull());
+    const tag = $('[data-queued-prompt="q1"] [data-queued-source]', chat);
+    expect(tag?.getAttribute("data-queued-source")).toBe("routine");
+    expect(tag?.textContent).toContain("Sentinel");
+    expect(tag?.textContent).toContain("Routine");
+    expect($('[data-queued-prompt="q2"] [data-queued-source]', chat)).toBeNull();
+  });
+
   test("Cmd/Ctrl+Enter in the prompt box sends", async () => {
     history.replaceState(null, "", "#/session/s2");
     mount({ sessions: SESSIONS });
