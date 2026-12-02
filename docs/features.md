@@ -255,7 +255,7 @@ Every agent session runs through the Agent Client Protocol: Sentinel starts an A
 - **Creating a session** (`POST /api/sessions`, or a PR, ticket or routine) stores it in SQLite and starts its worker. The worker asks the adapter for `session/new` in the session's directory and stores the agent's own session id (`native_session_id`).
 - **Resuming:** a session restored from the database (after a daemon restart, or one whose worker stopped) gets a worker again the first time something needs it, such as a prompt or a config change. When it has a native session id and the adapter supports `session/load`, Sentinel loads that ACP session, so the agent keeps its context. Messages the agent replays while loading are ignored, since the timeline is already in SQLite. If loading fails, Sentinel falls back to `session/new`.
 - **Statuses:** `starting`, `idle`, `running`, `waiting_approval`, `error`, `exited`.
-- **Timeline:** user messages (with images), agent messages and thoughts (streamed as deltas), tool calls and their updates, permission requests, errors and turn ends. It is persisted in `acp_events` and survives restarts.
+- **Timeline:** user messages (with images), agent messages and thoughts (streamed as deltas), tool calls and their updates, permission requests, agent questions, errors and turn ends. It is persisted in `acp_events` and survives restarts.
 
 ### Prompts and the queue
 
@@ -286,6 +286,19 @@ Every request the agent sends:
 - waits until you pick one of the agent's options (`POST /api/sessions/{id}/approvals/{requestId}` with `option_id`) or dismiss it (no option, which cancels the request).
 
 Pending approvals are held by the running worker; a daemon restart cancels them.
+
+### Questions (ACP form elicitation)
+
+Agents can ask structured questions, not just permissions. Sentinel advertises ACP form elicitation and renders the question's JSON Schema as fields.
+
+- The request is added to the timeline and to the pending questions (`GET /api/elicitations` lists them across all sessions), and the session summary counts it in `pending_elicitations`.
+- The chat replaces the composer with the question wizard, so no prompt can be sent while an agent waits for an answer; the Approvals view lists the same questions with permission requests.
+- One question is shown at a time. Previous/Next move between them (skipping is allowed), Submit appears on the last step, and Dismiss is always available. Choices are radio buttons for single selection and checkboxes for multi-select; an optional Other field accepts a free-text answer.
+- Answering posts `POST /api/sessions/{id}/elicitations/{requestId}` with `{"action":"accept","content":{…}}`; Dismiss posts `cancel`.
+- Fields may be strings, numbers, integers, booleans, string enums, or multi-select string arrays, all flat properties of an object schema.
+- Questions are held by the running worker and are marked `cancel` in the timeline when the turn is cancelled or the daemon restarts. Only form-mode elicitation is advertised; URL-mode requests are declined.
+- Sends an `elicitationNeeded` notification and a Web Push.
+- The timeline keeps the questions and the accepted answers, so tapping the question row reopens the Q&A after the wizard is gone.
 
 PR, ticket and routine sessions start in `ask` mode, so an agent working in the background waits for you at its first tool request. Change the session's mode if you want it to run unattended.
 
@@ -428,6 +441,7 @@ The daemon sends a notification event to connected apps over the WebSocket, and 
 | Event | When | Opens |
 | --- | --- | --- |
 | `approvalNeeded` | A session needs you to answer a permission request | the session |
+| `elicitationNeeded` | A session needs you to answer a question | the session |
 | `turnFinished` | A session's turn ends normally (not when cancelled, not while more prompts are queued) | the session |
 | `room_human_mention` | A bot in a room mentions you (`@human` or `@user`) | the room |
 | `room_handoff_paused` | A room's bot-to-bot handoff hit its turn limit | the room |
@@ -502,6 +516,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 | Daemon | `GET /api/health`, `GET /api/status`, `GET`/`PUT /api/config`, `POST /api/reload`, `POST /api/stop`, `POST /api/hook` |
 | Sessions | `GET`/`POST /api/sessions` (`?include_room_members=true`), `GET`/`DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/prompt`, `DELETE /api/sessions/{id}/queue`, `POST /api/sessions/{id}/queue/drain`, `DELETE /api/sessions/{id}/queue/{queueId}`, `POST /api/sessions/{id}/cancel`, `POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/config`, `POST /api/sessions/{id}/cleanup-worktree`, `POST /api/sessions/{id}/promote-room` |
 | Approvals | `GET /api/approvals`, `POST /api/sessions/{id}/approvals/{requestId}` |
+| Questions | `GET /api/elicitations`, `POST /api/sessions/{id}/elicitations/{requestId}` |
 | Bots | `GET`/`POST /api/bots`, `POST /api/bots/sync-files`, `GET`/`PATCH`/`DELETE /api/bots/{id}` |
 | Rooms | `GET`/`POST /api/rooms`, `GET`/`PATCH`/`DELETE /api/rooms/{id}`, `POST /api/rooms/{id}/members`, `DELETE /api/rooms/{id}/members/{handle}`, `POST /api/rooms/{id}/messages`, `POST /api/rooms/{id}/stop`, `POST /api/rooms/{id}/continue` |
 | Agents | `GET /api/agents/diagnostics`, `GET /api/agents/catalog`, `PUT /api/agents/{agent}/config`, `POST /api/agents/{agent}/install-adapter` |
@@ -655,7 +670,7 @@ Views and their badges:
 | View | Badge | What it shows |
 | --- | --- | --- |
 | Sessions (◈) | none | Sessions and rooms, with the open session's chat |
-| Approvals (✓) | pending approvals | Permission requests across all sessions |
+| Approvals (✓) | pending approvals and questions | Permission requests and agent questions across all sessions |
 | PRs (⇄) | open human comments | Watched PRs, their human comments and drafts, and their history |
 | Tickets (▤) | none | Tickets Sentinel picked up |
 | Routines (⏱) | invalid routines (red) | Routines and their runs |
@@ -1022,7 +1037,7 @@ The database is open for inspection, for example `sqlite3 ~/.config/sentinel/sen
 
 ## Known limits
 
-- **Session queues and room turns are in memory:** queued prompts, pending approvals, a room's turn queue and a paused hand-off are lost when the daemon stops. PR items waiting in `pending_items` are kept.
+- **Session queues and room turns are in memory:** queued prompts, pending approvals, pending questions, a room's turn queue and a paused hand-off are lost when the daemon stops. PR items waiting in `pending_items` are kept.
 - **No "agent finished" signal for PRs:** a PR stays `fix_running` after the agent's turn ends, until a later poll finds new activity.
 - **Background sessions ask for permission:** PR, ticket and routine sessions start in `ask` mode, so they wait at their first tool request until you answer or change the mode.
 - **Human comments:** deleted comments aren't dropped and edits don't update the stored body.
