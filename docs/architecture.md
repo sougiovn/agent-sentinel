@@ -273,6 +273,7 @@ The same axum router (`build_router`) is served on two listeners.
 | 14 | `sessions.config_options_json`; tables `bots`, `rooms`, `room_members`, `room_messages` (+ index `room_messages_room_ts`). |
 | 15 | `agent_catalogs` table (each agent's probed models, thinking levels and modes). |
 | 16 | `sessions.mode` and `bots.mode`: the agent's own permission mode, filled from `permission_mode` (`auto_edit` → `acceptEdits`, `auto_all` → `auto`), which is no longer used. |
+| 17 | `sessions.title_source` (`default`, `agent`, `explicit`): the agent's ACP title replaces only a default or agent one. Existing PR, ticket, routine and room-member sessions and non-generated titles become explicit; a PR session without a title takes `repo#N`. |
 
 Sessions created by a PR watch, a ticket or a routine are pruned when their owner row goes away; sessions with `manual = 1` survive.
 

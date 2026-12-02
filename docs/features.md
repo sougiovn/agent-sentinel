@@ -254,6 +254,7 @@ Every agent session runs through the Agent Client Protocol: Sentinel starts an A
 
 - **Creating a session** (`POST /api/sessions`, or a PR, ticket or routine) stores it in SQLite and starts its worker. The worker asks the adapter for `session/new` in the session's directory and stores the agent's own session id (`native_session_id`).
 - **Resuming:** a session restored from the database (after a daemon restart, or one whose worker stopped) gets a worker again the first time something needs it, such as a prompt or a config change. When it has a native session id and the adapter supports `session/load`, Sentinel loads that ACP session, so the agent keeps its context. Messages the agent replays while loading are ignored, since the timeline is already in SQLite. If loading fails, Sentinel falls back to `session/new`.
+- **Titles:** the agent names its session. Claude Code titles it from the first prompt a few seconds into the first turn, Codex sends its thread name, OpenCode its session title; each arrives as an ACP `session_info_update` (also on `session/load`), and the list and header follow it live. Until then a session is "<Agent> · <directory>". Sentinel's own titles stay: `repo#123` for a PR's session, `KEY: summary` for a ticket, `routine: <name>`, and `<room> (@handle)` for a room member. A rename (`PATCH /api/sessions/{id}` with `{ "title": … }`, 1–200 characters, or the [session info sheet](#session-info-sheet)) is yours, and the agent never replaces it. `title_source` on the session says which applies: `default`, `agent` or `explicit`. An agent that sends no title (Antigravity, untested; OpenCode's newer Rust adapter) keeps the default until you rename it.
 - **Statuses:** `starting`, `idle`, `running`, `waiting_approval`, `error`, `exited`.
 - **Timeline:** user messages (with images), agent messages and thoughts (streamed as deltas), tool calls and their updates, permission requests, agent questions, errors and turn ends. It is persisted in `acp_events` and survives restarts.
 
@@ -515,7 +516,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 | Group | Routes |
 | --- | --- |
 | Daemon | `GET /api/health`, `GET /api/status`, `GET`/`PUT /api/config`, `POST /api/reload`, `POST /api/stop`, `POST /api/hook` |
-| Sessions | `GET`/`POST /api/sessions` (`?include_room_members=true`), `GET`/`DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/prompt`, `DELETE /api/sessions/{id}/queue`, `POST /api/sessions/{id}/queue/drain`, `DELETE /api/sessions/{id}/queue/{queueId}`, `POST /api/sessions/{id}/cancel`, `POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/config`, `POST /api/sessions/{id}/cleanup-worktree`, `POST /api/sessions/{id}/promote-room` |
+| Sessions | `GET`/`POST /api/sessions` (`?include_room_members=true`), `GET`/`PATCH` (rename)/`DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/prompt`, `DELETE /api/sessions/{id}/queue`, `POST /api/sessions/{id}/queue/drain`, `DELETE /api/sessions/{id}/queue/{queueId}`, `POST /api/sessions/{id}/cancel`, `POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/config`, `POST /api/sessions/{id}/cleanup-worktree`, `POST /api/sessions/{id}/promote-room` |
 | Approvals | `GET /api/approvals`, `POST /api/sessions/{id}/approvals/{requestId}` |
 | Questions | `GET /api/elicitations`, `POST /api/sessions/{id}/elicitations/{requestId}` |
 | Bots | `GET`/`POST /api/bots`, `POST /api/bots/sync-files`, `GET`/`PATCH`/`DELETE /api/bots/{id}` |
@@ -739,6 +740,7 @@ Diff and Term: Diff shows the [diff viewer](#diff-viewer) for the session's dire
 
 #### Session info sheet
 
+- Title: edit it and **Rename**. The agent's later titles never replace a name you gave it.
 - Model: the current model with **Change** to pick another, and thinking-level buttons. They appear only when the agent exposes model and thought-level options over ACP; otherwise the sheet says so.
 - Context window usage as a percentage bar (amber at 70%, red at 90%), cost, and token counts: input, output, total, cache read, cache write and reasoning.
 - Working directory with a copy button, agent, runtime, worktree branch and path, native session ID, and the last error.
@@ -754,7 +756,7 @@ Opened from **+ New Session**, the Sessions view's **+ New**, the palette, More,
 | Bot Room | A [room](#bots-and-rooms) with the bots you pick and a maximum of bot-to-bot hops (3, 6, 10 or 15; default 6) |
 | PTY TUI | The agent's own CLI in an embedded terminal; it opens in the terminal, not as a session |
 
-Fields: the agent (each shows its logo, its command and "ready" or "off"), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), an optional title, and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none), and the agent's permission mode (left out for an agent without modes); switching agent resets all three. The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
+Fields: the agent (each shows its logo, its command and "ready" or "off"), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), a title for a room only (a session takes the name its agent gives it), and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none), and the agent's permission mode (left out for an agent without modes); switching agent resets all three. The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
 
 ### Approvals
 
@@ -1019,7 +1021,7 @@ Database tables (`crates/core/src/db.rs`, versioned migrations in `meta.schema_v
 | `prs` | One row per watched PR: URL, title, agent, session, directory, registration and last check time, status, reason, mergeable state, base branch, evaluator cost |
 | `seen_items` | Item IDs already handled, per PR |
 | `pending_items` | Flagged items waiting for delivery, with the evaluator's reason |
-| `sessions` | Per session: agent, runtime, directory, title, state, paused, the agent's permission mode (`mode`; `permission_mode` is no longer used), model, effort, native ACP session id, worktree, whether you started it by hand, usage, config options, evaluator cost, last error |
+| `sessions` | Per session: agent, runtime, directory, title and who gave it (`title_source`), state, paused, the agent's permission mode (`mode`; `permission_mode` is no longer used), model, effort, native ACP session id, worktree, whether you started it by hand, usage, config options, evaluator cost, last error |
 | `acp_events` | Each session's timeline |
 | `approvals` | Permission requests and how they were answered |
 | `events` | Per-PR history, trimmed to the newest 50 |
