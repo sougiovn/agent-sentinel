@@ -261,6 +261,7 @@ Every agent session runs through the Agent Client Protocol: Sentinel starts an A
 
 - `POST /api/sessions/{id}/prompt` takes text and up to 8 images (PNG, JPEG, WebP or GIF, 15 MiB each, request body up to 25 MiB). An image prompt to an adapter that doesn't advertise image input fails with an error on the timeline.
 - Every prompt goes into the session's queue. If the session is idle, the queue starts draining at once; the response says whether the prompt was `queued` behind others. Queued prompts run one after another, each as one ACP turn.
+- Each queued prompt, and the `user_message` it becomes on the timeline, carries a `source`: `user` (omitted from the JSON) for prompts sent through the API, or why Sentinel wrote it: `pr_handoff`, `pr_fix`, `ticket`, `routine` or `room`. The queue tray tags Sentinel's prompts the same way the timeline does. When a session is promoted to a room, its Sentinel prompts are imported under the name "Sentinel" instead of "You".
 - The queue can be inspected in the session detail, a single prompt removed (`DELETE /api/sessions/{id}/queue/{queueId}`), the whole queue cleared (`DELETE /api/sessions/{id}/queue`), or a stalled queue restarted (`POST /api/sessions/{id}/queue/drain`).
 - After a turn that ends in an error, or a cancelled turn, the queue stops: the remaining prompts wait until you drain the queue or send another prompt.
 - The queue lives in memory; prompts still queued when the daemon stops are lost.
@@ -720,6 +721,7 @@ Timeline:
 - Agent messages are rendered as markdown: headings, bold, italic, strikethrough, inline code, fenced code blocks with a copy button, ordered and unordered lists, block quotes, tables, horizontal rules, and links (opened outside the app). File paths with a line reference are shown as chips that copy `path:line` when tapped.
 - Consecutive thoughts, tool calls and permission requests are folded into one activity line that summarises the counts, failures and the running step. On wide screens clicking it expands the steps in place, under the line, in a box capped at ten lines that scrolls; click again to collapse. On narrow screens tapping it opens an **Agent steps** sheet instead. Either way each step has collapsible input and output, with **Expand all** and **Collapse all**.
 - Your messages show attached images as thumbnails that open in a lightbox. "Turn done" lines mark the end of each turn; errors show in red.
+- Prompts Sentinel sent itself (PR handoff, PR fix, ticket, routine, or a room message forwarded to a bot) sit on the agent's side in a green bubble headed by the Sentinel icon, **Sentinel** and the reason (for example `Sentinel · PR fix`). They're collapsed to two lines: tap the text or the header to expand, and the header to collapse again. Expanded, the text can be selected. Prompts from before Sentinel recorded the source still look like yours.
 - **↓ Latest** appears when you scroll up; new output keeps the view pinned to the bottom only while you are at the bottom.
 - While the session loads, a skeleton is shown. A failed load shows **Retry**. A session in an error state offers Retry and Delete session.
 
