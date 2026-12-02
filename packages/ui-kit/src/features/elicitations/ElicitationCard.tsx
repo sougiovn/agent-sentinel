@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -9,7 +9,9 @@ import {
   elicitationLabel,
   elicitationOptions,
   elicitationRequired,
+  elicitationSecret,
   elicitationSteps,
+  formatCountdown,
   type ElicitationStep,
   type FieldSchema,
 } from "../../lib/elicitations";
@@ -56,6 +58,15 @@ export function ElicitationCard(props: {
     () => daemon.state.sessions.find((s) => s.id === props.elicitation.session_id) ?? null,
   );
 
+  const [now, setNow] = createSignal(Date.now());
+  if (props.elicitation.expires_at_ms != null) {
+    const ticker = setInterval(() => setNow(Date.now()), 1000);
+    onCleanup(() => clearInterval(ticker));
+  }
+  const remainingMs = createMemo(() =>
+    props.elicitation.expires_at_ms == null ? null : props.elicitation.expires_at_ms - now(),
+  );
+
   const current = createMemo(() => formSteps()[stepIndex()]);
   const isFirst = createMemo(() => stepIndex() === 0);
   const isLast = createMemo(() => stepIndex() >= formSteps().length - 1);
@@ -97,6 +108,9 @@ export function ElicitationCard(props: {
       } else if (typeof value === "string" && value.trim().length > 0) {
         out[field.key] = value;
       }
+    }
+    for (const step of formSteps()) {
+      if (step.otherValue && isOther(step)) out[step.key] = step.otherValue;
     }
     return out;
   }
@@ -188,9 +202,25 @@ export function ElicitationCard(props: {
             <div class="mt-1 break-words text-xs text-muted-foreground">{message()}</div>
           </Show>
         </div>
-        <span class="shrink-0 text-[11px] text-muted-foreground">
-          {formatRelativeTime(props.elicitation.created_at_ms)}
-        </span>
+        <Show
+          when={remainingMs() != null}
+          fallback={
+            <span class="shrink-0 text-[11px] text-muted-foreground">
+              {formatRelativeTime(props.elicitation.created_at_ms)}
+            </span>
+          }
+        >
+          <span
+            data-elicitation-countdown
+            class={[
+              "shrink-0 font-mono text-[11px] tabular-nums",
+              remainingMs()! <= 30_000 ? "text-amber-300" : "text-muted-foreground",
+            ].join(" ")}
+            title="The agent stops waiting for an answer when this runs out"
+          >
+            {remainingMs()! > 0 ? `Expires in ${formatCountdown(remainingMs()!)}` : "Expiring…"}
+          </span>
+        </Show>
       </div>
 
       <Show when={current()}>
@@ -337,7 +367,8 @@ export function ElicitationCard(props: {
                   }
                 >
                   <input
-                    type="text"
+                    type={elicitationSecret(step()) ? "password" : "text"}
+                    autocomplete="off"
                     class={INPUT_CLS}
                     value={String(value() ?? "")}
                     onInput={(e) => setValue(step().key, e.currentTarget.value)}
