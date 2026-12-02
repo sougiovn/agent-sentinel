@@ -8,7 +8,7 @@ use sentinel_core::bots::{discover_bot_spec_files, normalize_bot_handle};
 use sentinel_core::db::{RoomDbRow, RoomMemberDbRow, Store};
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, BotProfile, CreateBotRequest, CreateRoomRequest, DaemonEvent,
-    DeltaKind, PendingApproval, PendingElicitation, PromoteSessionToRoomRequest,
+    DeltaKind, PendingApproval, PendingElicitation, PromoteSessionToRoomRequest, PromptSource,
     RoomConcurrencyMode, RoomDetail, RoomHandoffPause, RoomMemberSummary, RoomMessage,
     RoomSenderKind, RoomSummary, SendRoomMessageRequest, SendRoomMessageResult, SessionStatus,
     SessionSummary, SyncBotFilesRequest, SyncBotFilesResult, TimelineItem, UpdateBotRequest,
@@ -895,14 +895,16 @@ impl RoomManager {
                     id,
                     text,
                     images,
+                    source,
                     ts_ms,
                 } => {
+                    let sender_name = if source.is_user() { "You" } else { "Sentinel" };
                     let msg = self.store.append_room_message(
                         &room_id,
                         &format!("import-{id}"),
                         RoomSenderKind::Human,
                         None,
-                        Some("You"),
+                        Some(sender_name),
                         None,
                         None,
                         &[],
@@ -1203,7 +1205,12 @@ impl RoomManager {
 
         if let Err(err) = self
             .agents
-            .send_prompt(&member.session_id, prompt_text, trigger.images.clone())
+            .send_prompt(
+                &member.session_id,
+                prompt_text,
+                trigger.images.clone(),
+                PromptSource::Room,
+            )
             .await
         {
             {
@@ -1658,7 +1665,7 @@ mod tests {
 
     struct MockAgentRuntime {
         store: Store,
-        sent: Mutex<Vec<(String, String)>>,
+        sent: Mutex<Vec<(String, String, PromptSource)>>,
         cancelled: Mutex<Vec<String>>,
     }
 
@@ -1735,8 +1742,9 @@ mod tests {
             id: &str,
             text: String,
             _images: Vec<PromptImage>,
+            source: PromptSource,
         ) -> Result<SendPromptResult> {
-            self.sent.lock().await.push((id.to_string(), text));
+            self.sent.lock().await.push((id.to_string(), text, source));
             Ok(SendPromptResult {
                 ok: true,
                 queued: false,
@@ -2009,6 +2017,7 @@ mod tests {
             let sent = mock.sent.lock().await;
             assert_eq!(sent.len(), 1);
             assert_eq!(sent[0].0, s1);
+            assert_eq!(sent[0].2, PromptSource::Room);
             assert!(sent[0].1.contains("target latency is 50ms"));
             assert!(sent[0].1.contains("@arch propose a plan"));
         }
@@ -2110,6 +2119,7 @@ mod tests {
                     id: "u1".into(),
                     text: "Let's plan v2".into(),
                     images: vec![],
+                    source: PromptSource::PrHandoff,
                     ts_ms: 100,
                 },
                 100,
@@ -2169,6 +2179,7 @@ mod tests {
         let detail = mgr.get_room_detail(&promoted.id).await.unwrap().unwrap();
         assert_eq!(detail.messages.len(), 2);
         assert_eq!(detail.messages[0].text, "Let's plan v2");
+        assert_eq!(detail.messages[0].sender_name.as_deref(), Some("Sentinel"));
         assert_eq!(detail.messages[1].sender_handle.as_deref(), Some("lead"));
     }
 }

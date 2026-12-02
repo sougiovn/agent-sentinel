@@ -46,6 +46,7 @@ export type * from "./PrRow";
 export type * from "./PromoteSessionToRoomRequest";
 export type * from "./PromptImage";
 export type * from "./PromptRequest";
+export type * from "./PromptSource";
 export type * from "./PushSubscribeRequest";
 export type * from "./PushTestResult";
 export type * from "./PushUnsubscribeRequest";

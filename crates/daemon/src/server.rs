@@ -18,7 +18,7 @@ use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_iso
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest, CreateRoomRequest,
     CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus, DiffScope,
-    DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
+    DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest, PromptSource,
     PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig, ResolveApprovalRequest,
     ResolveCommentRequest, ResolveElicitationRequest, RuntimeKind, SendRoomMessageRequest,
     SetSessionConfigOptionRequest, StageFileRequest, SyncBotFilesRequest, TerminalClientMsg,
@@ -1280,7 +1280,11 @@ async fn send_prompt(
                 .into_response();
         }
     };
-    match state.agents.send_prompt(&id, req.text, images).await {
+    match state
+        .agents
+        .send_prompt(&id, req.text, images, PromptSource::User)
+        .await
+    {
         Ok(result) => Json(result).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,

@@ -230,6 +230,30 @@ pub struct SessionSummary {
     pub config_options: Vec<SessionConfigOptionInfo>,
 }
 
+/// Who wrote a prompt: the user, or Sentinel itself and why. Prompts stored before this field
+/// existed read as `user`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptSource {
+    #[default]
+    User,
+    /// The intro prompt of a session created to take over a PR.
+    PrHandoff,
+    /// New review comments or failing checks on a watched PR.
+    PrFix,
+    /// The start prompt of a session created for a ticket.
+    Ticket,
+    Routine,
+    /// A room message forwarded to a bot's session.
+    Room,
+}
+
+impl PromptSource {
+    pub fn is_user(&self) -> bool {
+        *self == Self::User
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[ts(optional_fields = nullable)]
 pub struct QueuedPrompt {
@@ -238,6 +262,9 @@ pub struct QueuedPrompt {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
+    #[serde(default, skip_serializing_if = "PromptSource::is_user")]
+    #[ts(optional, as = "Option<PromptSource>")]
+    pub source: PromptSource,
     pub created_at_ms: i64,
 }
 
@@ -359,6 +386,9 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(optional, as = "Option<Vec<PromptImage>>")]
         images: Vec<PromptImage>,
+        #[serde(default, skip_serializing_if = "PromptSource::is_user")]
+        #[ts(optional, as = "Option<PromptSource>")]
+        source: PromptSource,
         ts_ms: i64,
     },
     AgentMessage {
@@ -1591,13 +1621,41 @@ mod tests {
                 id,
                 text,
                 images,
+                source,
                 ts_ms,
             } => {
                 assert_eq!(id, "u1");
                 assert_eq!(text, "legacy");
                 assert!(images.is_empty());
+                assert_eq!(source, PromptSource::User);
                 assert_eq!(ts_ms, 123);
             }
+            _ => panic!("expected UserMessage"),
+        }
+    }
+
+    #[test]
+    fn prompt_source_is_omitted_for_user_and_round_trips_for_sentinel() {
+        let user = TimelineItem::UserMessage {
+            id: "u1".into(),
+            text: "hi".into(),
+            images: vec![],
+            source: PromptSource::User,
+            ts_ms: 1,
+        };
+        assert!(!serde_json::to_string(&user).unwrap().contains("source"));
+
+        let sentinel = TimelineItem::UserMessage {
+            id: "u2".into(),
+            text: "Fix the review comments".into(),
+            images: vec![],
+            source: PromptSource::PrFix,
+            ts_ms: 2,
+        };
+        let raw = serde_json::to_string(&sentinel).unwrap();
+        assert!(raw.contains(r#""source":"pr_fix""#));
+        match serde_json::from_str::<TimelineItem>(&raw).unwrap() {
+            TimelineItem::UserMessage { source, .. } => assert_eq!(source, PromptSource::PrFix),
             _ => panic!("expected UserMessage"),
         }
     }
@@ -1610,6 +1668,7 @@ mod tests {
                 id: "q-1".into(),
                 text: "follow up".into(),
                 images: vec![],
+                source: PromptSource::Routine,
                 created_at_ms: 42,
             }],
         };
@@ -1622,6 +1681,7 @@ mod tests {
                 assert_eq!(queue.len(), 1);
                 assert_eq!(queue[0].id, "q-1");
                 assert_eq!(queue[0].text, "follow up");
+                assert_eq!(queue[0].source, PromptSource::Routine);
             }
             _ => panic!("expected QueueUpdated"),
         }

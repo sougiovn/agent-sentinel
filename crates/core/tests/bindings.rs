@@ -30,6 +30,7 @@ types!(
     SessionConfigOptionInfo,
     SessionUsage,
     SessionSummary,
+    PromptSource,
     QueuedPrompt,
     SendPromptResult,
     SessionDetail,

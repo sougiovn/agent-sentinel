@@ -21,7 +21,7 @@ use sentinel_core::routines::{
 };
 use sentinel_core::worktrees::{build_repo_view, expand_home};
 use sentinel_protocol::{
-    ActivityItem, AgentKind, DaemonEvent, ItemKind, JiraStatusInfo, MyPr,
+    ActivityItem, AgentKind, DaemonEvent, ItemKind, JiraStatusInfo, MyPr, PromptSource,
     RefreshResult, RepoView, RoutineListEntry, RoutinesStatusInfo, RunRoutineResult, SessionStatus,
     WatchPrRequest, WatchPrResult,
 };
@@ -369,7 +369,10 @@ impl SentinelEngine {
                         false,
                     )
                     .await;
-                let _ = self.agents.send_prompt(&sid, intro, Vec::new()).await;
+                let _ = self
+                    .agents
+                    .send_prompt(&sid, intro, Vec::new(), PromptSource::PrHandoff)
+                    .await;
                 let _ = self
                     .store
                     .add_pr_event(&pr_id, "session_started", None, now_ms());
@@ -759,7 +762,11 @@ impl SentinelEngine {
             }
 
             let prompt = render_fix_prompt(&cfg.fix_prompt_template, &groups);
-            match self.agents.send_prompt(&sid, prompt, Vec::new()).await {
+            match self
+                .agents
+                .send_prompt(&sid, prompt, Vec::new(), PromptSource::PrFix)
+                .await
+            {
                 Ok(_) => {
                     let _ = self.store.clear_pending(&sid);
                     let now = now_ms();
@@ -878,7 +885,10 @@ impl SentinelEngine {
                 .await
             {
                 Ok(_) => {
-                    let _ = self.agents.send_prompt(&sid, prompt, Vec::new()).await;
+                    let _ = self
+                        .agents
+                        .send_prompt(&sid, prompt, Vec::new(), PromptSource::Ticket)
+                        .await;
                     if !cfg.jira.transition_to.is_empty()
                         && !t.status.eq_ignore_ascii_case(&cfg.jira.transition_to)
                     {
@@ -1088,7 +1098,10 @@ impl SentinelEngine {
 
         match created {
             Ok(_) => {
-                let _ = self.agents.send_prompt(&sid, prompt, Vec::new()).await;
+                let _ = self
+                    .agents
+                    .send_prompt(&sid, prompt, Vec::new(), PromptSource::Routine)
+                    .await;
                 let _ = self.store.update_routine_run_state(
                     &def.id,
                     "started",

@@ -24,7 +24,7 @@ use sentinel_core::config::SentinelConfig;
 use sentinel_core::db::Store;
 use sentinel_protocol::{
     AgentAvailability, AgentKind, DaemonEvent, DeltaKind, ElicitationAction, PendingApproval,
-    PendingElicitation, PermissionOptionDto, PromptImage, QueuedPrompt, RuntimeKind,
+    PendingElicitation, PermissionOptionDto, PromptImage, PromptSource, QueuedPrompt, RuntimeKind,
     SendPromptResult, SessionConfigChoice, SessionConfigOptionInfo, SessionDetail, SessionStatus,
     SessionSummary, SessionUsage, TimelineItem,
 };
@@ -743,6 +743,7 @@ impl AgentRuntime for AcpRuntimeManager {
         id: &str,
         text: String,
         images: Vec<PromptImage>,
+        source: PromptSource,
     ) -> Result<SendPromptResult> {
         let (state_arc, tx) = self.ensure_worker(id).await?;
         let queue_id = Uuid::new_v4().to_string();
@@ -757,6 +758,7 @@ impl AgentRuntime for AcpRuntimeManager {
                 id: queue_id.clone(),
                 text,
                 images,
+                source,
                 created_at_ms,
             });
             st.summary.queued_prompts = st.prompt_queue.len();
@@ -1653,6 +1655,7 @@ async fn run_acp_session(
                         id: Uuid::new_v4().to_string(),
                         text: text.clone(),
                         images: images.clone(),
+                        source: queued_item.source,
                         ts_ms: ts,
                     };
                     let updated_summary = {
