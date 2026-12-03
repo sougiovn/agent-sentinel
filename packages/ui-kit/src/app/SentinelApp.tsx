@@ -2,6 +2,7 @@ import { For, Show, children, createMemo, createSignal, untrack } from "solid-js
 import type { JSX } from "@solidjs/web";
 import type { DaemonConnection } from "../daemon/connection";
 import { DaemonProvider, useDaemon } from "../daemon/context";
+import type { DaemonNotification } from "../daemon/store";
 import { BottomSheet } from "../components/BottomSheet";
 import { ShellChromeContext, createShellChrome } from "../components/chrome";
 import { useBreakpoint } from "../hooks/useBreakpoint";
@@ -9,7 +10,7 @@ import { useVisualViewport } from "../hooks/useVisualViewport";
 import { PlatformProvider, type Platform } from "../platform";
 import { notificationTarget } from "./deep-link";
 import { ConnectionBadge, OfflineBanner, ProtocolBanner } from "./indicators";
-import { NavigationContext, createNavigation, useNavigation } from "./navigation";
+import { NavigationContext, createNavigation, useNavigation, type Navigation } from "./navigation";
 import { AuthScreen, DaemonGate } from "./screens";
 import { ToastList } from "./ToastList";
 import { ToastContext, createToasts } from "./toasts";
@@ -37,6 +38,22 @@ export interface SentinelProvidersProps {
 }
 
 /**
+ * A notification about the session or room the sessions view already has open needs no toast:
+ * the change is on screen. Another view (or another target) still gets one.
+ */
+function notificationIsOnScreen(n: DaemonNotification, navigation: Navigation): boolean {
+  return untrack(() => {
+    if (navigation.view() !== "sessions") return false;
+    const selection = navigation.selection();
+    const target = notificationTarget(n);
+    if (!selection || !target) return false;
+    if (target.kind === "session") return selection.kind === "session" && selection.id === target.sessionId;
+    if (target.kind === "room") return selection.kind === "room" && selection.id === target.roomId;
+    return false;
+  });
+}
+
+/**
  * Platform, toasts, navigation and the daemon store. Children render once the local daemon's
  * address is known; anything under here can use the hooks.
  */
@@ -50,14 +67,15 @@ export function SentinelProviders(props: SentinelProvidersProps) {
           <DaemonProvider
             connection={props.connection}
             onError={toasts.error}
-            onNotification={(n) =>
+            onNotification={(n) => {
+              if (notificationIsOnScreen(n, navigation)) return;
               toasts.push({
                 tag: n.event,
                 title: n.title,
                 body: n.body,
                 link: notificationTarget(n),
-              })
-            }
+              });
+            }}
           >
             <DaemonGate>{props.children}</DaemonGate>
           </DaemonProvider>

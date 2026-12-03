@@ -225,6 +225,63 @@ describe("<SentinelApp>", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  test("does not toast for the session already open, and toasts for it again once left", async () => {
+    history.replaceState(null, "", "#/session/b");
+    mount({ sessions: [session("a"), session("b")] });
+    await vi.waitFor(() => expect($('[data-testid="session-count"]')?.textContent).toBe("2"));
+    const ws = FakeWebSocket.latest()!;
+    ws.open();
+
+    const notify = (sessionId: string, title: string) =>
+      ws.emit({
+        type: "notification",
+        event: "turnFinished",
+        title,
+        body: "Stop reason: EndTurn",
+        session_id: sessionId,
+        url: null,
+        link: `session/${sessionId}`,
+      });
+
+    notify("b", "B finished");
+    await new Promise((r) => setTimeout(r, 50));
+    expect($("[data-toast]")).toBeNull();
+
+    // Another session still notifies: B was the one on screen, not every session.
+    notify("a", "A finished");
+    await vi.waitFor(() => expect($("[data-toast]")?.textContent).toContain("A finished"));
+
+    const prs = container.querySelector<HTMLButtonElement>('[data-view="prs"]');
+    expect(prs).not.toBeNull();
+    prs!.click();
+    await vi.waitFor(() => expect($('[data-testid="view-prs"]')).not.toBeNull());
+    notify("b", "B finished again");
+    await vi.waitFor(() =>
+      expect([...container.querySelectorAll("[data-toast]")].map((el) => el.textContent).join(" ")).toContain(
+        "B finished again",
+      ),
+    );
+  });
+
+  test("does not toast for the room already open", async () => {
+    history.replaceState(null, "", "#/room/r1");
+    mount();
+    await vi.waitFor(() => expect($('[data-testid="session-count"]')).not.toBeNull());
+    const ws = FakeWebSocket.latest()!;
+    ws.open();
+    ws.emit({
+      type: "notification",
+      event: "room_human_mention",
+      title: "@you in Room",
+      body: "What do you think?",
+      session_id: null,
+      url: null,
+      link: "room/r1",
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect($("[data-toast]")).toBeNull();
+  });
+
   test("shows the protocol banner when the daemon speaks another version", async () => {
     mount({ protocolVersion: 0 });
     await vi.waitFor(() => expect($('[data-banner="protocol"]')).not.toBeNull());

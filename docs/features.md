@@ -456,7 +456,7 @@ The daemon sends a notification event to connected apps over the WebSocket, and 
 | `room_human_mention` | A bot in a room mentions you (`@human` or `@user`) | the room |
 | `room_handoff_paused` | A room's bot-to-bot handoff hit its turn limit | the room |
 
-Each event carries `link`, the in-app route it opens: `session/{id}` or `room/{id}` (later events may use `prs/{id}`, `tickets/{key}` or `routines/{id}`), ids percent-encoded. The apps show it as a toast whose **Open** button goes there.
+Each event carries `link`, the in-app route it opens: `session/{id}` or `room/{id}` (later events may use `prs/{id}`, `tickets/{key}` or `routines/{id}`), ids percent-encoded. The apps show it as a toast whose **Open** button goes there, except for the session or room already open in the Sessions view (see [Notifications and toasts](#notifications-and-toasts)).
 
 **Who sends the OS notification.** The daemon does, whether or not an app is open; the apps never send their own.
 
@@ -707,7 +707,7 @@ Opening an item from a list adds a history entry, so back closes it; picking ano
 
 #### Notifications and toasts
 
-Daemon notifications (`approvalNeeded`, `turnFinished`, the room ones) appear as toasts, at most five at a time, each for 6.5 seconds. A toast has **Open Session** (or **Open** for another in-app link, **Open Link** for a URL) and a dismiss button; errors are red. It opens the notification's `link`, else its session, else its URL. The apps send no OS notifications themselves: the daemon does, while no window connected to it is focused (see [Notifications](#notifications)). The PWA also gets [Web Push](#web-push-in-the-pwa).
+Daemon notifications (`approvalNeeded`, `turnFinished`, the room ones) appear as toasts, at most five at a time, each for 6.5 seconds. A notification for the session or room already open in the Sessions view is not toasted: that conversation is on screen, and notifications for other sessions still show. A toast has **Open Session** (or **Open** for another in-app link, **Open Link** for a URL) and a dismiss button; errors are red. It opens the notification's `link`, else its session, else its URL. The apps send no OS notifications themselves: the daemon does, while no window connected to it is focused (see [Notifications](#notifications)). The PWA also gets [Web Push](#web-push-in-the-pwa).
 
 ### Sessions view
 
