@@ -826,7 +826,12 @@ describe("questions", () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    if (wide) expect($('[data-overlay="dialog"], [data-overlay="sheet"]')).toBeNull();
+    if (wide) {
+      expect($('[data-overlay="dialog"], [data-overlay="sheet"]')).toBeNull();
+      const card = $('[data-elicitation-card="q1"]', chat)!;
+      expect(card).not.toBeNull();
+      expect(card.contains(shown)).toBe(true);
+    }
     await vi.waitFor(() => expect(shown.textContent).toContain("Red"));
     expect(shown.textContent).toContain("Olives");
     expect(shown.textContent).toContain("Color");

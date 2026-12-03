@@ -308,7 +308,7 @@ Agents can ask structured questions, not just permissions. Sentinel advertises A
 - Fields may be strings, numbers, integers, booleans, string enums, or multi-select string arrays, all flat properties of an object schema.
 - Questions are held by the running worker and are marked `cancel` in the timeline when the turn is cancelled or the daemon restarts. Only form-mode elicitation is advertised; URL-mode requests are declined.
 - Sends an `elicitationNeeded` notification and a Web Push.
-- The timeline keeps the questions and the accepted answers, so tapping the question row reopens the Q&A after the wizard is gone. On wide screens the row expands in place, like a tool call, and a second tap collapses it; on narrow screens it opens a sheet.
+- The timeline keeps the questions and the accepted answers, so tapping the question row reopens the Q&A after the wizard is gone. On wide screens the row expands in place inside the same question card, like a tool call, and a second tap collapses it; on narrow screens it opens a sheet.
 
 PR, ticket and routine sessions start in `ask` mode, so an agent working in the background waits for you at its first tool request. Change the session's mode if you want it to run unattended.
 

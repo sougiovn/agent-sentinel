@@ -139,14 +139,14 @@ function PermissionRow(props: { item: Item<"permission_request">; class?: string
   );
 }
 
-function ElicitationAnswers(props: { item: Item<"elicitation_request"> }) {
+function ElicitationAnswers(props: { item: Item<"elicitation_request">; inline?: boolean }) {
   const answers = createMemo(() => elicitationAnswers(props.item));
   const pending = () => props.item.resolved_action === null;
   return (
-    <div class="space-y-2">
+    <div class={props.inline ? "divide-y divide-sky-500/20" : "space-y-2"}>
       <For each={answers()}>
         {(pair) => (
-          <div class="rounded-lg border border-border/70 bg-background/60 p-3">
+          <div class={props.inline ? "px-3 py-2" : "rounded-lg border border-border/70 bg-background/60 p-3"}>
             <div class="text-xs font-semibold text-foreground">{pair.question}</div>
             <Show when={pair.description}>
               {(text) => <div class="mt-0.5 text-[11px] text-muted-foreground">{text()}</div>}
@@ -158,10 +158,12 @@ function ElicitationAnswers(props: { item: Item<"elicitation_request"> }) {
         )}
       </For>
       <Show when={answers().length === 0}>
-        <div class="text-xs text-muted-foreground">No questions were recorded.</div>
+        <div class={props.inline ? "px-3 py-2 text-xs text-muted-foreground" : "text-xs text-muted-foreground"}>
+          No questions were recorded.
+        </div>
       </Show>
       <Show when={props.item.resolved_action === "decline" || props.item.resolved_action === "cancel"}>
-        <div class="text-xs text-muted-foreground">
+        <div class={props.inline ? "px-3 py-2 text-xs text-muted-foreground" : "text-xs text-muted-foreground"}>
           {props.item.resolved_action === "decline" ? "Declined without an answer." : "Dismissed without an answer."}
         </div>
       </Show>
@@ -193,42 +195,41 @@ function ElicitationRow(props: { item: Item<"elicitation_request">; class?: stri
   });
 
   return (
-    <div class="overflow-hidden">
-      <button
-        type="button"
-        data-timeline="elicitation_request"
-        data-elicitation-qa={props.item.request_id}
-        aria-expanded={inline() ? (open() ? "true" : "false") : undefined}
-        onClick={() => setOpen((v) => !v)}
-        class={[
-          "flex w-full cursor-pointer items-center justify-between gap-2 border border-sky-500/30 bg-sky-950/20 px-3 text-left text-xs transition-colors hover:bg-accent/40 active:bg-accent/50",
-          props.class ?? "rounded-lg py-1.5",
-        ].join(" ")}
+    <>
+      <div
+        data-elicitation-card={props.item.request_id}
+        class={["overflow-hidden rounded-lg border border-sky-500/30 bg-sky-950/20", props.class ?? ""].join(" ")}
       >
-        <span class="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-          <PhosphorIcon name="question" class="h-3.5 w-3.5 shrink-0 text-sky-400" />
-          <span class="truncate">{headline()}</span>
-        </span>
-        <span class="flex shrink-0 items-center gap-1.5">
-          <Badge variant={status().variant}>{status().label}</Badge>
-          <PhosphorIcon
-            name={inline() ? (open() ? "caret-down" : "caret-right") : "caret-right"}
-            class="h-3.5 w-3.5 text-muted-foreground/70"
-          />
-        </span>
-      </button>
-
-      <Show when={inline() && open()}>
-        <div
-          data-elicitation-qa-inline={props.item.request_id}
-          class="mt-1.5 space-y-2 rounded-xl border border-border/60 bg-background/40 p-2"
+        <button
+          type="button"
+          data-timeline="elicitation_request"
+          data-elicitation-qa={props.item.request_id}
+          aria-expanded={inline() ? (open() ? "true" : "false") : undefined}
+          onClick={() => setOpen((v) => !v)}
+          class="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-sky-900/25 active:bg-sky-900/30"
         >
-          <Show when={description()}>
-            {(text) => <div class="px-1 text-xs text-muted-foreground">{text()}</div>}
-          </Show>
-          <ElicitationAnswers item={props.item} />
-        </div>
-      </Show>
+          <span class="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+            <PhosphorIcon name="question" class="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            <span class="truncate">{headline()}</span>
+          </span>
+          <span class="flex shrink-0 items-center gap-1.5">
+            <Badge variant={status().variant}>{status().label}</Badge>
+            <PhosphorIcon
+              name={inline() ? (open() ? "caret-down" : "caret-right") : "caret-right"}
+              class="h-3.5 w-3.5 text-muted-foreground/70"
+            />
+          </span>
+        </button>
+
+        <Show when={inline() && open()}>
+          <div data-elicitation-qa-inline={props.item.request_id} class="border-t border-sky-500/25">
+            <Show when={description()}>
+              {(text) => <div class="px-3 pt-2 text-xs text-muted-foreground">{text()}</div>}
+            </Show>
+            <ElicitationAnswers item={props.item} inline />
+          </div>
+        </Show>
+      </div>
 
       <Overlay
         open={!inline() && open()}
@@ -240,7 +241,7 @@ function ElicitationRow(props: { item: Item<"elicitation_request">; class?: stri
       >
         <ElicitationAnswers item={props.item} />
       </Overlay>
-    </div>
+    </>
   );
 }
 
