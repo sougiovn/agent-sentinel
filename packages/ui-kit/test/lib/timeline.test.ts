@@ -146,6 +146,76 @@ describe("timeline grouping", () => {
     expect(entries[3]).toMatchObject({ type: "item", item: { type: "agent_message", id: "m2" } });
   });
 
+  test("breaks a tool call's images out into their own chat message", () => {
+    const timeline: TimelineItem[] = [
+      { type: "agent_thought", id: "t1", text: "Take a screenshot", ts_ms: 1 },
+      {
+        type: "tool_call",
+        tool_call_id: "tc-shot",
+        title: "browser_take_screenshot",
+        kind: "other",
+        status: "completed",
+        raw_input: null,
+        raw_output: null,
+        images: [{ data_b64: "AA==", mime_type: "image/png", name: "shot.png" }],
+        ts_ms: 2,
+      },
+      {
+        type: "tool_call",
+        tool_call_id: "tc-next",
+        title: "read_file",
+        kind: "read",
+        status: "completed",
+        raw_input: null,
+        raw_output: null,
+        ts_ms: 3,
+      },
+      { type: "agent_message", id: "m1", text: "Done", ts_ms: 4 },
+    ];
+
+    const entries = groupTimelineItems(timeline);
+    expect(entries).toHaveLength(4);
+    expect(entries[0]).toMatchObject({ type: "activity_group", toolCallCount: 1, thoughtCount: 1 });
+    expect(entries[1]).toMatchObject({
+      type: "tool_images",
+      toolCallId: "tc-shot",
+      images: [{ name: "shot.png" }],
+    });
+    expect(entries[2]).toMatchObject({ type: "activity_group", toolCallCount: 1 });
+    expect(entries[3]).toMatchObject({ type: "item", item: { type: "agent_message", id: "m1" } });
+  });
+
+  test("shows the same image once when a later tool reads the same file", () => {
+    const image = { data_b64: "AA==", mime_type: "image/png", name: "shot.png" };
+    const timeline: TimelineItem[] = [
+      {
+        type: "tool_call",
+        tool_call_id: "tc-shot",
+        title: "browser_take_screenshot",
+        kind: "other",
+        status: "completed",
+        raw_input: null,
+        raw_output: null,
+        images: [image],
+        ts_ms: 1,
+      },
+      {
+        type: "tool_call",
+        tool_call_id: "tc-read",
+        title: "read",
+        kind: "read",
+        status: "completed",
+        raw_input: null,
+        raw_output: null,
+        images: [image],
+        ts_ms: 2,
+      },
+    ];
+
+    const entries = groupTimelineItems(timeline);
+    expect(entries.filter((entry) => entry.type === "tool_images")).toHaveLength(1);
+  });
+
   test("keeps standalone permission requests visible when no thoughts or tool calls are adjacent", () => {
     const timeline: TimelineItem[] = [
       {

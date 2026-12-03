@@ -648,7 +648,7 @@ function LoadedSessionChat(props: {
       <Show when={slots.rooms}>
         <PromoteRoomOverlay session={promoteOpen() ? session() : null} onClose={() => setPromoteOpen(false)} />
       </Show>
-      <StepsOverlay group={openGroup()} onClose={() => setOpenGroupId(null)} onOpenImage={setLightboxUrl} />
+      <StepsOverlay group={openGroup()} onClose={() => setOpenGroupId(null)} />
     </div>
   );
 }

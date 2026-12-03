@@ -446,19 +446,13 @@ describe("chat", () => {
           : undefined,
     });
     const chat = await chatFor("s2");
-    const pill = await vi.waitFor(() => {
-      const el = $("[data-activity-group]", chat);
-      expect(el).not.toBeNull();
-      return el!;
-    });
-    tap(pill);
-
     const image = await vi.waitFor(() => {
-      const root = wide ? chat : $('[data-overlay]')!;
-      const el = $("[data-image-attachment]", root);
+      const el = $('[data-timeline="tool_image"][data-tool-image="tc-shot"] [data-image-attachment]', chat);
       expect(el).not.toBeNull();
       return el!;
     });
+    // The image is a message of its own, not part of the tool-call card.
+    expect($('[data-tool-call="tc-shot"] [data-image-attachment]', chat)).toBeNull();
     expect(image.querySelector("img")?.getAttribute("src")).toContain("data:image/png;base64,");
     tap(image);
     await vi.waitFor(() => expect($('button[aria-label="Close image preview"]')).not.toBeNull());

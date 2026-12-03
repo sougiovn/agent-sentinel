@@ -31,16 +31,17 @@ pub fn from_tool_call(
     let mut seen = HashSet::new();
     let mut images = Vec::new();
     if let Some(value) = input {
-        collect(value, cwd, &roots, &mut seen, &mut images, 0);
+        collect(value, None, cwd, &roots, &mut seen, &mut images, 0);
     }
     if let Some(value) = output {
-        collect(value, cwd, &roots, &mut seen, &mut images, 0);
+        collect(value, None, cwd, &roots, &mut seen, &mut images, 0);
     }
     images
 }
 
 fn collect(
     value: &serde_json::Value,
+    key: Option<&str>,
     cwd: &Path,
     roots: &[PathBuf],
     seen: &mut HashSet<PathBuf>,
@@ -52,22 +53,32 @@ fn collect(
     }
     match value {
         serde_json::Value::String(raw) => {
-            if let Some(image) = read_image(raw, cwd, roots, seen) {
+            if key.is_some_and(is_image_key)
+                && let Some(image) = read_image(raw, cwd, roots, seen)
+            {
                 images.push(image);
             }
         }
         serde_json::Value::Array(items) => {
             for item in items {
-                collect(item, cwd, roots, seen, images, depth + 1);
+                collect(item, key, cwd, roots, seen, images, depth + 1);
             }
         }
         serde_json::Value::Object(map) => {
-            for item in map.values() {
-                collect(item, cwd, roots, seen, images, depth + 1);
+            for (key, item) in map {
+                collect(item, Some(key), cwd, roots, seen, images, depth + 1);
             }
         }
         _ => {}
     }
+}
+
+fn is_image_key(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "filename" | "file" | "files" | "path" | "paths" | "image" | "images" | "screenshot"
+            | "screenshots" | "artifact" | "artifacts" | "src"
+    )
 }
 
 fn read_image(

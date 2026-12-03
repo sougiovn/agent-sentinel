@@ -1,4 +1,4 @@
-import type { PromptSource, TimelineItem } from "../daemon/generated/protocol";
+import type { PromptImage, PromptSource, TimelineItem } from "../daemon/generated/protocol";
 
 const SENTINEL_PROMPT_LABELS: Record<Exclude<PromptSource, "user">, string> = {
   pr_handoff: "PR handoff",
@@ -33,9 +33,20 @@ export interface ActivityGroupEntry {
   lastTsMs: number;
 }
 
+/** Images a tool returned, shown as their own agent-side message in the chat. */
+export interface ToolImageEntry {
+  type: "tool_images";
+  id: string;
+  toolCallId: string;
+  title: string;
+  images: PromptImage[];
+  tsMs: number;
+}
+
 export type DisplayTimelineEntry =
   | { type: "item"; id: string; item: TimelineItem }
-  | ActivityGroupEntry;
+  | ActivityGroupEntry
+  | ToolImageEntry;
 
 export function isToolStatusRunning(status: string | null | undefined): boolean {
   const s = (status ?? "").trim().toLowerCase();
@@ -92,6 +103,8 @@ function isActivityStep(item: TimelineItem): item is ActivityStepItem {
 export function groupTimelineItems(timeline: TimelineItem[]): DisplayTimelineEntry[] {
   const out: DisplayTimelineEntry[] = [];
   let buffer: Array<{ item: ActivityStepItem; index: number }> = [];
+  // A screenshot tool call and a later read of the same file are one image message.
+  const seenImages = new Set<string>();
 
   const flushBuffer = () => {
     if (buffer.length === 0) return;
@@ -158,6 +171,25 @@ export function groupTimelineItems(timeline: TimelineItem[]): DisplayTimelineEnt
 
     if (isActivityStep(item)) {
       buffer.push({ item, index: i });
+      if (item.type === "tool_call" && (item.images?.length ?? 0) > 0) {
+        flushBuffer();
+        const images = (item.images ?? []).filter((image) => {
+          const key = `${image.name ?? ""}:${image.data_b64}`;
+          if (seenImages.has(key)) return false;
+          seenImages.add(key);
+          return true;
+        });
+        if (images.length > 0) {
+          out.push({
+            type: "tool_images",
+            id: `tool-image:${item.tool_call_id}`,
+            toolCallId: item.tool_call_id,
+            title: item.title,
+            images,
+            tsMs: item.ts_ms,
+          });
+        }
+      }
       continue;
     }
 
