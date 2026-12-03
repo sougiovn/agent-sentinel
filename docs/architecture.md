@@ -93,7 +93,8 @@ The process that runs everything. `main.rs` parses flags, opens the store and co
 | --- | --- |
 | `server.rs` | axum router (`build_router`), `check_auth`, CORS, all `/api/*` handlers, `/ws` and `/ws/terminals/{id}`, optional static SPA serving. `AppState` holds the managers and the event bus. |
 | `engine.rs` | `SentinelEngine`: PR watching and polling, evaluation, the pending-fix queue and its delivery, Jira polling, routine scheduling, repo view. Spawns three background loops (PR, Jira, routines). |
-| `acp.rs` | `AcpRuntimeManager`: ACP client, session workers, prompt queue, permission handling, timeline persistence, usage and config options. |
+| `acp.rs` | `AcpRuntimeManager`: ACP client, session workers, prompt queue, permission handling, timeline persistence, usage and config options. Tool-call image paths go through `tool_images.rs`. |
+| `tool_images.rs` | Reads image files a tool call references (Playwright screenshots and similar) into the timeline, restricted to the session/worktree directory, the temp directory, the user cache and `$SENTINEL_HOME`, with a size cap and signature checks. |
 | `rooms.rs` | `RoomManager`: bots, rooms, members, `@mention` routing, catch-up prompts and handoff pauses between bots. Built on top of `AgentRuntime`. |
 | `pty.rs` | `EmbeddedGhosttyBackend`: PTY plus headless `ghostty-vt` terminal emulator. |
 | `mux.rs` | Multiplexer providers (`RexPowerUp`, `HerdrPowerUp`, `HcPowerUp`, `TmuxPowerUp`) and `MultiplexerRegistry`. |

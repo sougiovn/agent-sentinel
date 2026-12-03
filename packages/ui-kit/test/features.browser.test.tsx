@@ -414,6 +414,56 @@ describe("chat", () => {
     expect((sent("POST", "/api/sessions/s2/prompt")[0]!.body as { text: string }).text).toBe("hello");
   });
 
+  test("a tool call's image attachment opens in the lightbox", async () => {
+    const item: TimelineItem = {
+      type: "tool_call",
+      tool_call_id: "tc-shot",
+      title: "browser_take_screenshot",
+      kind: "other",
+      status: "completed",
+      raw_input: { filename: "shot.png" },
+      raw_output: null,
+      images: [
+        {
+          data_b64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+          mime_type: "image/png",
+          name: "shot.png",
+        },
+      ],
+      ts_ms: 1,
+    };
+    history.replaceState(null, "", "#/session/s2");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "GET" && req.path === "/api/sessions/s2"
+          ? {
+              session: SESSIONS.find((s) => s.id === "s2"),
+              timeline: [item],
+              approvals: [],
+              queued_prompts: [],
+            }
+          : undefined,
+    });
+    const chat = await chatFor("s2");
+    const pill = await vi.waitFor(() => {
+      const el = $("[data-activity-group]", chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    tap(pill);
+
+    const image = await vi.waitFor(() => {
+      const root = wide ? chat : $('[data-overlay]')!;
+      const el = $("[data-image-attachment]", root);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(image.querySelector("img")?.getAttribute("src")).toContain("data:image/png;base64,");
+    tap(image);
+    await vi.waitFor(() => expect($('button[aria-label="Close image preview"]')).not.toBeNull());
+  });
+
   test(wide ? "steps expand in place, capped and scrollable" : "steps open in a sheet", async () => {
     const steps: TimelineItem[] = Array.from({ length: 12 }, (_, i) => ({
       type: "tool_call",

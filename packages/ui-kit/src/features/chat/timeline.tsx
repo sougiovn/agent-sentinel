@@ -4,7 +4,7 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
 import { SentinelIcon } from "../../components/SentinelIcon";
-import type { TimelineItem } from "../../daemon/generated/protocol";
+import type { PromptImage, TimelineItem } from "../../daemon/generated/protocol";
 import { formatTimeShort, sessionStatusVariant, stringifyCompact } from "../../lib/format";
 import { elicitationAnswers, elicitationHeadline } from "../../lib/elicitations";
 import { promptImageDataUrl } from "../../lib/image";
@@ -71,7 +71,11 @@ function ThoughtAccordion(props: { text: string; tsMs: number; expandAll?: Expan
   );
 }
 
-function ToolCallChip(props: { item: Item<"tool_call">; expandAll?: ExpandAll }) {
+function ToolCallChip(props: {
+  item: Item<"tool_call">;
+  expandAll?: ExpandAll;
+  onOpenImage: (url: string) => void;
+}) {
   const [open, setOpen] = createSignal(false);
   const inputStr = createMemo(() => stringifyCompact(props.item.raw_input));
   const outputStr = createMemo(() => stringifyCompact(props.item.raw_output));
@@ -79,7 +83,7 @@ function ToolCallChip(props: { item: Item<"tool_call">; expandAll?: ExpandAll })
   useExpandAll(() => props.expandAll, setOpen, hasDetails);
 
   return (
-    <div class="overflow-hidden rounded-xl border border-border/80 bg-background/80">
+    <div data-tool-call={props.item.tool_call_id} class="overflow-hidden rounded-xl border border-border/80 bg-background/80">
       <button
         type="button"
         onClick={() => hasDetails() && setOpen((v) => !v)}
@@ -99,6 +103,11 @@ function ToolCallChip(props: { item: Item<"tool_call">; expandAll?: ExpandAll })
           </Show>
         </div>
       </button>
+      <Show when={(props.item.images?.length ?? 0) > 0}>
+        <div class="border-t border-border/60 px-3 py-2">
+          <ImageAttachments images={props.item.images ?? []} onOpenImage={props.onOpenImage} />
+        </div>
+      </Show>
       <Show when={open() && hasDetails()}>
         <div class="space-y-2 border-t border-border/60 bg-[#0c0d10] px-3 py-2.5 text-[11px]">
           <Show when={inputStr().length > 0}>
@@ -303,27 +312,38 @@ function ActivityGroupPill(props: {
   );
 }
 
+function ImageAttachments(props: {
+  images: PromptImage[];
+  onOpenImage: (url: string) => void;
+  class?: string;
+}) {
+  return (
+    <div class={["flex flex-wrap gap-1.5", props.class ?? ""].join(" ")}>
+      <For each={props.images}>
+        {(img) => (
+          <button
+            type="button"
+            data-image-attachment=""
+            onClick={() => props.onOpenImage(promptImageDataUrl(img))}
+            class="cursor-pointer overflow-hidden rounded-lg border border-zinc-600/80 bg-background active:opacity-80"
+            aria-label="View attached image"
+          >
+            <img
+              src={promptImageDataUrl(img)}
+              alt={img.name ?? "Attached screenshot"}
+              class="block max-h-48 max-w-[220px] object-cover"
+            />
+          </button>
+        )}
+      </For>
+    </div>
+  );
+}
+
 function PromptImages(props: { item: Item<"user_message">; onOpenImage: (url: string) => void }) {
   return (
     <Show when={(props.item.images?.length ?? 0) > 0}>
-      <div class="flex flex-wrap gap-1.5">
-        <For each={props.item.images ?? []}>
-          {(img) => (
-            <button
-              type="button"
-              onClick={() => props.onOpenImage(promptImageDataUrl(img))}
-              class="cursor-pointer overflow-hidden rounded-lg border border-zinc-600/80 bg-background active:opacity-80"
-              aria-label="View attached image"
-            >
-              <img
-                src={promptImageDataUrl(img)}
-                alt={img.name ?? "Attached screenshot"}
-                class="block max-h-48 max-w-[220px] object-cover"
-              />
-            </button>
-          )}
-        </For>
-      </div>
+      <ImageAttachments images={props.item.images ?? []} onOpenImage={props.onOpenImage} />
     </Show>
   );
 }
@@ -413,6 +433,7 @@ function TimelineEntry(props: {
             group={group()}
             isLiveRunning={props.isLast && props.running}
             onOpen={() => props.onOpenGroup(group().id)}
+            onOpenImage={props.onOpenImage}
           />
         )}
       </Match>
@@ -504,7 +525,11 @@ function StepsHeader(props: { group: ActivityGroupEntry; onToggleAll: (expanded:
   );
 }
 
-function StepsList(props: { group: ActivityGroupEntry; expandAll: ExpandAll }) {
+function StepsList(props: {
+  group: ActivityGroupEntry;
+  expandAll: ExpandAll;
+  onOpenImage: (url: string) => void;
+}) {
   const step = <T extends ActivityStepItem["type"]>(s: ActivityStepItem, type: T) =>
     s.type === type ? (s as Extract<ActivityStepItem, { type: T }>) : null;
   return (
@@ -514,7 +539,11 @@ function StepsList(props: { group: ActivityGroupEntry; expandAll: ExpandAll }) {
           <Match when={step(s(), "agent_thought")}>
             {(t) => <ThoughtAccordion text={t().text} tsMs={t().ts_ms} expandAll={props.expandAll} />}
           </Match>
-          <Match when={step(s(), "tool_call")}>{(tc) => <ToolCallChip item={tc()} expandAll={props.expandAll} />}</Match>
+          <Match when={step(s(), "tool_call")}>
+            {(tc) => (
+              <ToolCallChip item={tc()} expandAll={props.expandAll} onOpenImage={props.onOpenImage} />
+            )}
+          </Match>
           <Match when={step(s(), "permission_request")}>
             {(perm) => <PermissionRow item={perm()} class="rounded-xl bg-background/80 py-2" />}
           </Match>
@@ -534,7 +563,12 @@ function createExpandAll() {
  * Wide screens expand a group's steps in place, under its pill, capped at ten lines and
  * scrollable, so reading them doesn't cover the conversation. Narrow screens open the steps sheet.
  */
-function ActivityGroup(props: { group: ActivityGroupEntry; isLiveRunning: boolean; onOpen: () => void }) {
+function ActivityGroup(props: {
+  group: ActivityGroupEntry;
+  isLiveRunning: boolean;
+  onOpen: () => void;
+  onOpenImage: (url: string) => void;
+}) {
   const bp = useBreakpoint();
   const [expanded, setExpanded] = createSignal(false);
   const { expandAll, toggleAll } = createExpandAll();
@@ -553,7 +587,7 @@ function ActivityGroup(props: { group: ActivityGroupEntry; isLiveRunning: boolea
           style={{ "max-height": "10lh", "overflow-y": "auto" }}
         >
           <StepsHeader group={props.group} onToggleAll={toggleAll} />
-          <StepsList group={props.group} expandAll={expandAll()} />
+          <StepsList group={props.group} expandAll={expandAll()} onOpenImage={props.onOpenImage} />
         </div>
       </Show>
     </div>
@@ -561,7 +595,11 @@ function ActivityGroup(props: { group: ActivityGroupEntry; isLiveRunning: boolea
 }
 
 /** The thoughts and tool calls an activity pill stands for. */
-export function StepsOverlay(props: { group: ActivityGroupEntry | null; onClose: () => void }) {
+export function StepsOverlay(props: {
+  group: ActivityGroupEntry | null;
+  onClose: () => void;
+  onOpenImage: (url: string) => void;
+}) {
   const { expandAll, toggleAll } = createExpandAll();
 
   return (
@@ -581,7 +619,7 @@ export function StepsOverlay(props: { group: ActivityGroupEntry | null; onClose:
         {(group) => (
           <div class="space-y-2.5 pb-3">
             <StepsHeader group={group()} onToggleAll={toggleAll} />
-            <StepsList group={group()} expandAll={expandAll()} />
+            <StepsList group={group()} expandAll={expandAll()} onOpenImage={props.onOpenImage} />
           </div>
         )}
       </Show>

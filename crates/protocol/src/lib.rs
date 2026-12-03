@@ -448,6 +448,11 @@ pub enum TimelineItem {
         status: String,
         raw_input: Option<serde_json::Value>,
         raw_output: Option<serde_json::Value>,
+        /// Local image files the tool returned (for example a Playwright screenshot), read by
+        /// the daemon and kept with the timeline item.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<PromptImage>>")]
+        images: Vec<PromptImage>,
         ts_ms: i64,
     },
     PermissionRequest {

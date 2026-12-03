@@ -2438,6 +2438,16 @@ async fn handle_session_update(
             if is_replaying {
                 return;
             }
+            let (cwd, worktree) = {
+                let st = state.lock().await;
+                (st.summary.cwd.clone(), st.summary.worktree_path.clone())
+            };
+            let images = crate::tool_images::from_tool_call(
+                tc.raw_input.as_ref(),
+                tc.raw_output.as_ref(),
+                &cwd,
+                worktree.as_deref(),
+            );
             let item = TimelineItem::ToolCall {
                 tool_call_id: tc.tool_call_id.0.to_string(),
                 title: tc.title,
@@ -2445,6 +2455,7 @@ async fn handle_session_update(
                 status: format!("{:?}", tc.status).to_lowercase(),
                 raw_input: tc.raw_input,
                 raw_output: tc.raw_output,
+                images,
                 ts_ms: ts,
             };
             {
@@ -2463,7 +2474,7 @@ async fn handle_session_update(
                 return;
             }
             let tc_id = upd.tool_call_id.0.to_string();
-            let updated_item = {
+            let mut updated_item = {
                 let mut st = state.lock().await;
                 st.active_message_id = None;
                 st.active_thought_id = None;
@@ -2498,7 +2509,7 @@ async fn handle_session_update(
                     existing.clone()
                 } else {
                     let item = TimelineItem::ToolCall {
-                        tool_call_id: tc_id,
+                        tool_call_id: tc_id.clone(),
                         title: upd.fields.title.unwrap_or_else(|| "Tool call".into()),
                         kind: upd
                             .fields
@@ -2512,12 +2523,44 @@ async fn handle_session_update(
                             .unwrap_or_else(|| "in_progress".into()),
                         raw_input: upd.fields.raw_input,
                         raw_output: upd.fields.raw_output,
+                        images: Vec::new(),
                         ts_ms: ts,
                     };
                     st.timeline.push(item.clone());
                     item
                 }
             };
+
+            if let TimelineItem::ToolCall {
+                raw_input,
+                raw_output,
+                images,
+                ..
+            } = &mut updated_item
+            {
+                let (cwd, worktree) = {
+                    let st = state.lock().await;
+                    (st.summary.cwd.clone(), st.summary.worktree_path.clone())
+                };
+                let found = crate::tool_images::from_tool_call(
+                    raw_input.as_ref(),
+                    raw_output.as_ref(),
+                    &cwd,
+                    worktree.as_deref(),
+                );
+                if !found.is_empty() {
+                    *images = found.clone();
+                    let mut st = state.lock().await;
+                    if let Some(TimelineItem::ToolCall { images: stored, .. }) =
+                        st.timeline.iter_mut().rev().find(|item| {
+                            matches!(item, TimelineItem::ToolCall { tool_call_id, .. } if *tool_call_id == tc_id)
+                        })
+                    {
+                        *stored = found;
+                    }
+                }
+            }
+
             let _ = events.send(DaemonEvent::TimelineItem {
                 session_id: session_id.to_string(),
                 item: updated_item,

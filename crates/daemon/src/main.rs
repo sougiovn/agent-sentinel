@@ -9,6 +9,7 @@ mod push;
 mod remotes;
 mod rooms;
 mod server;
+mod tool_images;
 mod traits;
 
 use std::net::SocketAddr;
