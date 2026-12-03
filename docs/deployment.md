@@ -104,7 +104,7 @@ Any other reverse proxy works the same way: terminate TLS, forward to `http://12
 3. Open it from the home screen icon. On iOS, Web Push only works from the installed app, on iOS 16.4 or later.
 4. **More → PWA & Push → Enable Push Notifications**, and allow notifications when asked.
 
-The daemon creates its Web Push keys in `~/.config/sentinel/vapid.json` (`0600`) on first start. Its `subject` defaults to `mailto:sentinel@localhost`; some push services reject a `localhost` contact, so if notifications don't arrive on iOS, set it to a real `mailto:` address and restart the daemon. Deleting `vapid.json` makes new keys and invalidates every existing subscription, so phones must enable push again.
+The daemon creates its Web Push keys in `~/.config/sentinel/vapid.json` (`0600`) on first start. Its `subject` defaults to `https://github.com/sougiovn/agent-sentinel`; Apple rejects a `mailto:...@localhost` contact with `BadJwtToken`, so an existing `mailto:sentinel@localhost` is replaced on load. Set `subject` in that file to your own `mailto:` or `https:` URL and restart the daemon if you prefer. Deleting `vapid.json` makes new keys and invalidates every existing subscription, so phones must enable push again.
 
 ## 5. Point your laptop at it
 

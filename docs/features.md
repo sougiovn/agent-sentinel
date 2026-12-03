@@ -472,7 +472,7 @@ At most 8 notifications at a time wait for a click (a wait lasts until the notif
 
 PWA clients can subscribe to Web Push (`crates/daemon/src/push.rs`), so notifications reach a phone with the app closed.
 
-- On first start the daemon creates a VAPID key pair in `$SENTINEL_HOME/vapid.json` (mode 0600). `GET /api/push/vapid-key` returns the public key.
+- On first start the daemon creates a VAPID key pair in `$SENTINEL_HOME/vapid.json` (mode 0600). The VAPID `subject` is the project URL, since Apple rejects a `mailto:...@localhost` claim; an old `mailto:sentinel@localhost` is replaced on load. `GET /api/push/vapid-key` returns the public key.
 - `POST /api/push/subscribe` stores a browser subscription; `POST /api/push/unsubscribe` removes it.
 - Every notification event (above, and the room ones) and every approval request is pushed to all subscriptions, with a title, body, tag and a link into the app (the session, or the room). Messages expire after an hour. Subscriptions the push service reports as gone are deleted.
 - `POST /api/push/test` sends a test push and reports how many were sent, failed and pruned.

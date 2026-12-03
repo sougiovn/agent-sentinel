@@ -27,8 +27,29 @@ struct VapidKeysFile {
     subject: String,
 }
 
+/// Apple rejects a VAPID `sub` that isn't a URL or a reachable `mailto:`; the project URL is
+/// valid everywhere and identifies the application server.
+const DEFAULT_SUBJECT: &str = "https://github.com/sougiovn/agent-sentinel";
+
+/// The old default, which Apple rejects with `BadJwtToken` because of the `localhost` domain.
+const LEGACY_DEFAULT_SUBJECT: &str = "mailto:sentinel@localhost";
+
 fn default_subject() -> String {
-    "mailto:sentinel@localhost".to_string()
+    DEFAULT_SUBJECT.to_string()
+}
+
+fn write_vapid_file(path: &Path, keys: &VapidKeysFile) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let body = serde_json::to_string_pretty(keys)?;
+    std::fs::write(path, body)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 fn now_ms() -> i64 {
@@ -58,9 +79,23 @@ fn load_or_create_vapid(path: &Path) -> Result<VapidKeysFile> {
     if path.is_file() {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("failed reading {}", path.display()))?;
-        let parsed: VapidKeysFile = serde_json::from_str(&raw)
+        let mut parsed: VapidKeysFile = serde_json::from_str(&raw)
             .with_context(|| format!("invalid JSON in {}", path.display()))?;
         if !parsed.private_key_b64.is_empty() && !parsed.public_key_b64.is_empty() {
+            if parsed.subject.trim().is_empty()
+                || parsed.subject.eq_ignore_ascii_case(LEGACY_DEFAULT_SUBJECT)
+            {
+                parsed.subject = default_subject();
+                if let Err(err) = write_vapid_file(path, &parsed) {
+                    warn!(%err, path = %path.display(), "could not persist the corrected VAPID subject");
+                } else {
+                    info!(
+                        path = %path.display(),
+                        subject = %parsed.subject,
+                        "replaced the legacy VAPID subject"
+                    );
+                }
+            }
             return Ok(parsed);
         }
     }
@@ -74,16 +109,7 @@ fn load_or_create_vapid(path: &Path) -> Result<VapidKeysFile> {
         subject: default_subject(),
     };
 
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let body = serde_json::to_string_pretty(&keys)?;
-    std::fs::write(path, body)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
+    write_vapid_file(path, &keys)?;
     info!(path = %path.display(), "generated new VAPID keypair for Web Push");
     Ok(keys)
 }
@@ -303,7 +329,9 @@ impl WebPushService {
 
 #[cfg(test)]
 mod tests {
-    use super::push_target;
+    use super::{
+        DEFAULT_SUBJECT, LEGACY_DEFAULT_SUBJECT, VapidKeysFile, load_or_create_vapid, push_target,
+    };
 
     #[test]
     fn link_wins_over_the_session() {
@@ -317,5 +345,45 @@ mod tests {
             push_target(None, s("https://x/pr/1"), None),
             (s("https://x/pr/1"), None)
         );
+    }
+
+    #[test]
+    fn replaces_the_legacy_localhost_vapid_subject() {
+        let dir = std::env::temp_dir().join(format!("sentinel-vapid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vapid.json");
+
+        let keys = load_or_create_vapid(&path).unwrap();
+        assert_eq!(keys.subject, DEFAULT_SUBJECT);
+
+        let mut file: VapidKeysFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        file.subject = LEGACY_DEFAULT_SUBJECT.to_string();
+        std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+
+        let loaded = load_or_create_vapid(&path).unwrap();
+        assert_eq!(loaded.subject, DEFAULT_SUBJECT);
+        let on_disk: VapidKeysFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk.subject, DEFAULT_SUBJECT);
+        assert_eq!(on_disk.private_key_b64, file.private_key_b64);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+
+        // A subject the operator chose is kept.
+        file.subject = "mailto:ops@example.com".into();
+        std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+        assert_eq!(
+            load_or_create_vapid(&path).unwrap().subject,
+            "mailto:ops@example.com"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
