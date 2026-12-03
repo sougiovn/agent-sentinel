@@ -75,6 +75,40 @@ fn push_target(
     }
 }
 
+#[derive(Debug, PartialEq)]
+struct PushContent {
+    title: String,
+    body: String,
+    tag: String,
+    target: Option<String>,
+    session_id: Option<String>,
+}
+
+/// The one event that becomes a push. An approval already arrives as an `approvalNeeded`
+/// Notification, so `ApprovalRequested` must not produce a second push for the same phone.
+fn push_content(event: DaemonEvent) -> Option<PushContent> {
+    match event {
+        DaemonEvent::Notification {
+            event,
+            title,
+            body,
+            session_id,
+            url,
+            link,
+        } => {
+            let (target, session_id) = push_target(session_id, url, link);
+            Some(PushContent {
+                title,
+                body,
+                tag: format!("sentinel:{event}"),
+                target,
+                session_id,
+            })
+        }
+        _ => None,
+    }
+}
+
 fn load_or_create_vapid(path: &Path) -> Result<VapidKeysFile> {
     if path.is_file() {
         let raw = std::fs::read_to_string(path)
@@ -196,30 +230,19 @@ impl WebPushService {
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(DaemonEvent::Notification {
-                        event,
-                        title,
-                        body,
-                        session_id,
-                        url,
-                        link,
-                    }) => {
-                        let (target, session_id) = push_target(session_id, url, link);
-                        let tag = format!("sentinel:{event}");
-                        let _ = this
-                            .send_to_all(&title, &body, &tag, target.as_deref(), session_id.as_deref())
-                            .await;
+                    Ok(event) => {
+                        if let Some(push) = push_content(event) {
+                            let _ = this
+                                .send_to_all(
+                                    &push.title,
+                                    &push.body,
+                                    &push.tag,
+                                    push.target.as_deref(),
+                                    push.session_id.as_deref(),
+                                )
+                                .await;
+                        }
                     }
-                    Ok(DaemonEvent::ApprovalRequested { approval }) => {
-                        let title = format!("Approval needed: {}", approval.title);
-                        let body = format!("Tap to allow or deny in session {}", approval.session_id);
-                        let tag = format!("approval:{}", approval.request_id);
-                        let target = format!("#/session/{}", approval.session_id);
-                        let _ = this
-                            .send_to_all(&title, &body, &tag, Some(&target), Some(&approval.session_id))
-                            .await;
-                    }
-                    Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
@@ -330,8 +353,10 @@ impl WebPushService {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_SUBJECT, LEGACY_DEFAULT_SUBJECT, VapidKeysFile, load_or_create_vapid, push_target,
+        DEFAULT_SUBJECT, LEGACY_DEFAULT_SUBJECT, VapidKeysFile, load_or_create_vapid, push_content,
+        push_target,
     };
+    use sentinel_protocol::{DaemonEvent, PendingApproval};
 
     #[test]
     fn link_wins_over_the_session() {
@@ -345,6 +370,35 @@ mod tests {
             push_target(None, s("https://x/pr/1"), None),
             (s("https://x/pr/1"), None)
         );
+    }
+
+    #[test]
+    fn forwards_notifications_but_not_approval_requests() {
+        let notification = DaemonEvent::Notification {
+            event: "approvalNeeded".into(),
+            title: "Approval needed".into(),
+            body: "Run tests".into(),
+            session_id: Some("s1".into()),
+            url: None,
+            link: Some("session/s1".into()),
+        };
+        let content = push_content(notification).unwrap();
+        assert_eq!(content.tag, "sentinel:approvalNeeded");
+        assert_eq!(content.target.as_deref(), Some("#/session/s1"));
+        assert_eq!(content.session_id, None);
+
+        let approval = DaemonEvent::ApprovalRequested {
+            approval: PendingApproval {
+                request_id: "r1".into(),
+                session_id: "s1".into(),
+                tool_call_id: "t1".into(),
+                title: "Run tests".into(),
+                raw_input: None,
+                options: vec![],
+                created_at_ms: 1,
+            },
+        };
+        assert!(push_content(approval).is_none());
     }
 
     #[test]
