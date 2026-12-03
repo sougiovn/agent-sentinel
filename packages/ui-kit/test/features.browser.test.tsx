@@ -298,6 +298,41 @@ describe("chat", () => {
     expect($('[data-queued-prompt="q1"]', chat)?.textContent).toContain("fix the tests");
   });
 
+  test("the queued prompt's back arrow returns it to the composer", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/sessions/s1") {
+          return {
+            session: SESSIONS.find((s) => s.id === "s1"),
+            timeline: [],
+            approvals: [],
+            queued_prompts: [{ id: "q1", text: "fix the tests", images: [], created_at_ms: 1 }],
+          };
+        }
+        if (req.method === "DELETE" && req.path === "/api/sessions/s1/queue/q1") {
+          return { ok: true, removed: true };
+        }
+        return undefined;
+      },
+    });
+    const chat = await chatFor("s1");
+    const edit = await vi.waitFor(() => {
+      const el = $('button[aria-label="Edit queued prompt"]', chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(edit.textContent?.trim()).toBe("↩");
+    expect(edit.getAttribute("title")).toBe("Move back to the composer to edit");
+
+    tap(edit);
+    await vi.waitFor(() =>
+      expect(($("[data-prompt-input]", chat) as HTMLTextAreaElement).value).toBe("fix the tests"),
+    );
+    expect(sent("DELETE", "/api/sessions/s1/queue/q1")).toHaveLength(1);
+  });
+
   test("Sentinel's prompts show as a collapsed Sentinel bubble, apart from the user's", async () => {
     const longPrompt = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: address the review comment.`).join("\n");
     history.replaceState(null, "", "#/session/s1");

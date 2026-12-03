@@ -246,9 +246,9 @@ export function Composer(props: {
                         onClick={() => void editQueued(item())}
                         class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-border/80 bg-background text-xs text-muted-foreground hover:text-foreground active:bg-accent disabled:opacity-45"
                         aria-label="Edit queued prompt"
-                        title="Move back to input to edit"
+                        title="Move back to the composer to edit"
                       >
-                        ↑
+                        ↩
                       </button>
                       <button
                         type="button"
