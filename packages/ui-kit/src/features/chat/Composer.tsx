@@ -16,6 +16,34 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+/**
+ * OpenCode's own icon artwork, not a third-party icon font: `enter` (a return arrow) and `close`
+ * from its 20px catalog (v2.2.5, `packages/ui/src/icons/`). Keeping the queue actions on that
+ * family makes their weight match.
+ */
+function QueueActionIcon(props: { name: "enter" | "close" }) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" class="h-4 w-4" data-queue-icon={props.name} aria-hidden="true">
+      <Show
+        when={props.name === "enter"}
+        fallback={
+          <path
+            d="M14.4446 5.55566L5.55566 14.4446M5.55566 5.55566L14.4446 14.4446"
+            stroke="currentColor"
+            stroke-linejoin="round"
+          />
+        }
+      >
+        <path
+          d="M5.83333 15.8334L2.5 12.5L5.83333 9.16671M3.33333 12.5H17.9167V4.58337H10"
+          stroke="currentColor"
+          stroke-linecap="square"
+        />
+      </Show>
+    </svg>
+  );
+}
+
 function ImageIcon() {
   return (
     <svg
@@ -248,7 +276,7 @@ export function Composer(props: {
                         aria-label="Edit queued prompt"
                         title="Move back to the composer to edit"
                       >
-                        ↩
+                        <QueueActionIcon name="enter" />
                       </button>
                       <button
                         type="button"
@@ -258,7 +286,7 @@ export function Composer(props: {
                         aria-label="Remove queued prompt"
                         title="Remove from queue"
                       >
-                        ✕
+                        <QueueActionIcon name="close" />
                       </button>
                     </div>
                   </div>

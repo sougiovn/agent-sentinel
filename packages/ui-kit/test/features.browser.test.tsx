@@ -323,8 +323,11 @@ describe("chat", () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(edit.textContent?.trim()).toBe("↩");
+    expect(edit.querySelector('[data-queue-icon="enter"]')).not.toBeNull();
     expect(edit.getAttribute("title")).toBe("Move back to the composer to edit");
+    expect(
+      $('[data-queued-prompt="q1"] button[aria-label="Remove queued prompt"] [data-queue-icon="close"]', chat),
+    ).not.toBeNull();
 
     tap(edit);
     await vi.waitFor(() =>
