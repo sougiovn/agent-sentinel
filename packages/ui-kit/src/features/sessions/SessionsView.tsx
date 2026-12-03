@@ -1,6 +1,7 @@
 import { Match, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import type { ShellView } from "../../app/SentinelApp";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon } from "../../daemon/context";
@@ -112,7 +113,7 @@ export function sessionsShellView(): ShellView {
   return {
     id: "sessions",
     label: "Sessions",
-    icon: "◈",
+    icon: <PhosphorIcon name="chats-circle" class="h-4 w-4" />,
     // Tapping the tab again pops a pushed chat back to the list.
     onReselect: () => {
       if (nav.selection() && !bp.isWide()) nav.back();

@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon, usePrs } from "../../daemon/context";
@@ -93,10 +94,16 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
         actions={
           <>
             <UiButton variant="secondary" size="sm" disabled={refreshing()} onClick={refreshAll} title="Check every watched PR now">
-              {refreshing() ? "Checking…" : "↻ Refresh"}
+              {refreshing() ? (
+                "Checking…"
+              ) : (
+                <>
+                  <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Refresh
+                </>
+              )}
             </UiButton>
             <UiButton size="sm" onClick={() => props.onWatch()}>
-              + Watch
+              <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Watch
             </UiButton>
           </>
         }
@@ -286,10 +293,16 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                     href={p().url}
                     class="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-xs font-medium text-sky-400 hover:bg-accent pointer-coarse:h-8"
                   >
-                    Open on GitHub ↗
+                    Open on GitHub <PhosphorIcon name="arrow-square-out" class="ml-1 inline h-3 w-3" />
                   </ExternalLink>
                   <UiButton size="sm" variant="secondary" disabled={checking()} onClick={checkNow}>
-                    {checking() ? "Checking…" : "Check now"}
+                    {checking() ? (
+                      "Checking…"
+                    ) : (
+                      <>
+                        <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Check now
+                      </>
+                    )}
                   </UiButton>
                   <UiButton size="sm" variant="destructive" disabled={unwatching()} onClick={unwatch}>
                     Unwatch

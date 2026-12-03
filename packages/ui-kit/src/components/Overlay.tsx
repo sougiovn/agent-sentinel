@@ -3,6 +3,7 @@ import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { BottomSheet } from "./BottomSheet";
+import { PhosphorIcon } from "./PhosphorIcon";
 
 export type OverlaySize = "sm" | "md" | "lg" | "xl";
 
@@ -67,7 +68,7 @@ export function Overlay(props: OverlayProps) {
               class="rounded px-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
               aria-label="Close"
             >
-              ✕
+              <PhosphorIcon name="x" class="h-4 w-4" />
             </button>
           </div>
           <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">{props.children}</div>

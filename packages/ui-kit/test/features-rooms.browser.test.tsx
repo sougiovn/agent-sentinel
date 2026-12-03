@@ -97,7 +97,7 @@ describe("room chat", () => {
     expect($('[data-room-chat="r1"] h1')?.textContent).toBe("Auth room");
     if (wide()) {
       expect($('[data-room-chat="r1"] [data-segment-tab="diff"]')).not.toBeNull();
-      expect(buttons("←").length).toBe(0);
+      expect($('[data-room-chat="r1"] [aria-label="Back to sessions"]')).toBeNull();
     } else {
       expect($('[data-room-chat="r1"] [data-segment-tab]')).toBeNull();
       expect($('[data-room-chat="r1"] [aria-label="Back to sessions"]')).not.toBeNull();

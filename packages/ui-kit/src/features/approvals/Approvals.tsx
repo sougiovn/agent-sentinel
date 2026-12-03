@@ -1,6 +1,7 @@
 import { For, Show } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import type { ShellView } from "../../app/SentinelApp";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Overlay } from "../../components/Overlay";
 import { Badge, UiButton } from "../../components/primitives";
 import { useApprovals, useDaemon } from "../../daemon/context";
@@ -20,7 +21,7 @@ export function ApprovalsList(props: { onOpenSession?: (sessionId: string) => vo
       when={approvals.all().length > 0 || approvals.elicitations().length > 0}
       fallback={
         <div data-approvals-empty="" class="flex flex-col items-center justify-center gap-2 py-16 text-center">
-          <div class="text-2xl">✓</div>
+          <PhosphorIcon name="seal-check" class="h-7 w-7 text-emerald-400" />
           <div class="text-sm font-semibold text-foreground">All caught up</div>
           <div class="max-w-xs text-xs text-muted-foreground">
             When an agent asks permission to run a shell command or edit files, or needs an answer, it shows up here.
@@ -54,7 +55,7 @@ export function ApprovalsView() {
             </Show>
           </div>
           <UiButton variant="secondary" size="sm" onClick={() => void daemon.refreshAll()}>
-            ↻ Refresh
+            <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Refresh
           </UiButton>
         </div>
       </header>
@@ -89,7 +90,7 @@ export function approvalsShellView(): ShellView {
   return {
     id: "approvals",
     label: "Approvals",
-    icon: "✓",
+    icon: <PhosphorIcon name="seal-check" class="h-4 w-4" />,
     badge: approvals.count,
     render: () => <ApprovalsView />,
   };

@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton, type ButtonVariant } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
 import { useDaemon, useRoomDetail } from "../../daemon/context";
@@ -48,10 +49,10 @@ function BackButton(props: { onClick: () => void; label: string }) {
     <button
       type="button"
       onClick={() => props.onClick()}
-      class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground hover:bg-accent active:bg-accent"
+      class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-foreground hover:bg-accent active:bg-accent"
       aria-label={props.label}
     >
-      ←
+      <PhosphorIcon name="arrow-left" class="h-4 w-4" />
     </button>
   );
 }
@@ -285,9 +286,7 @@ function LoadedRoomChat(props: {
             <div class="flex min-w-0 items-center gap-1.5">
               <span class={`h-2 w-2 shrink-0 rounded-full ${statusDot()}`} />
               <h1 class="truncate text-sm font-semibold text-foreground">{roomTitle(room())}</h1>
-              <span class="shrink-0 text-[10px] text-muted-foreground" aria-hidden="true">
-                ▾
-              </span>
+              <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
             </div>
             <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
               <span class="shrink-0">
@@ -298,7 +297,11 @@ function LoadedRoomChat(props: {
                 {(h) => <span class="truncate font-mono text-sky-400">@{h()} running</span>}
               </Show>
               <Show when={room().worktree_branch}>
-                {(branch) => <span class="hidden truncate font-mono text-sky-300 lg:inline">· ⎇ {branch()}</span>}
+                {(branch) => (
+                  <span class="hidden truncate font-mono text-sky-300 lg:inline">
+                    · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
+                  </span>
+                )}
               </Show>
             </div>
           </button>
@@ -330,7 +333,7 @@ function LoadedRoomChat(props: {
         <Show when={segment() !== "chat" && !bp.isWide()}>
           <div data-subview-banner={segment()} class="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-3 py-1.5">
             <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
-              <span class="font-mono text-[11px] text-emerald-400">{segment() === "diff" ? "±" : ">_"}</span>
+              <PhosphorIcon name={segment() === "diff" ? "git-diff" : "terminal-window"} class="h-3.5 w-3.5 text-emerald-400" />
               <span>{segment() === "diff" ? "Diff" : "Terminal"}</span>
             </div>
             <button
@@ -447,7 +450,7 @@ function LoadedRoomChat(props: {
                 onClick={() => scrollToBottom(true)}
                 class="absolute bottom-3 right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
               >
-                ↓ Latest
+                <PhosphorIcon name="arrow-down" class="mr-1 inline h-3 w-3" /> Latest
               </button>
             </Show>
           </div>
@@ -519,7 +522,13 @@ function LoadedRoomChat(props: {
                     Start an interactive shell inside <span class="font-mono text-zinc-300">{folderName(cwd())}</span>.
                   </div>
                   <UiButton size="lg" disabled={creatingTerm()} onClick={() => void openShell()}>
-                    {creatingTerm() ? "Opening shell…" : "+ Open shell here"}
+                    {creatingTerm() ? (
+                      "Opening shell…"
+                    ) : (
+                      <>
+                        <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Open shell here
+                      </>
+                    )}
                   </UiButton>
                 </div>
               }
@@ -563,8 +572,11 @@ function LoadedRoomChat(props: {
                       ].join(" ")}
                     >
                       <div class="flex min-w-0 items-center gap-2.5">
-                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary font-mono text-xs font-semibold text-emerald-400">
-                          {seg.id === "chat" ? "💬" : seg.id === "diff" ? "±" : ">_"}
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-emerald-400">
+                          <PhosphorIcon
+                            name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
+                            class="h-4 w-4"
+                          />
                         </span>
                         <div class="min-w-0">
                           <div class="text-xs font-semibold text-foreground">
@@ -583,7 +595,7 @@ function LoadedRoomChat(props: {
                       </div>
                       <Show
                         when={segment() === seg.id && seg.id !== "chat"}
-                        fallback={<span class="shrink-0 text-sm text-muted-foreground">›</span>}
+                        fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
                       >
                         <Badge variant="success">Open</Badge>
                       </Show>

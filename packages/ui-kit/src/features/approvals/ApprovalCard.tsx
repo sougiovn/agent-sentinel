@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton, type ButtonVariant } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { PendingApproval } from "../../daemon/generated/protocol";
@@ -76,7 +77,10 @@ export function ApprovalCard(props: {
             onClick={() => setExpanded((v) => !v)}
             class="cursor-pointer text-xs font-medium text-sky-400 active:opacity-75"
           >
-            {expanded() ? "▾ Hide tool input" : "▸ Inspect tool input"}
+            <span class="inline-flex items-center gap-1">
+              <PhosphorIcon name={expanded() ? "caret-down" : "caret-right"} class="h-3 w-3" />
+              {expanded() ? "Hide tool input" : "Inspect tool input"}
+            </span>
           </button>
           <Show when={expanded()}>
             <pre class="mt-2 max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-[#0c0d10] p-2.5 font-mono text-[11px] text-zinc-200">
@@ -107,7 +111,7 @@ export function ApprovalCard(props: {
 
       <Show when={props.onOpenSession !== undefined}>
         <UiButton variant="outline" size="sm" class="w-full" onClick={() => props.onOpenSession?.(props.approval.session_id)}>
-          Open chat →
+          Open chat <PhosphorIcon name="arrow-right" class="ml-1 inline h-3 w-3" />
         </UiButton>
       </Show>
     </div>

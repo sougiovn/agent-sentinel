@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { parseMarkdown, type InlineToken } from "../../lib/markdown";
 import { useOpenExternal } from "../../components/links";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { usePlatform } from "../../platform";
 
 function plainTextFromTokens(tokens: InlineToken[]): string {
@@ -57,9 +58,7 @@ function FileLinkChip(props: {
         </Show>
       </span>
       <Show when={copied()}>
-        <span class="shrink-0 text-[10px] font-sans font-semibold text-emerald-300 no-underline">
-          ✓
-        </span>
+        <PhosphorIcon name="check" class="h-3 w-3 shrink-0 text-emerald-300" />
       </Show>
     </button>
   );

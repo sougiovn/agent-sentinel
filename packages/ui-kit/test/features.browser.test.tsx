@@ -178,7 +178,7 @@ describe("sessions", () => {
       expect($("[data-session-list]")?.closest('[aria-hidden="true"]')).not.toBeNull();
       expect($('[data-nav="tabs"]')?.hidden).toBe(true);
 
-      button("←", $('[data-session-chat="s3"]')!).click();
+      $('button[aria-label="Back to sessions"]', $('[data-session-chat="s3"]')!)!.click();
       await vi.waitFor(() => expect($("[data-session-chat]")).toBeNull());
       // Back popped the entry the chat pushed.
       expect(location.hash).not.toContain("session/");
@@ -323,10 +323,10 @@ describe("chat", () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(edit.querySelector('[data-queue-icon="enter"]')).not.toBeNull();
+    expect(edit.querySelector('[data-phosphor-icon="arrow-u-up-left"]')).not.toBeNull();
     expect(edit.getAttribute("title")).toBe("Move back to the composer to edit");
     expect(
-      $('[data-queued-prompt="q1"] button[aria-label="Remove queued prompt"] [data-queue-icon="close"]', chat),
+      $('[data-queued-prompt="q1"] button[aria-label="Remove queued prompt"] [data-phosphor-icon="x"]', chat),
     ).not.toBeNull();
 
     tap(edit);
@@ -852,7 +852,7 @@ describe("new session", () => {
     });
     await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
 
-    button("+ New", $("[data-session-list]")!).click();
+    button("New", $("[data-session-list]")!).click();
     const form = await vi.waitFor(() => {
       const el = $("[data-new-session]");
       expect(el).not.toBeNull();

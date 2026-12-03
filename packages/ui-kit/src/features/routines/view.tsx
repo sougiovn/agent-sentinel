@@ -2,6 +2,7 @@ import { lazy } from "solid-js";
 import { createRouteSelection } from "../../app/route-selection";
 import type { ShellView } from "../../app/SentinelApp";
 import { Deferred } from "../../components/Deferred";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { useRoutines } from "../../daemon/context";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 
@@ -14,7 +15,7 @@ export function routinesShellView(): ShellView {
   return {
     id: "routines",
     label: "Routines",
-    icon: "⏱",
+    icon: <PhosphorIcon name="clock-countdown" class="h-4 w-4" />,
     badge: () => routines().filter((r) => !r.valid).length,
     badgeTone: "destructive",
     onReselect: () => {

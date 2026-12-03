@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, lazy, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useShellChrome } from "../../components/chrome";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { UiButton } from "../../components/primitives";
 import { SwipeBackView } from "../../components/SwipeBackView";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
@@ -166,16 +167,16 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
                   title="Close terminal"
                   data-terminal-close={term().id}
                   onClick={() => void drawer.kill(term().id)}
-                  class="ml-0.5 cursor-pointer rounded px-1 text-[11px] text-muted-foreground hover:bg-destructive/20 hover:text-red-400"
+                  class="ml-0.5 cursor-pointer rounded p-1 text-muted-foreground hover:bg-destructive/20 hover:text-red-400"
                 >
-                  ×
+                  <PhosphorIcon name="x" class="h-3 w-3" />
                 </button>
               </div>
             )}
           </For>
           <div class="ml-auto flex shrink-0 items-center gap-1">
             <UiButton size="sm" variant="ghost" onClick={spawn}>
-              + Tab
+              <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Tab
             </UiButton>
             <UiButton size="sm" variant="ghost" onClick={() => drawer.hide()}>
               Hide
@@ -208,15 +209,15 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
                   data-terminal-back=""
                   aria-label="Close terminal view"
                   onClick={() => drawer.hide()}
-                  class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
+                  class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-foreground active:bg-accent"
                 >
-                  ←
+                  <PhosphorIcon name="arrow-left" class="h-4 w-4" />
                 </button>
                 <div class="truncate text-sm font-semibold text-foreground">{drawer.active()?.title || "PTY Terminal"}</div>
               </div>
               <div class="flex shrink-0 items-center gap-1.5">
                 <UiButton variant="secondary" size="sm" onClick={spawn} title="Open another shell">
-                  +
+                  <PhosphorIcon name="plus" class="h-3.5 w-3.5" />
                 </UiButton>
                 <Show when={drawer.activeId()}>
                   {(id) => (

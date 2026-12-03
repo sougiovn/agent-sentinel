@@ -56,7 +56,7 @@ describe("tickets view", () => {
     );
     await vi.waitFor(() => expect(keys()).toHaveLength(2));
     const listsBefore = h.sent("GET", "/api/tickets").length;
-    tap(button("↻ Check now"));
+    tap(button("Check now"));
     await vi.waitFor(() => expect(h.sent("POST", "/api/tickets/check")).toHaveLength(1));
     await vi.waitFor(() => expect($('[data-ticket-list] [data-notice="info"]')?.textContent).toContain("Picked up 1 ticket(s): API-4"));
     await vi.waitFor(() => expect(h.sent("GET", "/api/tickets").length).toBeGreaterThan(listsBefore));
@@ -71,7 +71,7 @@ describe("tickets view", () => {
     expectLayout("[data-ticket-list]");
     expect(pane.textContent).toContain("Add retries");
     if (!wide()) {
-      tap(button("←", pane));
+      tap($('button[aria-label="Back"]', pane)!);
       await vi.waitFor(() => expect(detail()).toBeNull());
       expect(location.hash).toBe("#/tickets");
     }

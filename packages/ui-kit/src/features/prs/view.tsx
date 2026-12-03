@@ -2,6 +2,7 @@ import { lazy } from "solid-js";
 import { createRouteSelection } from "../../app/route-selection";
 import type { ShellView } from "../../app/SentinelApp";
 import { Deferred } from "../../components/Deferred";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { usePrs } from "../../daemon/context";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 
@@ -14,7 +15,7 @@ export function prsShellView(): ShellView {
   return {
     id: "prs",
     label: "PRs",
-    icon: "⇄",
+    icon: <PhosphorIcon name="git-pull-request" class="h-4 w-4" />,
     badge: () => prs().reduce((acc, p) => acc + p.human_open, 0),
     onReselect: () => {
       if (selection.selected() && !bp.isWide()) selection.back();

@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { PhosphorIcon } from "./PhosphorIcon";
 
 // Building blocks of the list/detail views (PRs, tickets, routines, repos).
 
@@ -65,7 +66,7 @@ export function DetailHeader(props: {
             class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground hover:bg-accent active:bg-accent"
             aria-label="Back"
           >
-            ←
+            <PhosphorIcon name="arrow-left" class="h-4 w-4" />
           </button>
         </Show>
         <div class="min-w-0 flex-1">

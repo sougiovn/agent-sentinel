@@ -87,7 +87,7 @@ describe("bots manager", () => {
   test("creates a bot whose handle follows its name", async () => {
     const { requests } = mountBots();
     const manager = await openManager();
-    tap(button("+ New bot", manager));
+    tap(button("New bot", manager));
     await waitFor(() => expect($("[data-bot-editor]")).not.toBeNull());
     typeInto(field("bot-name"), "Rust Expert");
     await waitFor(() => expect(field("bot-slug").value).toBe("rust-expert"));

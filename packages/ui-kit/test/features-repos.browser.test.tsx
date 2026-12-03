@@ -52,7 +52,7 @@ describe("repos view", () => {
     h.mount({ repoView: VIEW }, { hash: "#/repos" });
     await vi.waitFor(() => expect(paths()).toHaveLength(2));
     const before = h.sent("GET", "/api/repos").length;
-    tap(button("↻ Rescan"));
+    tap(button("Rescan"));
     await vi.waitFor(() => expect(h.sent("GET", "/api/repos").length).toBe(before + 1));
   });
 
@@ -66,7 +66,7 @@ describe("repos view", () => {
     expect($$("[data-worktree]", pane).map((w) => w.dataset.worktree)).toEqual(["/work/api", "/work/api-wt/retries"]);
     expect(pane.textContent).toContain("git@github.com:acme/api.git");
     if (!wide()) {
-      tap(button("←", pane));
+      tap($('button[aria-label="Back"]', pane)!);
       await vi.waitFor(() => expect(detail()).toBeNull());
       expect(location.hash).toBe("#/repos");
     }
@@ -89,7 +89,7 @@ describe("repos view", () => {
   test("+ Session opens the new-session overlay in the worktree", async () => {
     h.mount({ repoView: VIEW }, { hash: repoHash("/work/api") });
     const wt = await find('[data-worktree="/work/api-wt/retries"]', await detailFor("/work/api"));
-    tap(button("+ Session", wt));
+    tap(button("Session", wt));
     const form = await find("[data-new-session]");
     expect(($("#new-session-cwd", form) as HTMLInputElement).value).toBe("/work/api-wt/retries");
   });
@@ -121,7 +121,7 @@ describe("repos view", () => {
       { hash: repoHash("/work/api") },
     );
     const wt = await find('[data-worktree="/work/api-wt/retries"]', await detailFor("/work/api"));
-    tap(button("+ Shell", wt));
+    tap(button("Shell", wt));
     await vi.waitFor(() => expect(h.sent("POST", "/api/terminals")).toHaveLength(1));
     expect(h.sent("POST", "/api/terminals")[0]!.body).toEqual({ cwd: "/work/api-wt/retries", title: "shell · feat/retries" });
   });

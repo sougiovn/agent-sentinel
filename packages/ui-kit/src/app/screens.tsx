@@ -2,6 +2,7 @@ import { Match, Show, Switch, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useDaemon } from "../daemon/context";
 import { usePlatform } from "../platform";
+import { SentinelIcon } from "../components/SentinelIcon";
 import { INPUT_CLS, UiButton } from "../components/primitives";
 import { StartDaemonButton } from "./indicators";
 
@@ -16,8 +17,8 @@ function CenteredCard(props: { children: JSX.Element }) {
 function Brand(props: { subtitle: string }) {
   return (
     <div class="space-y-1">
-      <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background text-lg text-emerald-400">
-        ◈
+      <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background text-emerald-400">
+        <SentinelIcon class="h-6 w-6" />
       </div>
       <h1 class="pt-1 text-lg font-bold text-foreground">Agent Sentinel</h1>
       <p class="text-xs text-muted-foreground">{props.subtitle}</p>

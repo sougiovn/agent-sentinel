@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon, useTickets } from "../../daemon/context";
@@ -86,7 +87,13 @@ export function TicketList(props: { selection: RouteSelection }) {
         }
         actions={
           <UiButton variant="secondary" size="sm" disabled={checking()} onClick={checkNow}>
-            {checking() ? "Checking…" : "↻ Check now"}
+            {checking() ? (
+              "Checking…"
+            ) : (
+              <>
+                <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Check now
+              </>
+            )}
           </UiButton>
         }
       >
@@ -191,7 +198,7 @@ export function TicketDetail(props: { ticketKey: string; onBack?: () => void; on
                     href={t().url}
                     class="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-xs font-medium text-sky-400 hover:bg-accent pointer-coarse:h-8"
                   >
-                    Open ticket ↗
+                    Open ticket <PhosphorIcon name="arrow-square-out" class="ml-1 inline h-3 w-3" />
                   </ExternalLink>
                   <UiButton size="sm" variant="destructive" disabled={dismissing() || t().dismissed} onClick={dismiss}>
                     {dismissing() ? "Dismissing…" : "Dismiss"}

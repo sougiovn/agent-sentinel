@@ -5,6 +5,7 @@ import type { JSX } from "@solidjs/web";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentKind, BotProfile } from "../../daemon/generated/protocol";
@@ -273,7 +274,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
             <>
               <div class="flex items-center gap-2">
                 <UiButton size="md" class="flex-1" disabled={busy()} onClick={() => edit("new")}>
-                  + New bot
+                  <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> New bot
                 </UiButton>
                 <UiButton
                   variant="secondary"

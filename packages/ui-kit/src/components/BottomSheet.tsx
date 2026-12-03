@@ -1,6 +1,7 @@
 import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle } from "@ui-sdk/solid";
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { PhosphorIcon } from "./PhosphorIcon";
 
 export function BottomSheet(props: {
   open: boolean;
@@ -41,7 +42,7 @@ export function BottomSheet(props: {
             class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground active:bg-accent"
             aria-label="Close"
           >
-            ✕
+            <PhosphorIcon name="x" class="h-4 w-4" />
           </button>
         </div>
         <div class="scroll-touch flex-1 overflow-y-auto px-4 py-3">{props.children}</div>

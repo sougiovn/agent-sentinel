@@ -1,5 +1,6 @@
 import { For, Show } from "solid-js";
 import { Badge, UiButton } from "../components/primitives";
+import { PhosphorIcon } from "../components/PhosphorIcon";
 import { ExternalLink } from "../components/links";
 import { useNavigation } from "./navigation";
 import { useToasts, type Toast } from "./toasts";
@@ -34,7 +35,7 @@ function ToastCard(props: { toast: Toast }) {
           onClick={() => toasts.dismiss(t().id)}
           class="shrink-0 rounded px-1 text-xs opacity-70 hover:bg-accent hover:opacity-100 cursor-pointer"
         >
-          ✕
+          <PhosphorIcon name="x" class="h-3.5 w-3.5" />
         </button>
       </div>
       <Show when={t().link}>

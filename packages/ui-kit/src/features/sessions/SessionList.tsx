@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createMemo, createSignal } from "solid-js";
 import { useNavigation, type Selection } from "../../app/navigation";
 import { AgentIcon } from "../../components/AgentIcon";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { ListSkeleton } from "../../components/panes";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -20,27 +21,6 @@ import { useFeatures, useNewSession } from "../context";
 import { DeleteRoomOverlay, DeleteSessionOverlay } from "./DeleteSessionOverlay";
 import { groupSessions, linksBySession, type SessionListItem } from "./grouping";
 
-function TrashIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      class="h-4 w-4"
-      aria-hidden="true"
-    >
-      <polyline points="3 6 5 6 21 6" />
-      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-      <path d="M10 11v6" />
-      <path d="M14 11v6" />
-      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-    </svg>
-  );
-}
-
 const ROW_CLS = "flex items-stretch overflow-hidden rounded-xl border bg-card transition-colors";
 
 function rowState(selected: boolean, base: string): string {
@@ -56,7 +36,7 @@ function DeleteButton(props: { label: string; onClick: () => void }) {
       title={props.label}
       class="flex w-10 shrink-0 cursor-pointer touch-manipulation items-center justify-center border-l border-border/60 text-muted-foreground transition-colors hover:bg-red-950/40 hover:text-red-400 active:bg-red-950/70 active:text-red-300 pointer-coarse:w-11"
     >
-      <TrashIcon />
+      <PhosphorIcon name="trash" class="h-4 w-4" />
     </button>
   );
 }
@@ -101,7 +81,7 @@ function SessionRow(props: {
           <Show when={props.session.worktree_branch}>
             {(br) => (
               <Badge variant="info" class="max-w-[180px] truncate font-mono" title={props.session.worktree_path ?? undefined}>
-                ⎇ {br()}
+                <PhosphorIcon name="git-branch" class="h-3 w-3" /> {br()}
               </Badge>
             )}
           </Show>
@@ -292,15 +272,15 @@ export function SessionList() {
             <Show when={slots.rooms}>
               {(rooms) => (
                 <UiButton variant="secondary" size="sm" onClick={() => rooms().openBotsManager()} title="Manage bots & personas">
-                  🤖 {s.bots.length > 0 ? s.bots.length : "Bots"}
+                  <PhosphorIcon name="robot" class="h-3.5 w-3.5" /> {s.bots.length > 0 ? s.bots.length : "Bots"}
                 </UiButton>
               )}
             </Show>
             <UiButton variant="secondary" size="sm" title="Refresh" onClick={() => void daemon.refreshAll()}>
-              ↻
+              <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
             </UiButton>
             <UiButton size="sm" title="New session" onClick={() => newSession.open()}>
-              + New
+              <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> New
             </UiButton>
           </div>
         </div>
@@ -328,7 +308,7 @@ export function SessionList() {
                   Start an ACP session for structured chat, tool calls and inline approvals, or a PTY TUI agent.
                 </div>
                 <UiButton size="lg" onClick={() => newSession.open()}>
-                  + New session
+                  <PhosphorIcon name="plus" class="h-4 w-4" /> New session
                 </UiButton>
               </div>
             </Show>
@@ -360,8 +340,9 @@ export function SessionList() {
                 onClick={() => setDoneOpen((v) => !v)}
                 class="flex w-full cursor-pointer items-center justify-between rounded-lg border border-border/70 bg-card/50 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground active:bg-accent"
               >
-                <span>
-                  {doneOpen() ? "▾" : "▸"} Done ({grouped().done.length})
+                <span class="flex items-center gap-1">
+                  <PhosphorIcon name={doneOpen() ? "caret-down" : "caret-right"} class="h-3.5 w-3.5" /> Done (
+                  {grouped().done.length})
                 </span>
                 <span>{doneOpen() ? "Hide" : "Show"}</span>
               </button>

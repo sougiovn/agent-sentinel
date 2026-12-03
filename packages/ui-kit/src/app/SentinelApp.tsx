@@ -4,6 +4,7 @@ import type { DaemonConnection } from "../daemon/connection";
 import { DaemonProvider, useDaemon } from "../daemon/context";
 import type { DaemonNotification } from "../daemon/store";
 import { BottomSheet } from "../components/BottomSheet";
+import { PhosphorIcon } from "../components/PhosphorIcon";
 import { ShellChromeContext, createShellChrome } from "../components/chrome";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { useVisualViewport } from "../hooks/useVisualViewport";
@@ -299,7 +300,7 @@ export function SentinelShell(props: SentinelShellProps) {
             <TabItem
               id="more"
               label="More"
-              icon="☰"
+              icon={<PhosphorIcon name="list" class="h-4 w-4" />}
               active={overflow().some((v) => v.id === activeId())}
               count={overflowCount()}
               onSelect={() => setMoreOpen(true)}

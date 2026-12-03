@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { Overlay } from "../src/components/Overlay";
+import { PhosphorIcon } from "../src/components/PhosphorIcon";
 import { SplitView } from "../src/components/SplitView";
 
 const wide = window.innerWidth >= 1024;
@@ -18,6 +19,18 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   container.remove();
+});
+
+describe("<PhosphorIcon>", () => {
+  test("inlines the Phosphor SVG so it follows the text color", () => {
+    dispose = render(() => <PhosphorIcon name="check" class="h-4 w-4" />, container);
+    const icon = container.querySelector('[data-phosphor-icon="check"]')!;
+    const svg = icon.querySelector("svg")!;
+    expect(svg).not.toBeNull();
+    expect(svg.getAttribute("viewBox")).toBe("0 0 256 256");
+    expect(svg.getAttribute("fill")).toBe("currentColor");
+    expect(icon.getAttribute("aria-hidden")).toBe("true");
+  });
 });
 
 describe("<Overlay>", () => {

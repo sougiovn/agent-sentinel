@@ -11,6 +11,7 @@ import type {
   SessionSummary,
 } from "../../daemon/generated/protocol";
 import { CopyButton, ExternalLink } from "../../components/links";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
@@ -544,8 +545,12 @@ export function DiffView(props: DiffViewProps) {
           <div class="flex items-center justify-between gap-1">
             <span class="truncate font-mono text-[11px] font-medium text-foreground pointer-coarse:text-xs">{p.name ?? parts().name}</span>
             <Show when={count() > 0}>
-              <span title={`${count()} PR review comment(s)`} class="rounded bg-sky-500/20 px-1 font-mono text-[9px] text-sky-300">
-                💬{count()}
+              <span
+                title={`${count()} PR review comment(s)`}
+                class="inline-flex items-center gap-0.5 rounded bg-sky-500/20 px-1 font-mono text-[9px] text-sky-300"
+              >
+                <PhosphorIcon name="chats-circle" class="h-2.5 w-2.5" />
+                {count()}
               </span>
             </Show>
           </div>
@@ -634,7 +639,10 @@ export function DiffView(props: DiffViewProps) {
                       style={{ "padding-left": `${0.5 + dir().depth * 0.75}rem` }}
                       class="flex w-full cursor-pointer touch-manipulation items-center gap-1.5 rounded-md px-2 py-1 text-left font-mono text-[11px] text-muted-foreground hover:bg-muted/60 active:bg-muted/60 pointer-coarse:min-h-10 pointer-coarse:text-xs"
                     >
-                      <span class="w-3 shrink-0 text-center">{dir().collapsed ? "▸" : "▾"}</span>
+                      <PhosphorIcon
+                        name={dir().collapsed ? "caret-right" : "caret-down"}
+                        class="h-3 w-3 shrink-0"
+                      />
                       <span class="truncate">{dir().name}/</span>
                     </button>
                   );
@@ -659,9 +667,9 @@ export function DiffView(props: DiffViewProps) {
                   data-diff-back=""
                   aria-label="Back to files"
                   onClick={() => setPushed(false)}
-                  class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground active:bg-accent"
+                  class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-foreground active:bg-accent"
                 >
-                  ←
+                  <PhosphorIcon name="arrow-left" class="h-4 w-4" />
                 </button>
               </Show>
               <StatusBadge status={file().status} />
@@ -758,7 +766,7 @@ export function DiffView(props: DiffViewProps) {
         <Show when={bp.isWide() ? summary()?.branch : null}>
           {(branch) => (
             <Badge variant="info" class="font-mono">
-              ⎇ {branch()}
+              <PhosphorIcon name="git-branch" class="h-3 w-3" /> {branch()}
               <Show when={summary()?.base_ref}>{(base) => <span class="opacity-75">vs {base()}</span>}</Show>
             </Badge>
           )}
@@ -798,7 +806,11 @@ export function DiffView(props: DiffViewProps) {
           />
         </Show>
         <UiButton size="sm" variant="outline" disabled={loadingSummary()} onClick={refresh} title="Reload the diff">
-          {bp.isWide() ? (loadingSummary() ? "Loading…" : "Refresh") : "↻"}
+          {bp.isWide() ? (
+            loadingSummary() ? "Loading…" : "Refresh"
+          ) : (
+            <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
+          )}
         </UiButton>
         <Show when={props.onClose}>
           <UiButton size="sm" variant="ghost" onClick={() => props.onClose?.()}>

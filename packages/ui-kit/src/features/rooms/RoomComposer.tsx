@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { RoomMessage, RoomSummary } from "../../daemon/generated/protocol";
@@ -266,7 +267,7 @@ export function RoomComposer(props: {
           {(r) => (
             <div data-reply-banner={r().id} class="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-background px-2.5 py-1.5 text-xs">
               <div class="min-w-0 truncate text-muted-foreground">
-                <span class="mr-1 text-emerald-400">↩</span>
+                <PhosphorIcon name="arrow-u-up-left" class="mr-1 h-3.5 w-3.5 text-emerald-400" />
                 <span class="mr-1.5 font-mono font-semibold text-foreground">{senderLabel(r())}</span>
                 <span>{r().text}</span>
               </div>
@@ -276,7 +277,7 @@ export function RoomComposer(props: {
                 class="shrink-0 cursor-pointer px-1 text-xs text-muted-foreground hover:text-foreground active:text-foreground"
                 aria-label="Cancel reply"
               >
-                ✕
+                <PhosphorIcon name="x" class="h-3 w-3" />
               </button>
             </div>
           )}
@@ -301,7 +302,7 @@ export function RoomComposer(props: {
                     class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100"
                     aria-label="Remove image"
                   >
-                    ✕
+                    <PhosphorIcon name="x" class="h-3 w-3" />
                   </button>
                 </div>
               )}
@@ -332,20 +333,7 @@ export function RoomComposer(props: {
             aria-label="Attach image"
             title="Attach image or screenshot"
           >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              class="h-5 w-5"
-              aria-hidden="true"
-            >
-              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-              <circle cx="8.5" cy="8.5" r="1.5" />
-              <polyline points="21 15 16 10 5 21" />
-            </svg>
+            <PhosphorIcon name="image" class="h-5 w-5" />
           </button>
 
           <textarea

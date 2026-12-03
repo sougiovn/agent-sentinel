@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon } from "../../daemon/context";
@@ -84,7 +85,13 @@ export function RepoList(props: { selection: RouteSelection }) {
         count={repos().length}
         actions={
           <UiButton variant="secondary" size="sm" disabled={rescanning()} onClick={rescan}>
-            {rescanning() ? "Scanning…" : "↻ Rescan"}
+            {rescanning() ? (
+              "Scanning…"
+            ) : (
+              <>
+                <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Rescan
+              </>
+            )}
           </UiButton>
         }
       >
@@ -171,7 +178,9 @@ function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
   return (
     <div data-worktree={wt().path} class="space-y-2 rounded-xl border border-border bg-card p-3 text-xs">
       <div class="flex flex-wrap items-center gap-1.5">
-        <span class="font-mono font-medium break-all text-foreground">⎇ {worktreeLabel(wt())}</span>
+        <span class="flex items-center gap-1 font-mono font-medium break-all text-foreground">
+          <PhosphorIcon name="git-branch" class="h-3.5 w-3.5" /> {worktreeLabel(wt())}
+        </span>
         <Show when={wt().main}>
           <Badge variant="info">main</Badge>
         </Show>
@@ -191,10 +200,10 @@ function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
       </Show>
       <div class="flex flex-wrap gap-1.5 pt-0.5">
         <UiButton size="sm" onClick={() => newSession.open({ cwd: wt().path })}>
-          + Session
+          <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Session
         </UiButton>
         <UiButton size="sm" variant="secondary" disabled={spawning()} onClick={openShell}>
-          + Shell
+          <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Shell
         </UiButton>
         <UiButton size="sm" variant="outline" onClick={() => setDiffOpen(true)}>
           Diff

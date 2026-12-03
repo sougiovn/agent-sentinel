@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { ShellView } from "../../app/SentinelApp";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { HostSwitcherButton } from "../../app/indicators";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
@@ -498,7 +499,7 @@ export function remotesShellView(): ShellView {
   return {
     id: "remotes",
     label: "Hosts",
-    icon: "⌂",
+    icon: <PhosphorIcon name="hard-drives" class="h-4 w-4" />,
     badge: () => hosts.remotes().filter((r) => r.error).length,
     badgeTone: "destructive",
     render: () => (

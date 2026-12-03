@@ -597,6 +597,8 @@ Sentinel has one graphical UI, `packages/ui-kit`, shipped two ways. Both talk to
 
 Both apps have the same views and features. What differs is only what the platform provides: the desktop app finds and starts the local daemon and opens `sentinel://` links from clicked notifications; the PWA stores a token, receives Web Push and installs to the home screen. The layout depends on the window width, not on the app: a phone gets the narrow layout, a wide browser window or a landscape tablet gets the wide one, and so does a desktop window resized below 1024 px wide (its minimum is 960 px).
 
+Typography and icons: the whole UI uses **OpenMono** (SIL OFL 1.1, `packages/ui-kit/src/assets/fonts/`), including code and terminal text, with its ligatures on. UI icons are **Phosphor Regular** SVGs from `@phosphor-icons/core`, inlined by `PhosphorIcon` so they follow the text color and scale with the viewport. Agent logos, the Sentinel logo and the terminal's key labels stay as artwork/text rather than Phosphor icons.
+
 ### Connecting to the daemon
 
 The daemon accepts HTTP/WS clients only when started with `--listen <addr>`, and only on a loopback address (`127.0.0.1:47821`, or port `0` for a free port). It refuses anything else. Without `--token` (or `SENTINEL_DAEMON_TOKEN`) it generates a bearer token. It writes the URL and token to `<SENTINEL_HOME>/daemon-connection.json`. `--no-auth` turns the token check off, for a reverse proxy that authenticates on its own.

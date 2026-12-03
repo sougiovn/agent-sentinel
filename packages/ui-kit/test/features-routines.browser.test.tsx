@@ -44,7 +44,7 @@ describe("routines view", () => {
     expect(pane.textContent).toContain("agent crashed");
     expect(pane.textContent).toContain("manual");
     if (!wide()) {
-      tap(button("←", pane));
+      tap($('button[aria-label="Back"]', pane)!);
       await vi.waitFor(() => expect(detail()).toBeNull());
     }
   });
@@ -53,7 +53,7 @@ describe("routines view", () => {
     h.mount({ routines: ROUTINES }, { hash: "#/routines/broken" });
     const pane = await detailFor("broken");
     expect($("[data-routine-error]", pane)!.textContent).toContain("invalid cron expression");
-    expect(button("▶ Run now", pane).disabled).toBe(true);
+    expect(button("Run now", pane).disabled).toBe(true);
   });
 
   test("run now starts the routine and links its session", async () => {
@@ -66,7 +66,7 @@ describe("routines view", () => {
       { hash: "#/routines/standup" },
     );
     const pane = await detailFor("standup");
-    tap(button("▶ Run now", pane));
+    tap(button("Run now", pane));
     await vi.waitFor(() => expect(h.sent("POST", "/api/routines/standup/run")).toHaveLength(1));
     const notice = await find('[data-notice="success"]', pane);
     tap(await find('[data-session-link="s7"]', notice));
@@ -80,7 +80,7 @@ describe("routines view", () => {
       { hash: "#/routines/audit" },
     );
     const pane = await detailFor("audit");
-    tap(button("▶ Run now", pane));
+    tap(button("Run now", pane));
     await vi.waitFor(() => expect($('[data-notice="error"]', pane)?.textContent).toContain("routine is disabled"));
   });
 
@@ -88,7 +88,7 @@ describe("routines view", () => {
     h.mount({ routines: ROUTINES }, { hash: "#/routines" });
     await vi.waitFor(() => expect(ids()).toHaveLength(3));
     const before = h.sent("GET", "/api/routines").length;
-    tap(button("↻ Check"));
+    tap(button("Check"));
     await vi.waitFor(() => expect(h.sent("GET", "/api/routines").length).toBe(before + 1));
   });
 });

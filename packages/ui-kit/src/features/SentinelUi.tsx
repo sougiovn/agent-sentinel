@@ -1,6 +1,7 @@
 import { Show, createMemo } from "solid-js";
 import { useNavigation } from "../app/navigation";
 import { SentinelProviders, SentinelShell, type ShellView } from "../app/SentinelApp";
+import { PhosphorIcon } from "../components/PhosphorIcon";
 import { UiButton } from "../components/primitives";
 import type { DaemonConnection } from "../daemon/connection";
 import { useDaemon } from "../daemon/context";
@@ -107,8 +108,8 @@ function SentinelUiShell(props: { maxTabs?: number }) {
         views={views()}
         maxTabs={props.maxTabs}
         moreActions={[
-          { id: "palette", label: "Commands", icon: "⌘", run: () => palette.open() },
-          { id: "new-session", label: "New session", icon: "+", run: () => newSession.open() },
+          { id: "palette", label: "Commands", icon: <PhosphorIcon name="command" class="h-4 w-4" />, run: () => palette.open() },
+          { id: "new-session", label: "New session", icon: <PhosphorIcon name="plus" class="h-4 w-4" />, run: () => newSession.open() },
         ]}
         actions={
           <Show when={bp.isWide()}>

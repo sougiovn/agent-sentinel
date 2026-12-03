@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useToasts } from "../../app/toasts";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { UiButton } from "../../components/primitives";
 import { SentinelIcon } from "../../components/SentinelIcon";
 import { useDaemon } from "../../daemon/context";
@@ -14,53 +15,6 @@ const MAX_PENDING_IMAGES = 8;
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
-}
-
-/**
- * OpenCode's own icon artwork, not a third-party icon font: `enter` (a return arrow) and `close`
- * from its 20px catalog (v2.2.5, `packages/ui/src/icons/`). Keeping the queue actions on that
- * family makes their weight match.
- */
-function QueueActionIcon(props: { name: "enter" | "close" }) {
-  return (
-    <svg viewBox="0 0 20 20" fill="none" class="h-4 w-4" data-queue-icon={props.name} aria-hidden="true">
-      <Show
-        when={props.name === "enter"}
-        fallback={
-          <path
-            d="M14.4446 5.55566L5.55566 14.4446M5.55566 5.55566L14.4446 14.4446"
-            stroke="currentColor"
-            stroke-linejoin="round"
-          />
-        }
-      >
-        <path
-          d="M5.83333 15.8334L2.5 12.5L5.83333 9.16671M3.33333 12.5H17.9167V4.58337H10"
-          stroke="currentColor"
-          stroke-linecap="square"
-        />
-      </Show>
-    </svg>
-  );
-}
-
-function ImageIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="2"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      class="h-5 w-5"
-      aria-hidden="true"
-    >
-      <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-      <circle cx="8.5" cy="8.5" r="1.5" />
-      <polyline points="21 15 16 10 5 21" />
-    </svg>
-  );
 }
 
 /** The queued follow-ups tray, the image attachments and the prompt box. */
@@ -230,7 +184,7 @@ export function Composer(props: {
                     onClick={() => void queueAction(() => daemon.api.drainPromptQueue(sessionId()))}
                     class="cursor-pointer rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 active:bg-sky-500/25 disabled:opacity-45"
                   >
-                    ▶ Run next
+                    <PhosphorIcon name="play" class="h-3 w-3" /> Run next
                   </button>
                 </Show>
                 <button
@@ -263,7 +217,8 @@ export function Composer(props: {
                       </div>
                       <Show when={(item().images?.length ?? 0) > 0}>
                         <div class="mt-0.5 text-[10px] text-muted-foreground">
-                          🖼 {item().images!.length} image{item().images!.length === 1 ? "" : "s"}
+                          <PhosphorIcon name="image" class="mr-1 inline h-3 w-3" /> {item().images!.length} image
+                          {item().images!.length === 1 ? "" : "s"}
                         </div>
                       </Show>
                     </div>
@@ -276,7 +231,7 @@ export function Composer(props: {
                         aria-label="Edit queued prompt"
                         title="Move back to the composer to edit"
                       >
-                        <QueueActionIcon name="enter" />
+                        <PhosphorIcon name="arrow-u-up-left" class="h-4 w-4" />
                       </button>
                       <button
                         type="button"
@@ -286,7 +241,7 @@ export function Composer(props: {
                         aria-label="Remove queued prompt"
                         title="Remove from queue"
                       >
-                        <QueueActionIcon name="close" />
+                        <PhosphorIcon name="x" class="h-4 w-4" />
                       </button>
                     </div>
                   </div>
@@ -318,7 +273,7 @@ export function Composer(props: {
                       class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100 shadow-sm active:bg-zinc-700"
                       aria-label="Remove image"
                     >
-                      ✕
+                      <PhosphorIcon name="x" class="h-3 w-3" />
                     </button>
                   </div>
                 )}
@@ -351,7 +306,7 @@ export function Composer(props: {
               title="Attach image or screenshot"
             >
               <Show when={!attaching()} fallback={<span class="font-mono text-xs">…</span>}>
-                <ImageIcon />
+                <PhosphorIcon name="image" class="h-5 w-5" />
               </Show>
             </button>
 

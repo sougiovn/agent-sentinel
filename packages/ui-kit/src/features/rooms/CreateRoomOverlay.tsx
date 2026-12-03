@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { CreateRoomBody } from "../../daemon/endpoints";
@@ -55,7 +56,7 @@ export function BotPicker(props: { bots: BotProfile[]; selected: string[]; onCha
                   <div class="truncate text-[11px] text-muted-foreground">{bot().role || agentShortName(bot().agent)}</div>
                 </div>
               </div>
-              <span class="shrink-0 text-xs font-bold text-emerald-400">{on() ? "✓" : "+"}</span>
+              <PhosphorIcon name={on() ? "check" : "plus"} class="h-4 w-4 shrink-0 text-emerald-400" />
             </button>
           );
         }}

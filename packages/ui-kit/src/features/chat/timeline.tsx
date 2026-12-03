@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { Overlay } from "../../components/Overlay";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
 import { SentinelIcon } from "../../components/SentinelIcon";
@@ -51,7 +52,7 @@ function ThoughtAccordion(props: { text: string; tsMs: number; expandAll?: Expan
       >
         <div class="min-w-0 flex-1">
           <div class="flex items-center gap-1.5 font-medium text-zinc-300">
-            <span class="text-[10px]">{open() ? "▾" : "▸"}</span>
+            <PhosphorIcon name={open() ? "caret-down" : "caret-right"} class="h-3 w-3" />
             <span>Thought</span>
             <span class="font-mono text-[10px] text-muted-foreground opacity-80">({props.text.length} chars)</span>
           </div>
@@ -85,7 +86,7 @@ function ToolCallChip(props: { item: Item<"tool_call">; expandAll?: ExpandAll })
         class="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left hover:bg-accent/40 active:bg-accent/50"
       >
         <div class="flex min-w-0 items-center gap-2">
-          <span class="shrink-0 font-mono text-[11px] text-emerald-400">⚙</span>
+          <PhosphorIcon name="wrench" class="h-3.5 w-3.5 shrink-0 text-emerald-400" />
           <span class="truncate font-mono text-xs font-medium text-foreground">
             {props.item.title || props.item.kind || "tool_call"}
           </span>
@@ -94,7 +95,7 @@ function ToolCallChip(props: { item: Item<"tool_call">; expandAll?: ExpandAll })
           <span class="text-[10px] text-muted-foreground opacity-75">{formatTimeShort(props.item.ts_ms)}</span>
           <Badge variant={sessionStatusVariant(props.item.status)}>{props.item.status || "run"}</Badge>
           <Show when={hasDetails()}>
-            <span class="text-[11px] text-muted-foreground">{open() ? "▾" : "▸"}</span>
+            <PhosphorIcon name={open() ? "caret-down" : "caret-right"} class="h-3.5 w-3.5 text-muted-foreground" />
           </Show>
         </div>
       </button>
@@ -205,14 +206,15 @@ function ElicitationRow(props: { item: Item<"elicitation_request">; class?: stri
         ].join(" ")}
       >
         <span class="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-          <span class="shrink-0 font-mono text-sky-400">?</span>
+          <PhosphorIcon name="question" class="h-3.5 w-3.5 shrink-0 text-sky-400" />
           <span class="truncate">{headline()}</span>
         </span>
         <span class="flex shrink-0 items-center gap-1.5">
           <Badge variant={status().variant}>{status().label}</Badge>
-          <span class="text-sm leading-none text-muted-foreground/70">
-            {inline() ? (open() ? "▾" : "▸") : "›"}
-          </span>
+          <PhosphorIcon
+            name={inline() ? (open() ? "caret-down" : "caret-right") : "caret-right"}
+            class="h-3.5 w-3.5 text-muted-foreground/70"
+          />
         </span>
       </button>
 
@@ -268,7 +270,7 @@ function ActivityGroupPill(props: {
                 props.group.failedToolCount > 0 ? "bg-red-500/15 text-red-400" : "bg-secondary text-muted-foreground",
               ].join(" ")}
             >
-              ⚙
+              <PhosphorIcon name="wrench" class="h-3 w-3" />
             </span>
           }
         >
@@ -291,9 +293,10 @@ function ActivityGroupPill(props: {
       </div>
       <div class="flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground">
         <span>{formatTimeShort(props.group.lastTsMs)}</span>
-        <span class="text-sm leading-none opacity-75">
-          {props.expanded === undefined ? "›" : props.expanded ? "▾" : "▸"}
-        </span>
+        <PhosphorIcon
+          name={props.expanded === undefined ? "caret-right" : props.expanded ? "caret-down" : "caret-right"}
+          class="h-3.5 w-3.5 opacity-75"
+        />
       </div>
     </button>
   );
@@ -359,7 +362,7 @@ function SentinelPrompt(props: { item: Item<"user_message">; label: string; onOp
           <span class="ml-auto shrink-0 text-[10px] text-muted-foreground opacity-75">
             {formatTimeShort(props.item.ts_ms)}
           </span>
-          <span class="shrink-0 text-[11px] text-muted-foreground">{open() ? "▾" : "▸"}</span>
+          <PhosphorIcon name={open() ? "caret-down" : "caret-right"} class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         </button>
         <div class="space-y-2 px-3 pb-2.5">
           <Show when={props.item.text.trim().length > 0}>
@@ -627,7 +630,7 @@ export function ImageLightbox(props: { url: string | null; onClose: () => void }
             class="safe-top absolute right-4 top-4 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900/90 text-base text-foreground active:bg-accent"
             aria-label="Close image preview"
           >
-            ✕
+            <PhosphorIcon name="x" class="h-4 w-4" />
           </button>
           <img
             src={url()}

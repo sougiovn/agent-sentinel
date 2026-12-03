@@ -1,6 +1,7 @@
 import { Show, createSignal, onCleanup } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { CopyButton, ExternalLink } from "../../components/links";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { HumanCommentRow } from "../../daemon/generated/protocol";
@@ -88,7 +89,7 @@ export function CommentCard(props: { prId: string; comment: HumanCommentRow; onU
           <Show when={props.comment.url}>
             {(u) => (
               <ExternalLink href={u()} class="text-[11px] text-sky-400 hover:underline">
-                GitHub ↗
+                GitHub <PhosphorIcon name="arrow-square-out" class="ml-1 inline h-3 w-3" />
               </ExternalLink>
             )}
           </Show>
@@ -167,7 +168,15 @@ export function CommentCard(props: { prId: string; comment: HumanCommentRow; onU
             )}
           </Show>
           <UiButton size="sm" disabled={saving()} onClick={saveDraft}>
-            {saving() ? "Saving…" : saved() ? "Saved ✓" : "Save draft"}
+            {saving() ? (
+              "Saving…"
+            ) : saved() ? (
+              <>
+                <PhosphorIcon name="check" class="h-3.5 w-3.5" /> Saved
+              </>
+            ) : (
+              "Save draft"
+            )}
           </UiButton>
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { For, Show, createSignal } from "solid-js";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import type { LiveRoomBotStream } from "../../daemon/state";
 import type { RoomMemberSummary, RoomMessage } from "../../daemon/generated/protocol";
 import { formatTimeShort } from "../../lib/format";
@@ -14,7 +15,7 @@ export function senderLabel(msg: Pick<RoomMessage, "sender_handle" | "sender_nam
   return msg.sender_handle ? `@${msg.sender_handle}` : msg.sender_name || "You";
 }
 
-/** One room message. Touch screens reply with a swipe to the right; every screen has the ↩ button. */
+/** One room message. Touch screens reply with a swipe to the right; every screen has the reply button. */
 export function RoomMessageBubble(props: {
   message: RoomMessage;
   member: RoomMemberSummary | null;
@@ -101,7 +102,7 @@ export function RoomMessageBubble(props: {
             class="pointer-events-none absolute left-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-500/15 text-xs text-emerald-300"
             style={{ opacity: Math.min(1, dragX() / REPLY_AT_PX) }}
           >
-            ↩
+            <PhosphorIcon name="arrow-u-up-left" class="h-3.5 w-3.5" />
           </div>
         </Show>
         <div
@@ -151,9 +152,9 @@ export function RoomMessageBubble(props: {
                 data-reply-to={props.message.id}
                 aria-label="Reply to message"
                 title="Reply and tag the sender"
-                class="flex h-6 w-6 cursor-pointer touch-manipulation items-center justify-center rounded-md text-xs text-muted-foreground hover:bg-accent hover:text-foreground active:bg-accent"
+                class="flex h-6 w-6 cursor-pointer touch-manipulation items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground active:bg-accent"
               >
-                ↩
+                <PhosphorIcon name="arrow-u-up-left" class="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
@@ -229,7 +230,7 @@ export function LiveStreamBubble(props: { stream: LiveRoomBotStream; member: Roo
         <Show when={props.stream.latestToolTitle}>
           {(tool) => (
             <div class="truncate rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 font-mono text-[11px] text-sky-300">
-              ⚙ {tool()}
+              <PhosphorIcon name="wrench" class="mr-1 inline h-3 w-3" /> {tool()}
             </div>
           )}
         </Show>

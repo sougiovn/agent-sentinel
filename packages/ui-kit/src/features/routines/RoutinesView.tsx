@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon, useRoutines } from "../../daemon/context";
@@ -79,7 +80,13 @@ export function RoutineList(props: { selection: RouteSelection }) {
         }
         actions={
           <UiButton variant="secondary" size="sm" disabled={refreshing()} onClick={refresh} title="Reload routines from disk">
-            {refreshing() ? "Checking…" : "↻ Check"}
+            {refreshing() ? (
+              "Checking…"
+            ) : (
+              <>
+                <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Check
+              </>
+            )}
           </UiButton>
         }
       >
@@ -183,7 +190,13 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
               actions={
                 <>
                   <UiButton size="sm" disabled={!r().valid || running()} onClick={runNow}>
-                    {running() ? "Starting…" : "▶ Run now"}
+                    {running() ? (
+                      "Starting…"
+                    ) : (
+                      <>
+                        <PhosphorIcon name="play" class="h-3.5 w-3.5" /> Run now
+                      </>
+                    )}
                   </UiButton>
                   <Show when={r().session_id}>{(sid) => <SessionChip sessionId={sid()} />}</Show>
                 </>

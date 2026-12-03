@@ -122,7 +122,7 @@ describe("prs view", () => {
     expect(pane.textContent).toContain("API feature");
 
     if (!wide()) {
-      tap(button("←", pane));
+      tap($('button[aria-label="Back"]', pane)!);
       await vi.waitFor(() => expect(detail()).toBeNull());
       expect(location.hash).toBe("#/prs");
       expect($('[data-nav="tabs"]')?.hidden).toBe(false);
@@ -187,7 +187,7 @@ describe("prs view", () => {
         req.path === "/api/prs/refresh" ? { accepted: false, error: "Too soon.", retry_after_sec: 30, checked: [], tickets: [] } : undefined,
     }, { hash: "#/prs" });
     await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
-    tap(button("↻ Refresh", $("[data-pr-list]")!));
+    tap(button("Refresh", $("[data-pr-list]")!));
     await vi.waitFor(() => expect($('[data-pr-list] [data-notice="warning"]')?.textContent).toContain("Too soon. Retry in 30s."));
     expect(h.sent("POST", "/api/prs/refresh")).toHaveLength(1);
   });
@@ -282,7 +282,7 @@ describe("watch overlay", () => {
     h.mount(data, { hash: "#/prs" });
     await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
 
-    tap(button("+ Watch", $("[data-pr-list]")!));
+    tap(button("Watch", $("[data-pr-list]")!));
     const form = await find("[data-watch-pr]");
     expect($(wide() ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')).not.toBeNull();
     await vi.waitFor(() => expect($$("[data-my-pr]", form)).toHaveLength(2));
@@ -312,7 +312,7 @@ describe("watch overlay", () => {
     choose(mode, "read-only");
     toggle($("#watch-pr-start-now", form) as HTMLInputElement);
     toggle($("#watch-pr-include-existing", form) as HTMLInputElement);
-    tap(button("Watch"));
+    tap(button("Watch", $(wide() ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')!));
 
     await vi.waitFor(() => expect(h.sent("POST", "/api/prs/watch")).toHaveLength(1));
     expect(h.sent("POST", "/api/prs/watch")[0]!.body).toEqual({
@@ -341,7 +341,7 @@ describe("watch overlay", () => {
       { hash: "#/prs" },
     );
     await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
-    tap(button("+ Watch", $("[data-pr-list]")!));
+    tap(button("Watch", $("[data-pr-list]")!));
     const form = await find("[data-watch-pr]");
     await vi.waitFor(() => expect($('#watch-pr-session option[value="s2"]', form)).not.toBeNull());
 
@@ -350,7 +350,7 @@ describe("watch overlay", () => {
     expect($('[data-watch-agent][aria-pressed="true"]', form)?.dataset.watchAgent).toBe("codex");
     expect(($('[data-watch-agent="claude"]', form) as HTMLButtonElement).disabled).toBe(true);
     typeInto($("#watch-pr-refs", form) as HTMLInputElement, "acme/web#5");
-    tap(button("Watch"));
+    tap(button("Watch", $(wide() ? '[data-overlay="dialog"]' : '[data-overlay="sheet"]')!));
     await vi.waitFor(() => expect(h.sent("POST", "/api/prs/watch")).toHaveLength(1));
     expect(h.sent("POST", "/api/prs/watch")[0]!.body).toMatchObject({
       prs: ["acme/web#5"],
@@ -376,7 +376,7 @@ describe("watch overlay", () => {
       { hash: "#/prs" },
     );
     await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
-    tap(button("+ Watch", $("[data-pr-list]")!));
+    tap(button("Watch", $("[data-pr-list]")!));
     const form = await find("[data-watch-pr]");
     await vi.waitFor(() => expect(($("#watch-pr-model", form) as HTMLSelectElement).value).toBe("opus"));
     expect(($("#watch-pr-effort", form) as HTMLSelectElement).value).toBe("max");

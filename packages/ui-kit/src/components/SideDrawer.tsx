@@ -2,6 +2,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle }
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { decideSwipeAxis, shouldCompleteDrawerSwipe, type SwipeAxisDecision } from "../lib/swipe";
+import { PhosphorIcon } from "./PhosphorIcon";
 
 /**
  * A panel from the right edge. `dragOpenProgress` lets a parent drive it open with a finger
@@ -251,7 +252,7 @@ export function SideDrawer(props: {
               class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground active:bg-accent cursor-pointer touch-manipulation"
               aria-label="Close"
             >
-              ✕
+              <PhosphorIcon name="x" class="h-4 w-4" />
             </button>
           </div>
           <div class="flex-1 min-h-0 overflow-y-auto scroll-touch px-4 py-3">

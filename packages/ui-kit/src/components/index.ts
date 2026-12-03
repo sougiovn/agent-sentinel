@@ -2,6 +2,7 @@ export * from "./BottomSheet";
 export * from "./links";
 export * from "./Overlay";
 export * from "./panes";
+export * from "./PhosphorIcon";
 export * from "./primitives";
 export * from "./SentinelIcon";
 export * from "./SideDrawer";

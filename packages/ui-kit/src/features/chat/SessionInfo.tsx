@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
@@ -331,7 +332,7 @@ export function SessionInfoOverlay(props: {
                           </Show>
                         </div>
                         <Show when={selected()}>
-                          <span class="shrink-0 text-xs font-bold text-emerald-400">✓</span>
+                          <PhosphorIcon name="check" class="h-4 w-4 shrink-0 text-emerald-400" />
                         </Show>
                       </button>
                     );
@@ -449,7 +450,13 @@ export function SessionInfoOverlay(props: {
                 onClick={() => void copyCwd()}
                 class="cursor-pointer rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent active:bg-accent"
               >
-                {copied() ? "Copied ✓" : "Copy"}
+                {copied() ? (
+                  <>
+                    <PhosphorIcon name="check" class="mr-0.5 inline h-3 w-3" /> Copied
+                  </>
+                ) : (
+                  "Copy"
+                )}
               </button>
             </div>
             <div class="mt-1 break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-zinc-200">

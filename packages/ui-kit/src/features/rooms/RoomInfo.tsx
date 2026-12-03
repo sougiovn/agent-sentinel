@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { CopyButton } from "../../components/links";
 import { Overlay } from "../../components/Overlay";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { RoomMemberSummary, RoomSummary, UpdateRoomRequest } from "../../daemon/generated/protocol";
@@ -147,7 +148,7 @@ function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRem
                     >
                       <span class="truncate font-medium">{choice().name}</span>
                       <Show when={selected()}>
-                        <span class="font-bold text-emerald-400">✓</span>
+                        <PhosphorIcon name="check" class="h-4 w-4 text-emerald-400" />
                       </Show>
                     </button>
                   );
@@ -344,7 +345,11 @@ export function RoomInfoOverlay(props: {
           </div>
           <div class="break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200">{props.room.cwd}</div>
           <Show when={props.room.worktree_branch}>
-            {(branch) => <div class="font-mono text-[11px] text-sky-300">⎇ {branch()}</div>}
+            {(branch) => (
+              <div class="flex items-center gap-1 font-mono text-[11px] text-sky-300">
+                <PhosphorIcon name="git-branch" class="h-3.5 w-3.5" /> {branch()}
+              </div>
+            )}
           </Show>
         </div>
       </div>

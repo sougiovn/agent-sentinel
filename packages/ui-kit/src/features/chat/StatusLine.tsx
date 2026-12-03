@@ -1,6 +1,7 @@
 import { Menu, MenuContent, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "@ui-sdk/solid";
 import { Show, createMemo, createSignal, type Accessor } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { useDaemon } from "../../daemon/context";
 import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
 import { upsertSession } from "../../daemon/state";
@@ -93,7 +94,7 @@ function ConfigMenu(props: {
               <Show when={label()}>
                 {(l) => <span class="truncate">{props.controls.configBusyId() === opt().id ? "Switching…" : l()}</span>}
               </Show>
-              <span aria-hidden="true">▾</span>
+              <PhosphorIcon name="caret-down" class="h-3 w-3" />
             </MenuTrigger>
             <MenuContent
               side="top"
@@ -122,7 +123,7 @@ function ConfigMenu(props: {
                       </Show>
                     </span>
                     <Show when={choice.value === opt().current_value}>
-                      <span class="shrink-0 font-bold text-emerald-400">✓</span>
+                      <PhosphorIcon name="check" class="h-4 w-4 shrink-0 text-emerald-400" />
                     </Show>
                   </MenuRadioItem>
                 ))}
@@ -163,7 +164,7 @@ export function ComposerStatusLine(props: {
               title="Click or Shift+Tab for the next mode"
               class={`shrink-0 cursor-pointer rounded px-1.5 py-0.5 font-semibold transition-colors disabled:opacity-50 ${modeTone(opt().current_value)}`}
             >
-              ⏵⏵ {modeName(opt().options, opt().current_value)}
+              <PhosphorIcon name="fast-forward" class="mr-0.5 inline h-3 w-3" /> {modeName(opt().options, opt().current_value)}
             </button>
             <ConfigMenu kind="mode" option={opt()} fallbackName={null} controls={props.controls} />
             <span class="shrink-0 opacity-70">shift+tab</span>

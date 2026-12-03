@@ -1,5 +1,6 @@
 import { Match, Show, Switch, createSignal } from "solid-js";
 import { useDaemon } from "../daemon/context";
+import { PhosphorIcon } from "../components/PhosphorIcon";
 import { Badge, UiButton } from "../components/primitives";
 
 /** Event-stream state: the daemon's pid while connected. */
@@ -130,7 +131,7 @@ export function HostSwitcherButton(props: { onClick: () => void; class?: string 
       <Show when={daemon.remotes().length > 0}>
         <span class="rounded bg-background/60 px-1 font-mono text-[10px] opacity-80">+{daemon.remotes().length}</span>
       </Show>
-      <span class="text-[9px] opacity-70">▾</span>
+      <PhosphorIcon name="caret-down" class="h-3 w-3 opacity-70" />
     </button>
   );
 }

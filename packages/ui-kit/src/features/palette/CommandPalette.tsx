@@ -4,6 +4,7 @@ import type { JSX } from "@solidjs/web";
 import { useNavigation } from "../../app/navigation";
 import type { ShellView } from "../../app/SentinelApp";
 import { BottomSheet } from "../../components/BottomSheet";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
@@ -206,7 +207,7 @@ function useBuiltinCommands(views: () => ShellView[], openApprovals: () => void)
         id: `session:${s.id}`,
         group: "Sessions",
         title: s.title || folderName(s.cwd),
-        subtitle: `${s.agent} · ${s.cwd}${s.worktree_branch ? ` · ⎇ ${s.worktree_branch}` : ""}`,
+        subtitle: `${s.agent} · ${s.cwd}${s.worktree_branch ? ` · branch ${s.worktree_branch}` : ""}`,
         badge: s.pending_approvals > 0 ? `${s.pending_approvals} approval` : s.status,
         badgeVariant: s.pending_approvals > 0 ? "warning" : "secondary",
         keywords: `${s.agent} ${s.status} ${s.worktree_branch ?? ""} ${s.id}`,
@@ -280,7 +281,7 @@ export function PaletteButton(props: { class?: string }) {
             props.class ?? "",
           ].join(" ")}
         >
-          <span aria-hidden="true">⌕</span>
+          <PhosphorIcon name="magnifying-glass" class="h-3.5 w-3.5" />
           <Show when={bp.isWide()}>
             <span class="font-mono text-[10px] opacity-80">{isApplePlatform() ? "⌘K" : "Ctrl K"}</span>
           </Show>

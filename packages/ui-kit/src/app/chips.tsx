@@ -1,4 +1,5 @@
 import { Show } from "solid-js";
+import { PhosphorIcon } from "../components/PhosphorIcon";
 import { Badge } from "../components/primitives";
 import { useDaemon } from "../daemon/context";
 import { folderName, repoGroupFromPrId, sessionStatusLabel, sessionStatusVariant, statusDotClass } from "../lib/format";
@@ -28,7 +29,7 @@ export function SessionChip(props: { sessionId: string; label?: string }) {
       <Show when={session()}>
         {(s) => <Badge variant={sessionStatusVariant(s().status)}>{sessionStatusLabel(s().status)}</Badge>}
       </Show>
-      <span aria-hidden="true">→</span>
+      <PhosphorIcon name="arrow-right" class="h-3 w-3" />
     </button>
   );
 }
