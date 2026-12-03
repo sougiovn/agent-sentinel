@@ -9,13 +9,13 @@ use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
     CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction as AcpElicitationAction,
     ElicitationCapabilities, ElicitationContentValue, ElicitationFormCapabilities, ElicitationMode,
-    ElicitationSchema, ElicitationScope, ImageContent, InitializeRequest, LoadSessionRequest, Meta,
-    NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
-    SessionConfigOption as AcpConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, SessionId as AcpSessionId, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest as AcpSetConfigOptionRequest, TextContent, Usage as AcpUsage,
-    UsageUpdate,
+    ElicitationSchema, ElicitationScope, ImageContent, InitializeRequest, ListSessionsRequest,
+    LoadSessionRequest, Meta, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+    SessionConfigKind, SessionConfigOption as AcpConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOptions, SessionId as AcpSessionId, SessionInfo as AcpSessionInfo,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest as AcpSetConfigOptionRequest,
+    TextContent, Usage as AcpUsage, UsageUpdate,
 };
 use agent_client_protocol::{AcpAgent, Agent};
 use anyhow::{Result, anyhow};
@@ -172,6 +172,7 @@ struct PooledAcpAgent {
     cx: ConnectionTo<Agent>,
     supports_images: bool,
     supports_load_session: bool,
+    supports_list_sessions: bool,
     routes: Arc<RwLock<HashMap<String, RoutedSession>>>,
 }
 
@@ -326,17 +327,21 @@ impl AcpProcessPool {
                         .await?;
                     let supports_images = init.agent_capabilities.prompt_capabilities.image;
                     let supports_load_session = init.agent_capabilities.load_session;
+                    let supports_list_sessions =
+                        init.agent_capabilities.session_capabilities.list.is_some();
                     info!(
                         ?agent,
                         agent_info = ?init.agent_info,
                         supports_images,
                         supports_load_session,
+                        supports_list_sessions,
                         "multiplexed ACP agent initialized"
                     );
                     let pooled = Arc::new(PooledAcpAgent {
                         cx: cx.clone(),
                         supports_images,
                         supports_load_session,
+                        supports_list_sessions,
                         routes: init_routes,
                     });
                     if let Some(tx) = ready_tx.lock().await.take() {
@@ -1526,6 +1531,7 @@ async fn run_acp_session(
 
     let cx = pooled.cx.clone();
     let supports_images = pooled.supports_images;
+    let supports_list_sessions = pooled.supports_list_sessions;
     let conn_state = Arc::clone(&state);
     let conn_store = store.clone();
     let conn_events = events.clone();
@@ -1722,6 +1728,21 @@ async fn run_acp_session(
         let _ = conn_events.send(DaemonEvent::SessionUpdated {
             session: st.summary.clone(),
         });
+    }
+
+    if agent == AgentKind::Opencode
+        && let Some(updated) = fill_opencode_title_from_list(
+            supports_list_sessions,
+            &cx,
+            &native_sid,
+            &conn_sid,
+            &conn_cwd,
+            &conn_state,
+            &conn_store,
+        )
+        .await
+    {
+        let _ = conn_events.send(DaemonEvent::SessionUpdated { session: updated });
     }
 
     let mut terminated_by_transport = false;
@@ -1933,7 +1954,7 @@ async fn run_acp_session(
                                     stop_reason: stop_reason_str,
                                     ts_ms: ts,
                                 };
-                                let (updated, has_more_queued) = {
+                                let (mut updated, has_more_queued) = {
                                     let mut st = conn_state.lock().await;
                                     st.turn_active = false;
                                     st.active_message_id = None;
@@ -1960,6 +1981,52 @@ async fn run_acp_session(
                                         conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
                                     (st.summary.clone(), has_more)
                                 };
+
+                                if !was_cancelled
+                                    && agent == AgentKind::Opencode
+                                    && let Some(fresh) = fill_opencode_title_from_list(
+                                        supports_list_sessions,
+                                        &cx,
+                                        &native_sid,
+                                        &conn_sid,
+                                        &conn_cwd,
+                                        &conn_state,
+                                        &conn_store,
+                                    )
+                                    .await
+                                {
+                                    updated = fresh;
+                                }
+
+                                // OpenCode generates the title shortly after the first prompt,
+                                // so the first `session/list` can still show its placeholder.
+                                if !was_cancelled && agent == AgentKind::Opencode {
+                                    let cx = cx.clone();
+                                    let native_sid = native_sid.clone();
+                                    let session_id = conn_sid.clone();
+                                    let cwd = conn_cwd.clone();
+                                    let state = Arc::clone(&conn_state);
+                                    let store = conn_store.clone();
+                                    let events = conn_events.clone();
+                                    tokio::spawn(async move {
+                                        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                        if let Some(updated) = fill_opencode_title_from_list(
+                                            supports_list_sessions,
+                                            &cx,
+                                            &native_sid,
+                                            &session_id,
+                                            &cwd,
+                                            &state,
+                                            &store,
+                                        )
+                                        .await
+                                        {
+                                            let _ = events.send(DaemonEvent::SessionUpdated {
+                                                session: updated,
+                                            });
+                                        }
+                                    });
+                                }
 
                                 let _ = conn_events.send(DaemonEvent::TimelineItem {
                                     session_id: conn_sid.clone(),
@@ -2533,6 +2600,84 @@ fn clean_agent_title(raw: &str) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
+/// OpenCode's ACP adapter lists a generated title through `session/list` instead of sending
+/// `SessionInfoUpdate.title`. Only a default title is filled: a rename, or a title the agent
+/// already reported, wins.
+fn listed_opencode_title(
+    agent: AgentKind,
+    title_source: TitleSource,
+    sessions: &[AcpSessionInfo],
+    native_session_id: &str,
+) -> Option<String> {
+    if agent != AgentKind::Opencode || title_source != TitleSource::Default {
+        return None;
+    }
+    let listed = sessions
+        .iter()
+        .find(|s| s.session_id.0.as_ref() == native_session_id)?;
+    let title = clean_agent_title(listed.title.as_deref()?)?;
+    // OpenCode creates sessions with this placeholder and replaces it shortly after the first
+    // prompt; taking it would make the placeholder look agent-named and block the real title.
+    if title.starts_with("New session - ") {
+        return None;
+    }
+    Some(title)
+}
+
+/// Fills an OpenCode session's default title from `session/list` and returns the updated summary.
+async fn fill_opencode_title_from_list(
+    supports_list_sessions: bool,
+    cx: &ConnectionTo<Agent>,
+    native_sid: &AcpSessionId,
+    session_id: &str,
+    cwd: &str,
+    state: &Arc<Mutex<SessionState>>,
+    store: &Store,
+) -> Option<SessionSummary> {
+    if !supports_list_sessions {
+        return None;
+    }
+    let title_source = state.lock().await.summary.title_source;
+    if title_source != TitleSource::Default {
+        return None;
+    }
+    let request = ListSessionsRequest::new().cwd(PathBuf::from(cwd));
+    let response = match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        cx.send_request(request).block_task(),
+    )
+    .await
+    {
+        Ok(Ok(response)) => response,
+        Ok(Err(err)) => {
+            warn!(session = %session_id, %err, "could not list OpenCode sessions for a title");
+            return None;
+        }
+        Err(_) => {
+            warn!(session = %session_id, "listing OpenCode sessions timed out");
+            return None;
+        }
+    };
+    let title = listed_opencode_title(
+        AgentKind::Opencode,
+        title_source,
+        &response.sessions,
+        native_sid.0.as_ref(),
+    )?;
+    let mut st = state.lock().await;
+    // A title notification may have arrived while `session/list` was in flight.
+    if st.summary.title_source != TitleSource::Default {
+        return None;
+    }
+    if !matches!(store.set_agent_session_title(session_id, &title), Ok(true)) {
+        return None;
+    }
+    st.summary.title = title;
+    st.summary.title_source = TitleSource::Agent;
+    st.summary.updated_at_ms = now_ms();
+    Some(st.summary.clone())
+}
+
 fn config_category_str(cat: &SessionConfigOptionCategory) -> String {
     match cat {
         SessionConfigOptionCategory::Mode => "mode".into(),
@@ -2740,6 +2885,47 @@ mod tests {
         let long = clean_agent_title(&"word ".repeat(60)).unwrap();
         assert_eq!(long.chars().count(), MAX_AGENT_TITLE_CHARS);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn takes_an_opencode_title_from_session_list_only_for_a_default_title() {
+        let sessions = vec![
+            AcpSessionInfo::new(AcpSessionId::new("other"), "/tmp").title("Other session"),
+            AcpSessionInfo::new(AcpSessionId::new("native"), "/tmp").title("  Fix\n the login "),
+            AcpSessionInfo::new(AcpSessionId::new("placeholder"), "/tmp")
+                .title("New session - 2026-12-02T23:48:10.158Z"),
+            AcpSessionInfo::new(AcpSessionId::new("untitled"), "/tmp"),
+        ];
+        let listed = |agent, source, id| listed_opencode_title(agent, source, &sessions, id);
+
+        assert_eq!(
+            listed(AgentKind::Opencode, TitleSource::Default, "native"),
+            Some("Fix the login".into())
+        );
+        assert_eq!(
+            listed(AgentKind::Opencode, TitleSource::Default, "placeholder"),
+            None
+        );
+        assert_eq!(
+            listed(AgentKind::Opencode, TitleSource::Default, "untitled"),
+            None
+        );
+        assert_eq!(
+            listed(AgentKind::Opencode, TitleSource::Default, "missing"),
+            None
+        );
+        assert_eq!(
+            listed(AgentKind::Claude, TitleSource::Default, "native"),
+            None
+        );
+        assert_eq!(
+            listed(AgentKind::Opencode, TitleSource::Explicit, "native"),
+            None
+        );
+        assert_eq!(
+            listed(AgentKind::Opencode, TitleSource::Agent, "native"),
+            None
+        );
     }
 
     #[tokio::test]

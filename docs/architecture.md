@@ -201,7 +201,7 @@ Jira follows the same pattern (`poll_jira` creates a session for a picked ticket
 3. `AcpRuntimeManager::ensure_worker` starts a worker task for the session if there is none. The worker (`run_acp_session`) gets a connection from `AcpProcessPool::get_or_spawn`. The pool keeps one child process per `(AgentKind, command)` and routes ACP session ids to the right Sentinel session, so several sessions, including bots in a room, share one process. When the agent supports `session/load`, a session is resumed from its stored `native_session_id` after a daemon restart.
 4. The worker sends `session/prompt` to the agent over the child's stdio.
 5. The agent streams `session/update` notifications. `handle_session_update` converts them into `TimelineItem`s (user and agent messages, thoughts, tool calls, plans) and emits `MessageDelta` for text chunks and `TimelineItem` for finished items. The timeline is persisted in `acp_events`. Token usage and ACP config options (model, mode, effort) update the session summary (`usage_json`, `config_options_json`) and emit `SessionUpdated`.
-6. When the turn ends the worker sets the status back to idle, drains the next queued prompt, and emits `SessionUpdated` plus a `Notification` (`turnFinished`).
+6. When the turn ends the worker sets the status back to idle, drains the next queued prompt, and emits `SessionUpdated` plus a `Notification` (`turnFinished`). OpenCode's adapter doesn't report a title, so the worker also fills a default title from ACP `session/list` (again shortly after the turn, for the generated title), while an agent or explicit title is left alone.
 7. The UI's reducer appends deltas from `/ws` to the session's timeline and replaces its copy of the session on `SessionUpdated`.
 
 ### 3.3 Approval request
