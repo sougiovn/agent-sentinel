@@ -40,6 +40,7 @@ const REPLAYABLE = new Set<DaemonEvent["type"]>([
   "approval_resolved",
   "elicitation_requested",
   "elicitation_resolved",
+  "session_todos_updated",
   "terminal_updated",
   "terminal_removed",
   "room_updated",
@@ -134,6 +135,10 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
       }
       return [];
     }
+
+    case "session_todos_updated":
+      s.todos[ev.session_id] = ev.todos ?? null;
+      return [];
 
     case "queue_updated":
       s.queues[ev.session_id] = ev.queue;

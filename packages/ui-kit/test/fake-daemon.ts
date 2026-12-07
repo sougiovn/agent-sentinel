@@ -7,6 +7,7 @@ import type {
   PendingApproval,
   PendingElicitation,
   SessionSummary,
+  SessionTodos,
   TimelineItem,
 } from "../src/daemon/generated/protocol";
 import type { Platform } from "../src/platform";
@@ -69,6 +70,8 @@ export interface FakeDaemonOptions {
   sessions?: SessionSummary[];
   approvals?: PendingApproval[];
   elicitations?: PendingElicitation[];
+  /** Task list returned with every session detail. */
+  todos?: SessionTodos | null;
   /** Timeline returned with every session detail. */
   timeline?: TimelineItem[];
   /** `/api/agents/catalog`; empty by default. */
@@ -124,6 +127,7 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
         approvals: options.approvals?.filter((a) => a.session_id === id) ?? [],
         elicitations: options.elicitations?.filter((e) => e.session_id === id) ?? [],
         queued_prompts: [],
+        todos: options.todos ?? null,
       });
     }
     switch (url.pathname) {

@@ -62,6 +62,7 @@ export function SplitView(props: SplitViewProps) {
           <div
             ref={listEl}
             aria-hidden={props.hasDetail ? "true" : undefined}
+            inert={props.hasDetail ? true : undefined}
             class={["flex min-h-0 flex-1 flex-col", props.hasDetail ? "pointer-events-none select-none" : ""].join(" ")}
           >
             {props.list}

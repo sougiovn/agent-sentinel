@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import { Overlay } from "../../components/Overlay";
+import { PromptFileChips } from "../../components/PromptFileChips";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
@@ -345,6 +346,14 @@ function PromptImages(props: { item: Item<"user_message">; onOpenImage: (url: st
   );
 }
 
+function PromptFiles(props: { item: Item<"user_message"> }) {
+  return (
+    <Show when={(props.item.files?.length ?? 0) > 0}>
+      <PromptFileChips files={props.item.files ?? []} />
+    </Show>
+  );
+}
+
 /** A screenshot or diagram a tool returned, as its own agent-side message in the chat. */
 function ToolImageMessage(props: { entry: ToolImageEntry; onOpenImage: (url: string) => void }) {
   return (
@@ -366,6 +375,7 @@ function UserMessage(props: { item: Item<"user_message">; onOpenImage: (url: str
     <div data-timeline="user_message" class="flex justify-end">
       <div class="max-w-[88%] space-y-2 rounded-2xl rounded-br-sm border border-zinc-700/80 bg-zinc-800 px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground pointer-fine:max-w-3xl pointer-fine:text-[13px]">
         <PromptImages item={props.item} onOpenImage={props.onOpenImage} />
+        <PromptFiles item={props.item} />
         <Show when={props.item.text.trim().length > 0}>
           <div class="whitespace-pre-wrap break-words">{props.item.text}</div>
         </Show>
@@ -419,6 +429,7 @@ function SentinelPrompt(props: { item: Item<"user_message">; label: string; onOp
           </Show>
           <Show when={open()}>
             <PromptImages item={props.item} onOpenImage={props.onOpenImage} />
+            <PromptFiles item={props.item} />
           </Show>
         </div>
       </div>

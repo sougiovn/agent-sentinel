@@ -1,4 +1,5 @@
-import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { setVisibleChatSession, visibleChatSession } from "../../app/chat-focus";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
@@ -25,8 +26,9 @@ import { Composer } from "./Composer";
 import { attachDrawerSwipe } from "./drawer-swipe";
 import { DrawerTriggerButton, PermissionModePicker, SessionInfoOverlay, sessionModel } from "./SessionInfo";
 import { modeName } from "../../lib/agent-modes";
-import { ComposerStatusLine, useSessionControls } from "./StatusLine";
+import { useSessionControls } from "./useSessionControls";
 import { ChatTimelineSkeleton, ImageLightbox, StepsOverlay, TimelineEntries } from "./timeline";
+import { TodoStrip } from "./TodoStrip";
 
 export type ChatSegment = "chat" | "diff" | "term";
 
@@ -53,14 +55,27 @@ export function SessionChat(props: {
     <Show
       when={detail.session()}
       fallback={
-        <div data-session-chat={props.sessionId} class="flex h-full min-h-0 flex-col bg-background">
-          <header class="safe-top flex shrink-0 items-center gap-2 border-b border-border bg-card px-2.5 py-2">
-            <Show when={props.onBack}>
-              <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
-            </Show>
-            <span class="text-sm font-semibold text-muted-foreground">Session</span>
+        <div data-session-chat={props.sessionId} class="relative flex h-full min-h-0 flex-col bg-background">
+          <header
+            class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2.5 pb-1"
+            style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
+          >
+            <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+              <Show when={props.onBack}>
+                <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
+              </Show>
+            </div>
+            <div class="flex min-w-0 flex-1 justify-center">
+              <div class="flex h-[52px] w-full max-w-md items-center justify-center rounded-full border border-border bg-card/95 px-4 shadow-2xl backdrop-blur-sm">
+                <span class="text-sm font-semibold text-muted-foreground">Session</span>
+              </div>
+            </div>
+            <div class="h-[52px] w-[52px] shrink-0" />
           </header>
-          <div class="flex-1 px-3 py-3">
+          <div
+            class="flex-1 px-3 pb-3"
+            style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 4.5rem)" }}
+          >
             <Show
               when={detail.error()}
               fallback={<ChatTimelineSkeleton />}
@@ -89,10 +104,10 @@ function BackButton(props: { onClick: () => void; label: string }) {
     <button
       type="button"
       onClick={() => props.onClick()}
-      class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-foreground hover:bg-accent active:bg-accent"
+      class="flex h-full w-full shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-2xl backdrop-blur-sm hover:bg-card active:bg-accent"
       aria-label={props.label}
     >
-      <PhosphorIcon name="arrow-left" class="h-4 w-4" />
+      <PhosphorIcon name="arrow-left" class="h-5 w-5" />
     </button>
   );
 }
@@ -126,9 +141,13 @@ function LoadedSessionChat(props: {
   const [pinned, setPinned] = createSignal(true);
   const [creatingTerm, setCreatingTerm] = createSignal(false);
   const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
+  const [dockHeight, setDockHeight] = createSignal(0);
+  const [headerHeight, setHeaderHeight] = createSignal(0);
 
   let rootEl: HTMLDivElement | undefined;
   let scrollEl: HTMLDivElement | undefined;
+  let dockEl: HTMLDivElement | undefined;
+  let headerEl: HTMLElement | undefined;
   let lastClientHeight = 0;
   let cancelDrawerSwipe: (() => void) | undefined;
 
@@ -164,6 +183,12 @@ function LoadedSessionChat(props: {
   }
 
   createEffect(segment, (seg) => void props.onSegmentChange?.(seg));
+  createEffect(segment, (seg) => {
+    setVisibleChatSession(seg === "chat" ? session().id : null);
+  });
+  onCleanup(() => {
+    if (visibleChatSession() === session().id) setVisibleChatSession(null);
+  });
 
   function scrollToBottom(smooth = true) {
     if (!scrollEl) return;
@@ -226,6 +251,24 @@ function LoadedSessionChat(props: {
     };
   });
 
+  onSettled(() => {
+    if (!dockEl || typeof ResizeObserver === "undefined") return;
+    const measure = () => setDockHeight(Math.ceil(dockEl!.getBoundingClientRect().height));
+    const ro = new ResizeObserver(measure);
+    ro.observe(dockEl);
+    measure();
+    return () => ro.disconnect();
+  });
+
+  onSettled(() => {
+    if (!headerEl || typeof ResizeObserver === "undefined") return;
+    const measure = () => setHeaderHeight(Math.ceil(headerEl!.getBoundingClientRect().height));
+    const ro = new ResizeObserver(measure);
+    ro.observe(headerEl);
+    measure();
+    return () => ro.disconnect();
+  });
+
   async function openShell() {
     setCreatingTerm(true);
     try {
@@ -247,90 +290,101 @@ function LoadedSessionChat(props: {
     segment() === id ? "relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden" : "hidden";
 
   return (
-    <div ref={rootEl} data-session-chat={session().id} class="flex h-full min-h-0 flex-col bg-background">
-      <header class="safe-top shrink-0 border-b border-border bg-card">
-        <div class="flex items-center gap-2 px-2.5 py-2">
-          <Show when={props.onBack || segment() !== "chat"}>
-            <BackButton
-              onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
-              label={segment() === "chat" ? "Back to sessions" : "Back to chat"}
-            />
-          </Show>
+    <div ref={rootEl} data-session-chat={session().id} class="relative flex h-full min-h-0 flex-col bg-background">
+      <header
+        ref={headerEl}
+        data-session-header=""
+        class="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col gap-1.5 px-2.5 pb-1"
+        style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
+      >
+        <div class="flex items-stretch gap-2">
+          <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+            <Show when={props.onBack || segment() !== "chat"}>
+              <BackButton
+                onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
+                label={segment() === "chat" ? "Back to sessions" : "Back to chat"}
+              />
+            </Show>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => setInfoOpen(true)}
-            aria-label="Open session details, model settings and actions"
-            data-session-title-trigger="true"
-            class="group min-w-0 flex-1 cursor-pointer touch-manipulation rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-accent/50 active:bg-accent/70"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <span class={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(session().status)}`} />
-              <h1 class="truncate text-sm font-semibold text-foreground">{title()}</h1>
-              <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
-            </div>
-            <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span class="shrink-0 font-mono text-zinc-300">{agentShortName(session().agent)}</span>
-              <span class="shrink-0">·</span>
-              <span class="shrink-0">{session().status}</span>
-              <Show when={!bp.isWide() ? model.modelName() : null}>
-                {(name) => (
-                  <>
-                    <span class="shrink-0">·</span>
-                    <span class="truncate text-zinc-300" data-header-model="true">
-                      {name()}
-                      <Show when={model.effortName()}>{(eff) => <> ({eff()})</>}</Show>
+          <div class="flex min-w-0 flex-1 justify-center">
+            <button
+              type="button"
+              onClick={() => setInfoOpen(true)}
+              aria-label="Open session details, model settings and actions"
+              data-session-title-trigger="true"
+              class="pointer-events-auto flex h-[52px] w-full max-w-md min-w-0 cursor-pointer touch-manipulation flex-col items-center justify-center rounded-full border border-border bg-card/95 px-4 text-center shadow-2xl backdrop-blur-sm transition-colors hover:bg-card active:bg-accent"
+            >
+              <div class="flex max-w-full min-w-0 items-center justify-center gap-1.5">
+                <span class={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(session().status)}`} />
+                <h1 class="truncate text-sm font-semibold text-foreground">{title()}</h1>
+                <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
+              </div>
+              <div class="mt-0.5 flex max-w-full min-w-0 items-center justify-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+                <Show when={!bp.isWide() && segment() !== "chat"}>
+                  <span class="shrink-0 font-medium text-zinc-200">{segment() === "diff" ? "Diff" : "Terminal"}</span>
+                  <span class="shrink-0">·</span>
+                </Show>
+                <span class="shrink-0 font-mono text-zinc-300">{agentShortName(session().agent)}</span>
+                <span class="shrink-0">·</span>
+                <span class="shrink-0">{session().status}</span>
+                <Show when={session().worktree_branch}>
+                  {(branch) => (
+                    <span class="hidden truncate font-mono text-sky-300 lg:inline" title={session().worktree_path ?? undefined}>
+                      · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
                     </span>
-                  </>
-                )}
-              </Show>
-              <Show when={session().worktree_branch}>
-                {(branch) => (
-                  <span class="hidden truncate font-mono text-sky-300 lg:inline" title={session().worktree_path ?? undefined}>
-                    · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
-                  </span>
-                )}
-              </Show>
-              <Show when={session().paused}>
-                <Badge variant="warning">paused</Badge>
-              </Show>
-            </div>
-          </button>
+                  )}
+                </Show>
+                <Show when={session().paused}>
+                  <Badge variant="warning">paused</Badge>
+                </Show>
+              </div>
+            </button>
+          </div>
 
-          <Show when={bp.isWide()}>
-            <div role="tablist" aria-label="Session pane" class="inline-flex items-center rounded-md border border-border bg-background p-0.5">
-              <For each={SEGMENTS}>
-                {(seg) => (
-                  <button
-                    type="button"
-                    role="tab"
-                    data-segment-tab={seg.id}
-                    aria-selected={segment() === seg.id ? "true" : "false"}
-                    onClick={() => selectSegment(seg.id)}
-                    class={[
-                      "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                      segment() === seg.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-                    ].join(" ")}
-                  >
-                    {seg.label}
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-
-          <DrawerTriggerButton percent={contextPercent()} onClick={() => setActionsOpen(true)} />
+          <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+            <DrawerTriggerButton percent={contextPercent()} onClick={() => setActionsOpen(true)} />
+          </div>
         </div>
 
+        <Show when={bp.isWide()}>
+          <div
+            role="tablist"
+            aria-label="Session pane"
+            class="pointer-events-auto mx-auto inline-flex items-center rounded-full border border-border bg-card/95 p-0.5 shadow-lg backdrop-blur-sm"
+          >
+            <For each={SEGMENTS}>
+              {(seg) => (
+                <button
+                  type="button"
+                  role="tab"
+                  data-segment-tab={seg.id}
+                  aria-selected={segment() === seg.id ? "true" : "false"}
+                  onClick={() => selectSegment(seg.id)}
+                  class={[
+                    "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                    segment() === seg.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+                  ].join(" ")}
+                >
+                  {seg.label}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
+
         <Show when={linkedPrs().length > 0 || linkedTickets().length > 0}>
-          <div data-linked-bar="" class="no-scrollbar flex items-center gap-2 overflow-x-auto border-t border-border/60 bg-muted/30 px-3 py-1.5 text-[11px]">
+          <div
+            data-linked-bar=""
+            class="no-scrollbar pointer-events-auto mx-auto flex max-w-full items-center gap-2 overflow-x-auto rounded-full border border-border/70 bg-card/90 px-3 py-1 text-[11px] shadow-lg backdrop-blur-sm"
+          >
             <span class="shrink-0 text-muted-foreground">Linked:</span>
             <For each={linkedPrs()}>
               {(pr) => (
                 <button
                   type="button"
                   onClick={() => nav.open({ kind: "view", view: "prs", rest: [pr.id] })}
-                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20 active:bg-sky-500/20"
+                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20 active:bg-sky-500/20"
                 >
                   <span>PR {repoGroupFromPrId(pr.id).number || pr.id}</span>
                   <Show when={pr.human_open > 0}>
@@ -344,7 +398,7 @@ function LoadedSessionChat(props: {
                 <button
                   type="button"
                   onClick={() => nav.open({ kind: "view", view: "tickets", rest: [t.key] })}
-                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded border border-border bg-secondary px-2 py-0.5 text-foreground hover:bg-accent active:bg-accent"
+                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-foreground hover:bg-accent active:bg-accent"
                 >
                   <span class="font-mono">{t.key}</span>
                   <span class="text-muted-foreground">· {t.last_status}</span>
@@ -353,32 +407,28 @@ function LoadedSessionChat(props: {
             </For>
           </div>
         </Show>
-
-        <Show when={segment() !== "chat" && !bp.isWide()}>
-          <div
-            data-subview-banner={segment()}
-            class="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-3 py-1.5"
-          >
-            <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
-              <PhosphorIcon name={segment() === "diff" ? "git-diff" : "terminal-window"} class="h-3.5 w-3.5 text-emerald-400" />
-              <span>{segment() === "diff" ? "Diff" : "Terminal"}</span>
-            </div>
-            <button
-              type="button"
-              data-back-to-chat="true"
-              onClick={() => selectSegment("chat")}
-              class="cursor-pointer touch-manipulation rounded-md border border-border bg-secondary px-2.5 py-1 text-[11px] font-semibold text-foreground active:bg-accent"
-            >
-              Back to chat
-            </button>
-          </div>
-        </Show>
       </header>
 
-      <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <div data-segment-panel="chat" aria-hidden={segment() !== "chat" ? "true" : undefined} class={panelClass("chat")}>
+      <div
+        class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        style={{ "--chat-header-height": `${headerHeight()}px` }}
+      >
+        <div
+          data-segment-panel="chat"
+          aria-hidden={segment() !== "chat" ? "true" : undefined}
+          class={panelClass("chat")}
+          style={{ "--chat-dock-height": `${dockHeight()}px` }}
+        >
           <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
-            <div ref={scrollEl} onScroll={onScroll} class="scroll-touch min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+            <div
+              ref={scrollEl}
+              onScroll={onScroll}
+              class="scroll-touch min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3"
+              style={{
+                "padding-top": "calc(var(--chat-header-height, 0px) + 0.75rem)",
+                "padding-bottom": "calc(var(--chat-dock-height, 0px) + 0.75rem)",
+              }}
+            >
               <div class="mx-auto max-w-4xl space-y-3">
                 <Show when={props.detail.error() || session().status === "error"}>
                   <div class="space-y-2 rounded-xl border border-red-500/40 bg-red-950/35 p-3">
@@ -448,71 +498,87 @@ function LoadedSessionChat(props: {
               <button
                 type="button"
                 onClick={() => scrollToBottom(true)}
-                class="absolute bottom-3 right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
+                style={{ bottom: "calc(var(--chat-dock-height, 0px) + 0.75rem)" }}
+                class="absolute right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
               >
                 <PhosphorIcon name="arrow-down" class="mr-1 inline h-3 w-3" /> Latest
               </button>
             </Show>
           </div>
 
-          <Show when={props.detail.approvals().length > 0}>
-            <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
-              <div class="mx-auto w-full max-w-4xl space-y-2">
-                <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
-                  {(approval) => <ApprovalCard approval={approval()} />}
-                </For>
-              </div>
-            </div>
-          </Show>
-
-          <Show
-            keyed
-            when={props.detail.elicitations()[0] ?? null}
-            fallback={
-              <Composer
-                session={session()}
-                queue={props.detail.queue()}
-                onOpenImage={setLightboxUrl}
-                onSend={() => {
-                  setPinned(true);
-                  queueMicrotask(() => scrollToBottom(true));
-                }}
-                onFocus={() => {
-                  if (pinned()) queueMicrotask(() => scrollToBottom(false));
-                }}
-                onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
-                statusLine={
-                  <Show when={bp.isWide()}>
-                    <ComposerStatusLine
-                      session={session()}
-                      controls={controls}
-                      model={model.model()}
-                      modelName={model.modelName()}
-                      effort={model.effort()}
-                      effortName={model.effortName()}
-                    />
-                  </Show>
-                }
-              />
-            }
+          <div
+            data-composer-fade=""
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+            style={{ height: "var(--chat-dock-height, 0px)" }}
           >
-            {(elicitation) => (
-              <div class="shrink-0 border-t border-sky-500/30 bg-background/95 px-3 py-2">
-                <div class="mx-auto w-full max-w-4xl">
-                  <ElicitationCard elicitation={elicitation} />
-                  <Show when={props.detail.elicitations().length > 1}>
-                    <div class="mt-1 text-center text-[11px] text-muted-foreground">
-                      {props.detail.elicitations().length - 1} more question
-                      {props.detail.elicitations().length - 1 === 1 ? "" : "s"} waiting
-                    </div>
-                  </Show>
+            <div
+              class="absolute inset-0 backdrop-blur-[6px]"
+              style={{
+                "mask-image": "linear-gradient(to bottom, transparent 0%, black 70%, black 100%)",
+                "-webkit-mask-image": "linear-gradient(to bottom, transparent 0%, black 70%, black 100%)",
+              }}
+            />
+            <div class="absolute inset-0 bg-gradient-to-b from-transparent via-background/70 to-background" />
+          </div>
+
+          <div ref={dockEl} data-composer-dock="" class="absolute inset-x-0 bottom-0 z-20 flex flex-col">
+            <TodoStrip todos={props.detail.todos()} />
+
+            <Show when={props.detail.approvals().length > 0}>
+              <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
+                <div class="mx-auto w-full max-w-4xl space-y-2">
+                  <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
+                    {(approval) => <ApprovalCard approval={approval()} />}
+                  </For>
                 </div>
               </div>
-            )}
-          </Show>
+            </Show>
+
+            <Show
+              keyed
+              when={props.detail.elicitations()[0] ?? null}
+              fallback={
+                <Composer
+                  session={session()}
+                  queue={props.detail.queue()}
+                  controls={controls}
+                  model={model}
+                  onOpenImage={setLightboxUrl}
+                  onSend={() => {
+                    setPinned(true);
+                    queueMicrotask(() => scrollToBottom(true));
+                  }}
+                  onFocus={() => {
+                    if (pinned()) queueMicrotask(() => scrollToBottom(false));
+                  }}
+                  onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
+                />
+              }
+            >
+              {(elicitation) => (
+                <div class="shrink-0 border-t border-sky-500/30 bg-background/95 px-3 py-2">
+                  <div class="mx-auto w-full max-w-4xl">
+                    <ElicitationCard elicitation={elicitation} />
+                    <Show when={props.detail.elicitations().length > 1}>
+                      <div class="mt-1 text-center text-[11px] text-muted-foreground">
+                        {props.detail.elicitations().length - 1} more question
+                        {props.detail.elicitations().length - 1 === 1 ? "" : "s"} waiting
+                      </div>
+                    </Show>
+                  </div>
+                </div>
+              )}
+            </Show>
+          </div>
         </div>
 
-        <div data-segment-panel="diff" aria-hidden={segment() !== "diff" ? "true" : undefined} class={panelClass("diff")}>
+        <div
+          data-segment-panel="diff"
+          aria-hidden={segment() !== "diff" ? "true" : undefined}
+          class={panelClass("diff")}
+          style={{ "padding-top": "var(--chat-header-height, 0px)" }}
+        >
           <Show when={diffMounted()}>
             {slots.renderDiff({
               get session() {
@@ -529,7 +595,12 @@ function LoadedSessionChat(props: {
         </div>
 
         {/* Kept mounted after the first visit so the PTY stays attached. */}
-        <div data-segment-panel="term" aria-hidden={segment() !== "term" ? "true" : undefined} class={panelClass("term")}>
+        <div
+          data-segment-panel="term"
+          aria-hidden={segment() !== "term" ? "true" : undefined}
+          class={panelClass("term")}
+          style={{ "padding-top": "var(--chat-header-height, 0px)" }}
+        >
           <Show when={termMounted()}>
             <Show
               when={activeTerminalId()}
@@ -555,6 +626,22 @@ function LoadedSessionChat(props: {
               {(tid) => slots.renderTerminal({ get terminalId() { return tid(); } })}
             </Show>
           </Show>
+        </div>
+
+        <div
+          data-header-fade=""
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-x-0 top-0 z-10"
+          style={{ height: "var(--chat-header-height, 0px)" }}
+        >
+          <div
+            class="absolute inset-0 backdrop-blur-[6px]"
+            style={{
+              "mask-image": "linear-gradient(to bottom, black 0%, black 35%, transparent 100%)",
+              "-webkit-mask-image": "linear-gradient(to bottom, black 0%, black 35%, transparent 100%)",
+            }}
+          />
+          <div class="absolute inset-0 bg-gradient-to-b from-background via-background/80 to-transparent" />
         </div>
       </div>
 

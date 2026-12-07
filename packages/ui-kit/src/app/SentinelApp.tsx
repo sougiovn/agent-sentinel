@@ -9,6 +9,7 @@ import { ShellChromeContext, createShellChrome } from "../components/chrome";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { useVisualViewport } from "../hooks/useVisualViewport";
 import { PlatformProvider, type Platform } from "../platform";
+import { visibleChatSession } from "./chat-focus";
 import { notificationTarget } from "./deep-link";
 import { ConnectionBadge, OfflineBanner, ProtocolBanner } from "./indicators";
 import { NavigationContext, createNavigation, useNavigation, type Navigation } from "./navigation";
@@ -48,7 +49,14 @@ function notificationIsOnScreen(n: DaemonNotification, navigation: Navigation): 
     const selection = navigation.selection();
     const target = notificationTarget(n);
     if (!selection || !target) return false;
-    if (target.kind === "session") return selection.kind === "session" && selection.id === target.sessionId;
+    if (target.kind === "session") {
+      const open = selection.kind === "session" && selection.id === target.sessionId;
+      if (!open) return false;
+      // Task completion is shown in the chat strip. A toast is still useful on the Diff or
+      // Terminal segment, where that strip is not visible.
+      if (n.event === "todosCompleted") return visibleChatSession() === target.sessionId;
+      return true;
+    }
     if (target.kind === "room") return selection.kind === "room" && selection.id === target.roomId;
     return false;
   });

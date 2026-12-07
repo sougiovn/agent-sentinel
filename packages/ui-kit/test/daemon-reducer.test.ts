@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { DaemonEvent, RoomDetail, TimelineItem } from "../src/daemon/generated/protocol";
+import type { DaemonEvent, RoomDetail, SessionTodos, TimelineItem } from "../src/daemon/generated/protocol";
 import { isReplayable, reduceDaemonEvent } from "../src/daemon/reducer";
 import { initialDaemonState, type DaemonState } from "../src/daemon/state";
 import { approval, room, roomMessage, session, terminal } from "./fixtures";
@@ -33,18 +33,35 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
     ]);
   },
 
+  session_todos_updated() {
+    const s = initialDaemonState();
+    const todos: SessionTodos = {
+      items: [{ title: "Inspect the code", status: "in_progress" }],
+      total: 1,
+      completed: 0,
+      current: "Inspect the code",
+      finished: false,
+    };
+    reduceDaemonEvent(s, { type: "session_todos_updated", session_id: "a", todos });
+    expect(s.todos.a).toEqual(todos);
+    reduceDaemonEvent(s, { type: "session_todos_updated", session_id: "a", todos: null });
+    expect(s.todos.a).toBeNull();
+  },
+
   session_removed() {
     const s = initialDaemonState();
     s.sessions = [session("a"), session("b")];
     s.timelines.a = [];
     s.loadedSessions.a = true;
     s.approvals.a = [approval("a", "r1")];
+    s.todos.a = null;
     s.queues.a = [];
     reduceDaemonEvent(s, { type: "session_removed", session_id: "a" });
     expect(s.sessions.map((x) => x.id)).toEqual(["b"]);
     expect(s.timelines.a).toBeUndefined();
     expect(s.loadedSessions.a).toBeUndefined();
     expect(s.approvals.a).toBeUndefined();
+    expect(s.todos.a).toBeUndefined();
     expect(s.queues.a).toBeUndefined();
   },
 
@@ -360,6 +377,17 @@ describe("replay after a refresh", () => {
     const events: DaemonEvent[] = [
       { type: "session_updated", session: session("a") },
       { type: "approval_requested", approval: approval("a", "r1") },
+      {
+        type: "session_todos_updated",
+        session_id: "a",
+        todos: {
+          items: [{ title: "Inspect the code", status: "in_progress" }],
+          total: 1,
+          completed: 0,
+          current: "Inspect the code",
+          finished: false,
+        },
+      },
       { type: "terminal_updated", terminal: terminal("t") },
       { type: "room_updated", room: room("r") },
       { type: "session_removed", session_id: "b" },

@@ -3,7 +3,14 @@ import type { JSX } from "@solidjs/web";
 import { usePlatform } from "../platform";
 import { createDaemonConnection, type DaemonConnection } from "./connection";
 import { openEventStream, type EventStream } from "./events";
-import type { PendingApproval, PendingElicitation, QueuedPrompt, SessionSummary, TimelineItem } from "./generated/protocol";
+import type {
+  PendingApproval,
+  PendingElicitation,
+  QueuedPrompt,
+  SessionSummary,
+  SessionTodos,
+  TimelineItem,
+} from "./generated/protocol";
 import { createLocalRecovery, type DaemonLinkState } from "./recovery";
 import { createDaemonStore, type DaemonNotification, type DaemonStore } from "./store";
 
@@ -265,6 +272,7 @@ export interface SessionDetailView {
   timeline: Accessor<TimelineItem[]>;
   approvals: Accessor<PendingApproval[]>;
   elicitations: Accessor<PendingElicitation[]>;
+  todos: Accessor<SessionTodos | null>;
   queue: Accessor<QueuedPrompt[]>;
   /** True until the first detail fetch for the session lands (and not after it failed). */
   loading: Accessor<boolean>;
@@ -293,6 +301,10 @@ export function useSessionDetail(id: Accessor<string | null | undefined>): Sessi
     elicitations: () => {
       const sid = id();
       return sid ? (s.elicitations[sid] ?? []) : [];
+    },
+    todos: () => {
+      const sid = id();
+      return sid ? (s.todos[sid] ?? null) : null;
     },
     queue: () => {
       const sid = id();

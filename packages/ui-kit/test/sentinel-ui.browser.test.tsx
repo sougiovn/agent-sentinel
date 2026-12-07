@@ -122,7 +122,6 @@ const VIEW_MARKERS: Array<[string, string]> = [
   ["tickets", '[data-view-root="tickets"]'],
   ["routines", '[data-view-root="routines"]'],
   ["repos", '[data-view-root="repos"]'],
-  ["agents", "[data-agents-view]"],
   ["settings", "[data-settings-view]"],
 ];
 

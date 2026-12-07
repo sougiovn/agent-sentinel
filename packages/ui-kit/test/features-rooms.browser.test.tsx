@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { createSignal } from "solid-js";
+import "../../../apps/desktop-ui/src/index.css";
 import { CreateRoomOverlay } from "../src/features/rooms/CreateRoomOverlay";
 import { mentionSuggestions, roomTargetHandles } from "../src/features/rooms/mentions";
 import { PromoteRoomOverlay } from "../src/features/rooms/PromoteRoomOverlay";
@@ -104,22 +105,109 @@ describe("room chat", () => {
     }
   });
 
+  test("the room timeline scrolls behind its floating composer", async () => {
+    mountRoom(roomWith(), [botMessage("m1", "architect", "Hello from the architect")]);
+    await roomInput();
+    const surface = $("[data-room-surface]")!;
+    const panel = surface.closest('[data-segment-panel="chat"]') as HTMLElement;
+    const dock = $("[data-composer-dock]", panel)!;
+    const fade = $("[data-composer-fade]", panel)!;
+    const scroll = panel.querySelector(".scroll-touch") as HTMLElement;
+
+    const dockHeight = await waitFor(() => {
+      const h = parseFloat(getComputedStyle(panel).getPropertyValue("--chat-dock-height"));
+      expect(h).toBeGreaterThan(0);
+      return h;
+    });
+
+    const panelRect = panel.getBoundingClientRect();
+    const scrollRect = scroll.getBoundingClientRect();
+    const dockRect = dock.getBoundingClientRect();
+
+    expect(Math.abs(scrollRect.bottom - panelRect.bottom)).toBeLessThan(1);
+    expect(scrollRect.bottom - dockRect.top).toBeCloseTo(dockHeight, 0);
+    expect(getComputedStyle(dock).position).toBe("absolute");
+    expect(getComputedStyle(dock).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(fade.getBoundingClientRect().height).toBeCloseTo(dockHeight, 0);
+    expect(parseFloat(getComputedStyle(scroll).paddingBottom)).toBeGreaterThan(dockHeight);
+  });
+
+  test("the room header floats over the timeline with its own fade", async () => {
+    mountRoom();
+    await roomInput();
+    const chat = $('[data-room-chat="r1"]')!;
+    const header = $("[data-room-header]", chat)!;
+    const content = header.nextElementSibling as HTMLElement;
+    const panel = $('[data-segment-panel="chat"]', content)!;
+    const scroll = panel.querySelector(".scroll-touch") as HTMLElement;
+    const fade = $("[data-header-fade]", content)!;
+    const pill = $("[data-room-title-trigger]", chat)!;
+
+    const headerHeight = await waitFor(() => {
+      const h = parseFloat(getComputedStyle(content).getPropertyValue("--chat-header-height"));
+      expect(h).toBeGreaterThan(0);
+      return h;
+    });
+
+    const chatRect = chat.getBoundingClientRect();
+    const pillRect = pill.getBoundingClientRect();
+    const scrollRect = scroll.getBoundingClientRect();
+
+    expect(getComputedStyle(header).position).toBe("absolute");
+    expect(getComputedStyle(header).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(Math.abs(header.getBoundingClientRect().height - headerHeight)).toBeLessThan(1);
+    expect(Math.abs((pillRect.left + pillRect.right) / 2 - (chatRect.left + chatRect.right) / 2)).toBeLessThan(2);
+    expect(scrollRect.top).toBeCloseTo(chatRect.top, 0);
+    expect(parseFloat(getComputedStyle(scroll).paddingTop)).toBeGreaterThan(headerHeight);
+    expect(fade.getBoundingClientRect().height).toBeCloseTo(headerHeight, 0);
+  });
+
   test("sends the message with the members it @mentions as target_handles", async () => {
     const { requests } = mountRoom();
     const input = await roomInput();
     typeInto(input, "@rust check this, cc @Architect and @nobody (mail me@host.dev)");
-    tap(button("Send", $('[data-room-composer]')!));
+    tap($('[data-room-composer] button[aria-label="Send room message"]')!);
     await waitFor(() => expect(sent("POST", "/api/rooms/r1/messages", requests)).toHaveLength(1));
     const body = sent("POST", "/api/rooms/r1/messages", requests)[0]!.body as Record<string, unknown>;
     expect(body.text).toBe("@rust check this, cc @Architect and @nobody (mail me@host.dev)");
     expect(body.target_handles).toEqual(["rust", "architect"]);
   });
 
+  test("sends text-file attachments with the room message", async () => {
+    const { requests } = mountRoom();
+    const input = await roomInput();
+    const attach = $("[data-room-attach-input]") as HTMLInputElement;
+    const files = new DataTransfer();
+    files.items.add(new File(["room file body"], "notes.md", { type: "text/markdown" }));
+    attach.files = files.files;
+    attach.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const chip = await waitFor(() => {
+      const el = $('[data-room-composer] [data-file-attachment]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(chip.textContent).toContain("notes.md");
+
+    typeInto(input, "check this");
+    tap($('[data-room-composer] button[aria-label="Send room message"]')!);
+    await waitFor(() => expect(sent("POST", "/api/rooms/r1/messages", requests)).toHaveLength(1));
+    const body = sent("POST", "/api/rooms/r1/messages", requests)[0]!.body as {
+      text: string;
+      files: Array<{ name: string; mime_type: string; data_b64: string }>;
+    };
+    expect(body.text).toBe("check this");
+    expect(body.files).toHaveLength(1);
+    expect(body.files[0]!.name).toBe("notes.md");
+    expect(body.files[0]!.mime_type).toBe("text/markdown");
+    expect(atob(body.files[0]!.data_b64)).toBe("room file body");
+  });
+
   test("@all targets every member", async () => {
     const { requests } = mountRoom();
     const input = await roomInput();
     typeInto(input, "@all standup please");
-    tap(button("Send", $('[data-room-composer]')!));
+    tap($('[data-room-composer] button[aria-label="Send room message"]')!);
     await waitFor(() => expect(sent("POST", "/api/rooms/r1/messages", requests)).toHaveLength(1));
     expect((sent("POST", "/api/rooms/r1/messages", requests)[0]!.body as { target_handles: string[] }).target_handles).toEqual([
       "architect",
@@ -144,6 +232,7 @@ describe("room chat", () => {
   test("a quick-mention chip tags the bot", async () => {
     mountRoom();
     const input = await roomInput();
+    typeInto(input, "@");
     tap($('[data-quick-mention="architect"]')!);
     await waitFor(() => expect(input.value).toBe("@architect "));
   });
@@ -156,12 +245,28 @@ describe("room chat", () => {
     await waitFor(() => expect($('[data-reply-banner="m1"]')).not.toBeNull());
     await waitFor(() => expect(input.value).toBe("@architect "));
     typeInto(input, `${input.value}go ahead`);
-    tap(button("Send", $('[data-room-composer]')!));
+    tap($('[data-room-composer] button[aria-label="Send room message"]')!);
     await waitFor(() => expect(sent("POST", "/api/rooms/r1/messages", requests)).toHaveLength(1));
     const body = sent("POST", "/api/rooms/r1/messages", requests)[0]!.body as Record<string, unknown>;
     expect(body.reply_to_msg_id).toBe("m1");
     expect(body.target_handles).toEqual(["architect"]);
     expect($("[data-reply-banner]")).toBeNull();
+  });
+
+  test("a room message shows its text-file attachments", async () => {
+    const message = {
+      ...roomMessage("r1", "m1", "human"),
+      text: "see the notes",
+      files: [{ name: "notes.txt", mime_type: "text/plain", size: 5 }],
+    };
+    mountRoom(roomWith(), [message]);
+    await roomInput();
+    const chip = await waitFor(() => {
+      const el = $('[data-room-message="m1"] [data-file-attachment]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(chip.textContent).toContain("notes.txt");
   });
 
   test("a bot's streamed reply shows live, with its tool call", async () => {
@@ -180,6 +285,22 @@ describe("room chat", () => {
     ws.emit({ type: "room_message_added", room_id: "r1", message: botMessage("m9", "rust", "Done: fixed the lifetimes") });
     await waitFor(() => expect($('[data-room-message="m9"]')).not.toBeNull());
     expect($("[data-room-live-stream]")).toBeNull();
+  });
+
+  test("the room composer swaps its arrow for stop while a bot works", async () => {
+    mountRoom(roomWith({ active_handle: "rust" }));
+    const input = await roomInput();
+    await waitFor(() =>
+      expect($('[data-room-composer] button[aria-label="Stop all room bots"]')).not.toBeNull(),
+    );
+    expect($('[data-room-composer] button[aria-label="Send room message"]')).toBeNull();
+
+    // Typing brings the arrow back so the message can be sent.
+    typeInto(input, "one more thing");
+    await waitFor(() =>
+      expect($('[data-room-composer] button[aria-label="Send room message"]')).not.toBeNull(),
+    );
+    expect($('[data-room-composer] button[aria-label="Stop all room bots"]')).toBeNull();
   });
 
   test("a paused hand-off offers Continue, which resumes it", async () => {

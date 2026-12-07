@@ -46,11 +46,19 @@ describe("daemon state", () => {
       approvals: [approval("a", "r1")],
       elicitations: [],
       queued_prompts: [],
+      todos: {
+        items: [{ title: "Inspect the code", status: "in_progress" }],
+        total: 1,
+        completed: 0,
+        current: "Inspect the code",
+        finished: false,
+      },
     });
     expect(s.sessions).toHaveLength(1);
     expect(s.loadedSessions.a).toBe(true);
     expect(s.timelines.a).toHaveLength(1);
     expect(s.approvals.a).toHaveLength(1);
+    expect(s.todos.a?.current).toBe("Inspect the code");
     expect(s.queues.a).toEqual([]);
   });
 

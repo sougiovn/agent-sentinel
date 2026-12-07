@@ -3,6 +3,7 @@ import arrowLeft from "@phosphor-icons/core/assets/regular/arrow-left.svg?raw";
 import arrowRight from "@phosphor-icons/core/assets/regular/arrow-right.svg?raw";
 import arrowSquareOut from "@phosphor-icons/core/assets/regular/arrow-square-out.svg?raw";
 import arrowUUpLeft from "@phosphor-icons/core/assets/regular/arrow-u-up-left.svg?raw";
+import arrowUp from "@phosphor-icons/core/assets/regular/arrow-up.svg?raw";
 import arrowsClockwise from "@phosphor-icons/core/assets/regular/arrows-clockwise.svg?raw";
 import caretDown from "@phosphor-icons/core/assets/regular/caret-down.svg?raw";
 import caretRight from "@phosphor-icons/core/assets/regular/caret-right.svg?raw";
@@ -11,6 +12,7 @@ import check from "@phosphor-icons/core/assets/regular/check.svg?raw";
 import clockCountdown from "@phosphor-icons/core/assets/regular/clock-countdown.svg?raw";
 import command from "@phosphor-icons/core/assets/regular/command.svg?raw";
 import fastForward from "@phosphor-icons/core/assets/regular/fast-forward.svg?raw";
+import file from "@phosphor-icons/core/assets/regular/file.svg?raw";
 import folders from "@phosphor-icons/core/assets/regular/folders.svg?raw";
 import gearSix from "@phosphor-icons/core/assets/regular/gear-six.svg?raw";
 import gitBranch from "@phosphor-icons/core/assets/regular/git-branch.svg?raw";
@@ -38,6 +40,7 @@ const ICONS = {
   "arrow-right": arrowRight,
   "arrow-square-out": arrowSquareOut,
   "arrow-u-up-left": arrowUUpLeft,
+  "arrow-up": arrowUp,
   "arrows-clockwise": arrowsClockwise,
   "caret-down": caretDown,
   "caret-right": caretRight,
@@ -46,6 +49,7 @@ const ICONS = {
   "clock-countdown": clockCountdown,
   command,
   "fast-forward": fastForward,
+  file,
   folders,
   "gear-six": gearSix,
   "git-branch": gitBranch,

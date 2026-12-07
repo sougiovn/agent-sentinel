@@ -8,7 +8,7 @@ import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/gener
 import { upsertSession } from "../../daemon/state";
 import { usePlatform } from "../../platform";
 import { useFeatures } from "../context";
-import { useSessionControls } from "./StatusLine";
+import { useSessionControls } from "./useSessionControls";
 import {
   agentShortName,
   contextUsagePercent,
@@ -65,7 +65,7 @@ export function DrawerTriggerButton(props: { percent: number | null; onClick: ()
       aria-label={label()}
       title={label()}
       data-session-drawer-trigger="true"
-      class="relative flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-zinc-800/90 text-foreground transition-colors hover:bg-zinc-700 active:bg-zinc-700"
+      class="relative flex h-full w-full shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-zinc-800/90 text-foreground shadow-2xl backdrop-blur-sm transition-colors hover:bg-zinc-700 active:bg-zinc-700"
     >
       <svg viewBox="0 0 36 36" class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
         <circle cx="18" cy="18" r={radius} fill="none" stroke="rgba(255, 255, 255, 0.16)" stroke-width="1.8" />

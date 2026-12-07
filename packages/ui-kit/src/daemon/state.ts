@@ -12,6 +12,7 @@ import type {
   RoutineListEntry,
   SessionDetail,
   SessionSummary,
+  SessionTodos,
   TerminalSummary,
   TicketRow,
   TimelineItem,
@@ -44,6 +45,8 @@ export interface DaemonState {
   queues: Record<string, QueuedPrompt[]>;
   approvals: Record<string, PendingApproval[]>;
   elicitations: Record<string, PendingElicitation[]>;
+  /** Daemon-normalized task lists, one per session; `null` when the agent has none. */
+  todos: Record<string, SessionTodos | null>;
   terminals: TerminalSummary[];
   prs: PrListEntry[];
   tickets: TicketRow[];
@@ -67,6 +70,7 @@ export function initialDaemonState(): DaemonState {
     queues: {},
     approvals: {},
     elicitations: {},
+    todos: {},
     terminals: [],
     prs: [],
     tickets: [],
@@ -139,6 +143,7 @@ export function removeSession(s: DaemonState, sessionId: string): void {
   delete s.loadedSessions[sessionId];
   delete s.approvals[sessionId];
   delete s.elicitations[sessionId];
+  delete s.todos[sessionId];
   delete s.queues[sessionId];
 }
 
@@ -149,6 +154,7 @@ export function applySessionDetail(s: DaemonState, detail: SessionDetail): void 
   s.loadedSessions[sid] = true;
   s.approvals[sid] = detail.approvals;
   s.elicitations[sid] = detail.elicitations ?? [];
+  s.todos[sid] = detail.todos ?? null;
   s.queues[sid] = detail.queued_prompts ?? [];
 }
 

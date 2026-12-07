@@ -2,14 +2,21 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
-import type { PendingApproval, PendingElicitation, SessionSummary, TimelineItem } from "../src/daemon/generated/protocol";
+import type {
+  PendingApproval,
+  PendingElicitation,
+  SessionSummary,
+  SessionTodos,
+  TimelineItem,
+} from "../src/daemon/generated/protocol";
 import { approvalsShellView } from "../src/features/approvals/Approvals";
 import type { FeatureSlots } from "../src/features/context";
 import { SentinelFeatures } from "../src/features/SentinelFeatures";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
 import { isApplePlatform } from "../src/lib/device";
 import type { Platform } from "../src/platform";
-import { FakeWebSocket, fakeConnection, fakePlatform, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
+import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
+import { FakeWebSocket, fakeConnection, fakePlatform, fakeStatus, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
 import { agentCatalog, approval, session } from "./fixtures";
 
 // The suite runs once per viewport instance in vitest.config.ts.
@@ -279,7 +286,9 @@ describe("chat", () => {
 
     typeInto($("[data-prompt-input]", chat) as HTMLTextAreaElement, "  fix the tests  ");
     // The session is running, so the prompt is queued behind the current turn.
-    button("Queue", chat).click();
+    const queue = $('button[aria-label="Queue prompt"]', chat) as HTMLButtonElement;
+    expect(queue.querySelector('[data-phosphor-icon="arrow-up"]')).not.toBeNull();
+    queue.click();
 
     await vi.waitFor(() => expect(sent("POST", "/api/sessions/s1/prompt")).toHaveLength(1));
     const body = sent("POST", "/api/sessions/s1/prompt")[0]!.body as { text: string; images: Array<{ mime_type: string; data_b64: string }> };
@@ -298,6 +307,116 @@ describe("chat", () => {
     expect($('[data-queued-prompt="q1"]', chat)?.textContent).toContain("fix the tests");
   });
 
+  test("the composer's single action button flips between send and stop", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "POST" && req.path === "/api/sessions/s1/prompt"
+          ? { ok: true, queued: true, queue_id: "q1", queued_prompts: 1 }
+          : undefined,
+    });
+    const chat = await chatFor("s1");
+    const input = $("[data-prompt-input]", chat) as HTMLTextAreaElement;
+
+    // Running, empty and unfocused: only the stop button.
+    expect($('button[aria-label="Stop current turn"]', chat)).not.toBeNull();
+    expect($('button[aria-label="Queue prompt"]', chat)).toBeNull();
+
+    // Focusing the box brings the arrow back, disabled until there is a draft.
+    input.focus();
+    flush();
+    const arrow = $('button[aria-label="Queue prompt"]', chat) as HTMLButtonElement;
+    expect(arrow).not.toBeNull();
+    expect(arrow.disabled).toBe(true);
+
+    // A draft keeps the arrow even when the box loses focus.
+    typeInto(input, "next question");
+    expect(arrow.disabled).toBe(false);
+    input.blur();
+    flush();
+    expect($('button[aria-label="Stop current turn"]', chat)).toBeNull();
+
+    // Sending clears the draft (and releases the box), so stop takes over again.
+    input.focus();
+    flush();
+    tap(arrow);
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions/s1/prompt")).toHaveLength(1));
+    await vi.waitFor(() => expect($('button[aria-label="Stop current turn"]', chat)).not.toBeNull());
+    expect($('button[aria-label="Queue prompt"]', chat)).toBeNull();
+    expect(document.activeElement).not.toBe(input);
+
+    tap($('button[aria-label="Stop current turn"]', chat)!);
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions/s1/cancel")).toHaveLength(1));
+  });
+
+  test("attaching a text file shows a chip and sends its contents", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "POST" && req.path === "/api/sessions/s1/prompt"
+          ? { ok: true, queued: true, queue_id: "q1", queued_prompts: 1 }
+          : undefined,
+    });
+    const chat = await chatFor("s1");
+    expect($("[data-composer-surface]", chat)?.className).toContain("rounded-[28px]");
+    expect($('button[aria-label="Attach image or text file"] [data-phosphor-icon="plus"]', chat)).not.toBeNull();
+
+    const input = $('input[type="file"][data-attach-input]', chat) as HTMLInputElement;
+    const files = new DataTransfer();
+    files.items.add(new File(["hello from a file"], "notes.txt", { type: "text/plain" }));
+    input.files = files.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+
+    const chip = await vi.waitFor(() => {
+      const el = $("[data-file-attachment]", chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(chip.textContent).toContain("notes.txt");
+    expect(chip.textContent).toContain("17 B");
+
+    typeInto($("[data-prompt-input]", chat) as HTMLTextAreaElement, "summarize");
+    const queue = $('button[aria-label="Queue prompt"]', chat) as HTMLButtonElement;
+    queue.click();
+
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions/s1/prompt")).toHaveLength(1));
+    const body = sent("POST", "/api/sessions/s1/prompt")[0]!.body as {
+      text: string;
+      files: Array<{ name: string; mime_type: string; size: number; data_b64: string }>;
+    };
+    expect(body.text).toBe("summarize");
+    expect(body.files).toHaveLength(1);
+    expect(body.files[0]!.name).toBe("notes.txt");
+    expect(body.files[0]!.mime_type).toBe("text/plain");
+    expect(body.files[0]!.size).toBe(17);
+    expect(atob(body.files[0]!.data_b64)).toBe("hello from a file");
+  });
+
+  test("a user message shows attached text files", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      timeline: [
+        {
+          type: "user_message",
+          id: "u1",
+          text: "check this",
+          files: [{ name: "notes.txt", mime_type: "text/plain", size: 5 }],
+          ts_ms: 1,
+        },
+      ],
+    });
+    const chat = await chatFor("s1");
+    const chip = await vi.waitFor(() => {
+      const el = $('[data-timeline="user_message"] [data-file-attachment]', chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(chip.textContent).toContain("notes.txt");
+  });
+
   test("the queued prompt's back arrow returns it to the composer", async () => {
     history.replaceState(null, "", "#/session/s1");
     mount({
@@ -308,7 +427,22 @@ describe("chat", () => {
             session: SESSIONS.find((s) => s.id === "s1"),
             timeline: [],
             approvals: [],
-            queued_prompts: [{ id: "q1", text: "fix the tests", images: [], created_at_ms: 1 }],
+            queued_prompts: [
+              {
+                id: "q1",
+                text: "fix the tests",
+                images: [],
+                files: [
+                  {
+                    data_b64: btoa("file body"),
+                    mime_type: "text/plain",
+                    name: "notes.txt",
+                    size: 9,
+                  },
+                ],
+                created_at_ms: 1,
+              },
+            ],
           };
         }
         if (req.method === "DELETE" && req.path === "/api/sessions/s1/queue/q1") {
@@ -328,11 +462,13 @@ describe("chat", () => {
     expect(
       $('[data-queued-prompt="q1"] button[aria-label="Remove queued prompt"] [data-phosphor-icon="x"]', chat),
     ).not.toBeNull();
+    expect($('[data-queued-prompt="q1"] [data-file-attachment]', chat)?.textContent).toContain("notes.txt");
 
     tap(edit);
     await vi.waitFor(() =>
       expect(($("[data-prompt-input]", chat) as HTMLTextAreaElement).value).toBe("fix the tests"),
     );
+    expect($('[data-composer-surface] [data-file-attachment]', chat)?.textContent).toContain("notes.txt");
     expect(sent("DELETE", "/api/sessions/s1/queue/q1")).toHaveLength(1);
   });
 
@@ -888,6 +1024,107 @@ describe("questions", () => {
   });
 });
 
+describe("todo strip", () => {
+  const active: SessionTodos = {
+    items: [
+      { title: "Inspect the code", status: "completed" },
+      { title: "Make the change", status: "in_progress" },
+      { title: "Run the tests", status: "pending" },
+    ],
+    total: 3,
+    completed: 1,
+    current: "Make the change",
+    finished: false,
+  };
+
+  test("shows the current item and expands the checklist", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({ sessions: SESSIONS, todos: active });
+    const chat = await chatFor("s1");
+    const strip = await vi.waitFor(() => {
+      const el = $("[data-todo-strip]", chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(strip.textContent).toContain("1/3");
+    expect(strip.textContent).toContain("Now: Make the change");
+    expect($$("[data-todo-item]", strip)).toHaveLength(0);
+
+    tap($("[data-todo-toggle]", strip)!);
+    expect($$("[data-todo-item]", strip)).toHaveLength(3);
+    expect($('[data-todo-status="in_progress"]', strip)).not.toBeNull();
+    expect($('[data-todo-status="pending"]', strip)).not.toBeNull();
+  });
+
+  test("keeps a fresh completion visible and marks it done", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      todos: {
+        items: [
+          { title: "Inspect the code", status: "completed" },
+          { title: "Make the change", status: "completed" },
+          { title: "Run the tests", status: "completed" },
+        ],
+        total: 3,
+        completed: 3,
+        finished: true,
+        completed_at_ms: Date.now(),
+      },
+    });
+    const chat = await chatFor("s1");
+    const strip = await vi.waitFor(() => {
+      const el = $("[data-todo-strip]", chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(strip.textContent).toContain("All tasks done");
+    expect(strip.textContent).toContain("3/3");
+  });
+
+  test("hides a completion once its five-second window has passed", async () => {
+    history.replaceState(null, "", "#/session/s1");
+    mount({
+      sessions: SESSIONS,
+      todos: {
+        items: [{ title: "Inspect the code", status: "completed" }],
+        total: 1,
+        completed: 1,
+        finished: true,
+        completed_at_ms: Date.now() - 5_001,
+      },
+    });
+    const chat = await chatFor("s1");
+    expect($("[data-todo-strip]", chat)).toBeNull();
+  });
+
+  test("toasts a finished task list when the chat segment is not visible", async () => {
+    if (!wide) return;
+    history.replaceState(null, "", "#/session/s1");
+    mount({ sessions: SESSIONS });
+    const chat = await chatFor("s1");
+    const ws = await openStream();
+    const notify = () =>
+      ws.emit({
+        type: "notification",
+        event: "todosCompleted",
+        title: "Tasks done",
+        body: "All 3 tasks done",
+        session_id: "s1",
+        url: null,
+        link: "session/s1",
+      });
+
+    notify();
+    await new Promise((r) => setTimeout(r, 50));
+    expect($("[data-toast]")).toBeNull();
+
+    tap($('[data-segment-tab="diff"]', chat)!);
+    notify();
+    await vi.waitFor(() => expect($("[data-toast]")?.textContent).toContain("Tasks done"));
+  });
+});
+
 describe("new session", () => {
   test("the overlay creates a session and opens it", async () => {
     const created = session("s9", { title: "Fresh", cwd: "/work/new", agent: "codex", updated_at_ms: 999 });
@@ -897,7 +1134,14 @@ describe("new session", () => {
         agentCatalog("claude", { sonnet: ["low", "high"] }),
         agentCatalog("codex", { "gpt-5": ["minimal", "high"], "gpt-5-mini": [] }, { modes: [{ value: "read-only", name: "Read Only" }, { value: "auto", name: "Auto" }], default_mode: "auto" }),
       ],
-      handle: (req) => (req.method === "POST" && req.path === "/api/sessions" ? created : undefined),
+      handle: (req) => {
+        if (req.method === "POST" && req.path === "/api/sessions") return created;
+        // The real daemon has the new session; the fake's list does not, so answer its detail too.
+        if (req.method === "GET" && req.path === `/api/sessions/${created.id}`) {
+          return { session: created, timeline: [], approvals: [], elicitations: [], queued_prompts: [] };
+        }
+        return undefined;
+      },
     });
     await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
 
@@ -944,5 +1188,122 @@ describe("new session", () => {
     await chatFor("s9");
     expect(location.hash).toBe("#/session/s9");
     await vi.waitFor(() => expect($("[data-new-session]")).toBeNull());
+  });
+
+  test("each agent starts from its configured model and effort defaults", async () => {
+    mount({
+      sessions: SESSIONS,
+      catalogs: [
+        agentCatalog("claude", { sonnet: ["low", "high"] }),
+        agentCatalog("codex", { "gpt-5": ["minimal", "high"] }),
+      ],
+      handle: (req) =>
+        req.method === "GET" && req.path === "/api/config"
+          ? {
+              agents: {
+                claude: { command: "claude", args: [], model: "sonnet", effort: "high" },
+                codex: { command: "codex", args: [], model: "gpt-5", effort: "minimal" },
+              },
+            }
+          : undefined,
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    await vi.waitFor(() => expect(($("#new-session-model", form) as HTMLSelectElement).value).toBe("sonnet"));
+    expect(($("#new-session-effort", form) as HTMLSelectElement).value).toBe("high");
+
+    tap($('[data-agent="codex"]', form)!);
+    expect(($("#new-session-model", form) as HTMLSelectElement).value).toBe("gpt-5");
+    expect(($("#new-session-effort", form) as HTMLSelectElement).value).toBe("minimal");
+  });
+
+  test("the configured default agent is preselected", async () => {
+    mount({
+      sessions: SESSIONS,
+      catalogs: [agentCatalog("codex", { "gpt-5": ["minimal"] })],
+      handle: (req) =>
+        req.method === "GET" && req.path === "/api/config"
+          ? {
+              defaultAgent: "codex",
+              agents: { codex: { command: "codex", args: [], model: "gpt-5", effort: "minimal" } },
+            }
+          : undefined,
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect($('[data-agent="codex"]', form)?.getAttribute("aria-pressed")).toBe("true"));
+    expect(($("#new-session-model", form) as HTMLSelectElement).value).toBe("gpt-5");
+    expect(($("#new-session-effort", form) as HTMLSelectElement).value).toBe("minimal");
+  });
+
+  test("only ready agents are offered", async () => {
+    mount({
+      sessions: SESSIONS,
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/status") {
+          return {
+            ...fakeStatus(PROTOCOL_VERSION),
+            available_agents: [
+              { agent: "claude", command: "claude", available: false, acp_supported: true },
+              { agent: "codex", command: "codex", available: true, acp_supported: true },
+              { agent: "agy", command: "agy", available: false, acp_supported: true },
+              { agent: "opencode", command: "opencode", available: true, acp_supported: true },
+            ],
+          };
+        }
+        // The configured default isn't ready, so the form should fall back to the first ready one.
+        if (req.method === "GET" && req.path === "/api/config") return { defaultAgent: "claude" };
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() =>
+      expect($$('[data-agent]', form).map((el) => el.dataset.agent)).toEqual(["codex", "opencode"]),
+    );
+    expect($('[data-agent="codex"]', form)!.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  test("with no ready agents, says where to configure one", async () => {
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "GET" && req.path === "/api/status"
+          ? {
+              ...fakeStatus(PROTOCOL_VERSION),
+              available_agents: [
+                { agent: "claude", command: "claude", available: false, acp_supported: true },
+                { agent: "codex", command: "codex", available: false, acp_supported: true },
+                { agent: "agy", command: "agy", available: false, acp_supported: true },
+                { agent: "opencode", command: "opencode", available: false, acp_supported: true },
+              ],
+            }
+          : undefined,
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect(form.textContent).toContain("No agents are ready"));
+    expect(button("Start ACP session").disabled).toBe(true);
   });
 });

@@ -1,4 +1,5 @@
 import { For, Show, createSignal } from "solid-js";
+import { PromptFileChips } from "../../components/PromptFileChips";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import type { LiveRoomBotStream } from "../../daemon/state";
 import type { RoomMemberSummary, RoomMessage } from "../../daemon/generated/protocol";
@@ -186,6 +187,10 @@ export function RoomMessageBubble(props: {
                 )}
               </For>
             </div>
+          </Show>
+
+          <Show when={(props.message.files?.length ?? 0) > 0}>
+            <PromptFileChips files={props.message.files ?? []} class="pt-0.5" />
           </Show>
 
           <Show when={props.message.text.trim().length > 0}>

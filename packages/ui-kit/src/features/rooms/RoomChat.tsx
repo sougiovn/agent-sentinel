@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton, type ButtonVariant } from "../../components/primitives";
@@ -49,10 +49,10 @@ function BackButton(props: { onClick: () => void; label: string }) {
     <button
       type="button"
       onClick={() => props.onClick()}
-      class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-foreground hover:bg-accent active:bg-accent"
+      class="flex h-full w-full shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full border border-border bg-card/95 text-foreground shadow-2xl backdrop-blur-sm hover:bg-card active:bg-accent"
       aria-label={props.label}
     >
-      <PhosphorIcon name="arrow-left" class="h-4 w-4" />
+      <PhosphorIcon name="arrow-left" class="h-5 w-5" />
     </button>
   );
 }
@@ -125,14 +125,27 @@ export function RoomChat(props: {
     <Show
       when={room.room()}
       fallback={
-        <div data-room-chat={props.roomId} class="flex h-full min-h-0 flex-col bg-background">
-          <header class="safe-top flex shrink-0 items-center gap-2 border-b border-border bg-card px-2.5 py-2">
-            <Show when={props.onBack}>
-              <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
-            </Show>
-            <span class="text-sm font-semibold text-muted-foreground">Room</span>
+        <div data-room-chat={props.roomId} class="relative flex h-full min-h-0 flex-col bg-background">
+          <header
+            class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2.5 pb-1"
+            style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
+          >
+            <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+              <Show when={props.onBack}>
+                <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
+              </Show>
+            </div>
+            <div class="flex min-w-0 flex-1 justify-center">
+              <div class="flex h-[52px] w-full max-w-md items-center justify-center rounded-full border border-border bg-card/95 px-4 shadow-2xl backdrop-blur-sm">
+                <span class="text-sm font-semibold text-muted-foreground">Room</span>
+              </div>
+            </div>
+            <div class="h-[52px] w-[52px] shrink-0" />
           </header>
-          <div class="flex-1 px-3 py-3">
+          <div
+            class="flex-1 px-3 pb-3"
+            style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 4.5rem)" }}
+          >
             <ChatTimelineSkeleton />
           </div>
         </div>
@@ -169,7 +182,11 @@ function LoadedRoomChat(props: {
   const [pinned, setPinned] = createSignal(true);
   const [creatingTerm, setCreatingTerm] = createSignal(false);
   const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
+  const [dockHeight, setDockHeight] = createSignal(0);
+  const [headerHeight, setHeaderHeight] = createSignal(0);
   let scrollEl: HTMLDivElement | undefined;
+  let dockEl: HTMLDivElement | undefined;
+  let headerEl: HTMLElement | undefined;
 
   const room = () => props.room;
   const messages = createMemo(() => props.detail.detail()?.messages ?? []);
@@ -238,6 +255,24 @@ function LoadedRoomChat(props: {
     },
   );
 
+  onSettled(() => {
+    if (!dockEl || typeof ResizeObserver === "undefined") return;
+    const measure = () => setDockHeight(Math.ceil(dockEl!.getBoundingClientRect().height));
+    const ro = new ResizeObserver(measure);
+    ro.observe(dockEl);
+    measure();
+    return () => ro.disconnect();
+  });
+
+  onSettled(() => {
+    if (!headerEl || typeof ResizeObserver === "undefined") return;
+    const measure = () => setHeaderHeight(Math.ceil(headerEl!.getBoundingClientRect().height));
+    const ro = new ResizeObserver(measure);
+    ro.observe(headerEl);
+    measure();
+    return () => ro.disconnect();
+  });
+
   function jumpTo(msgId: string) {
     document.getElementById(`room-msg-${msgId}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
   }
@@ -267,89 +302,101 @@ function LoadedRoomChat(props: {
     room().active_handle ? "bg-sky-400 animate-pulse" : room().paused ? "bg-amber-400" : "bg-emerald-400";
 
   return (
-    <div data-room-chat={room().id} class="flex h-full min-h-0 flex-col bg-background">
-      <header class="safe-top shrink-0 border-b border-border bg-card">
-        <div class="flex items-center gap-2 px-2.5 py-2">
-          <Show when={props.onBack || segment() !== "chat"}>
-            <BackButton
-              onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
-              label={segment() === "chat" ? "Back to sessions" : "Back to room"}
-            />
-          </Show>
-          <button
-            type="button"
-            onClick={() => openInfo()}
-            data-room-title-trigger=""
-            aria-label="Open room members and settings"
-            class="group min-w-0 flex-1 cursor-pointer touch-manipulation rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-accent/50 active:bg-accent/70"
-          >
-            <div class="flex min-w-0 items-center gap-1.5">
-              <span class={`h-2 w-2 shrink-0 rounded-full ${statusDot()}`} />
-              <h1 class="truncate text-sm font-semibold text-foreground">{roomTitle(room())}</h1>
-              <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
-            </div>
-            <div class="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-              <span class="shrink-0">
-                {room().members.length} bot{room().members.length === 1 ? "" : "s"}
-              </span>
-              <span class="shrink-0">·</span>
-              <Show when={room().active_handle} fallback={<span class="truncate">{room().paused ? "paused" : "serial"}</span>}>
-                {(h) => <span class="truncate font-mono text-sky-400">@{h()} running</span>}
-              </Show>
-              <Show when={room().worktree_branch}>
-                {(branch) => (
-                  <span class="hidden truncate font-mono text-sky-300 lg:inline">
-                    · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
-                  </span>
-                )}
-              </Show>
-            </div>
-          </button>
+    <div data-room-chat={room().id} class="relative flex h-full min-h-0 flex-col bg-background">
+      <header
+        ref={headerEl}
+        data-room-header=""
+        class="pointer-events-none absolute inset-x-0 top-0 z-20 flex flex-col gap-1.5 px-2.5 pb-1"
+        style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
+      >
+        <div class="flex items-stretch gap-2">
+          <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+            <Show when={props.onBack || segment() !== "chat"}>
+              <BackButton
+                onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
+                label={segment() === "chat" ? "Back to sessions" : "Back to room"}
+              />
+            </Show>
+          </div>
 
-          <Show when={bp.isWide()}>
-            <div role="tablist" aria-label="Room pane" class="inline-flex items-center rounded-md border border-border bg-background p-0.5">
-              <For each={SEGMENTS}>
-                {(seg) => (
-                  <button
-                    type="button"
-                    role="tab"
-                    data-segment-tab={seg.id}
-                    aria-selected={segment() === seg.id ? "true" : "false"}
-                    onClick={() => selectSegment(seg.id)}
-                    class={[
-                      "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
-                      segment() === seg.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-                    ].join(" ")}
-                  >
-                    {seg.label}
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
-          <DrawerTriggerButton percent={null} onClick={() => setDrawerOpen(true)} />
-        </div>
-
-        <Show when={segment() !== "chat" && !bp.isWide()}>
-          <div data-subview-banner={segment()} class="flex items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-3 py-1.5">
-            <div class="flex items-center gap-1.5 text-xs font-medium text-zinc-200">
-              <PhosphorIcon name={segment() === "diff" ? "git-diff" : "terminal-window"} class="h-3.5 w-3.5 text-emerald-400" />
-              <span>{segment() === "diff" ? "Diff" : "Terminal"}</span>
-            </div>
+          <div class="flex min-w-0 flex-1 justify-center">
             <button
               type="button"
-              data-back-to-chat=""
-              onClick={() => selectSegment("chat")}
-              class="cursor-pointer touch-manipulation rounded-md border border-border bg-secondary px-2.5 py-1 text-[11px] font-semibold text-foreground active:bg-accent"
+              onClick={() => openInfo()}
+              data-room-title-trigger=""
+              aria-label="Open room members and settings"
+              class="pointer-events-auto flex h-[52px] w-full max-w-md min-w-0 cursor-pointer touch-manipulation flex-col items-center justify-center rounded-full border border-border bg-card/95 px-4 text-center shadow-2xl backdrop-blur-sm transition-colors hover:bg-card active:bg-accent"
             >
-              Back to room
+              <div class="flex max-w-full min-w-0 items-center justify-center gap-1.5">
+                <span class={`h-2 w-2 shrink-0 rounded-full ${statusDot()}`} />
+                <h1 class="truncate text-sm font-semibold text-foreground">{roomTitle(room())}</h1>
+                <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
+              </div>
+              <div class="mt-0.5 flex max-w-full min-w-0 items-center justify-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+                <Show when={!bp.isWide() && segment() !== "chat"}>
+                  <span class="shrink-0 font-medium text-zinc-200">{segment() === "diff" ? "Diff" : "Terminal"}</span>
+                  <span class="shrink-0">·</span>
+                </Show>
+                <span class="shrink-0">
+                  {room().members.length} bot{room().members.length === 1 ? "" : "s"}
+                </span>
+                <span class="shrink-0">·</span>
+                <Show when={room().active_handle} fallback={<span class="truncate">{room().paused ? "paused" : "serial"}</span>}>
+                  {(h) => <span class="truncate font-mono text-sky-400">@{h()} running</span>}
+                </Show>
+                <Show when={room().worktree_branch}>
+                  {(branch) => (
+                    <span class="hidden truncate font-mono text-sky-300 lg:inline">
+                      · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
+                    </span>
+                  )}
+                </Show>
+              </div>
             </button>
+          </div>
+
+          <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+            <DrawerTriggerButton percent={null} onClick={() => setDrawerOpen(true)} />
+          </div>
+        </div>
+
+        <Show when={bp.isWide()}>
+          <div
+            role="tablist"
+            aria-label="Room pane"
+            class="pointer-events-auto mx-auto inline-flex items-center rounded-full border border-border bg-card/95 p-0.5 shadow-lg backdrop-blur-sm"
+          >
+            <For each={SEGMENTS}>
+              {(seg) => (
+                <button
+                  type="button"
+                  role="tab"
+                  data-segment-tab={seg.id}
+                  aria-selected={segment() === seg.id ? "true" : "false"}
+                  onClick={() => selectSegment(seg.id)}
+                  class={[
+                    "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
+                    segment() === seg.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+                  ].join(" ")}
+                >
+                  {seg.label}
+                </button>
+              )}
+            </For>
           </div>
         </Show>
       </header>
 
-      <div class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-        <div data-segment-panel="chat" aria-hidden={segment() !== "chat" ? "true" : undefined} class={panelClass("chat")}>
+      <div
+        class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+        style={{ "--chat-header-height": `${headerHeight()}px` }}
+      >
+        <div
+          data-segment-panel="chat"
+          aria-hidden={segment() !== "chat" ? "true" : undefined}
+          class={panelClass("chat")}
+          style={{ "--chat-dock-height": `${dockHeight()}px` }}
+        >
           <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <div
               ref={scrollEl}
@@ -357,6 +404,10 @@ function LoadedRoomChat(props: {
                 if (scrollEl) setPinned(scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 72);
               }}
               class="scroll-touch min-h-0 flex-1 overflow-y-auto px-3 py-3"
+              style={{
+                "padding-top": "calc(var(--chat-header-height, 0px) + 0.75rem)",
+                "padding-bottom": "calc(var(--chat-dock-height, 0px) + 0.75rem)",
+              }}
             >
               <div data-room-log="" class="mx-auto max-w-4xl space-y-3">
                 <Show
@@ -448,55 +499,79 @@ function LoadedRoomChat(props: {
               <button
                 type="button"
                 onClick={() => scrollToBottom(true)}
-                class="absolute bottom-3 right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
+                style={{ bottom: "calc(var(--chat-dock-height, 0px) + 0.75rem)" }}
+                class="absolute right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
               >
                 <PhosphorIcon name="arrow-down" class="mr-1 inline h-3 w-3" /> Latest
               </button>
             </Show>
           </div>
 
-          <Show when={approvals().length > 0}>
-            <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
-              <div class="mx-auto w-full max-w-4xl space-y-2">
-                <For each={approvals()} keyed={(a) => a.request_id}>
-                  {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
-                </For>
-              </div>
-            </div>
-          </Show>
-
-          <Show
-            keyed
-            when={elicitations()[0] ?? null}
-            fallback={
-              <RoomComposer
-                room={room()}
-                replyTo={replyTo()}
-                onCancelReply={() => setReplyTo(null)}
-                onOpenImage={setLightboxUrl}
-                onSend={() => {
-                  setPinned(true);
-                  queueMicrotask(() => scrollToBottom(true));
-                }}
-              />
-            }
+          <div
+            data-composer-fade=""
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-x-0 bottom-0 z-10"
+            style={{ height: "var(--chat-dock-height, 0px)" }}
           >
-            {(elicitation) => (
-              <div class="shrink-0 border-t border-sky-500/30 bg-background/95 px-3 py-2">
-                <div class="mx-auto w-full max-w-4xl">
-                  <ElicitationCard elicitation={elicitation} />
-                  <Show when={elicitations().length > 1}>
-                    <div class="mt-1 text-center text-[11px] text-muted-foreground">
-                      {elicitations().length - 1} more question{elicitations().length - 1 === 1 ? "" : "s"} waiting
-                    </div>
-                  </Show>
+            <div
+              class="absolute inset-0 backdrop-blur-[6px]"
+              style={{
+                "mask-image": "linear-gradient(to bottom, transparent 0%, black 70%, black 100%)",
+                "-webkit-mask-image": "linear-gradient(to bottom, transparent 0%, black 70%, black 100%)",
+              }}
+            />
+            <div class="absolute inset-0 bg-gradient-to-b from-transparent via-background/70 to-background" />
+          </div>
+
+          <div ref={dockEl} data-composer-dock="" class="absolute inset-x-0 bottom-0 z-20 flex flex-col">
+            <Show when={approvals().length > 0}>
+              <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
+                <div class="mx-auto w-full max-w-4xl space-y-2">
+                  <For each={approvals()} keyed={(a) => a.request_id}>
+                    {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
+                  </For>
                 </div>
               </div>
-            )}
-          </Show>
+            </Show>
+
+            <Show
+              keyed
+              when={elicitations()[0] ?? null}
+              fallback={
+                <RoomComposer
+                  room={room()}
+                  replyTo={replyTo()}
+                  onCancelReply={() => setReplyTo(null)}
+                  onOpenImage={setLightboxUrl}
+                  onSend={() => {
+                    setPinned(true);
+                    queueMicrotask(() => scrollToBottom(true));
+                  }}
+                />
+              }
+            >
+              {(elicitation) => (
+                <div class="shrink-0 border-t border-sky-500/30 bg-background/95 px-3 py-2">
+                  <div class="mx-auto w-full max-w-4xl">
+                    <ElicitationCard elicitation={elicitation} />
+                    <Show when={elicitations().length > 1}>
+                      <div class="mt-1 text-center text-[11px] text-muted-foreground">
+                        {elicitations().length - 1} more question{elicitations().length - 1 === 1 ? "" : "s"} waiting
+                      </div>
+                    </Show>
+                  </div>
+                </div>
+              )}
+            </Show>
+          </div>
         </div>
 
-        <div data-segment-panel="diff" aria-hidden={segment() !== "diff" ? "true" : undefined} class={panelClass("diff")}>
+        <div
+          data-segment-panel="diff"
+          aria-hidden={segment() !== "diff" ? "true" : undefined}
+          class={panelClass("diff")}
+          style={{ "padding-top": "var(--chat-header-height, 0px)" }}
+        >
           <Show when={diffMounted()}>
             {slots.renderDiff({
               get session() {
@@ -511,7 +586,12 @@ function LoadedRoomChat(props: {
         </div>
 
         {/* Kept mounted after the first visit so the PTY stays attached. */}
-        <div data-segment-panel="term" aria-hidden={segment() !== "term" ? "true" : undefined} class={panelClass("term")}>
+        <div
+          data-segment-panel="term"
+          aria-hidden={segment() !== "term" ? "true" : undefined}
+          class={panelClass("term")}
+          style={{ "padding-top": "var(--chat-header-height, 0px)" }}
+        >
           <Show when={termMounted()}>
             <Show
               when={activeTerminalId()}
@@ -542,6 +622,22 @@ function LoadedRoomChat(props: {
               }
             </Show>
           </Show>
+        </div>
+
+        <div
+          data-header-fade=""
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-x-0 top-0 z-10"
+          style={{ height: "var(--chat-header-height, 0px)" }}
+        >
+          <div
+            class="absolute inset-0 backdrop-blur-[6px]"
+            style={{
+              "mask-image": "linear-gradient(to bottom, black 0%, black 35%, transparent 100%)",
+              "-webkit-mask-image": "linear-gradient(to bottom, black 0%, black 35%, transparent 100%)",
+            }}
+          />
+          <div class="absolute inset-0 bg-gradient-to-b from-background via-background/80 to-transparent" />
         </div>
       </div>
 

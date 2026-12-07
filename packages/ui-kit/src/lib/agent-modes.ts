@@ -21,19 +21,19 @@ export function modeName(choices: SessionConfigChoice[], value: string | null | 
   return choices.find((c) => c.value === value)?.name || value;
 }
 
-/** Chip colours by how much a mode lets the agent do unasked. */
-export function modeTone(value: string | null | undefined): string {
+/** The dot next to a mode's name, matching its tone. */
+export function modeDot(value: string | null | undefined): string {
   switch (value) {
     case "acceptEdits":
-      return "bg-sky-500/20 text-sky-300";
+      return "bg-sky-400";
     case "plan":
-      return "bg-violet-500/20 text-violet-300";
+      return "bg-violet-400";
     case "auto":
     case "dontAsk":
-      return "bg-amber-500/20 text-amber-300";
+      return "bg-amber-400";
     case "bypassPermissions":
-      return "bg-red-500/20 text-red-300";
+      return "bg-red-400";
     default:
-      return "bg-accent text-foreground";
+      return "bg-zinc-400";
   }
 }
