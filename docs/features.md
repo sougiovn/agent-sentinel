@@ -256,11 +256,11 @@ Every agent session runs through the Agent Client Protocol: Sentinel starts an A
 - **Resuming:** a session restored from the database (after a daemon restart, or one whose worker stopped) gets a worker again the first time something needs it, such as a prompt or a config change. When it has a native session id and the adapter supports `session/load`, Sentinel loads that ACP session, so the agent keeps its context. Messages the agent replays while loading are ignored, since the timeline is already in SQLite. If loading fails, Sentinel falls back to `session/new`.
 - **Titles:** the agent names its session. Claude Code titles it from the first prompt a few seconds into the first turn, and Codex sends its thread name; each arrives as an ACP `session_info_update` (also on `session/load`), and the list and header follow it live. OpenCode's adapter sends no title notification, but lists its generated title through ACP `session/list`; Sentinel reads it after a turn and on `session/load`, skipping OpenCode's "New session - <time>" placeholder, and only while the session still has its default title. Until then a session is "<Agent> · <directory>". Sentinel's own titles stay: `repo#123` for a PR's session, `KEY: summary` for a ticket, `routine: <name>`, and `<room> (@handle)` for a room member. A rename (`PATCH /api/sessions/{id}` with `{ "title": … }`, 1–200 characters, or the [session info sheet](#session-info-sheet)) is yours, and the agent never replaces it. `title_source` on the session says which applies: `default`, `agent` or `explicit`. An agent that sends neither a title notification nor a `session/list` title (Antigravity, untested) keeps the default until you rename it.
 - **Statuses:** `starting`, `idle`, `running`, `waiting_approval`, `error`, `exited`.
-- **Timeline:** user messages (with images), agent messages and thoughts (streamed as deltas), tool calls and their updates, permission requests, agent questions, errors and turn ends. It is persisted in `acp_events` and survives restarts. A tool call also keeps up to four images whose local paths appear in its input or output (for example a Playwright screenshot); each image appears as its own agent-side **Screenshot** message in the chat, outside the tool-call card, and opens in the lightbox. The daemon reads those files only from the session/worktree directory, the temp directory, the user cache or `$SENTINEL_HOME`, up to 8 MiB each, and checks the image signature before attaching them.
+- **Timeline:** user messages (with images and text files), agent messages and thoughts (streamed as deltas), tool calls and their updates, permission requests, agent questions, errors and turn ends. It is persisted in `acp_events` and survives restarts. A tool call also keeps up to four images whose local paths appear in its input or output (for example a Playwright screenshot); each image appears as its own agent-side **Screenshot** message in the chat, outside the tool-call card, and opens in the lightbox. The daemon reads those files only from the session/worktree directory, the temp directory, the user cache or `$SENTINEL_HOME`, up to 8 MiB each, and checks the image signature before attaching them.
 
 ### Prompts and the queue
 
-- `POST /api/sessions/{id}/prompt` takes text and up to 8 images (PNG, JPEG, WebP or GIF, 15 MiB each, request body up to 25 MiB). An image prompt to an adapter that doesn't advertise image input fails with an error on the timeline.
+- `POST /api/sessions/{id}/prompt` takes text, up to 8 images (PNG, JPEG, WebP or GIF, 15 MiB each) and up to 8 text files (256 KiB each, 1 MiB total; UTF-8 source, logs, Markdown, JSON, YAML, TOML, CSV, XML and similar). Images go to ACP as image blocks; each text file is embedded as a text block with its name and type. Request body up to 25 MiB. An image prompt to an adapter that doesn't advertise image input fails with an error on the timeline.
 - Every prompt goes into the session's queue. If the session is idle, the queue starts draining at once; the response says whether the prompt was `queued` behind others. Queued prompts run one after another, each as one ACP turn.
 - Each queued prompt, and the `user_message` it becomes on the timeline, carries a `source`: `user` (omitted from the JSON) for prompts sent through the API, or why Sentinel wrote it: `pr_handoff`, `pr_fix`, `ticket`, `routine` or `room`. The queue tray tags Sentinel's prompts the same way the timeline does. When a session is promoted to a room, its Sentinel prompts are imported under the name "Sentinel" instead of "You".
 - The queue can be inspected in the session detail, a single prompt removed (`DELETE /api/sessions/{id}/queue/{queueId}`), the whole queue cleared (`DELETE /api/sessions/{id}/queue`), or a stalled queue restarted (`POST /api/sessions/{id}/queue/drain`).
@@ -295,13 +295,14 @@ Agents can ask structured questions, not just permissions. Sentinel advertises A
 
 | Agent | What asks | Notes |
 | --- | --- | --- |
-| OpenCode | its `question` tool | |
+| OpenCode | its `question` tool | MCP servers' form elicitations and the web-search provider prompt use the same form path. |
 | Claude Code | the `AskUserQuestion` tool | `claude-agent-acp` enables the tool only for clients with form elicitation, which Sentinel advertises. Option previews aren't shown. |
 | Codex | `request_user_input`, and its async questions | Codex asks only in its Plan collaboration mode. Every question is required. Async questions let Codex keep working; `codex-acp` sends the answer as a new message. |
+| Antigravity | its `ask_question` tool | Questions arrive as a `q<n>` field with options plus an optional `q<n>_other` free-text answer. |
 
 - The request is added to the timeline and to the pending questions (`GET /api/elicitations` lists them across all sessions), and the session summary counts it in `pending_elicitations`.
 - The chat replaces the composer with the question wizard, so no prompt can be sent while an agent waits for an answer; the Approvals view lists the same questions with permission requests.
-- One question is shown at a time. Previous/Next move between them (skipping is allowed unless the question is required), Submit appears on the last step, and Dismiss is always available. Choices are radio buttons for single selection and checkboxes for multi-select; an optional Other field accepts a free-text answer. The wizard pairs each question with its free-text field: `<name>_custom` (OpenCode, Claude) or Codex's `<id>_note`, whose "None of the above" option becomes Other.
+- One question is shown at a time. Previous/Next move between them (skipping is allowed unless the question is required), Submit appears on the last step, and Dismiss is always available. Choices are radio buttons for single selection and checkboxes for multi-select; an optional Other field accepts a free-text answer. The wizard pairs each question with its free-text field: `<name>_custom` (OpenCode, Claude), `<name>_other` (Antigravity), or Codex's `<id>_note`, whose "None of the above" option becomes Other.
 - Answers Codex marks secret use a password field and are stored as `••••••` on the timeline; only the agent gets the real answer.
 - A question with a deadline (Codex's `autoResolutionMs`) shows an "Expires in m:ss" countdown. When the deadline passes, or the agent withdraws the question (`$/cancel_request`), it leaves the wizard and is marked `cancel` on the timeline.
 - Answering posts `POST /api/sessions/{id}/elicitations/{requestId}` with `{"action":"accept","content":{…}}`; Dismiss posts `cancel`.
@@ -312,11 +313,29 @@ Agents can ask structured questions, not just permissions. Sentinel advertises A
 
 PR, ticket and routine sessions start in `ask` mode, so an agent working in the background waits for you at its first tool request. Change the session's mode if you want it to run unattended.
 
+### Todos (agent task lists)
+
+OpenCode and Antigravity can keep an agent-owned task list. The daemon recognizes their todo tool calls, normalizes them, and sends the list to the apps; the UI never reads the chat timeline to reconstruct it.
+
+| Agent | Tool | Shape |
+| --- | --- | --- |
+| OpenCode | `todowrite` | `{ todos: [{ content, status }] }` with `pending`, `in_progress`, `completed`, `cancelled`; enable it with `experimental.todo: true` in the OpenCode config |
+| Antigravity | `update_steps` | `{ steps: [{ title, status }] }`, at most 12 steps; statuses `pending`, `in_progress`, `done`, `skipped`, `failed` |
+
+Antigravity's `update_focus` tool supplies the finer-grained “Now: …” line; without it the first `in_progress` step is shown.
+
+- The chat shows a collapsible **Tasks** strip above the composer with `completed/total`, the current item, and the full checklist.
+- It stays visible while any item is pending or in progress. When the list reaches a terminal state it stays for five seconds so the completion is visible, then hides.
+- Reaching a terminal state sends a `todosCompleted` notification and Web Push, opening the session. Toasts follow the usual rule: the session already open in the Sessions view does not toast, except on the Diff or Terminal segment where the strip is not visible.
+- The strip is read-only. The list is normalized around the session, not the timeline; a daemon restart rebuilds it from the persisted ACP calls.
+- OpenCode's tool is experimental and off by default. An OpenCode session without `experimental.todo` simply has no list.
+
 ### Model, effort and other options
 
 Adapters advertise their settings as ACP config options (for example model, thinking level or mode). Sentinel stores them on the session and shows them in the apps.
 
 - `POST /api/sessions/{id}/config` with `config_id` and `value` changes one through `session/set_config_option`; the adapter's answer updates the session. This works while a turn is running.
+- **Defaults for new sessions:** each agent has `agents.<agent>.model` and `.effort` (Settings › Agents & Mux, picked from that agent's catalog). A session request that sets a model or effort wins; when it doesn't, the daemon fills the agent's configured default before starting the session. A resumed session keeps the model and effort it already had.
 - **Model catalog:** forms offer each agent's models and thinking levels before a session exists. `GET /api/agents/catalog` returns, per agent, the models, each model's thinking levels (`efforts_by_model`), the defaults, and where the list came from (`source`):
   - `probe`: the daemon asked the agent. It opens a throwaway ACP session in `$TMPDIR/sentinel-agent-probe` on the agent's shared process, reads the options, and switches through each model to read its levels. The result is stored (`agent_catalogs` table) and refreshed once it is a day old: at daemon start and whenever an app asks for the list (on open). A failed probe keeps the stored list and is retried after an hour; a whole probe gives up after 90 seconds. ACP can't close a session, so the throwaway one stays in the adapter until it exits (Claude Code keeps it in its history for that folder). With `--no-pollers` nothing is probed.
   - `session`: until a probe succeeds, the options of the agent's latest session that reported any.
@@ -453,10 +472,11 @@ The daemon sends a notification event to connected apps over the WebSocket, and 
 | `approvalNeeded` | A session needs you to answer a permission request | the session |
 | `elicitationNeeded` | A session needs you to answer a question | the session |
 | `turnFinished` | A session's turn ends normally (not when cancelled, not while more prompts are queued) | the session |
+| `todosCompleted` | An agent's task list reaches a terminal state | the session |
 | `room_human_mention` | A bot in a room mentions you (`@human` or `@user`) | the room |
 | `room_handoff_paused` | A room's bot-to-bot handoff hit its turn limit | the room |
 
-Each event carries `link`, the in-app route it opens: `session/{id}` or `room/{id}` (later events may use `prs/{id}`, `tickets/{key}` or `routines/{id}`), ids percent-encoded. The apps show it as a toast whose **Open** button goes there, except for the session or room already open in the Sessions view (see [Notifications and toasts](#notifications-and-toasts)).
+Each event carries `link`, the in-app route it opens: `session/{id}` or `room/{id}` (later events may use `prs/{id}`, `tickets/{key}` or `routines/{id}`), ids percent-encoded. The apps show it as a toast whose **Open** button goes there, except for the session or room already open in the Sessions view (see [Notifications and toasts](#notifications-and-toasts)); `todosCompleted` still toasts when that session is on the Diff or Terminal segment.
 
 **Who sends the OS notification.** The daemon does, whether or not an app is open; the apps never send their own.
 
@@ -488,7 +508,7 @@ PWA clients can subscribe to Web Push (`crates/daemon/src/push.rs`), so notifica
 - whether ACP is ready: the CLI for Antigravity and OpenCode; the adapter, or the CLI plus `npx`, for Claude and Codex;
 - an install hint when something is missing.
 
-`POST /api/agents/{agent}/install-adapter` installs the Claude or Codex adapter globally with `npm install -g` (or `bun install -g` when npm is missing). Antigravity and OpenCode have ACP built in. `PUT /api/agents/{agent}/config` sets an agent's `command` and `acpCommand` in `config.json`.
+`POST /api/agents/{agent}/install-adapter` installs the Claude or Codex adapter globally with `npm install -g` (or `bun install -g` when npm is missing). Antigravity and OpenCode have ACP built in. `PUT /api/agents/{agent}/config` sets an agent's `command` and `acpCommand` in `config.json`; **Settings › Agents & Mux** edits the same config, including the per-agent new-session model and effort.
 
 ## The daemon
 
@@ -666,11 +686,11 @@ The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) o
 - List/detail views (Sessions, PRs, Tickets, Routines, Repos) show the list and the selected item side by side. The diff viewer and the session and room chats have a Chat / Diff / Term switch in their header.
 - Toasts appear in the bottom-right corner.
 
-**Narrow** (below 1024 px): no header bar; each view has its own. Bottom tabs: **Sessions**, **Approvals**, **PRs**, **Tickets** and **More**. More opens a sheet with buttons for the command palette and a new session at the top, then the other views: Routines, Repos, Agents & Mux, Settings and Hosts. A tab shows its view's count badge; More shows the sum of the views under it.
+**Narrow** (below 1024 px): no header bar; each view has its own. Bottom tabs: **Sessions**, **Approvals**, **PRs**, **Tickets** and **More**. More opens a sheet with buttons for the command palette and a new session at the top, then the other views: Routines, Repos, Settings and Hosts. A tab shows its view's count badge; More shows the sum of the views under it.
 
 - A selected item is pushed over its list, with a back button, a swipe from the left and the system back gesture to close it. The bottom tabs hide while it is open. The list stays mounted, so its scroll position is kept.
 - Tapping the active tab again goes back to its list.
-- Chats switch to Diff and Terminal from their Actions drawer, and show a "Back to chat" bar while one of them is open.
+- Chats switch to Diff and Terminal from their Actions drawer; the floating title pill shows the active segment and the round back button returns to chat.
 - Toasts, the offline banner and the protocol banner float at the top.
 
 Until the daemon's first answer arrives (at launch, or after switching hosts), the lists (Sessions, PRs, Tickets, Routines, Repos) and a deep-linked item show placeholder rows instead of their empty state or "no longer tracked".
@@ -687,8 +707,7 @@ Views and their badges:
 | Tickets (▤) | none | Tickets Sentinel picked up |
 | Routines (⏱) | invalid routines (red) | Routines and their runs |
 | Repos (▦) | none | Repos and worktrees under the repo roots |
-| Agents & Mux (◉) | none | Agent diagnostics and multiplexer power-ups |
-| Settings (⚙) | config error (red) | The daemon config, and this device's token, push and info |
+| Settings (⚙) | config error (red) | The daemon config, agent diagnostics, multiplexer power-ups, and this device's token, push and info |
 | Hosts (⌂), narrow only | hosts in error (red) | Local daemon and remote hosts; wide screens reach it from the sidebar's host switcher |
 
 #### Deep links
@@ -697,7 +716,7 @@ The URL hash follows what is on screen, so a link opens the same place, the brow
 
 | Hash | Opens |
 | --- | --- |
-| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `tickets`, `routines`, `repos`, `agents`, `settings`, `remotes` |
+| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `tickets`, `routines`, `repos`, `settings`, `remotes` |
 | `#/session/{id}` | A session in the Sessions view (`#/sessions/{id}` also works) |
 | `#/room/{id}` | A room in the Sessions view (`#/rooms/{id}` also works) |
 | `#/prs/{id}` | A PR (its id is `host/owner/repo#n`) |
@@ -709,7 +728,7 @@ Opening an item from a list adds a history entry, so back closes it; picking ano
 
 #### Notifications and toasts
 
-Daemon notifications (`approvalNeeded`, `turnFinished`, the room ones) appear as toasts, at most five at a time, each for 6.5 seconds. A notification for the session or room already open in the Sessions view is not toasted: that conversation is on screen, and notifications for other sessions still show. A toast has **Open Session** (or **Open** for another in-app link, **Open Link** for a URL) and a dismiss button; errors are red. It opens the notification's `link`, else its session, else its URL. The apps send no OS notifications themselves: the daemon does, while no window connected to it is focused (see [Notifications](#notifications)). The PWA also gets [Web Push](#web-push-in-the-pwa).
+Daemon notifications (`approvalNeeded`, `turnFinished`, `todosCompleted`, the room ones) appear as toasts, at most five at a time, each for 6.5 seconds. A notification for the session or room already open in the Sessions view is not toasted: that conversation is on screen, and notifications for other sessions still show. `todosCompleted` still toasts on the Diff or Terminal segment of that session, because the task strip is only on the Chat segment. A toast has **Open Session** (or **Open** for another in-app link, **Open Link** for a URL) and a dismiss button; errors are red. It opens the notification's `link`, else its session, else its URL. The apps send no OS notifications themselves: the daemon does, while no window connected to it is focused (see [Notifications](#notifications)). The PWA also gets [Web Push](#web-push-in-the-pwa).
 
 ### Sessions view
 
@@ -723,7 +742,7 @@ On wide screens the most recently active session opens automatically when none i
 
 ### Session chat
 
-The header has the title (tap it for the [session info sheet](#session-info-sheet)) with agent, status, model and effort (narrow screens only; wide screens show them in the composer's status line), worktree branch and a paused badge, and a round button whose ring shows how full the context window is (amber from 70%, red from 90%). That button opens the Actions drawer. On wide screens the header also has the Chat / Diff / Term switch. Linked PRs and tickets show as chips that jump to them.
+The header floats over the chat as a transparent overlay: a centred, rounded title pill (tap it for the [session info sheet](#session-info-sheet)) with the title, agent and status, worktree branch and a paused badge, flanked by the round back and actions buttons. The actions button's ring shows how full the context window is (amber from 70%, red from 90%); it opens the Actions drawer. On wide screens the Chat / Diff / Term switch floats as a second capsule under the title pill. Linked PRs and tickets float as chips under it and jump to them. The timeline runs behind the header and fades and blurs out at the top, mirroring the composer.
 
 Actions drawer (round button, or swipe left on the chat): **View diff**, **Terminal** (a green dot means a shell is attached), **Back to chat** while one of those is open, and the agent's permission modes.
 
@@ -731,20 +750,19 @@ Timeline:
 
 - Agent messages are rendered as markdown: headings, bold, italic, strikethrough, inline code, fenced code blocks with a copy button, ordered and unordered lists, block quotes, tables, horizontal rules, and links (opened outside the app). File paths with a line reference are shown as chips that copy `path:line` when tapped.
 - Consecutive thoughts, tool calls and permission requests are folded into one activity line that summarises the counts, failures and the running step. On wide screens clicking it expands the steps in place, under the line, in a box capped at ten lines that scrolls; click again to collapse. On narrow screens tapping it opens an **Agent steps** sheet instead. Either way each step has collapsible input and output, with **Expand all** and **Collapse all**.
-- Your messages show attached images as thumbnails that open in a lightbox. "Turn done" lines mark the end of each turn; errors show in red.
+- Your messages show attached images as thumbnails that open in a lightbox, and attached text files as chips. "Turn done" lines mark the end of each turn; errors show in red.
 - Prompts Sentinel sent itself (PR handoff, PR fix, ticket, routine, or a room message forwarded to a bot) sit on the agent's side in a green bubble headed by the Sentinel icon, **Sentinel** and the reason (for example `Sentinel · PR fix`). They're collapsed to two lines: tap the text or the header to expand, and the header to collapse again. Expanded, the text can be selected. Prompts from before Sentinel recorded the source still look like yours.
 - **↓ Latest** appears when you scroll up; new output keeps the view pinned to the bottom only while you are at the bottom.
 - While the session loads, a skeleton is shown. A failed load shows **Retry**. A session in an error state offers Retry and Delete session.
 
-Approvals for the session are pinned above the composer (see [Approvals](#approvals)). On wide screens the pinned approvals, the prompt queue and the composer keep their full-width bar, but their content is centred at the width of the timeline (rooms too).
+An agent-owned [**Tasks** strip](#todos-agent-task-lists) sits above the composer when OpenCode or Antigravity uses its todo tool. Approvals for the session are pinned above the composer too (see [Approvals](#approvals)). On wide screens the todo strip and approvals keep their full-width bar, centred at the width of the timeline; the prompt queue and the composer float as rounded cards in the same centred column (rooms too). The chat scrolls behind the floating composer: its last part fades and blurs into the background, fully invisible by the bottom of the composer, with no solid footer bar cutting it off. The same happens under the floating header at the top.
 
 Composer:
 
-- Cmd/Ctrl+Enter sends; Enter adds a new line. The button reads **Send**, or **Queue** while the agent is working.
-- Images: the attach button, or pasting an image. At most eight per message. PNG, JPEG, WebP and GIF up to 600 KB and 1600 px on the longest side are sent as they are, and GIFs up to 4 MB; anything else is scaled to 1600 px and recompressed as JPEG.
-- Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A tray lists queued messages; per message you can remove it or move it back into the composer to edit it. **Clear** empties the queue, and **▶ Run next** starts it when the agent is idle but messages remain. The queue is held by the daemon.
-- While a turn is running, a stop button cancels it.
-- Status line (wide screens), under the prompt box like Claude Code's: the agent's permission mode (click it, or press Shift+Tab in the prompt box, for the next one, in the agent's order and never into `bypassPermissions`; the ▾ next to it lists every mode, `bypassPermissions` included; absent for an agent without modes), the model and the thinking level (each opens a menu of the agent's choices; plain text when the agent offers one or none, and the thinking level is left out when the agent reports none), and the context window used in percent. Narrow screens set these in the session info sheet and the Actions drawer.
+- A floating capsule: the empty state is one line — the round **+**, the `Message` placeholder and the round action button. Once you type or attach something, it expands to the prompt box plus a row with the permission mode, model and thinking level. Cmd/Ctrl+Enter sends; Enter adds a new line. The action is an arrow up: it sends the prompt, or queues it while the agent is working. While a turn is running it becomes a stop square once the box is empty and loses focus; focusing the box or typing a new prompt brings the arrow back.
+- Attachments: the round **+** button opens the file picker for images and text files, and pasting an image also attaches it. Images keep their resize/recompress pipeline (at most eight; PNG, JPEG, WebP and GIF up to 600 KB and 1600 px on the longest side pass through, GIFs up to 4 MB; anything else is scaled and recompressed as JPEG). Text files are limited to eight per message, 256 KiB each and 1 MiB total; source, logs, Markdown, JSON, YAML, TOML, CSV, XML and similar text types are embedded into the prompt as text. Non-text files are rejected with a toast.
+- The capsule expands when there is a draft or an attachment. It shows the agent's permission mode, model and thinking level as chips; each opens a filterable select — type to narrow the choices, then use ↑/↓ and Enter or tap one. On wide screens the mode chip also follows Shift+Tab, which cycles the modes in the agent's order and never into `bypassPermissions`; the select itself lists every mode. The model chip shows the agent's logo, and the thinking level is left out when the agent reports none. On wide screens the row also shows the context window used and a `shift+tab` hint. On phones the chips stay inline and the select opens as a bottom sheet with its own search field.
+- Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A floating tray lists queued messages; per message you can remove it or move it back into the composer to edit it, including its images and files. **Clear** empties the queue, and **▶ Run next** starts it when the agent is idle but messages remain. The queue is held by the daemon.
 
 Diff and Term: Diff shows the [diff viewer](#diff-viewer) for the session's directory, with the linked PR's human comments inline. Term opens a shell in the session's directory, embedded in the chat; it stays attached when you switch back to Chat.
 
@@ -766,7 +784,7 @@ Opened from **+ New Session**, the Sessions view's **+ New**, the palette, More,
 | Bot Room | A [room](#bots-and-rooms) with the bots you pick and a maximum of bot-to-bot hops (3, 6, 10 or 15; default 6) |
 | PTY TUI | The agent's own CLI in an embedded terminal; it opens in the terminal, not as a session |
 
-Fields: the agent (each shows its logo, its command and "ready" or "off"), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), a title for a room only (a session takes the name its agent gives it), and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none), and the agent's permission mode (left out for an agent without modes); switching agent resets all three. The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
+Fields: the agent (only agents whose CLI and ACP adapter are ready; each shows its logo and command; the form starts with `defaultAgent` from Settings › Agents & Mux, or the first ready agent if that one isn't ready, and points there when none are), the working directory (required; chips for the repos and worktrees the daemon found), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), a title for a room only (a session takes the name its agent gives it), and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none), and the agent's permission mode (left out for an agent without modes); switching agent resets all three to that agent's configured defaults. The model and effort start from **Settings › Agents & Mux** (`agents.<agent>.model` / `.effort`), and the daemon applies the same defaults to any new session that doesn't set its own (watching a PR, tickets, routines, bots). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
 
 ### Approvals
 
@@ -781,7 +799,7 @@ The list groups watched PRs by repository, newest number first. Each entry shows
 - Detail: **Open on GitHub ↗**, **Check now** (this PR only) and **Unwatch**; status, merge conflict, open comments, paused; the session and ticket chips; agent, base branch, evaluator cost and runs, last check, and the last reason.
 - **Comments** tab: the human review comments Sentinel tracks, with **Show resolved**. Each shows author, kind, file and line, a GitHub link and its state, and three fields: draft summary, change made and draft reply. **Save draft**, **Copy reply** (paste it on GitHub yourself) and **Mark resolved** / **Reopen**. Sentinel never posts these replies. See [Human comments](#human-comments-and-drafts).
 - **History** tab: the events logged for the PR with their JSON detail.
-- **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent (buttons with each agent's logo; an existing session fixes it to that session's agent), the working directory, the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch`. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
+- **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent (buttons with each agent's logo; an existing session fixes it to that session's agent), the working directory, the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch` (Claude Code); for another agent the form starts blank and that agent's configured defaults apply. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
 
 The detail reloads when a poll changes the PR.
 
@@ -800,11 +818,6 @@ The repositories found under `newWatch.repoRoots`, with a filter that also match
 - **+ Session**: the new session dialog in that directory;
 - **+ Shell**: a terminal in that directory;
 - **Diff**: the [diff viewer](#diff-viewer) for that worktree in a dialog, with the first linked PR's comments.
-
-### Agents & Mux view
-
-- **Agents**: one card per agent: whether the CLI and ACP are ready, the CLI path and version, the ACP command, whether the adapter is installed, and a hint when something is missing. **Install adapter** runs the install and shows its output. **CLI command** and **ACP command** override the defaults; **Save** stores them and **Reset ACP** clears the ACP override.
-- **Multiplexer power-ups**: Rex, Herdr, hc and tmux, whether each is available and embeddable, and its sessions. **Attach** opens the multiplexer, or one of its sessions, in a terminal.
 
 ### Diff viewer
 
@@ -838,11 +851,12 @@ Bots manager (**🤖 Bots** in the Sessions view, or from a room):
 Rooms are created from the new session dialog (Bot Room) or by converting a session (session info › **+ Add bots**). Room chat:
 
 - Messages show the sender's avatar, handle and colour, the model, and chips for the bots they tagged. System messages are centred.
-- Type `@` in the composer for an autocomplete of the room's bots, filtered by handle or name; ↑/↓ moves and Enter or Tab picks. Quick buttons under the composer insert a handle in one tap, and `@all` addresses every bot. An `@` in the middle of a word or in code is ignored, so email addresses are not mentions.
+- Type `@` in the composer for an autocomplete of the room's bots, filtered by handle or name; ↑/↓ moves and Enter or Tab picks. Focusing the composer reveals one-tap member chips (and `@all`), which insert a handle; an `@` in the middle of a word or in code is ignored, so email addresses are not mentions.
 - A message with no mention stays a quiet room note. In a room with more than one bot, a message wakes only the bots it tags.
 - Reply to a message with its ↩ button or by swiping it right; replying to a bot tags it.
 - Bots take turns one at a time ("serial"). The active bot's reply streams in with its current tool. The room counts bot-to-bot hand-offs; when the count reaches the maximum (default 6), it pauses auto-handoff and shows **Continue (+N hops)**, which allows another N bot turns, and **Dismiss**, which stops the room.
-- The same composer features as session chat: images (up to eight), paste, Cmd/Ctrl+Enter to send, and a stop button while a bot is working.
+- The same composer as session chat: the floating capsule, a round **+** for images and text files, paste, Cmd/Ctrl+Enter to send, and a single arrow-up/stop button (the arrow sends, or queues a message while a bot is working; the stop square appears while a bot is working and the box is empty and unfocused). The empty state is one line; typing or attaching something expands it and reveals the one-tap `@member` chips, while the `@` autocomplete still opens while typing.
+- The header floats over the room like the session chat's: the title pill with the member count and active bot, the Chat / Diff / Term capsule on wide screens, and the round back button with the segment in the subtitle on narrow ones.
 - Approvals from any bot in the room appear above the composer.
 - Room actions drawer: **View diff** and **Terminal** for the room's directory, the max hops, **Stop all active bots**, **+ Add / manage room bots**, **Edit bot personas**, **Pause room** / **Resume room** and **Delete room**.
 - Room info (tap the title): rename it, add and remove bots, and per bot its model, thinking level and permission mode.
@@ -853,7 +867,8 @@ Edits the daemon config. Changes apply only after **Save**, which writes the con
 
 | Group | Sections |
 | --- | --- |
-| General | Runtime & polling (runtime mode, legacy multiplexer, PR poll interval, at least 30 seconds); Evaluator (model, budget, failed CI log lines); one section per agent (command, extra args, ACP adapter override); Spawn & concurrency |
+| General | Polling (PR poll interval, at least 30 seconds); Evaluator (model, budget, failed CI log lines) |
+| Agents & Mux | New sessions (default agent); one section per agent (command, extra args, ACP adapter override, new-session model and effort); Runtime (runtime mode, legacy multiplexer); Spawn & concurrency; agent diagnostics with **Install adapter**; multiplexer power-up sessions with **Attach** |
 | Pull requests | Watcher rules (ignored authors, failing CI conclusions); New watch defaults (repo roots, models and efforts, checkboxes); Prompt templates |
 | Tickets | Jira: enabled, CLI command, poll interval (at least 60 seconds), label, mode, working directory, pick-up statuses, transitions, final statuses, model, effort, prompt template |
 | Routines | Scheduler: enabled, tick interval (10 to 300 seconds), session and overlap policy, default model and effort, prompt template |
@@ -861,6 +876,8 @@ Edits the daemon config. Changes apply only after **Save**, which writes the con
 | This device | Only where there is something to set (the PWA, and the desktop UI in a plain browser): the stored token (Save token, Clear), [Web Push](#web-push-in-the-pwa) (PWA only), and the host, daemon version and PID, protocol versions, Sentinel home, and for the PWA the base path and display mode |
 
 List fields take comma-separated values. Remote hosts are not in this form; saving keeps the daemon's list. See [Configuration](#configuration) for every key.
+
+The **Agents & Mux** group carries the agent and multiplexer settings. **New sessions** picks the agent the New Session form starts with (`defaultAgent`; if it isn't ready, the first ready agent is used). Each agent section sets its CLI command and ACP adapter, plus the model and effort new sessions of that agent start with (picked from that agent's [model catalog](#model-effort-and-other-options); Default keeps the agent's own). Below the config, **Agent status** shows one card per agent: whether the CLI and ACP are ready, the CLI path and version, the ACP command, whether the adapter is installed, and a hint when something is missing. **Install adapter** runs the install and shows its output. **Multiplexer power-ups** lists Rex, Herdr, hc and tmux, whether each is available and embeddable, and its sessions; **Attach** opens the multiplexer, or one of its sessions, in a terminal.
 
 ### Remote hosts in the apps
 
@@ -944,12 +961,14 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `evaluator.failedLogLines` | integer | `150` | Lines of failed-run log per check; 0 disables log tails |
 | `ignoredAuthors` | string list | `["@me"]` | Case-insensitive logins; `@me` = the authenticated `gh` user for the PR's host |
 | `failingConclusions` | string list | `FAILURE`, `ERROR`, `TIMED_OUT`, `CANCELLED`, `ACTION_REQUIRED`, `STARTUP_FAILURE` | Check conclusions and status states that count as failures (case-insensitive) |
+| `defaultAgent` | string | `"claude"` | Agent the New Session form starts with: `claude`, `codex`, `agy` or `opencode`; if it isn't ready, the first ready agent is used |
 | `agents.claude.command` | string | `"claude"` | Claude CLI: runs the evaluator, and is checked by diagnostics |
 | `agents.codex.command` | string | `"codex"` | Checked by diagnostics |
 | `agents.agy.command` | string | `"agy"` | Checked by diagnostics |
 | `agents.opencode.command` | string | `"opencode"` | Checked by diagnostics |
 | `agents.<agent>.args` | string list | `[]` | Legacy; not used by the daemon |
 | `agents.<agent>.acpCommand` | string list | unset | ACP adapter command and arguments, replacing the [default](#supported-agents). An empty list counts as unset |
+| `agents.<agent>.model` / `agents.<agent>.effort` | string | `"default"` / `"default"` | Default model and thinking level for new sessions of that agent, from its [model catalog](#model-effort-and-other-options); `default` keeps the agent's own. A request that sets them wins, and resumed sessions keep theirs |
 | `spawn.maxConcurrent` | integer | `0` | Most sessions starting or running at once before PR deliveries wait; 0 = unlimited |
 | `spawn.layout` | string | `"sentinel-tab"` | Legacy; not used by the daemon |
 | `spawn.maxPanesPerTab` | integer | `4` | Legacy; not used by the daemon |
@@ -988,7 +1007,7 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `routines.promptTemplate` | string | built-in | Placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}`, `{{dir}}`, `{{cwd}}`, `{{instructions}}` |
 | `notifications.enabled` | boolean | `true` | Native OS [notifications](#notifications) |
 | `notifications.method` | string | `"auto"` | macOS only. `auto` sends as the desktop app, falling back to `osascript`; `osascript` always uses Script Editor. Any other value (such as the old `terminal-notifier`) means `auto` |
-| `notifications.events` | object of booleans | 11 event names, all `true` | `false` turns that event's OS notification off; an event that isn't listed is on. The daemon emits `approvalNeeded`, `turnFinished`, `room_human_mention` and `room_handoff_paused`; the names in the default (`prWatched`, `ticketFound`, `ticketTransitioned`, `ticketDone`, `mergeConflict`, `fixNeeded`, `humanComments`, `routineStarted`, `routineSkipped`, `routineFailed`, `routineInvalid`) aren't emitted yet |
+| `notifications.events` | object of booleans | 12 event names, all `true` | `false` turns that event's OS notification off; an event that isn't listed is on. The daemon emits `approvalNeeded`, `elicitationNeeded`, `turnFinished`, `todosCompleted`, `room_human_mention` and `room_handoff_paused`; the other names in the default (`prWatched`, `ticketFound`, `ticketTransitioned`, `ticketDone`, `mergeConflict`, `fixNeeded`, `humanComments`, `routineStarted`, `routineSkipped`, `routineFailed`, `routineInvalid`) aren't emitted yet |
 | `remotes` | list | `[]` | [Remote hosts](#remote-hosts), each with the fields below |
 | `remotes[].id` / `.name` | string | required | Both must be non-empty when added over the API |
 | `remotes[].transport` | string | `"http"` | `http` or `ssh_tunnel` |

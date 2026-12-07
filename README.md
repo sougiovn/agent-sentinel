@@ -4,7 +4,7 @@ A background daemon that runs and watches AI coding agents (Claude Code, Codex, 
 
 Sentinel talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so it owns their sessions: it starts them, resumes them, queues prompts and holds their permission requests until you answer. You follow and steer them from:
 
-- the **desktop app** (Tauri, macOS and Linux) and the **PWA** (served by the daemon, for phones and for a daemon on a server you reach over Tailscale). They are the same UI: sessions and multi-bot rooms, approvals, PRs and human comment drafts, tickets, routines, repos and worktrees, a diff viewer, embedded terminals, settings and remote hosts, laid out for a wide window or a phone;
+- the **desktop app** (Tauri, macOS and Linux) and the **PWA** (served by the daemon, for phones and for a daemon on a server you reach over Tailscale). They are the same UI: sessions and multi-bot rooms, approvals, agent task lists, PRs and human comment drafts, tickets, routines, repos and worktrees, a diff viewer, embedded terminals, settings and remote hosts, laid out for a wide window or a phone;
 - the **`sentinel` CLI**, which agents use to hand off PRs.
 
 The daemon keeps running when the app is closed, so agents and pollers don't stop with the window.
