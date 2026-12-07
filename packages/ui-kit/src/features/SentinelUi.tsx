@@ -7,7 +7,6 @@ import type { DaemonConnection } from "../daemon/connection";
 import { useDaemon } from "../daemon/context";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import type { Platform } from "../platform";
-import { agentsShellView } from "./agents/view";
 import { approvalsShellView } from "./approvals/Approvals";
 import { useNewSession } from "./context";
 import { CommandPaletteProvider, PaletteButton } from "./palette/CommandPalette";
@@ -45,7 +44,6 @@ export function sentinelShellViews(): ShellView[] {
     ticketsShellView(),
     routinesShellView(),
     reposShellView(),
-    agentsShellView(),
     settingsShellView(),
     remotesShellView(),
   ];

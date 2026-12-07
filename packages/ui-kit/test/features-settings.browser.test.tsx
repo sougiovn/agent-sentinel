@@ -3,11 +3,13 @@ import type { AgentCmdConfig, SentinelConfig } from "../src/daemon/generated/pro
 import { CONFIG_FIELDS, fieldForError, getConfigValue, groupOfField, setConfigValue } from "../src/features/settings/fields";
 import { SettingsView } from "../src/features/settings/SettingsView";
 import type { Platform } from "../src/platform";
+import { agentCatalog } from "./fixtures";
 import { $, $$, button, jsonError, mountAdmin, sent, tap, typeInto, useAdminTestEnv, waitFor, wide, type Routes } from "./helpers-admin";
+import { choose } from "./helpers-work";
 
 useAdminTestEnv();
 
-const agent = (command: string): AgentCmdConfig => ({ command, args: [], acpCommand: null });
+const agent = (command: string): AgentCmdConfig => ({ command, args: [], acpCommand: null, model: "default", effort: "default" });
 
 function config(): SentinelConfig {
   return {
@@ -17,6 +19,7 @@ function config(): SentinelConfig {
     evaluator: { model: "haiku", maxBudgetUsd: 0.5, failedLogLines: 150 },
     ignoredAuthors: ["dependabot[bot]"],
     failingConclusions: ["failure"],
+    defaultAgent: "claude",
     agents: { claude: agent("claude"), codex: agent("codex"), agy: agent("agy"), opencode: agent("opencode") },
     spawn: { layout: "tiled", maxPanesPerTab: 4, maxConcurrent: 0, busyTimeoutMin: 60, startTimeoutSec: 300, sessionName: "sentinel" },
     fixPromptTemplate: "fix {{pr}}",
@@ -46,10 +49,11 @@ function config(): SentinelConfig {
   };
 }
 
-function mountSettings(options: { routes?: Routes; platform?: Partial<Platform> } = {}) {
+function mountSettings(options: { routes?: Routes; platform?: Partial<Platform>; catalogs?: ReturnType<typeof agentCatalog>[] } = {}) {
   return mountAdmin(() => <SettingsView />, {
     routes: { "GET /api/config": config(), "PUT /api/config": { ok: true }, ...options.routes },
     platform: options.platform,
+    catalogs: options.catalogs,
   });
 }
 
@@ -67,6 +71,7 @@ describe("settings", () => {
     expect(nav).not.toBeNull();
     expect($$("[data-settings-group]", nav!).map((b) => b.dataset.settingsGroup)).toEqual([
       "general",
+      "agents",
       "prs",
       "tickets",
       "routines",
@@ -94,6 +99,39 @@ describe("settings", () => {
     expect(body.ignoredAuthors).toEqual(["dependabot[bot]", "renovate[bot]"]);
     expect(body.jira).toEqual(config().jira);
     await waitFor(() => expect($('[data-settings-notice="success"]')).not.toBeNull());
+  });
+
+  test("the Agents & Mux tab holds per-agent session defaults and the mux settings", async () => {
+    const cfg = config();
+    cfg.defaultAgent = "codex";
+    cfg.agents.claude = { ...agent("claude"), model: "sonnet", effort: "high" };
+    const { requests } = mountSettings({
+      routes: { "GET /api/config": cfg, "GET /api/agents/diagnostics": [], "GET /api/multiplexers": [] },
+      catalogs: [agentCatalog("claude", { sonnet: ["low", "high"], opus: ["high", "max"] })],
+    });
+    await loaded();
+    tap($('[data-settings-group="agents"]')!);
+    const defaultAgent = () => $('[data-config-field="defaultAgent"] select') as HTMLSelectElement;
+    const model = () => $('[data-config-field="agents.claude.model"] select') as HTMLSelectElement;
+    await waitFor(() => expect(model()).not.toBeNull());
+    expect(defaultAgent().value).toBe("codex");
+    expect(model().value).toBe("sonnet");
+    expect(($("#cfg-agents-claude-model-effort") as HTMLSelectElement).value).toBe("high");
+    // Runtime and spawn moved here from General.
+    expect(input("runtime")).not.toBeNull();
+    expect(input("spawn.maxConcurrent")).not.toBeNull();
+    // The non-config diagnostics and multiplexer cards round out the tab.
+    await waitFor(() => expect($('[data-settings-section="agent-status"]')).not.toBeNull());
+
+    choose(defaultAgent(), "agy");
+    choose(model(), "opus");
+    expect(model().value).toBe("opus");
+    tap(button("Save"));
+    await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
+    const body = sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig;
+    expect(body.defaultAgent).toBe("agy");
+    expect(body.agents.claude.model).toBe("opus");
+    expect(body.agents.claude.effort).toBe("high");
   });
 
   test("a daemon validation error shows on its field, in its group", async () => {

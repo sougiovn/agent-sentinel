@@ -38,7 +38,7 @@ export interface ConfigSection {
   fields: ConfigField[];
 }
 
-export type ConfigGroupId = "general" | "prs" | "tickets" | "routines" | "notifications";
+export type ConfigGroupId = "general" | "agents" | "prs" | "tickets" | "routines" | "notifications";
 
 export interface ConfigGroup {
   id: ConfigGroupId;
@@ -61,6 +61,15 @@ const agentSection = (agent: AgentKind): ConfigSection => ({
       mono: true,
       placeholder: "e.g. claude-agent-acp",
     },
+    {
+      path: `agents.${agent}.model`,
+      label: "New session model and effort",
+      kind: "modelEffort",
+      agent,
+      effortPath: `agents.${agent}.effort`,
+      hint: "Preselected for new sessions of this agent; Default keeps the agent's own choice.",
+      wide: true,
+    },
   ],
 });
 
@@ -71,8 +80,49 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
     label: "General",
     sections: [
       {
+        id: "polling",
+        title: "Polling",
+        fields: [
+          { path: "pollIntervalSec", label: "PR poll interval (sec, ≥ 30)", kind: "number", min: 30 },
+        ],
+      },
+      {
+        id: "evaluator",
+        title: "Evaluator",
+        fields: [
+          { path: "evaluator.model", label: "Model", kind: "text", mono: true },
+          { path: "evaluator.maxBudgetUsd", label: "Max budget USD (0 = unlimited)", kind: "number", min: 0, step: 0.05 },
+          { path: "evaluator.failedLogLines", label: "Failed CI log lines", kind: "number", min: 10 },
+        ],
+      },
+    ],
+  },
+  {
+    id: "agents",
+    label: "Agents & Mux",
+    sections: [
+      {
+        id: "new-session",
+        title: "New sessions",
+        fields: [
+          {
+            path: "defaultAgent",
+            label: "Default agent",
+            kind: "select",
+            options: [
+              { value: "claude", label: "Claude Code" },
+              { value: "codex", label: "Codex" },
+              { value: "agy", label: "Antigravity" },
+              { value: "opencode", label: "OpenCode" },
+            ],
+            hint: "The New Session form starts with this agent. If it isn't ready, the first ready agent is used.",
+          },
+        ],
+      },
+      ...AGENTS.map(agentSection),
+      {
         id: "runtime",
-        title: "Runtime & polling",
+        title: "Runtime",
         fields: [
           {
             path: "runtime",
@@ -89,19 +139,8 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
             kind: "select",
             options: ["rex", "herdr", "hc"].map((v) => ({ value: v, label: v })),
           },
-          { path: "pollIntervalSec", label: "PR poll interval (sec, ≥ 30)", kind: "number", min: 30 },
         ],
       },
-      {
-        id: "evaluator",
-        title: "Evaluator",
-        fields: [
-          { path: "evaluator.model", label: "Model", kind: "text", mono: true },
-          { path: "evaluator.maxBudgetUsd", label: "Max budget USD (0 = unlimited)", kind: "number", min: 0, step: 0.05 },
-          { path: "evaluator.failedLogLines", label: "Failed CI log lines", kind: "number", min: 10 },
-        ],
-      },
-      ...AGENTS.map(agentSection),
       {
         id: "spawn",
         title: "Spawn & concurrency",

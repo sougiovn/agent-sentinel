@@ -4,6 +4,7 @@ import { useDaemon } from "../../daemon/context";
 import type { SentinelConfig } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { usePlatform } from "../../platform";
+import { AgentsMuxStatus } from "./AgentsMuxStatus";
 import { ConfigFieldInput } from "./ConfigField";
 import { DaemonInfo, PushSettings, TokenSettings, hasDeviceSettings } from "./DeviceSettings";
 import {
@@ -22,10 +23,11 @@ function message(err: unknown): string {
 }
 
 /**
- * The daemon's configuration, grouped General / Pull requests / Tickets / Routines /
+ * The daemon's configuration, grouped General / Agents & Mux / Pull requests / Tickets / Routines /
  * Notifications, plus "This device" where the platform has push or a stored token. Groups are
  * a sidebar on wide screens and a chip strip on narrow ones. A rejected save shows the daemon's
- * message next to the field it names.
+ * message next to the field it names. The Agents & Mux group also carries the runtime diagnostics
+ * and multiplexer power-ups.
  */
 export function SettingsView() {
   const daemon = useDaemon();
@@ -207,6 +209,9 @@ export function SettingsView() {
                   </section>
                 )}
               </For>
+              <Show when={group() === "agents"}>
+                <AgentsMuxStatus />
+              </Show>
             </div>
           </Show>
         </Show>

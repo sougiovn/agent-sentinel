@@ -6,4 +6,12 @@ export type AgentCmdConfig = { command: string, args: Array<string>,
 /**
  * Optional ACP adapter command override (e.g. `claude-agent-acp` or `codex-acp`).
  */
-acpCommand?: Array<string> | null, };
+acpCommand?: Array<string> | null, 
+/**
+ * Default model for new sessions of this agent; `"default"` keeps the agent's own.
+ */
+model: string, 
+/**
+ * Default thinking level for new sessions of this agent; `"default"` keeps the agent's own.
+ */
+effort: string, };

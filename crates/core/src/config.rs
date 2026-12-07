@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use sentinel_protocol::RemoteHostConfig;
+use sentinel_protocol::{AgentKind, RemoteHostConfig};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -61,6 +61,12 @@ Rules:
 
 pub const AGENT_DEFAULT: &str = "default";
 
+/// A model, effort or mode setting, where `"default"` (or blank) leaves the agent's own.
+pub fn agent_pref(value: &str) -> Option<String> {
+    let v = value.trim();
+    (!v.is_empty() && v != AGENT_DEFAULT).then(|| v.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(optional_fields = nullable)]
@@ -73,6 +79,8 @@ pub struct SentinelConfig {
     pub evaluator: EvaluatorConfig,
     pub ignored_authors: Vec<String>,
     pub failing_conclusions: Vec<String>,
+    /// The agent a manual New Session starts with; if it isn't ready, the first ready agent is used.
+    pub default_agent: AgentKind,
     pub agents: AgentsConfig,
     pub spawn: SpawnConfig,
     pub fix_prompt_template: String,
@@ -102,6 +110,7 @@ impl Default for SentinelConfig {
                 "ACTION_REQUIRED".into(),
                 "STARTUP_FAILURE".into(),
             ],
+            default_agent: AgentKind::Claude,
             agents: AgentsConfig::default(),
             spawn: SpawnConfig::default(),
             fix_prompt_template: DEFAULT_FIX_TEMPLATE.into(),
@@ -143,6 +152,10 @@ pub struct AgentCmdConfig {
     /// Optional ACP adapter command override (e.g. `claude-agent-acp` or `codex-acp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acp_command: Option<Vec<String>>,
+    /// Default model for new sessions of this agent; `"default"` keeps the agent's own.
+    pub model: String,
+    /// Default thinking level for new sessions of this agent; `"default"` keeps the agent's own.
+    pub effort: String,
 }
 
 impl Default for AgentCmdConfig {
@@ -151,6 +164,8 @@ impl Default for AgentCmdConfig {
             command: String::new(),
             args: Vec::new(),
             acp_command: None,
+            model: AGENT_DEFAULT.into(),
+            effort: AGENT_DEFAULT.into(),
         }
     }
 }
@@ -165,28 +180,44 @@ pub struct AgentsConfig {
     pub opencode: AgentCmdConfig,
 }
 
+impl AgentsConfig {
+    pub fn for_agent(&self, agent: AgentKind) -> &AgentCmdConfig {
+        match agent {
+            AgentKind::Agy => &self.agy,
+            AgentKind::Opencode => &self.opencode,
+            AgentKind::Codex => &self.codex,
+            AgentKind::Claude => &self.claude,
+        }
+    }
+
+    pub fn for_agent_mut(&mut self, agent: AgentKind) -> &mut AgentCmdConfig {
+        match agent {
+            AgentKind::Agy => &mut self.agy,
+            AgentKind::Opencode => &mut self.opencode,
+            AgentKind::Codex => &mut self.codex,
+            AgentKind::Claude => &mut self.claude,
+        }
+    }
+}
+
 impl Default for AgentsConfig {
     fn default() -> Self {
         Self {
             claude: AgentCmdConfig {
                 command: "claude".into(),
-                args: Vec::new(),
-                acp_command: None,
+                ..AgentCmdConfig::default()
             },
             codex: AgentCmdConfig {
                 command: "codex".into(),
-                args: Vec::new(),
-                acp_command: None,
+                ..AgentCmdConfig::default()
             },
             agy: AgentCmdConfig {
                 command: "agy".into(),
-                args: Vec::new(),
-                acp_command: None,
+                ..AgentCmdConfig::default()
             },
             opencode: AgentCmdConfig {
                 command: "opencode".into(),
-                args: Vec::new(),
-                acp_command: None,
+                ..AgentCmdConfig::default()
             },
         }
     }
@@ -345,6 +376,7 @@ impl Default for NotificationsConfig {
             "routineSkipped",
             "routineFailed",
             "routineInvalid",
+            "todosCompleted",
         ] {
             events.insert(ev.into(), true);
         }
@@ -426,6 +458,39 @@ mod tests {
         assert!(cfg.jira.enabled);
         assert_eq!(cfg.jira.label, "sentinel");
         assert_eq!(cfg.routines.tick_sec, 30);
+        assert_eq!(cfg.agents.claude.command, "claude");
+        assert_eq!(cfg.agents.claude.model, AGENT_DEFAULT);
+        assert_eq!(cfg.agents.claude.effort, AGENT_DEFAULT);
+        assert_eq!(cfg.default_agent, AgentKind::Claude);
+        assert_eq!(cfg.notifications.events.get("todosCompleted"), Some(&true));
+
+        let partial = parse_config(r#"{"agents":{"claude":{"command":"cc"}}}"#).unwrap();
+        assert_eq!(partial.agents.claude.command, "cc");
+        assert_eq!(partial.agents.claude.model, AGENT_DEFAULT);
+        assert_eq!(partial.agents.claude.effort, AGENT_DEFAULT);
+        assert_eq!(partial.default_agent, AgentKind::Claude);
+
+        let chosen = parse_config(r#"{"defaultAgent":"opencode"}"#).unwrap();
+        assert_eq!(chosen.default_agent, AgentKind::Opencode);
+    }
+
+    #[test]
+    fn resolves_agent_defaults_and_explicit_prefs() {
+        let mut cfg = SentinelConfig::default();
+        cfg.agents.claude.model = "opus".into();
+        cfg.agents.claude.effort = "high".into();
+
+        let claude = cfg.agents.for_agent(AgentKind::Claude);
+        assert_eq!(agent_pref(&claude.model).as_deref(), Some("opus"));
+        assert_eq!(agent_pref(&claude.effort).as_deref(), Some("high"));
+        assert_eq!(agent_pref(&cfg.agents.codex.model), None);
+        assert_eq!(agent_pref("  "), None);
+        assert_eq!(agent_pref("default"), None);
+        assert_eq!(agent_pref("high"), Some("high".into()));
+
+        let codex = cfg.agents.for_agent_mut(AgentKind::Codex);
+        codex.model = "gpt-5".into();
+        assert_eq!(cfg.agents.codex.model, "gpt-5");
     }
 
     #[test]

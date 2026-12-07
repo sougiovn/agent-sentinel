@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import type { AgentDiagnostic, MultiplexerInfo, TerminalSummary } from "../src/daemon/generated/protocol";
-import { AgentsView } from "../src/features/agents/AgentsView";
+import { AgentsMuxStatus } from "../src/features/settings/AgentsMuxStatus";
 import { terminal } from "./fixtures";
-import { $, $$, button, mountAdmin, sent, tap, typeInto, useAdminTestEnv, waitFor } from "./helpers-admin";
+import { $, $$, button, mountAdmin, sent, tap, useAdminTestEnv, waitFor } from "./helpers-admin";
 
 useAdminTestEnv();
 
@@ -39,12 +39,11 @@ const MUXES: MultiplexerInfo[] = [
 ];
 
 function mountAgents(onTerminalCreated = vi.fn()) {
-  const mounted = mountAdmin(() => <AgentsView />, {
+  const mounted = mountAdmin(() => <AgentsMuxStatus />, {
     routes: {
       "GET /api/agents/diagnostics": DIAGNOSTICS,
       "GET /api/multiplexers": MUXES,
       "POST /api/agents/claude/install-adapter": { ok: true, command: "npm i -g claude-agent-acp", output: "added 1 package" },
-      "PUT /api/agents/claude/config": { ok: true },
       "POST /api/multiplexers/tmux/attach": terminal("t-mux", { title: "tmux main" }),
     },
     slots: { onTerminalCreated },
@@ -76,18 +75,6 @@ describe("agents", () => {
     tap(button("Install adapter", claude));
     await waitFor(() => expect(sent("POST", "/api/agents/claude/install-adapter", requests)).toHaveLength(1));
     await waitFor(() => expect($('[data-install-result="ok"]', claude)?.textContent).toContain("added 1 package"));
-  });
-
-  test("saves a command override", async () => {
-    const { requests } = mountAgents();
-    const claude = await card("claude");
-    typeInto($('[name="claude-acp"]', claude) as HTMLInputElement, "my-acp --stdio");
-    tap(button("Save", claude));
-    await waitFor(() => expect(sent("PUT", "/api/agents/claude/config", requests)).toHaveLength(1));
-    expect(sent("PUT", "/api/agents/claude/config", requests)[0]!.body).toEqual({
-      command: "claude",
-      acp_command: ["my-acp", "--stdio"],
-    });
   });
 
   test("attaching a multiplexer session hands the terminal to the app", async () => {

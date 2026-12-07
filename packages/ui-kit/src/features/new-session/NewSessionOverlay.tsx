@@ -36,6 +36,17 @@ const choiceCls = (active: boolean) =>
     active ? "border-primary bg-accent text-foreground" : "border-border bg-background text-muted-foreground hover:bg-muted",
   ].join(" ");
 
+interface AgentDefaults {
+  model: string;
+  effort: string;
+}
+
+/** Config stores the agent's own choice as "default"; the create request leaves it out. */
+function agentPref(value: string): string | undefined {
+  const v = value.trim();
+  return v && v.toLowerCase() !== "default" ? v : undefined;
+}
+
 /** Starts an ACP session, a PTY TUI agent or (where the app has rooms) a bot room. */
 export function NewSessionOverlay() {
   const daemon = useDaemon();
@@ -57,13 +68,22 @@ export function NewSessionOverlay() {
   const [botIds, setBotIds] = createSignal<string[]>([]);
   const [maxHops, setMaxHops] = createSignal(6);
   const [submitting, setSubmitting] = createSignal(false);
+  const [agentDefaults, setAgentDefaults] = createSignal<Partial<Record<AgentKind, AgentDefaults>>>({});
+  const [defaultAgent, setDefaultAgent] = createSignal<AgentKind>("claude");
+  // A config fetch that lands after the user picked an agent, model or effort must not overwrite it.
+  let agentTouched = false;
+  let modelTouched = false;
+  let effortTouched = false;
 
   const open = () => newSession.request() !== null;
   const modes = createMemo(() => MODES.filter((m) => m.id !== "room" || slots.rooms));
   const agents = createMemo(() => {
     const list = s.status?.available_agents ?? [];
-    return list.length > 0 ? list : DEFAULT_AGENTS;
+    // Only agents whose CLI and ACP adapter are ready; before the first status lands, fall back
+    // to the built-in list so the form still works.
+    return (list.length > 0 ? list : DEFAULT_AGENTS).filter((a) => a.available && a.acp_supported);
   });
+  const canSubmit = () => !submitting() && (mode() === "room" || agents().length > 0);
   const quickCwds = createMemo(() => {
     const seen = new Set<string>();
     for (const repo of s.repoView?.repos ?? []) {
@@ -79,11 +99,77 @@ export function NewSessionOverlay() {
     return undefined;
   };
 
-  // Each open starts from the request: its folder (or the open session's, or the first repo).
+  function applyAgentDefaults(agentKind: AgentKind) {
+    setModel(agentDefaults()[agentKind]?.model ?? "");
+    setEffort(agentDefaults()[agentKind]?.effort ?? "");
+  }
+
+  /** `preferred`, unless it isn't ready; then the first ready agent (or `preferred` if none are). */
+  function readyAgent(preferred: AgentKind): AgentKind {
+    const list = agents();
+    return list.some((a) => a.agent === preferred) ? preferred : (list[0]?.agent ?? preferred);
+  }
+
+  // Keep the picked agent valid as readiness changes (for example when the first status lands).
+  const fallbackAgent = createMemo<{ agent: AgentKind; model: string; effort: string } | null>(() => {
+    const list = agents();
+    if (list.length === 0 || list.some((a) => a.agent === agent())) return null;
+    const next = list[0]!.agent;
+    return { agent: next, model: agentDefaults()[next]?.model ?? "", effort: agentDefaults()[next]?.effort ?? "" };
+  });
+  createEffect(fallbackAgent, (fallback) => {
+    if (!fallback) return;
+    setAgent(fallback.agent);
+    setModel(fallback.model);
+    setEffort(fallback.effort);
+    setAgentMode("");
+    modelTouched = false;
+    effortTouched = false;
+  });
+
+  async function loadDefaults() {
+    try {
+      const cfg = await daemon.api.getConfig();
+      const configured = cfg?.defaultAgent as AgentKind | undefined;
+      if (configured && DEFAULT_AGENTS.some((a) => a.agent === configured)) setDefaultAgent(configured);
+      const agentsCfg = (cfg?.agents ?? {}) as Partial<Record<AgentKind, Partial<AgentDefaults>>>;
+      const defaults: Partial<Record<AgentKind, AgentDefaults>> = {};
+      for (const key of Object.keys(agentsCfg) as AgentKind[]) {
+        const entry = agentsCfg[key];
+        if (entry) defaults[key] = { model: entry.model ?? "", effort: entry.effort ?? "" };
+      }
+      setAgentDefaults(defaults);
+      if (!open()) return;
+      // The fetch can finish after the user changed the form; leave their choices alone.
+      const untouched = !agentTouched && !modelTouched && !effortTouched;
+      const current = untouched ? readyAgent(configured ?? defaultAgent()) : agent();
+      if (current !== agent()) {
+        setAgent(current);
+        setAgentMode("");
+      }
+      if (!modelTouched) setModel(defaults[current]?.model ?? "");
+      if (!effortTouched) setEffort(defaults[current]?.effort ?? "");
+    } catch {
+      // Defaults are a convenience; the form works without them.
+    }
+  }
+
+  // Each open starts from the request: its folder (or the open session's, or the first repo),
+  // and the agent's configured model and effort defaults.
   createEffect(newSession.request, (req) => {
     if (!req) return;
+    const start = readyAgent(defaultAgent());
     setCwd(req.cwd ?? selectedCwd() ?? quickCwds()[0] ?? "~");
     setMode(req.runtime === "pty_tui" ? "pty_tui" : "acp");
+    setAgent(start);
+    setModel("");
+    setEffort("");
+    setAgentMode("");
+    agentTouched = false;
+    modelTouched = false;
+    effortTouched = false;
+    applyAgentDefaults(start);
+    void loadDefaults();
   });
 
   function reset() {
@@ -97,6 +183,10 @@ export function NewSessionOverlay() {
     const dir = cwd().trim();
     if (!dir) {
       toasts.error("Working directory is required");
+      return;
+    }
+    if (mode() !== "room" && agents().length === 0) {
+      toasts.error("No agents are ready. Install or configure one in Settings › Agents & Mux.");
       return;
     }
     setSubmitting(true);
@@ -118,9 +208,9 @@ export function NewSessionOverlay() {
         agent: agent(),
         cwd: dir,
         runtime_kind: acp ? "acp" : "pty_tui",
-        mode: acp ? agentMode().trim() || undefined : undefined,
-        model: acp ? model().trim() || undefined : undefined,
-        effort: acp ? effort().trim() || undefined : undefined,
+        mode: acp ? agentPref(agentMode()) : undefined,
+        model: acp ? agentPref(model()) : undefined,
+        effort: acp ? agentPref(effort()) : undefined,
         isolate_worktree: isolateWorktree() || undefined,
         worktree_branch: isolateWorktree() && worktreeBranch().trim() ? worktreeBranch().trim() : undefined,
       });
@@ -165,7 +255,7 @@ export function NewSessionOverlay() {
       size="lg"
       tall
       footer={
-        <UiButton size="lg" class="w-full lg:w-auto" disabled={submitting()} onClick={() => void submit()}>
+        <UiButton size="lg" class="w-full lg:w-auto" disabled={!canSubmit()} onClick={() => void submit()}>
           {submitLabel()}
         </UiButton>
       }
@@ -244,35 +334,46 @@ export function NewSessionOverlay() {
         <Show when={mode() !== "room"}>
           <div>
             <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Agent</label>
-            <div class="grid grid-cols-2 gap-2">
-              <For each={agents()} keyed={(a) => a.agent}>
-                {(info) => (
-                  <button
-                    type="button"
-                    data-agent={info().agent}
-                    aria-pressed={agent() === info().agent ? "true" : "false"}
-                    onClick={() => {
-                      if (agent() === info().agent) return;
-                      setAgent(info().agent);
-                      // Models and levels differ per agent.
-                      setModel("");
-                      setEffort("");
-                      setAgentMode("");
-                    }}
-                    class={["flex flex-col gap-1 p-3", choiceCls(agent() === info().agent), info().available ? "" : "opacity-55"].join(" ")}
-                  >
-                    <div class="flex items-center justify-between gap-1.5">
-                      <span class="flex min-w-0 items-center gap-2">
-                        <AgentIcon agent={info().agent} class="h-5 w-5" />
-                        <span class="truncate text-sm font-semibold text-foreground">{agentDisplayName(info().agent)}</span>
-                      </span>
-                      <Badge variant={info().available ? "success" : "secondary"}>{info().available ? "ready" : "off"}</Badge>
-                    </div>
-                    <span class="truncate font-mono text-[11px] text-muted-foreground">{info().command}</span>
-                  </button>
-                )}
-              </For>
-            </div>
+            <Show
+              when={agents().length > 0}
+              fallback={
+                <div class="rounded-xl border border-dashed border-border bg-background/60 p-3.5 text-xs text-muted-foreground">
+                  No agents are ready. Install or configure one in Settings › Agents & Mux.
+                </div>
+              }
+            >
+              <div class="grid grid-cols-2 gap-2">
+                <For each={agents()} keyed={(a) => a.agent}>
+                  {(info) => (
+                    <button
+                      type="button"
+                      data-agent={info().agent}
+                      aria-pressed={agent() === info().agent ? "true" : "false"}
+                      onClick={() => {
+                        if (agent() === info().agent) return;
+                        agentTouched = true;
+                        setAgent(info().agent);
+                        // Models and levels differ per agent; start from its configured defaults.
+                        modelTouched = false;
+                        effortTouched = false;
+                        applyAgentDefaults(info().agent);
+                        setAgentMode("");
+                      }}
+                      class={["flex flex-col gap-1 p-3", choiceCls(agent() === info().agent)].join(" ")}
+                    >
+                      <div class="flex items-center justify-between gap-1.5">
+                        <span class="flex min-w-0 items-center gap-2">
+                          <AgentIcon agent={info().agent} class="h-5 w-5" />
+                          <span class="truncate text-sm font-semibold text-foreground">{agentDisplayName(info().agent)}</span>
+                        </span>
+                        <Badge variant="success">ready</Badge>
+                      </div>
+                      <span class="truncate font-mono text-[11px] text-muted-foreground">{info().command}</span>
+                    </button>
+                  )}
+                </For>
+              </div>
+            </Show>
           </div>
         </Show>
 
@@ -366,8 +467,14 @@ export function NewSessionOverlay() {
               agent={agent()}
               model={model()}
               effort={effort()}
-              onModel={setModel}
-              onEffort={setEffort}
+              onModel={(v) => {
+                modelTouched = true;
+                setModel(v);
+              }}
+              onEffort={(v) => {
+                effortTouched = true;
+                setEffort(v);
+              }}
               mode={agentMode()}
               onMode={setAgentMode}
             />
