@@ -79,6 +79,54 @@ describe("elicitation parsing", () => {
   });
 });
 
+// As agy 1.5.20 renders the ask_question tool.
+const agySchema = {
+  type: "object",
+  properties: {
+    q1: {
+      type: "string",
+      title: "Which color do you prefer?",
+      oneOf: [
+        { const: "1", title: "Red" },
+        { const: "2", title: "Blue" },
+      ],
+    },
+    q1_other: {
+      type: "string",
+      title: "Other",
+      description: "Optional free-form answer to: Which color do you prefer?",
+    },
+  },
+};
+
+describe("Antigravity questions", () => {
+  test("groups qN and qN_other into one step", () => {
+    const steps = elicitationSteps(agySchema);
+    expect(steps.map((s) => [s.key, s.customKey])).toEqual([["q1", "q1_other"]]);
+    expect(steps[0]!.otherValue).toBeUndefined();
+    expect(elicitationOptions(steps[0]!).map((o) => [o.value, o.label])).toEqual([
+      ["1", "Red"],
+      ["2", "Blue"],
+    ]);
+    expect(elicitationHeadline({ requested_schema: agySchema })).toBe("Which color do you prefer?");
+  });
+
+  test("shows a selected option and a typed Other answer", () => {
+    expect(
+      elicitationAnswers({
+        requested_schema: agySchema,
+        resolved_content: { q1: "1" },
+      })[0]!.answer,
+    ).toBe("Red");
+    expect(
+      elicitationAnswers({
+        requested_schema: agySchema,
+        resolved_content: { q1_other: "Green" },
+      })[0]!.answer,
+    ).toBe("Green");
+  });
+});
+
 // As claude-agent-acp renders AskUserQuestion.
 const claudeSchema = {
   type: "object",

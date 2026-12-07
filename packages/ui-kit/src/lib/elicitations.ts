@@ -56,7 +56,7 @@ export function elicitationFields(schema: unknown): ElicitationField[] {
   return Object.entries(properties).map(([key, field]) => ({ key, schema: field }));
 }
 
-const COMPANION_SUFFIXES = ["_custom", "_note"];
+const COMPANION_SUFFIXES = ["_custom", "_note", "_other"];
 const CODEX_OTHER_OPTION = "None of the above";
 /** The daemon stores this in place of a secret answer. */
 const SECRET_MASK = "••••••";
@@ -103,9 +103,9 @@ function companionFields(properties: Record<string, FieldSchema>): Map<string, s
 
 /**
  * ACP flattens every question into one object schema, with a free-text alternative next to some of
- * them: OpenCode (`q0`) and Claude (`question_0`) use `<name>_custom`, Codex `<id>_note` plus a
- * "None of the above" option. Group each companion into its question's step so a wizard can show
- * one question at a time.
+ * them: OpenCode (`q0`) and Claude (`question_0`) use `<name>_custom`, Antigravity (`q1`) uses
+ * `<name>_other`, and Codex uses `<id>_note` plus a "None of the above" option. Group each companion
+ * into its question's step so a wizard can show one question at a time.
  */
 export function elicitationSteps(schema: unknown): ElicitationStep[] {
   const properties = (schema as FormSchema | null | undefined)?.properties;
