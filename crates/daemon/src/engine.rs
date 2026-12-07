@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use chrono::{Local, TimeZone};
-use sentinel_core::config::{SentinelConfig, load_or_create_config, save_config};
+use sentinel_core::config::{SentinelConfig, agent_pref, load_or_create_config, save_config};
 use sentinel_core::db::Store;
 use sentinel_core::evaluator::{
     ClaudeEvaluator, EvalInput, EvaluatorProvider, FixGroup, render_fix_prompt,
@@ -371,7 +371,7 @@ impl SentinelEngine {
                     .await;
                 let _ = self
                     .agents
-                    .send_prompt(&sid, intro, Vec::new(), PromptSource::PrHandoff)
+                    .send_prompt(&sid, intro, Vec::new(), Vec::new(), PromptSource::PrHandoff)
                     .await;
                 let _ = self
                     .store
@@ -764,7 +764,7 @@ impl SentinelEngine {
             let prompt = render_fix_prompt(&cfg.fix_prompt_template, &groups);
             match self
                 .agents
-                .send_prompt(&sid, prompt, Vec::new(), PromptSource::PrFix)
+                .send_prompt(&sid, prompt, Vec::new(), Vec::new(), PromptSource::PrFix)
                 .await
             {
                 Ok(_) => {
@@ -887,7 +887,7 @@ impl SentinelEngine {
                 Ok(_) => {
                     let _ = self
                         .agents
-                        .send_prompt(&sid, prompt, Vec::new(), PromptSource::Ticket)
+                        .send_prompt(&sid, prompt, Vec::new(), Vec::new(), PromptSource::Ticket)
                         .await;
                     if !cfg.jira.transition_to.is_empty()
                         && !t.status.eq_ignore_ascii_case(&cfg.jira.transition_to)
@@ -1100,7 +1100,7 @@ impl SentinelEngine {
             Ok(_) => {
                 let _ = self
                     .agents
-                    .send_prompt(&sid, prompt, Vec::new(), PromptSource::Routine)
+                    .send_prompt(&sid, prompt, Vec::new(), Vec::new(), PromptSource::Routine)
                     .await;
                 let _ = self.store.update_routine_run_state(
                     &def.id,
@@ -1202,10 +1202,4 @@ impl SentinelEngine {
             .collect();
         build_repo_view(&roots, &prs, &tickets).await
     }
-}
-
-/// A model, effort or mode setting, where `"default"` (or blank) leaves the agent's own.
-fn agent_pref(value: &str) -> Option<String> {
-    let v = value.trim();
-    (!v.is_empty() && v != sentinel_core::config::AGENT_DEFAULT).then(|| v.to_string())
 }

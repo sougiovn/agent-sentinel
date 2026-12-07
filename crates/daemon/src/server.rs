@@ -18,8 +18,8 @@ use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_iso
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest, CreateRoomRequest,
     CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus, DiffScope,
-    DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptImage, PromptRequest,
-    PromptSource, PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig,
+    DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptFile, PromptImage,
+    PromptRequest, PromptSource, PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig,
     RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest, ResolveElicitationRequest,
     RuntimeKind, SendRoomMessageRequest, SetSessionConfigOptionRequest, StageFileRequest,
     SyncBotFilesRequest, TerminalClientMsg, TerminalServerMsg, UpdateAgentConfigRequest,
@@ -1223,6 +1223,206 @@ async fn stop_session(
 
 const MAX_PROMPT_IMAGES: usize = 8;
 const MAX_PROMPT_IMAGE_BYTES: usize = 15 * 1024 * 1024;
+const MAX_PROMPT_FILES: usize = 8;
+const MAX_PROMPT_FILE_BYTES: usize = 256 * 1024;
+const MAX_PROMPT_FILE_TOTAL_BYTES: usize = 1024 * 1024;
+
+fn is_text_file(mime: &str, name: &str) -> bool {
+    if mime.starts_with("text/") {
+        return true;
+    }
+    if matches!(
+        mime,
+        "application/json"
+            | "application/ld+json"
+            | "application/xml"
+            | "application/xhtml+xml"
+            | "application/yaml"
+            | "application/x-yaml"
+            | "application/toml"
+            | "application/javascript"
+            | "application/typescript"
+            | "application/x-sh"
+            | "application/x-shellscript"
+            | "application/sql"
+            | "application/graphql"
+    ) {
+        return true;
+    }
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    let base = name.to_ascii_lowercase();
+    if matches!(
+        base.as_str(),
+        "dockerfile"
+            | "makefile"
+            | "justfile"
+            | "procfile"
+            | "gemfile"
+            | "rakefile"
+            | "readme"
+            | "license"
+            | "changelog"
+            | "authors"
+            | "notice"
+    ) {
+        return true;
+    }
+    matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "markdown"
+            | "mdx"
+            | "log"
+            | "json"
+            | "jsonl"
+            | "ndjson"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "csv"
+            | "tsv"
+            | "xml"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "less"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "ts"
+            | "tsx"
+            | "mts"
+            | "cts"
+            | "rs"
+            | "py"
+            | "pyi"
+            | "go"
+            | "java"
+            | "kt"
+            | "kts"
+            | "c"
+            | "h"
+            | "cc"
+            | "cpp"
+            | "cxx"
+            | "hpp"
+            | "hh"
+            | "cs"
+            | "rb"
+            | "php"
+            | "swift"
+            | "scala"
+            | "sh"
+            | "bash"
+            | "zsh"
+            | "fish"
+            | "ps1"
+            | "bat"
+            | "cmd"
+            | "sql"
+            | "graphql"
+            | "gql"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "env"
+            | "properties"
+            | "lock"
+            | "dockerfile"
+            | "gitignore"
+            | "gitattributes"
+            | "editorconfig"
+            | "lua"
+            | "r"
+            | "pl"
+            | "pm"
+            | "ex"
+            | "exs"
+            | "erl"
+            | "hrl"
+            | "clj"
+            | "cljs"
+            | "cljc"
+            | "edn"
+            | "hs"
+            | "lhs"
+            | "ml"
+            | "mli"
+            | "fs"
+            | "fsx"
+            | "vb"
+            | "asm"
+            | "s"
+            | "v"
+            | "sv"
+            | "vhd"
+            | "vhdl"
+            | "tex"
+            | "bib"
+            | "rst"
+            | "adoc"
+            | "org"
+            | "diff"
+            | "patch"
+    )
+}
+
+fn validate_prompt_files(files: Vec<PromptFile>) -> Result<Vec<PromptFile>, String> {
+    if files.len() > MAX_PROMPT_FILES {
+        return Err(format!("too many files (max {MAX_PROMPT_FILES})"));
+    }
+    let mut total = 0usize;
+    let mut normalized = Vec::with_capacity(files.len());
+    for mut file in files {
+        let name = file.name.trim().to_string();
+        if name.is_empty() {
+            return Err("file name is required".to_string());
+        }
+        let mime = file.mime_type.trim().to_ascii_lowercase();
+        let mime = if mime.is_empty() {
+            "text/plain".to_string()
+        } else {
+            mime
+        };
+        if !is_text_file(&mime, &name) {
+            return Err(format!(
+                "only text files can be attached: {} ({})",
+                name, file.mime_type
+            ));
+        }
+        let b64 = file.data_b64.trim();
+        if b64.is_empty() {
+            return Err(format!("empty file payload: {name}"));
+        }
+        let decoded = BASE64
+            .decode(b64)
+            .map_err(|e| format!("invalid base64 file data for {name}: {e}"))?;
+        if decoded.len() > MAX_PROMPT_FILE_BYTES {
+            return Err(format!(
+                "{name} exceeds the maximum text-file size (256 KiB)"
+            ));
+        }
+        if std::str::from_utf8(&decoded).is_err() {
+            return Err(format!("{name} is not valid UTF-8 text"));
+        }
+        total += decoded.len();
+        if total > MAX_PROMPT_FILE_TOTAL_BYTES {
+            return Err("attached files exceed the maximum total size (1 MiB)".to_string());
+        }
+        file.name = name;
+        file.mime_type = mime;
+        file.data_b64 = b64.to_string();
+        file.size = decoded.len() as u64;
+        normalized.push(file);
+    }
+    Ok(normalized)
+}
 
 fn validate_prompt_images(images: Vec<PromptImage>) -> Result<Vec<PromptImage>, String> {
     if images.len() > MAX_PROMPT_IMAGES {
@@ -1266,10 +1466,10 @@ async fn send_prompt(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    if req.text.trim().is_empty() && req.images.is_empty() {
+    if req.text.trim().is_empty() && req.images.is_empty() && req.files.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "prompt must contain text or at least one image" })),
+            Json(serde_json::json!({ "error": "prompt must contain text, an image, or a file" })),
         )
             .into_response();
     }
@@ -1283,9 +1483,19 @@ async fn send_prompt(
                 .into_response();
         }
     };
+    let files = match validate_prompt_files(req.files) {
+        Ok(files) => files,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
     match state
         .agents
-        .send_prompt(&id, req.text, images, PromptSource::User)
+        .send_prompt(&id, req.text, images, files, PromptSource::User)
         .await
     {
         Ok(result) => Json(result).into_response(),
@@ -2347,6 +2557,16 @@ async fn send_room_message(
                 .into_response();
         }
     };
+    req.files = match validate_prompt_files(req.files) {
+        Ok(valid) => valid,
+        Err(msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": msg })),
+            )
+                .into_response();
+        }
+    };
     match state.rooms.send_human_message(&id, req).await {
         Ok(res) => Json(res).into_response(),
         Err(err) => (
@@ -2456,6 +2676,80 @@ mod tests {
             })
             .collect();
         assert!(validate_prompt_images(too_many).is_err());
+    }
+
+    #[test]
+    fn validates_and_normalizes_prompt_files() {
+        let valid = validate_prompt_files(vec![PromptFile {
+            data_b64: BASE64.encode(b"hello"),
+            mime_type: "TEXT/PLAIN".to_string(),
+            name: " notes.txt ".to_string(),
+            size: 0,
+        }])
+        .unwrap();
+        assert_eq!(valid.len(), 1);
+        assert_eq!(valid[0].name, "notes.txt");
+        assert_eq!(valid[0].mime_type, "text/plain");
+        assert_eq!(valid[0].size, 5);
+
+        let dockerfile = validate_prompt_files(vec![PromptFile {
+            data_b64: BASE64.encode(b"FROM scratch\n"),
+            mime_type: String::new(),
+            name: "Dockerfile".to_string(),
+            size: 0,
+        }])
+        .unwrap();
+        assert_eq!(dockerfile[0].mime_type, "text/plain");
+
+        assert!(
+            validate_prompt_files(vec![PromptFile {
+                data_b64: BASE64.encode(b"hello"),
+                mime_type: "application/octet-stream".to_string(),
+                name: "photo.png".to_string(),
+                size: 0,
+            }])
+            .is_err()
+        );
+
+        assert!(
+            validate_prompt_files(vec![PromptFile {
+                data_b64: BASE64.encode(b"\xff\xfe"),
+                mime_type: "text/plain".to_string(),
+                name: "bad.txt".to_string(),
+                size: 0,
+            }])
+            .is_err()
+        );
+
+        assert!(
+            validate_prompt_files(vec![PromptFile {
+                data_b64: "not-valid-base64!!!".to_string(),
+                mime_type: "text/plain".to_string(),
+                name: "notes.txt".to_string(),
+                size: 0,
+            }])
+            .is_err()
+        );
+
+        assert!(
+            validate_prompt_files(vec![PromptFile {
+                data_b64: BASE64.encode(vec![b'x'; MAX_PROMPT_FILE_BYTES + 1]),
+                mime_type: "text/plain".to_string(),
+                name: "large.log".to_string(),
+                size: 0,
+            }])
+            .is_err()
+        );
+
+        let too_many = (0..=MAX_PROMPT_FILES)
+            .map(|_| PromptFile {
+                data_b64: BASE64.encode(b"x"),
+                mime_type: "text/plain".to_string(),
+                name: "note.txt".to_string(),
+                size: 0,
+            })
+            .collect();
+        assert!(validate_prompt_files(too_many).is_err());
     }
 
     #[test]

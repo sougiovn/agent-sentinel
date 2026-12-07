@@ -5,6 +5,7 @@ import type { PendingApproval } from "./PendingApproval";
 import type { PendingElicitation } from "./PendingElicitation";
 import type { QueuedPrompt } from "./QueuedPrompt";
 import type { SessionSummary } from "./SessionSummary";
+import type { SessionTodos } from "./SessionTodos";
 import type { TimelineItem } from "./TimelineItem";
 
-export type SessionDetail = { session: SessionSummary, timeline: Array<TimelineItem>, approvals: Array<PendingApproval>, elicitations: Array<PendingElicitation>, queued_prompts: Array<QueuedPrompt>, };
+export type SessionDetail = { session: SessionSummary, timeline: Array<TimelineItem>, approvals: Array<PendingApproval>, elicitations: Array<PendingElicitation>, queued_prompts: Array<QueuedPrompt>, todos?: SessionTodos | null, };

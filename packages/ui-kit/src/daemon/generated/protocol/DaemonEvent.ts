@@ -10,11 +10,12 @@ import type { RoomHandoffPause } from "./RoomHandoffPause";
 import type { RoomMessage } from "./RoomMessage";
 import type { RoomSummary } from "./RoomSummary";
 import type { SessionSummary } from "./SessionSummary";
+import type { SessionTodos } from "./SessionTodos";
 import type { TerminalSummary } from "./TerminalSummary";
 import type { TimelineItem } from "./TimelineItem";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type DaemonEvent = { "type": "hello", version: string, pid: number, started_at_ms: number, sentinel_home: string, } | { "type": "session_updated", session: SessionSummary, } | { "type": "session_removed", session_id: string, } | { "type": "timeline_item", session_id: string, item: TimelineItem, } | { "type": "message_delta", session_id: string, message_id: string, kind: DeltaKind, delta: string, ts_ms: number, } | { "type": "approval_requested", approval: PendingApproval, } | { "type": "approval_resolved", session_id: string, request_id: string, option_id: string | null, } | { "type": "elicitation_requested", elicitation: PendingElicitation, } | { "type": "elicitation_resolved", session_id: string, request_id: string, action: ElicitationAction, 
+export type DaemonEvent = { "type": "hello", version: string, pid: number, started_at_ms: number, sentinel_home: string, } | { "type": "session_updated", session: SessionSummary, } | { "type": "session_removed", session_id: string, } | { "type": "timeline_item", session_id: string, item: TimelineItem, } | { "type": "session_todos_updated", session_id: string, todos: SessionTodos | null, } | { "type": "message_delta", session_id: string, message_id: string, kind: DeltaKind, delta: string, ts_ms: number, } | { "type": "approval_requested", approval: PendingApproval, } | { "type": "approval_resolved", session_id: string, request_id: string, option_id: string | null, } | { "type": "elicitation_requested", elicitation: PendingElicitation, } | { "type": "elicitation_resolved", session_id: string, request_id: string, action: ElicitationAction, 
 /**
  * The accepted answers, so an open timeline can show them without a refetch.
  */

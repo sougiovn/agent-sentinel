@@ -895,6 +895,7 @@ impl RoomManager {
                     id,
                     text,
                     images,
+                    files,
                     source,
                     ts_ms,
                 } => {
@@ -910,6 +911,7 @@ impl RoomManager {
                         &[],
                         &text,
                         &images,
+                        &files,
                         0,
                         ts_ms,
                     )?;
@@ -926,6 +928,7 @@ impl RoomManager {
                         None,
                         &[],
                         &text,
+                        &[],
                         &[],
                         0,
                         ts_ms,
@@ -966,8 +969,8 @@ impl RoomManager {
             .store
             .get_room(room_id)?
             .ok_or_else(|| anyhow!("room '{room_id}' not found"))?;
-        if req.text.trim().is_empty() && req.images.is_empty() {
-            bail!("message text or at least one image is required");
+        if req.text.trim().is_empty() && req.images.is_empty() && req.files.is_empty() {
+            bail!("message text, an image, or a file is required");
         }
 
         let members = self.store.list_room_members(room_id)?;
@@ -1023,6 +1026,7 @@ impl RoomManager {
             &target_handles,
             &req.text,
             &req.images,
+            &req.files,
             0,
             ts,
         )?;
@@ -1209,6 +1213,7 @@ impl RoomManager {
                 &member.session_id,
                 prompt_text,
                 trigger.images.clone(),
+                trigger.files.clone(),
                 PromptSource::Room,
             )
             .await
@@ -1229,6 +1234,7 @@ impl RoomManager {
                 Some(&trigger.id),
                 &[],
                 &format!("Failed to invoke @{}: {err}", member.handle),
+                &[],
                 &[],
                 dispatch.hop_count,
                 now_ms(),
@@ -1406,6 +1412,7 @@ impl RoomManager {
                 &parsed.handles,
                 &reply_text,
                 &[],
+                &[],
                 active.hop_count,
                 ts_ms,
             ) {
@@ -1462,6 +1469,7 @@ impl RoomManager {
                                     .join(", ")
                             ),
                             &[],
+                            &[],
                             active.hop_count,
                             now_ms(),
                         );
@@ -1506,6 +1514,7 @@ impl RoomManager {
                 Some(&active.trigger_msg_id),
                 &[],
                 &format!("@{} encountered an error: {err_msg}", member.handle),
+                &[],
                 &[],
                 active.hop_count,
                 ts_ms,
@@ -1660,7 +1669,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use sentinel_protocol::{
-        ElicitationAction, PromptImage, RuntimeKind, SendPromptResult, SessionDetail,
+        ElicitationAction, PromptFile, PromptImage, RuntimeKind, SendPromptResult, SessionDetail,
     };
 
     struct MockAgentRuntime {
@@ -1726,6 +1735,7 @@ mod tests {
                 approvals: Vec::new(),
                 elicitations: Vec::new(),
                 queued_prompts: Vec::new(),
+                todos: None,
             })
         }
 
@@ -1742,6 +1752,7 @@ mod tests {
             id: &str,
             text: String,
             _images: Vec<PromptImage>,
+            _files: Vec<PromptFile>,
             source: PromptSource,
         ) -> Result<SendPromptResult> {
             self.sent.lock().await.push((id.to_string(), text, source));
@@ -1875,6 +1886,7 @@ mod tests {
             mentions: vec!["architect".into()],
             text: "@architect design auth".into(),
             images: vec![],
+            files: vec![],
             hop_count: 0,
             ts_ms: 100,
         };
@@ -1890,6 +1902,7 @@ mod tests {
             mentions: vec!["rust".into()],
             text: "Use JWT. @rust please implement.".into(),
             images: vec![],
+            files: vec![],
             hop_count: 0,
             ts_ms: 200,
         };
@@ -1995,6 +2008,7 @@ mod tests {
                 SendRoomMessageRequest {
                     text: "Context note: target latency is 50ms.".into(),
                     images: vec![],
+                    files: vec![],
                     reply_to_msg_id: None,
                     target_handles: vec![],
                 },
@@ -2012,6 +2026,7 @@ mod tests {
                 SendRoomMessageRequest {
                     text: "@arch propose a plan".into(),
                     images: vec![],
+                    files: vec![],
                     reply_to_msg_id: None,
                     target_handles: vec![],
                 },
@@ -2126,6 +2141,7 @@ mod tests {
                     id: "u1".into(),
                     text: "Let's plan v2".into(),
                     images: vec![],
+                    files: vec![],
                     source: PromptSource::PrHandoff,
                     ts_ms: 100,
                 },

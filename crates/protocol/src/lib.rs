@@ -299,6 +299,9 @@ pub struct QueuedPrompt {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PromptFile>>")]
+    pub files: Vec<PromptFile>,
     #[serde(default, skip_serializing_if = "PromptSource::is_user")]
     #[ts(optional, as = "Option<PromptSource>")]
     pub source: PromptSource,
@@ -314,6 +317,47 @@ pub struct SendPromptResult {
     pub queued_prompts: usize,
 }
 
+/// The status of one item in an agent-owned task list, normalized across agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Skipped,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct SessionTodo {
+    pub title: String,
+    pub status: TodoStatus,
+}
+
+/// The task list an agent maintains through its own todo tool, normalized by the daemon.
+///
+/// OpenCode uses `todowrite`; Antigravity uses `update_steps` plus `update_focus`. The counts,
+/// current item and finished flag are computed in the daemon so the UI only renders them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct SessionTodos {
+    pub items: Vec<SessionTodo>,
+    pub total: usize,
+    pub completed: usize,
+    /// The agent's finer-grained current activity (Antigravity's `update_focus`), or the first
+    /// item in progress when it reports none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    /// No item is pending or in progress.
+    pub finished: bool,
+    /// When the list reached its terminal state; `None` while work remains. The UI keeps the
+    /// finished list visible for five seconds after this instant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at_ms: Option<i64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(optional_fields = nullable)]
 pub struct SessionDetail {
@@ -324,6 +368,8 @@ pub struct SessionDetail {
     pub elicitations: Vec<PendingElicitation>,
     #[serde(default)]
     pub queued_prompts: Vec<QueuedPrompt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todos: Option<SessionTodos>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
@@ -337,6 +383,25 @@ pub struct PromptImage {
     pub name: Option<String>,
 }
 
+/// A text file attached to a prompt. The daemon embeds its contents as text context for the
+/// agent; images keep their own `PromptImage` path.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
+pub struct PromptFile {
+    /// Raw base64-encoded UTF-8 bytes (without a `data:` URI prefix). Empty on timeline items,
+    /// which only need the file's name, type and size for display.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[ts(optional, as = "Option<String>")]
+    pub data_b64: String,
+    /// File MIME type (e.g. `text/plain`, `application/json`).
+    pub mime_type: String,
+    /// The name shown in the composer, timeline and room log.
+    pub name: String,
+    /// Decoded size in bytes.
+    #[serde(default)]
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(optional_fields = nullable)]
 pub struct PromptRequest {
@@ -346,6 +411,9 @@ pub struct PromptRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PromptFile>>")]
+    pub files: Vec<PromptFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -426,6 +494,9 @@ pub enum TimelineItem {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[ts(optional, as = "Option<Vec<PromptImage>>")]
         images: Vec<PromptImage>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<PromptFile>>")]
+        files: Vec<PromptFile>,
         #[serde(default, skip_serializing_if = "PromptSource::is_user")]
         #[ts(optional, as = "Option<PromptSource>")]
         source: PromptSource,
@@ -916,6 +987,11 @@ pub enum DaemonEvent {
     TimelineItem {
         session_id: String,
         item: TimelineItem,
+    },
+    /// The daemon-normalized task list changed, or disappeared when `todos` is `None`.
+    SessionTodosUpdated {
+        session_id: String,
+        todos: Option<SessionTodos>,
     },
     MessageDelta {
         session_id: String,
@@ -1499,6 +1575,9 @@ pub struct RoomMessage {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PromptFile>>")]
+    pub files: Vec<PromptFile>,
     #[serde(default)]
     pub hop_count: i64,
     pub ts_ms: i64,
@@ -1610,6 +1689,9 @@ pub struct SendRoomMessageRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<PromptImage>>")]
     pub images: Vec<PromptImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<PromptFile>>")]
+    pub files: Vec<PromptFile>,
     #[serde(default)]
     pub reply_to_msg_id: Option<String>,
     #[serde(default)]
@@ -1648,6 +1730,7 @@ mod tests {
         let req: PromptRequest = serde_json::from_str(r#"{"text":"hello"}"#).unwrap();
         assert_eq!(req.text, "hello");
         assert!(req.images.is_empty());
+        assert!(req.files.is_empty());
 
         let img_only: PromptRequest = serde_json::from_str(
             r#"{"images":[{"data_b64":"AQID","mime_type":"image/png","name":"shot.png"}]}"#,
@@ -1656,6 +1739,15 @@ mod tests {
         assert_eq!(img_only.text, "");
         assert_eq!(img_only.images.len(), 1);
         assert_eq!(img_only.images[0].mime_type, "image/png");
+
+        let file_only: PromptRequest = serde_json::from_str(
+            r#"{"files":[{"data_b64":"aGVsbG8=","mime_type":"text/plain","name":"notes.txt","size":5}]}"#,
+        )
+        .unwrap();
+        assert_eq!(file_only.text, "");
+        assert_eq!(file_only.files.len(), 1);
+        assert_eq!(file_only.files[0].name, "notes.txt");
+        assert_eq!(file_only.files[0].size, 5);
 
         let legacy_item: TimelineItem = serde_json::from_str(
             r#"{"type":"user_message","id":"u1","text":"legacy","ts_ms":123}"#,
@@ -1666,12 +1758,14 @@ mod tests {
                 id,
                 text,
                 images,
+                files,
                 source,
                 ts_ms,
             } => {
                 assert_eq!(id, "u1");
                 assert_eq!(text, "legacy");
                 assert!(images.is_empty());
+                assert!(files.is_empty());
                 assert_eq!(source, PromptSource::User);
                 assert_eq!(ts_ms, 123);
             }
@@ -1685,6 +1779,7 @@ mod tests {
             id: "u1".into(),
             text: "hi".into(),
             images: vec![],
+            files: vec![],
             source: PromptSource::User,
             ts_ms: 1,
         };
@@ -1694,6 +1789,7 @@ mod tests {
             id: "u2".into(),
             text: "Fix the review comments".into(),
             images: vec![],
+            files: vec![],
             source: PromptSource::PrFix,
             ts_ms: 2,
         };
@@ -1713,6 +1809,12 @@ mod tests {
                 id: "q-1".into(),
                 text: "follow up".into(),
                 images: vec![],
+                files: vec![PromptFile {
+                    data_b64: "aGVsbG8=".into(),
+                    mime_type: "text/plain".into(),
+                    name: "notes.txt".into(),
+                    size: 5,
+                }],
                 source: PromptSource::Routine,
                 created_at_ms: 42,
             }],
@@ -1726,6 +1828,7 @@ mod tests {
                 assert_eq!(queue.len(), 1);
                 assert_eq!(queue[0].id, "q-1");
                 assert_eq!(queue[0].text, "follow up");
+                assert_eq!(queue[0].files[0].name, "notes.txt");
                 assert_eq!(queue[0].source, PromptSource::Routine);
             }
             _ => panic!("expected QueueUpdated"),

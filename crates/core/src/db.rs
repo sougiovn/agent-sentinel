@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
     ActivityItem, AgentKind, AgentModelCatalog, BotProfile, DraftRequest, ElicitationAction,
-    HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptImage,
+    HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptFile, PromptImage,
     RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineRunRow, RuntimeKind,
     SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TicketRow, TimelineItem,
     TitleSource,
@@ -321,6 +321,10 @@ const MIGRATIONS: &[&str] = &[
       SELECT replace(p.id, rtrim(p.id, replace(p.id, '/', '')), '') FROM prs p
       WHERE p.session_id = sessions.session_id ORDER BY p.registered_at LIMIT 1
     ) WHERE title IS NULL AND session_id IN (SELECT session_id FROM prs);
+    "#,
+    // 18 — Text-file attachments on room messages
+    r#"
+    ALTER TABLE room_messages ADD COLUMN files_json TEXT NOT NULL DEFAULT '[]';
     "#,
 ];
 
@@ -2085,6 +2089,7 @@ impl Store {
         mentions: &[String],
         text: &str,
         images: &[PromptImage],
+        files: &[PromptFile],
         hop_count: i64,
         ts_ms: i64,
     ) -> Result<RoomMessage> {
@@ -2096,11 +2101,12 @@ impl Store {
         )?;
         let mentions_json = serde_json::to_string(mentions)?;
         let images_json = serde_json::to_string(images)?;
+        let files_json = serde_json::to_string(files)?;
         conn.execute(
             "INSERT INTO room_messages (
                 room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
-                reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                reply_to_msg_id, mentions_json, text, images_json, files_json, hop_count, ts_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 room_id,
                 next_seq,
@@ -2113,6 +2119,7 @@ impl Store {
                 mentions_json,
                 text,
                 images_json,
+                files_json,
                 hop_count,
                 ts_ms,
             ],
@@ -2133,6 +2140,7 @@ impl Store {
             mentions: mentions.to_vec(),
             text: text.to_string(),
             images: images.to_vec(),
+            files: files.to_vec(),
             hop_count,
             ts_ms,
         })
@@ -2142,7 +2150,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
-                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+                    reply_to_msg_id, mentions_json, text, images_json, files_json, hop_count, ts_ms
              FROM room_messages WHERE room_id = ?1 ORDER BY seq ASC",
         )?;
         let rows = stmt
@@ -2160,7 +2168,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
-                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+                    reply_to_msg_id, mentions_json, text, images_json, files_json, hop_count, ts_ms
              FROM room_messages
              WHERE room_id = ?1 AND seq > ?2 AND seq < ?3
              ORDER BY seq ASC",
@@ -2175,7 +2183,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
-                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+                    reply_to_msg_id, mentions_json, text, images_json, files_json, hop_count, ts_ms
              FROM room_messages WHERE room_id = ?1 AND seq = ?2",
         )?;
         Ok(stmt
@@ -2187,7 +2195,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
-                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+                    reply_to_msg_id, mentions_json, text, images_json, files_json, hop_count, ts_ms
              FROM room_messages WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![id], map_room_message).optional()?)
@@ -2197,7 +2205,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT room_id, seq, id, sender_kind, sender_handle, sender_name, sender_session_id,
-                    reply_to_msg_id, mentions_json, text, images_json, hop_count, ts_ms
+                    reply_to_msg_id, mentions_json, text, images_json, files_json, hop_count, ts_ms
              FROM room_messages WHERE room_id = ?1 ORDER BY seq DESC LIMIT 1",
         )?;
         Ok(stmt
@@ -2259,6 +2267,7 @@ fn map_room_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoomMessage> {
     let kind_s: String = r.get(3)?;
     let mentions_s: String = r.get(8)?;
     let images_s: String = r.get(10)?;
+    let files_s: String = r.get(11)?;
     Ok(RoomMessage {
         room_id: r.get(0)?,
         seq: r.get(1)?,
@@ -2271,8 +2280,9 @@ fn map_room_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoomMessage> {
         mentions: serde_json::from_str(&mentions_s).unwrap_or_default(),
         text: r.get(9)?,
         images: serde_json::from_str(&images_s).unwrap_or_default(),
-        hop_count: r.get(11)?,
-        ts_ms: r.get(12)?,
+        files: serde_json::from_str(&files_s).unwrap_or_default(),
+        hop_count: r.get(12)?,
+        ts_ms: r.get(13)?,
     })
 }
 
@@ -2310,7 +2320,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 17);
+        assert_eq!(store.schema_version().unwrap(), 18);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -2581,7 +2591,7 @@ mod tests {
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 17);
+        assert_eq!(store.schema_version().unwrap(), 18);
 
         let bot = BotProfile {
             id: "bot-1".into(),
@@ -2663,6 +2673,12 @@ mod tests {
                 &["architect".into()],
                 "@architect hello",
                 &[],
+                &[PromptFile {
+                    data_b64: "aGVsbG8=".into(),
+                    mime_type: "text/plain".into(),
+                    name: "notes.txt".into(),
+                    size: 5,
+                }],
                 0,
                 1100,
             )
@@ -2678,6 +2694,7 @@ mod tests {
                 Some("msg-1"),
                 &[],
                 "Hi there!",
+                &[],
                 &[],
                 0,
                 1200,
@@ -2695,12 +2712,16 @@ mod tests {
                 &[],
                 "Passive note",
                 &[],
+                &[],
                 0,
                 1300,
             )
             .unwrap();
 
         assert_eq!((m1.seq, m2.seq, m3.seq), (1, 2, 3));
+        assert_eq!(m1.files.len(), 1);
+        assert_eq!(m1.files[0].name, "notes.txt");
+        assert_eq!(m1.files[0].size, 5);
         store
             .update_room_member_cursor("room-1", "architect", 2)
             .unwrap();

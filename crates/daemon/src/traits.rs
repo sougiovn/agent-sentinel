@@ -2,8 +2,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use sentinel_protocol::{
     AgentKind, CreateTerminalRequest, ElicitationAction, MultiplexerSessionInfo, PendingApproval,
-    PendingElicitation, PromptImage, PromptSource, SendPromptResult, SessionDetail, SessionSummary,
-    TerminalSummary,
+    PendingElicitation, PromptFile, PromptImage, PromptSource, SendPromptResult, SessionDetail,
+    SessionSummary, TerminalSummary,
 };
 use tokio::sync::broadcast;
 
@@ -64,6 +64,7 @@ pub trait AgentRuntime: Send + Sync {
         id: &str,
         text: String,
         images: Vec<PromptImage>,
+        files: Vec<PromptFile>,
         source: PromptSource,
     ) -> Result<SendPromptResult>;
     async fn remove_queued_prompt(&self, session_id: &str, queue_id: &str) -> Result<bool>;

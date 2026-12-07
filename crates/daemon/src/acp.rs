@@ -20,13 +20,15 @@ use agent_client_protocol::v1::schema::{
 use agent_client_protocol::{AcpAgent, Agent};
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
-use sentinel_core::config::SentinelConfig;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use sentinel_core::config::{SentinelConfig, agent_pref};
 use sentinel_core::db::Store;
 use sentinel_protocol::{
     AgentAvailability, AgentKind, DaemonEvent, DeltaKind, ElicitationAction, PendingApproval,
-    PendingElicitation, PermissionOptionDto, PromptImage, PromptSource, QueuedPrompt, RuntimeKind,
-    SendPromptResult, SessionConfigChoice, SessionConfigOptionInfo, SessionDetail, SessionStatus,
-    SessionSummary, SessionUsage, TimelineItem, TitleSource,
+    PendingElicitation, PermissionOptionDto, PromptFile, PromptImage, PromptSource, QueuedPrompt,
+    RuntimeKind, SendPromptResult, SessionConfigChoice, SessionConfigOptionInfo, SessionDetail,
+    SessionStatus, SessionSummary, SessionTodos, SessionUsage, TimelineItem, TitleSource,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -34,6 +36,7 @@ use uuid::Uuid;
 
 use crate::catalog::{CatalogProber, ProbeResult};
 use crate::notify::{emit_notification, session_route};
+use crate::todos::{self, TodoState};
 use crate::traits::AgentRuntime;
 
 fn now_ms() -> i64 {
@@ -155,6 +158,7 @@ struct SessionState {
     replaying_load: bool,
     active_message_id: Option<String>,
     active_thought_id: Option<String>,
+    todos: TodoState,
 }
 
 struct ManagedSession {
@@ -432,6 +436,7 @@ impl AcpRuntimeManager {
         summary.queued_prompts = 0;
         summary.updated_at_ms = now_ms();
 
+        let todos = todos::rebuild(summary.agent, &timeline);
         let state = Arc::new(Mutex::new(SessionState {
             summary: summary.clone(),
             timeline,
@@ -442,6 +447,7 @@ impl AcpRuntimeManager {
             replaying_load: false,
             active_message_id: None,
             active_thought_id: None,
+            todos,
         }));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
@@ -569,6 +575,20 @@ impl CatalogProber for AcpRuntimeManager {
     }
 }
 
+/// The model and effort for a new session: the caller's choice, else the agent's configured default.
+fn session_defaults(
+    cfg: &SentinelConfig,
+    agent: AgentKind,
+    model: Option<String>,
+    effort: Option<String>,
+) -> (Option<String>, Option<String>) {
+    let slot = cfg.agents.for_agent(agent);
+    (
+        model.or_else(|| agent_pref(&slot.model)),
+        effort.or_else(|| agent_pref(&slot.effort)),
+    )
+}
+
 #[async_trait]
 impl AgentRuntime for AcpRuntimeManager {
     async fn create_session(
@@ -584,6 +604,23 @@ impl AgentRuntime for AcpRuntimeManager {
         worktree_branch: Option<String>,
         manual: bool,
     ) -> Result<SessionSummary> {
+        // "default" (or blank) means no explicit choice, so the agent's configured default applies.
+        let model = model.and_then(|v| agent_pref(&v));
+        let effort = effort.and_then(|v| agent_pref(&v));
+        // A resumed session keeps the model and effort it already had; only a new one takes the
+        // agent's configured defaults.
+        let existing = match session_id.as_deref() {
+            Some(id) => self.store.get_session(id)?,
+            None => None,
+        };
+        let (model, effort) = match existing {
+            Some(stored) => (model.or(stored.model), effort.or(stored.effort)),
+            None => {
+                let cfg = self.config.read().await;
+                session_defaults(&cfg, agent, model, effort)
+            }
+        };
+
         let id = session_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let now = now_ms();
         let explicit_title = title.is_some();
@@ -743,16 +780,19 @@ impl AgentRuntime for AcpRuntimeManager {
                 approvals,
                 elicitations,
                 queued_prompts: st.prompt_queue.iter().cloned().collect(),
+                todos: st.todos.snapshot(),
             });
         }
         let persisted = self.store.get_session(id).ok()??;
         let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
+        let todos = todos::rebuild(persisted.agent, &timeline).snapshot();
         Some(SessionDetail {
             session: persisted,
             timeline,
             approvals: Vec::new(),
             elicitations: Vec::new(),
             queued_prompts: Vec::new(),
+            todos,
         })
     }
 
@@ -761,6 +801,7 @@ impl AgentRuntime for AcpRuntimeManager {
         id: &str,
         text: String,
         images: Vec<PromptImage>,
+        files: Vec<PromptFile>,
         source: PromptSource,
     ) -> Result<SendPromptResult> {
         let (state_arc, tx) = self.ensure_worker(id).await?;
@@ -776,6 +817,7 @@ impl AgentRuntime for AcpRuntimeManager {
                 id: queue_id.clone(),
                 text,
                 images,
+                files,
                 source,
                 created_at_ms,
             });
@@ -1806,11 +1848,21 @@ async fn run_acp_session(
 
                     let text = queued_item.text;
                     let images = queued_item.images;
+                    let files = queued_item.files;
                     let ts = now_ms();
                     let user_item = TimelineItem::UserMessage {
                         id: Uuid::new_v4().to_string(),
                         text: text.clone(),
                         images: images.clone(),
+                        files: files
+                            .iter()
+                            .map(|file| PromptFile {
+                                data_b64: String::new(),
+                                mime_type: file.mime_type.clone(),
+                                name: file.name.clone(),
+                                size: file.size,
+                            })
+                            .collect(),
                         source: queued_item.source,
                         ts_ms: ts,
                     };
@@ -1870,9 +1922,18 @@ async fn run_acp_session(
                         break;
                     }
 
-                    let mut blocks: Vec<ContentBlock> = Vec::with_capacity(images.len() + 1);
-                    if !text.trim().is_empty() || images.is_empty() {
+                    let mut blocks: Vec<ContentBlock> =
+                        Vec::with_capacity(images.len() + files.len() + 1);
+                    if !text.trim().is_empty() || (images.is_empty() && files.is_empty()) {
                         blocks.push(ContentBlock::Text(TextContent::new(text)));
+                    }
+                    for file in files {
+                        let decoded = BASE64.decode(file.data_b64.as_bytes()).unwrap_or_default();
+                        let content = String::from_utf8_lossy(&decoded);
+                        blocks.push(ContentBlock::Text(TextContent::new(format!(
+                            "Attached file: {} ({})\n\n{}",
+                            file.name, file.mime_type, content
+                        ))));
                     }
                     for img in images {
                         blocks.push(ContentBlock::Image(ImageContent::new(
@@ -2458,16 +2519,35 @@ async fn handle_session_update(
                 images,
                 ts_ms: ts,
             };
-            {
+            let (change, todo_snapshot, title) = {
                 let mut st = state.lock().await;
                 st.active_message_id = None;
                 st.active_thought_id = None;
                 st.timeline.push(item.clone());
-            }
+                let agent = st.summary.agent;
+                let change = todos::observe_item(&mut st.todos, agent, &item, ts);
+                let snapshot = if change.changed {
+                    st.todos.snapshot()
+                } else {
+                    None
+                };
+                (change, snapshot, st.summary.title.clone())
+            };
             let _ = events.send(DaemonEvent::TimelineItem {
                 session_id: session_id.to_string(),
                 item,
             });
+            if change.changed {
+                let _ = events.send(DaemonEvent::SessionTodosUpdated {
+                    session_id: session_id.to_string(),
+                    todos: todo_snapshot.clone(),
+                });
+            }
+            if change.newly_finished
+                && let Some(todos) = todo_snapshot.as_ref()
+            {
+                emit_todos_completed(events, session_id, &title, todos);
+            }
         }
         SessionUpdate::ToolCallUpdate(upd) => {
             if is_replaying {
@@ -2561,10 +2641,33 @@ async fn handle_session_update(
                 }
             }
 
+            let (change, todo_snapshot, title) = {
+                let mut st = state.lock().await;
+                let agent = st.summary.agent;
+                let change = todos::observe_item(&mut st.todos, agent, &updated_item, ts);
+                let snapshot = if change.changed {
+                    st.todos.snapshot()
+                } else {
+                    None
+                };
+                (change, snapshot, st.summary.title.clone())
+            };
+
             let _ = events.send(DaemonEvent::TimelineItem {
                 session_id: session_id.to_string(),
                 item: updated_item,
             });
+            if change.changed {
+                let _ = events.send(DaemonEvent::SessionTodosUpdated {
+                    session_id: session_id.to_string(),
+                    todos: todo_snapshot.clone(),
+                });
+            }
+            if change.newly_finished
+                && let Some(todos) = todo_snapshot.as_ref()
+            {
+                emit_todos_completed(events, session_id, &title, todos);
+            }
         }
         SessionUpdate::UsageUpdate(upd) => {
             let (updated, usage_snapshot) = {
@@ -2626,6 +2729,30 @@ async fn handle_session_update(
         }
         _ => {}
     }
+}
+
+fn emit_todos_completed(
+    events: &broadcast::Sender<DaemonEvent>,
+    session_id: &str,
+    title: &str,
+    todos: &SessionTodos,
+) {
+    let reached_all = todos.completed == todos.total;
+    let body = if todos.total == 1 && reached_all {
+        "Task done".to_string()
+    } else if reached_all {
+        format!("All {} tasks done", todos.total)
+    } else {
+        format!("{} of {} tasks done", todos.completed, todos.total)
+    };
+    emit_notification(
+        events,
+        "todosCompleted",
+        format!("{} · {title}", if reached_all { "Tasks done" } else { "Tasks finished" }),
+        body,
+        Some(session_id.to_string()),
+        Some(session_route(session_id)),
+    );
 }
 
 const MAX_AGENT_TITLE_CHARS: usize = 120;
@@ -2883,6 +3010,31 @@ mod tests {
     use agent_client_protocol::v1::schema::Cost;
 
     #[test]
+    fn session_defaults_come_from_the_agent_config() {
+        let mut cfg = SentinelConfig::default();
+        cfg.agents.codex.model = "gpt-5".into();
+        cfg.agents.codex.effort = "high".into();
+
+        assert_eq!(
+            session_defaults(&cfg, AgentKind::Codex, None, None),
+            (Some("gpt-5".into()), Some("high".into()))
+        );
+        assert_eq!(
+            session_defaults(
+                &cfg,
+                AgentKind::Codex,
+                Some("gpt-5-mini".into()),
+                Some("low".into())
+            ),
+            (Some("gpt-5-mini".into()), Some("low".into()))
+        );
+        assert_eq!(
+            session_defaults(&cfg, AgentKind::Claude, None, None),
+            (None, None)
+        );
+    }
+
+    #[test]
     fn merges_acp_usage_update_and_turn_tokens() {
         let mut slot: Option<SessionUsage> = None;
 
@@ -3010,6 +3162,7 @@ mod tests {
                 replaying_load: false,
                 active_message_id: None,
                 active_thought_id: None,
+                todos: Default::default(),
             }))
         };
         let titled = |title: &str| {
@@ -3124,6 +3277,40 @@ mod tests {
         assert_eq!(summary.config_options.len(), 2);
     }
 
+    #[tokio::test]
+    async fn emits_todos_completed_with_a_session_link() {
+        use sentinel_protocol::{SessionTodo, TodoStatus};
+
+        let (events, mut rx) = broadcast::channel(4);
+        let todos = SessionTodos {
+            items: vec![SessionTodo {
+                title: "Ship it".into(),
+                status: TodoStatus::Completed,
+            }],
+            total: 1,
+            completed: 1,
+            current: None,
+            finished: true,
+            completed_at_ms: Some(1),
+        };
+        emit_todos_completed(&events, "s1", "My session", &todos);
+        match rx.recv().await.unwrap() {
+            DaemonEvent::Notification {
+                event,
+                title,
+                body,
+                link,
+                ..
+            } => {
+                assert_eq!(event, "todosCompleted");
+                assert_eq!(title, "Tasks done · My session");
+                assert_eq!(body, "Task done");
+                assert_eq!(link.as_deref(), Some("session/s1"));
+            }
+            other => panic!("expected a notification, got {other:?}"),
+        }
+    }
+
     #[test]
     fn advertises_form_elicitation_capability() {
         let capabilities = ClientCapabilities::new()
@@ -3193,21 +3380,27 @@ mod tests {
         let meta = |value: serde_json::Value| value.as_object().cloned().unwrap();
         assert_eq!(
             elicitation_deadline(
-                Some(&meta(serde_json::json!({ "codex": { "autoResolutionMs": 30000 } }))),
+                Some(&meta(
+                    serde_json::json!({ "codex": { "autoResolutionMs": 30000 } })
+                )),
                 1_000
             ),
             Some(31_000)
         );
         assert_eq!(
             elicitation_deadline(
-                Some(&meta(serde_json::json!({ "codex": { "autoResolutionMs": null } }))),
+                Some(&meta(
+                    serde_json::json!({ "codex": { "autoResolutionMs": null } })
+                )),
                 1_000
             ),
             None
         );
         assert_eq!(
             elicitation_deadline(
-                Some(&meta(serde_json::json!({ "codex": { "delivery": "async" } }))),
+                Some(&meta(
+                    serde_json::json!({ "codex": { "delivery": "async" } })
+                )),
                 1_000
             ),
             None
@@ -3276,6 +3469,7 @@ mod tests {
             replaying_load: false,
             active_message_id: None,
             active_thought_id: None,
+            todos: Default::default(),
         }));
         let (events, mut rx) = broadcast::channel(8);
 
