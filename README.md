@@ -1,15 +1,15 @@
 # Agent Sentinel
 
-A background daemon that runs and watches AI coding agents (Claude Code, Codex, OpenCode, Antigravity). Hand it a GitHub PR from an agent session and it polls for new review comments, failing checks and merge conflicts, asks a cheap Claude model whether they need work, and sends the agent a prompt to fix them. It can also pick up labelled Jira tickets and run scheduled routines, each in an agent session of its own.
+A background daemon that runs and watches AI coding agents (Claude Code, Codex, OpenCode, Antigravity). Hand it a GitHub PR from an agent session and it polls for new review comments, failing checks and merge conflicts, asks a cheap Claude model whether they need work, and sends the agent a prompt to fix them. It also runs scheduled, polling, and event-driven routines — either Markdown prompts or full Bun/TypeScript apps with npm packages.
 
 Sentinel talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so it owns their sessions: it starts them, resumes them, queues prompts and holds their permission requests until you answer. You follow and steer them from:
 
-- the **desktop app** (Tauri, macOS and Linux) and the **PWA** (served by the daemon, for phones and for a daemon on a server you reach over Tailscale). They are the same UI: sessions and multi-bot rooms, approvals, agent task lists, PRs and human comment drafts, tickets, routines, repos and worktrees, a diff viewer, embedded terminals, settings and remote hosts, laid out for a wide window or a phone;
+- the **desktop app** (Tauri, macOS and Linux) and the **PWA** (served by the daemon, for phones and for a daemon on a server you reach over Tailscale). They are the same UI: sessions and multi-bot rooms, approvals, agent task lists, PRs and human comment drafts, routines, repos and worktrees, a diff viewer, embedded terminals, settings and remote hosts, laid out for a wide window or a phone;
 - the **`sentinel` CLI**, which agents use to hand off PRs.
 
 The daemon keeps running when the app is closed, so agents and pollers don't stop with the window.
 
-See [docs/features.md](docs/features.md) for how each part behaves, [docs/deployment.md](docs/deployment.md) for running the daemon on a server, and [docs/architecture.md](docs/architecture.md) for how the code is laid out.
+See [docs/features.md](docs/features.md) for how each part behaves, [docs/routines.md](docs/routines.md) for scripting routines with Bun, [docs/deployment.md](docs/deployment.md) for running the daemon on a server, and [docs/architecture.md](docs/architecture.md) for how the code is laid out.
 
 ## Install (macOS)
 
@@ -59,8 +59,7 @@ sentinel watch <pr>...         # from inside an agent session: hand off PRs
 sentinel list | status | check [<pr>] | unwatch <pr> | reload | stop | restart
 sentinel comments <pr>         # human comments on a PR and the agent's drafts
 sentinel draft <pr> <item> --summary … --change … --reply …   # from inside an agent session
-sentinel tickets [check | dismiss <key>]
-sentinel routines [run <id> | check]
+sentinel routines [run <id> | check | install [<id>] | dismiss <routine> <key>]
 sentinel repos | agents | mux | remotes | diff [<dir>]
 sentinel --host <remote-id|url> <command>                    # run against a remote daemon
 ```
@@ -69,25 +68,14 @@ sentinel --host <remote-id|url> <command>                    # run against a rem
 
 Bash completion: `sentinel completion bash > ~/.local/share/bash-completion/completions/sentinel`.
 
-### Jira tickets
-
-Set `jira.enabled`, then assign yourself a ticket in To Do or In Progress and add the label `sentinel` (`jira.label`). On the next Jira poll Sentinel starts an agent session in `jira.cwd` with the ticket and moves it to In Progress. `jira.mode` sets how far the agent goes: `pr-watch` (default: implement, open a PR and hand it back with `sentinel watch`; the ticket then follows the PR to In Review and Done), `pr`, or `plan`. See [Jira tickets](docs/features.md#jira-tickets).
-
 ### Routines
 
-Scheduled tasks, each a directory `~/.config/sentinel/routines/<id>/` with a `ROUTINE.md`:
+Automations live under `~/.config/sentinel/routines/<id>/` in one of two formats:
 
-```md
----
-name: Morning digest
-description: PRs waiting on me
-schedule: "0 8 * * 1-5"   # cron, local time
-model: sonnet             # optional; also effort, cwd, enabled
----
-List the PRs where my review is requested and summarise each one.
-```
+- **Markdown (`ROUTINE.md`)**: YAML frontmatter with a cron `schedule` plus agent instructions.
+- **Scripted (`routine.toml` + `routine.ts`/`routine.js`)**: a full [Bun](https://bun.sh) TypeScript/JavaScript app with optional `package.json` and npm/Git dependencies, running on a cron schedule, polling `interval_sec`, or Sentinel/custom events (`[emits]`), with configurable timeouts, persistent KV state, and tracked items.
 
-A time missed while the machine was off still runs later that day, once. See [Routines](docs/features.md#routines).
+See [docs/routines.md](docs/routines.md) for a full guide with complete scripted routine examples for **Jira tickets** and **on-call `incident.io`**.
 
 ### Phone access
 
@@ -113,7 +101,7 @@ Human comments are for you: agents never answer them, and record a proposed repl
 | `sentinel.sock`, `sentinel.pid`, `sentinel.log` | Daemon socket (`0600`), pidfile and log |
 | `daemon-connection.json` | URL and token of the daemon's loopback HTTP/WS listener (`0600`), used by the desktop app |
 | `vapid.json` | Web Push keys (`0600`) |
-| `routines/` | Routine definitions |
+| `routines/` | Routine definitions (`ROUTINE.md` or `routine.toml` + `routine.ts`/`routine.js`) |
 | `worktrees/` | Isolated git worktrees for sessions started with worktree isolation |
 
 The config reference is in [docs/features.md](docs/features.md#configuration).

@@ -66,7 +66,7 @@ Dependency direction: `protocol` <- `core` <- `daemon`; `cli` depends on `protoc
 
 ### `crates/protocol` (`sentinel-protocol`)
 
-Serde types shared by the daemon, the CLI and (through generated TypeScript) the UIs: sessions, task lists, timeline items, approvals, terminals, PRs, human comments and drafts, tickets, routines, repos and worktrees, diffs, remote hosts, Web Push, rooms and bots, `DaemonStatus`, and `DaemonEvent`. It is one file, `src/lib.rs`, with no logic beyond small helpers (`AgentKind::from_str_loose` and similar). It also defines `PROTOCOL_VERSION`. See section 6.
+Serde types shared by the daemon, the CLI and (through generated TypeScript) the UIs: sessions, task lists, timeline items, approvals, terminals, PRs, human comments and drafts, tickets, routines, repos and worktrees, directory listings, diffs, remote hosts, Web Push, rooms and bots, `DaemonStatus`, and `DaemonEvent`. It is one file, `src/lib.rs`, with no logic beyond small helpers (`AgentKind::from_str_loose` and similar). It also defines `PROTOCOL_VERSION`. See section 6.
 
 ### `crates/core` (`sentinel-core`)
 
@@ -77,10 +77,11 @@ Domain logic that does not depend on the daemon's runtime state.
 | `db.rs` | `Store`: SQLite access (rusqlite, WAL), `MIGRATIONS`, all queries. |
 | `config.rs` | `SentinelConfig` and its sub-structs, `validate`, `load_or_create_config`, `save_config`. |
 | `github.rs` | `GhCli`: wraps `gh` (PR view, GraphQL review threads, failed-check logs, viewer login, "my PRs"). Also normalises a PR's activity into `ActivityItem`s and filters them (bots, already seen, resolved threads). |
-| `evaluator.rs` | Builds the evaluator prompt and parses the verdict. `EvaluatorProvider` trait, with `ClaudeEvaluator` (runs `claude -p`). Also renders the fix prompt and ticket prompt. |
-| `jira.rs` | `AcliJira`: wraps `acli` for ticket search and transitions; JQL builders and parsers. Jira specifics stay here. |
-| `routines.rs` | Five-field cron parsing, next/last fire times, `ROUTINE.md` parsing and scanning. |
+| `evaluator.rs` | Builds the evaluator prompt and parses the verdict. `EvaluatorProvider` trait, with `ClaudeEvaluator` (runs `claude -p`). Also renders the fix prompt. |
+| `bun_runtime.rs` | Materializes `$SENTINEL_HOME/.runtime/` (`runner.ts`, `sentinel.d.ts`), runs `bun install`, and runs Bun validation checks for scripted routines. |
+| `routines.rs` | Five-field cron parsing, next/last fire times, `ROUTINE.md` and `routine.toml` + `routine.ts`/`routine.js` scanning (including `timeout_sec` default 60 s, `[emits]` declarations, and `bun install`). |
 | `worktrees.rs` | `git worktree` listing and parsing for session isolation and the repos view. |
+| `fs.rs` | Directory listing and creation for the New Session folder browser: `~` expansion, canonical paths, hidden/git flags, one-level creation. |
 | `diff.rs` | Git diff engine: working tree, staged, branch vs base; unified diff parser; untracked file synthesis; binary and truncation guards; stage/unstage a file. |
 | `bots.rs` | Bot handle normalisation and `AGENT.md` spec file discovery/parsing. |
 | `pr_ref.rs` | Parses PR URLs and `owner/repo#n` into a `PrRef` and a stable PR id (`host/owner/repo#n`). |
@@ -92,7 +93,8 @@ The process that runs everything. `main.rs` parses flags, opens the store and co
 | Module | Responsibility |
 | --- | --- |
 | `server.rs` | axum router (`build_router`), `check_auth`, CORS, all `/api/*` handlers, `/ws` and `/ws/terminals/{id}`, optional static SPA serving. `AppState` holds the managers and the event bus. |
-| `engine.rs` | `SentinelEngine`: PR watching and polling, evaluation, the pending-fix queue and its delivery, Jira polling, routine scheduling, repo view. Spawns three background loops (PR, Jira, routines). |
+| `engine.rs` | `SentinelEngine`: PR watching and polling, evaluation, the pending-fix queue and its delivery, routine scheduling (cron + `interval_sec`), internal/custom event dispatching, repo view. |
+| `scripting.rs` | Bun subprocess runner with newline-delimited JSON-RPC over stdio for scripted routines, `timeout_sec` enforcement, `ctx.kv`/`ctx.items`, and `sentinel.*` host calls. |
 | `acp.rs` | `AcpRuntimeManager`: ACP client, session workers, prompt queue, permission handling, timeline persistence, usage and config options. Tool-call image paths go through `tool_images.rs`. |
 | `tool_images.rs` | Reads image files a tool call references (Playwright screenshots and similar) into the timeline, restricted to the session/worktree directory, the temp directory, the user cache and `$SENTINEL_HOME`, with a size cap and signature checks. |
 | `rooms.rs` | `RoomManager`: bots, rooms, members, `@mention` routing, catch-up prompts and handoff pauses between bots. Built on top of `AgentRuntime`. |
@@ -285,13 +287,15 @@ The same axum router (`build_router`) is served on two listeners.
 | 15 | `agent_catalogs` table (each agent's probed models, thinking levels and modes). |
 | 16 | `sessions.mode` and `bots.mode`: the agent's own permission mode, filled from `permission_mode` (`auto_edit` → `acceptEdits`, `auto_all` → `auto`), which is no longer used. |
 | 17 | `sessions.title_source` (`default`, `agent`, `explicit`): the agent's ACP title replaces only a default or agent one. Existing PR, ticket, routine and room-member sessions and non-generated titles become explicit; a PR session without a title takes `repo#N`. |
+| 18 | `room_messages.files_json` (text-file attachments on room messages). |
+| 19 | Scripted routines: `routine_kv`, `routine_items` (copies legacy `tickets` rows under `jira-tickets`), and `routine_runs` (`trigger`, `logs_json`, `session_ids_json`). |
 
 Sessions created by a PR watch, a ticket or a routine are pruned when their owner row goes away; sessions with `manual = 1` survive.
 
 ### 5.2 Config (`$SENTINEL_HOME/config.json`)
 
 - **Load.** At start-up `load_or_create_config` writes a default file if none exists, otherwise parses it with `serde_json` (missing keys get defaults) and calls `SentinelConfig::validate`. Keys are camelCase. If the file is invalid the daemon still starts with defaults, keeps the error text, and reports it in `/api/status` so UIs can show it.
-- **Validate.** `validate` checks `pollIntervalSec >= 30`, `jira.pollIntervalSec >= 60`, non-empty `jira.statuses`, `routines.tickSec` between 10 and 300, and the allowed values of `jira.mode`, `routines.session` and `routines.overlap`.
+- **Validate.** `validate` checks `pollIntervalSec >= 30`, `routines.tickSec` between 10 and 300, non-empty `routines.bunCommand`, and the allowed values of `routines.session` and `routines.overlap`.
 - **Save.** `PUT /api/config` validates, then `save_config` writes `config.json.tmp` and renames it over `config.json`, so a crash never leaves a half-written file. The engine's in-memory copy is replaced.
 - **Reload.** `sentinel reload` / `POST /api/reload` re-reads the file after a manual edit. Polling loops read the config on every iteration, so interval changes apply on the next cycle.
 

@@ -39,9 +39,10 @@ If the daemon isn't running, `sentinel watch` starts it. If you run in a sandbox
 | `sentinel comments <pr>` | Human comments on the PR, whether they're resolved, and their drafts |
 | `sentinel draft <pr> <item-id> --summary … --change … --reply …` | Record a draft for a human comment (see below) |
 | `sentinel status` | Daemon status |
+| `sentinel routines [check \| run <id> \| install [<id>]]` | Inspect, validate, run, or install npm deps for routines |
 | `sentinel start` | Start the daemon in the background |
 
-If Sentinel started you for a Jira ticket and the prompt says to hand off your PR, run `sentinel watch <pr-url>` from this same session once the PR is open.
+If a routine (such as a Jira ticket routine) started you and the prompt says to hand off your PR, run `sentinel watch <pr-url> --session <id>` from this same session once the PR is open.
 
 ## When Sentinel resumes you
 
