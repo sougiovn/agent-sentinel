@@ -531,6 +531,33 @@ describe("chat", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 
+  test("an agent message copies its text from the icon below the bubble", async () => {
+    const copied: string[] = [];
+    history.replaceState(null, "", "#/session/s2");
+    mount(
+      {
+        sessions: SESSIONS,
+        timeline: [{ type: "agent_message", id: "m1", text: "**Done.** All tests pass.", ts_ms: 2000 }],
+      },
+      { copyText: async (text) => void copied.push(text) },
+    );
+    const chat = await chatFor("s2");
+    const copy = await vi.waitFor(() => {
+      const el = $('[data-timeline="agent_message"] [data-copy-button]', chat);
+      expect(el).not.toBeNull();
+      return el as HTMLButtonElement;
+    });
+
+    // Icon-only, so the accessible name carries the action.
+    expect(copy.getAttribute("aria-label")).toBe("Copy message");
+    expect(copy.querySelector('[data-phosphor-icon="copy"]')).not.toBeNull();
+
+    tap(copy);
+    await vi.waitFor(() => expect(copied).toEqual(["**Done.** All tests pass."]));
+    await vi.waitFor(() => expect(copy.querySelector('[data-phosphor-icon="check"]')).not.toBeNull());
+    expect(copy.getAttribute("aria-label")).toBe("Copied");
+  });
+
   test("queued prompts from Sentinel are tagged", async () => {
     history.replaceState(null, "", "#/session/s1");
     mount({

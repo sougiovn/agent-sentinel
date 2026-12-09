@@ -2,6 +2,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from
 import { Overlay } from "../../components/Overlay";
 import { PromptFileChips } from "../../components/PromptFileChips";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
+import { CopyIconButton } from "../../components/links";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
 import { SentinelIcon } from "../../components/SentinelIcon";
@@ -475,10 +476,13 @@ function TimelineEntry(props: {
       </Match>
       <Match when={of("agent_message")}>
         {(msg) => (
-          <div data-timeline="agent_message" class="flex justify-start">
+          <div data-timeline="agent_message" class="flex flex-col items-start">
             <div class="min-w-0 max-w-[88%] rounded-2xl rounded-bl-sm border border-border/80 bg-card px-3.5 py-3 pointer-fine:max-w-3xl">
               <MarkdownText text={msg().text} />
             </div>
+            <Show when={msg().text.trim().length > 0}>
+              <CopyIconButton text={msg().text} label="Copy message" class="mt-0.5 ml-1" />
+            </Show>
           </div>
         )}
       </Match>

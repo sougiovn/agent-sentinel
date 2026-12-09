@@ -11,6 +11,7 @@ import chatsCircle from "@phosphor-icons/core/assets/regular/chats-circle.svg?ra
 import check from "@phosphor-icons/core/assets/regular/check.svg?raw";
 import clockCountdown from "@phosphor-icons/core/assets/regular/clock-countdown.svg?raw";
 import command from "@phosphor-icons/core/assets/regular/command.svg?raw";
+import copy from "@phosphor-icons/core/assets/regular/copy.svg?raw";
 import fastForward from "@phosphor-icons/core/assets/regular/fast-forward.svg?raw";
 import file from "@phosphor-icons/core/assets/regular/file.svg?raw";
 import folders from "@phosphor-icons/core/assets/regular/folders.svg?raw";
@@ -48,6 +49,7 @@ const ICONS = {
   check,
   "clock-countdown": clockCountdown,
   command,
+  copy,
   "fast-forward": fastForward,
   file,
   folders,
