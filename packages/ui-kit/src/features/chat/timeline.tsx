@@ -669,31 +669,263 @@ export function ChatTimelineSkeleton() {
   );
 }
 
+const MIN_ZOOM = 1;
+const MAX_ZOOM = 4;
+const DOUBLE_TAP_ZOOM = 2.5;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/** The attachment image viewer: pinch/wheel zoom, drag pan and double-tap to toggle. */
 export function ImageLightbox(props: { url: string | null; onClose: () => void }) {
   return (
-    <Show when={props.url}>
-      {(url) => (
-        <div
-          data-swipe-block="true"
-          onClick={() => props.onClose()}
-          class="safe-top safe-bottom fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
-        >
-          <button
-            type="button"
-            onClick={() => props.onClose()}
-            class="safe-top absolute right-4 top-4 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900/90 text-base text-foreground active:bg-accent"
-            aria-label="Close image preview"
-          >
-            <PhosphorIcon name="x" class="h-4 w-4" />
-          </button>
-          <img
-            src={url()}
-            alt="Full size attachment"
-            onClick={(e) => e.stopPropagation()}
-            class="max-h-full max-w-full rounded-xl object-contain"
-          />
-        </div>
-      )}
+    <Show when={props.url} keyed>
+      {(url) => <ImageLightboxViewer url={url} onClose={props.onClose} />}
     </Show>
+  );
+}
+
+function ImageLightboxViewer(props: { url: string; onClose: () => void }) {
+  const [scale, setScale] = createSignal(1);
+  const [tx, setTx] = createSignal(0);
+  const [ty, setTy] = createSignal(0);
+  const [animate, setAnimate] = createSignal(false);
+  const [dragging, setDragging] = createSignal(false);
+  let stageEl: HTMLDivElement | undefined;
+  let imgEl: HTMLImageElement | undefined;
+
+  const pointers = new Map<number, { x: number; y: number }>();
+  let panStart: { x: number; y: number; tx: number; ty: number } | null = null;
+  let pinchStart: {
+    dist: number;
+    scale: number;
+    tx: number;
+    ty: number;
+    midX: number;
+    midY: number;
+    baseX: number;
+    baseY: number;
+  } | null = null;
+  let down: { at: number; x: number; y: number; moved: boolean } | null = null;
+  let lastTap: { at: number; x: number; y: number } | null = null;
+
+  /** The image's untransformed centre, independent of the current scale and translation. */
+  function baseCentre(): { x: number; y: number } | null {
+    if (!imgEl) return null;
+    const rect = imgEl.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2 - tx(), y: rect.top + rect.height / 2 - ty() };
+  }
+
+  function panLimits(s: number): { x: number; y: number } {
+    if (!imgEl || !stageEl) return { x: 0, y: 0 };
+    const style = getComputedStyle(stageEl);
+    const availableW =
+      stageEl.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const availableH =
+      stageEl.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    return {
+      x: Math.max(0, (imgEl.offsetWidth * s - availableW) / 2),
+      y: Math.max(0, (imgEl.offsetHeight * s - availableH) / 2),
+    };
+  }
+
+  function clampPan(x: number, y: number, s: number): [number, number] {
+    const limit = panLimits(s);
+    return [clamp(x, -limit.x, limit.x), clamp(y, -limit.y, limit.y)];
+  }
+
+  function zoomTo(next: number, clientX: number, clientY: number, animated: boolean) {
+    const centre = baseCentre();
+    if (!centre) return;
+    const current = scale();
+    if (Math.abs(next - current) < 0.001) return;
+    const ox = clientX - centre.x;
+    const oy = clientY - centre.y;
+    const k = next / current;
+    const [nx, ny] = clampPan(ox - (ox - tx()) * k, oy - (oy - ty()) * k, next);
+    setAnimate(animated);
+    setScale(next);
+    setTx(nx);
+    setTy(ny);
+  }
+
+  function collapse(animated: boolean) {
+    setAnimate(animated);
+    setScale(1);
+    setTx(0);
+    setTy(0);
+  }
+
+  function onPointerDown(e: PointerEvent) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      imgEl?.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic pointers (tests) have no active pointer to capture.
+    }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    setAnimate(false);
+    if (pointers.size === 1) {
+      panStart = { x: e.clientX, y: e.clientY, tx: tx(), ty: ty() };
+      down = { at: performance.now(), x: e.clientX, y: e.clientY, moved: false };
+      pinchStart = null;
+    } else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const centre = baseCentre();
+      if (!centre) return;
+      pinchStart = {
+        dist: Math.hypot(a.x - b.x, a.y - b.y),
+        scale: scale(),
+        tx: tx(),
+        ty: ty(),
+        midX: (a.x + b.x) / 2,
+        midY: (a.y + b.y) / 2,
+        baseX: centre.x,
+        baseY: centre.y,
+      };
+      panStart = null;
+      down = null;
+      lastTap = null;
+      setDragging(true);
+    }
+  }
+
+  function onPointerMove(e: PointerEvent) {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (down && !down.moved && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) {
+      down.moved = true;
+      lastTap = null;
+    }
+
+    if (pointers.size >= 2) {
+      if (!pinchStart || pinchStart.dist < 1) return;
+      const [a, b] = [...pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const nextScale = clamp(pinchStart.scale * (dist / pinchStart.dist), MIN_ZOOM, MAX_ZOOM);
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      const k = nextScale / pinchStart.scale;
+      const ox = pinchStart.midX - pinchStart.baseX;
+      const oy = pinchStart.midY - pinchStart.baseY;
+      const nextTx = ox - (ox - pinchStart.tx) * k + (midX - pinchStart.midX);
+      const nextTy = oy - (oy - pinchStart.ty) * k + (midY - pinchStart.midY);
+      const [nx, ny] = clampPan(nextTx, nextTy, nextScale);
+      setScale(nextScale);
+      setTx(nx);
+      setTy(ny);
+      e.preventDefault();
+      return;
+    }
+
+    if (pointers.size === 1 && panStart && scale() > 1.001) {
+      const dx = e.clientX - panStart.x;
+      const dy = e.clientY - panStart.y;
+      const [nx, ny] = clampPan(panStart.tx + dx, panStart.ty + dy, scale());
+      setTx(nx);
+      setTy(ny);
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) setDragging(true);
+      e.preventDefault();
+    }
+  }
+
+  function endPointer(e: PointerEvent, cancelled: boolean) {
+    if (!pointers.delete(e.pointerId)) return;
+    try {
+      imgEl?.releasePointerCapture(e.pointerId);
+    } catch {
+      // The pointer may already be gone.
+    }
+
+    if (pointers.size === 1) {
+      const remaining = [...pointers.values()][0]!;
+      panStart = { x: remaining.x, y: remaining.y, tx: tx(), ty: ty() };
+      pinchStart = null;
+      down = null;
+      return;
+    }
+    if (pointers.size > 0) return;
+
+    const tap = !cancelled && down !== null && !down.moved && performance.now() - down.at < 300;
+    const s = scale();
+    if (s < 1.02) collapse(true);
+    else {
+      const [nx, ny] = clampPan(tx(), ty(), s);
+      setAnimate(true);
+      setTx(nx);
+      setTy(ny);
+    }
+    setDragging(false);
+    panStart = null;
+    pinchStart = null;
+
+    if (tap && down) {
+      const now = performance.now();
+      const x = e.clientX;
+      const y = e.clientY;
+      if (lastTap && now - lastTap.at < 320 && Math.hypot(x - lastTap.x, y - lastTap.y) < 40) {
+        lastTap = null;
+        if (scale() > 1.01) collapse(true);
+        else zoomTo(DOUBLE_TAP_ZOOM, x, y, true);
+      } else {
+        lastTap = { at: now, x, y };
+      }
+    }
+    down = null;
+  }
+
+  function onWheel(e: WheelEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const next = clamp(scale() * Math.exp(-e.deltaY * 0.0015), MIN_ZOOM, MAX_ZOOM);
+    zoomTo(next, e.clientX, e.clientY, false);
+  }
+
+  return (
+    <div
+      ref={(el) => (stageEl = el)}
+      data-image-lightbox=""
+      data-swipe-block="true"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Image preview"
+      onClick={() => props.onClose()}
+      class="safe-top safe-bottom fixed inset-0 z-50 flex touch-none items-center justify-center overflow-hidden overscroll-contain bg-black/90 p-4 select-none"
+    >
+      <button
+        type="button"
+        onClick={() => props.onClose()}
+        class="safe-top absolute right-4 top-4 z-10 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900/90 text-base text-foreground active:bg-accent"
+        aria-label="Close image preview"
+      >
+        <PhosphorIcon name="x" class="h-4 w-4" />
+      </button>
+      <img
+        ref={(el) => (imgEl = el)}
+        src={props.url}
+        alt="Full size attachment"
+        draggable={false}
+        onClick={(e) => e.stopPropagation()}
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(e) => endPointer(e, false)}
+        onPointerCancel={(e) => endPointer(e, true)}
+        onWheel={onWheel}
+        style={{
+          transform: `translate3d(${tx()}px, ${ty()}px, 0) scale(${scale()})`,
+          transition: animate() ? "transform 180ms ease-out" : "none",
+          "-webkit-touch-callout": "none",
+        }}
+        class={[
+          "max-h-full max-w-full touch-none rounded-xl object-contain select-none will-change-transform",
+          scale() > 1.01 ? (dragging() ? "cursor-grabbing" : "cursor-grab") : "cursor-zoom-in",
+        ].join(" ")}
+      />
+    </div>
   );
 }

@@ -637,7 +637,63 @@ describe("chat", () => {
     expect($('[data-tool-call="tc-shot"] [data-image-attachment]', chat)).toBeNull();
     expect(image.querySelector("img")?.getAttribute("src")).toContain("data:image/png;base64,");
     tap(image);
-    await vi.waitFor(() => expect($('button[aria-label="Close image preview"]')).not.toBeNull());
+    const lightbox = await vi.waitFor(() => {
+      const el = $("[data-image-lightbox]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const full = $("img", lightbox) as HTMLImageElement;
+    expect(full).not.toBeNull();
+    const zoom = () => {
+      const match = /scale\(([\d.]+)\)/.exec(full.style.transform);
+      return match ? Number(match[1]) : 1;
+    };
+    const pointer = (type: string, pointerId: number, x: number, y: number) => {
+      full.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId,
+          pointerType: "touch",
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      flush();
+    };
+    const rect = full.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+
+    // Pinch out: 40px between the fingers becomes 120px, so the image zooms 3×.
+    pointer("pointerdown", 1, cx - 20, cy);
+    pointer("pointerdown", 2, cx + 20, cy);
+    pointer("pointermove", 1, cx - 60, cy);
+    pointer("pointermove", 2, cx + 60, cy);
+    pointer("pointerup", 1, cx - 60, cy);
+    pointer("pointerup", 2, cx + 60, cy);
+    await vi.waitFor(() => expect(zoom()).toBeGreaterThan(2.5));
+
+    // Double-tap resets, then a second double-tap zooms to 2.5×.
+    const tapAt = () => {
+      pointer("pointerdown", 1, cx, cy);
+      pointer("pointerup", 1, cx, cy);
+    };
+    tapAt();
+    tapAt();
+    await vi.waitFor(() => expect(zoom()).toBe(1));
+    tapAt();
+    tapAt();
+    await vi.waitFor(() => expect(zoom()).toBeGreaterThan(2));
+
+    // Desktop wheel zoom works in both viewports.
+    full.dispatchEvent(
+      new WheelEvent("wheel", { deltaY: -240, clientX: cx, clientY: cy, bubbles: true, cancelable: true }),
+    );
+    await vi.waitFor(() => expect(zoom()).toBeGreaterThan(2.5));
+
+    tap($('button[aria-label="Close image preview"]')!);
+    await vi.waitFor(() => expect($("[data-image-lightbox]")).toBeNull());
   });
 
   test(wide ? "steps expand in place, capped and scrollable" : "steps open in a sheet", async () => {
