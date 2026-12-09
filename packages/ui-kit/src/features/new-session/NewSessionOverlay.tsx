@@ -1,5 +1,7 @@
 import { AgentIcon } from "../../components/AgentIcon";
+import { DirectoryPicker } from "../../components/DirectoryPicker";
 import { ModelEffortPicker } from "../../components/ModelEffortPicker";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
@@ -7,14 +9,20 @@ import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import { isTerminalSummary } from "../../daemon/endpoints";
-import type { AgentAvailability, AgentKind } from "../../daemon/generated/protocol";
+import type { AgentAvailability, AgentKind, SessionPreset, SessionSummary } from "../../daemon/generated/protocol";
 import { upsertSession, upsertTerminal } from "../../daemon/state";
+import { catalogFor, effortChoices, findChoice } from "../../lib/agent-catalog";
 import { agentDisplayName, folderName } from "../../lib/format";
 import { useFeatures } from "../context";
 import { BotPicker, useCreateRoom } from "../rooms/CreateRoomOverlay";
 import { ROOM_HOP_CHOICES } from "../rooms/RoomInfo";
 
 export type CreateMode = "acp" | "room" | "pty_tui";
+
+/** Matches `MAX_SESSION_PRESET_NAME` in `crates/core/src/config.rs`. */
+const MAX_PRESET_NAME = 60;
+/** Matches `MAX_SESSION_PRESETS` in `crates/core/src/config.rs`. */
+const MAX_PRESETS = 24;
 
 const DEFAULT_AGENTS: AgentAvailability[] = [
   { agent: "agy", command: "agy acp", available: true, acp_supported: true },
@@ -36,6 +44,22 @@ const choiceCls = (active: boolean) =>
     active ? "border-primary bg-accent text-foreground" : "border-border bg-background text-muted-foreground hover:bg-muted",
   ].join(" ");
 
+/** One compact quick-start in the New Session dialog. */
+const pillCls = (active: boolean) =>
+  [
+    "flex h-9 shrink-0 cursor-pointer touch-manipulation items-center gap-2 whitespace-nowrap rounded-full border px-3 text-xs transition-colors pointer-coarse:h-10",
+    active ? "border-primary bg-accent text-foreground" : "border-border bg-background text-muted-foreground hover:bg-muted",
+  ].join(" ");
+
+interface PresetValues {
+  agent: AgentKind;
+  model: string;
+  effort: string;
+  mode: string;
+}
+
+type StartChoice = { kind: "last" } | { kind: "preset"; id: string } | { kind: "custom" };
+
 interface AgentDefaults {
   model: string;
   effort: string;
@@ -45,6 +69,10 @@ interface AgentDefaults {
 function agentPref(value: string): string | undefined {
   const v = value.trim();
   return v && v.toLowerCase() !== "default" ? v : undefined;
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
 }
 
 /** Starts an ACP session, a PTY TUI agent or (where the app has rooms) a bot room. */
@@ -70,10 +98,17 @@ export function NewSessionOverlay() {
   const [submitting, setSubmitting] = createSignal(false);
   const [agentDefaults, setAgentDefaults] = createSignal<Partial<Record<AgentKind, AgentDefaults>>>({});
   const [defaultAgent, setDefaultAgent] = createSignal<AgentKind>("claude");
+  const [presets, setPresets] = createSignal<SessionPreset[]>([]);
+  const [startChoice, setStartChoice] = createSignal<StartChoice>({ kind: "custom" });
+  // The inline "Save as preset" name field: null hides it.
+  const [presetName, setPresetName] = createSignal<string | null>(null);
+  const [presetBusy, setPresetBusy] = createSignal(false);
   // A config fetch that lands after the user picked an agent, model or effort must not overwrite it.
   let agentTouched = false;
   let modelTouched = false;
   let effortTouched = false;
+  // Bumped by a preset save or delete so an older config fetch can't restore the old list.
+  let presetsVersion = 0;
 
   const open = () => newSession.request() !== null;
   const modes = createMemo(() => MODES.filter((m) => m.id !== "room" || slots.rooms));
@@ -98,6 +133,100 @@ export function NewSessionOverlay() {
     if (sel?.kind === "room") return s.rooms.find((r) => r.id === sel.id)?.cwd;
     return undefined;
   };
+
+  const readyAgents = createMemo(() => new Set(agents().map((a) => a.agent)));
+  // Room bot sessions are saved as manual too; they are not a "last used" for the dialog.
+  const roomSessionIds = createMemo(() => {
+    const ids = new Set<string>();
+    for (const room of s.rooms) for (const member of room.members) ids.add(member.session_id);
+    return ids;
+  });
+
+  /** The last ACP session the user started by hand; PR, routine and bot sessions don't count. */
+  const lastUsed = createMemo<PresetValues | null>(() => {
+    const ready = readyAgents();
+    const roomSessions = roomSessionIds();
+    let latest: SessionSummary | null = null;
+    for (const session of s.sessions) {
+      if (!session.manual || session.runtime_kind !== "acp" || roomSessions.has(session.id) || !ready.has(session.agent))
+        continue;
+      if (!latest || session.created_at_ms > latest.created_at_ms) latest = session;
+    }
+    return latest
+      ? { agent: latest.agent, model: latest.model ?? "", effort: latest.effort ?? "", mode: latest.mode ?? "" }
+      : null;
+  });
+  const savedPresets = createMemo(() => presets().filter((p) => readyAgents().has(p.agent)));
+  const activePreset = createMemo(() => {
+    const choice = startChoice();
+    return choice.kind === "preset" ? (savedPresets().find((p) => p.id === choice.id) ?? null) : null;
+  });
+  const selectedLast = createMemo(() => startChoice().kind === "last" && lastUsed() !== null);
+  const selectedPresetId = createMemo(() => activePreset()?.id ?? null);
+  // The full agent/model/effort/mode form shows for Custom and whenever the chosen quick start is gone.
+  const editingCustom = createMemo(() => {
+    if (mode() !== "acp") return true;
+    const choice = startChoice();
+    if (choice.kind === "last") return lastUsed() === null;
+    if (choice.kind === "preset") return activePreset() === null;
+    return true;
+  });
+  const showStartPills = createMemo(
+    () => mode() === "acp" && (lastUsed() !== null || savedPresets().length > 0),
+  );
+
+  function presetModelName(values: PresetValues): string {
+    if (!values.model.trim()) return "Default";
+    const catalog = catalogFor(s.agentCatalogs, values.agent);
+    return findChoice(catalog.models, values.model)?.name ?? values.model;
+  }
+  function presetEffortName(values: PresetValues): string | null {
+    if (!values.effort.trim()) return null;
+    const catalog = catalogFor(s.agentCatalogs, values.agent);
+    return findChoice(effortChoices(catalog, values.model), values.effort)?.name ?? values.effort;
+  }
+  function presetModeName(values: PresetValues): string | null {
+    if (!values.mode.trim()) return null;
+    const catalog = catalogFor(s.agentCatalogs, values.agent);
+    return findChoice(catalog.modes, values.mode)?.name ?? values.mode;
+  }
+  function presetSummary(values: PresetValues): string {
+    return [presetModelName(values), presetEffortName(values), presetModeName(values)].filter(Boolean).join(" · ");
+  }
+  function suggestedPresetName(): string {
+    const values = { agent: agent(), model: model(), effort: effort(), mode: agentMode() };
+    return [agentDisplayName(values.agent), presetModelName(values), presetModeName(values)]
+      .filter(Boolean)
+      .join(" · ")
+      .slice(0, MAX_PRESET_NAME);
+  }
+
+  /** Applying a preset must survive the config fetch that fills the form's defaults. */
+  function applyValues(values: PresetValues) {
+    setAgent(values.agent);
+    setModel(values.model);
+    setEffort(values.effort);
+    setAgentMode(values.mode);
+    agentTouched = true;
+    modelTouched = true;
+    effortTouched = true;
+  }
+
+  function chooseLast() {
+    const values = lastUsed();
+    if (!values) return;
+    applyValues(values);
+    setStartChoice({ kind: "last" });
+    setPresetName(null);
+  }
+  function choosePreset(preset: SessionPreset) {
+    applyValues({ agent: preset.agent, model: preset.model, effort: preset.effort, mode: preset.mode });
+    setStartChoice({ kind: "preset", id: preset.id });
+    setPresetName(null);
+  }
+  function chooseCustom() {
+    setStartChoice({ kind: "custom" });
+  }
 
   function applyAgentDefaults(agentKind: AgentKind) {
     setModel(agentDefaults()[agentKind]?.model ?? "");
@@ -129,6 +258,7 @@ export function NewSessionOverlay() {
 
   async function loadDefaults() {
     try {
+      const version = presetsVersion;
       const cfg = await daemon.api.getConfig();
       const configured = cfg?.defaultAgent as AgentKind | undefined;
       if (configured && DEFAULT_AGENTS.some((a) => a.agent === configured)) setDefaultAgent(configured);
@@ -139,6 +269,7 @@ export function NewSessionOverlay() {
         if (entry) defaults[key] = { model: entry.model ?? "", effort: entry.effort ?? "" };
       }
       setAgentDefaults(defaults);
+      if (version === presetsVersion) setPresets(cfg?.sessionPresets ?? []);
       if (!open()) return;
       // The fetch can finish after the user changed the form; leave their choices alone.
       const untouched = !agentTouched && !modelTouched && !effortTouched;
@@ -155,7 +286,7 @@ export function NewSessionOverlay() {
   }
 
   // Each open starts from the request: its folder (or the open session's, or the first repo),
-  // and the agent's configured model and effort defaults.
+  // the last combination the user started by hand, and the agent's configured defaults.
   createEffect(newSession.request, (req) => {
     if (!req) return;
     const start = readyAgent(defaultAgent());
@@ -168,8 +299,23 @@ export function NewSessionOverlay() {
     agentTouched = false;
     modelTouched = false;
     effortTouched = false;
+    setPresetName(null);
     applyAgentDefaults(start);
+    const last = lastUsed();
+    if (req.runtime !== "pty_tui" && last) {
+      applyValues(last);
+      setStartChoice({ kind: "last" });
+    } else {
+      setStartChoice({ kind: "custom" });
+    }
     void loadDefaults();
+  });
+
+  // The session and room lists can land after the dialog opens; keep the last-used values in
+  // sync so the pill always starts what it shows.
+  createEffect(lastUsed, (values) => {
+    if (startChoice().kind !== "last" || !values) return;
+    applyValues(values);
   });
 
   function reset() {
@@ -177,6 +323,68 @@ export function NewSessionOverlay() {
     setIsolateWorktree(false);
     setWorktreeBranch("");
     setBotIds([]);
+  }
+
+  /** Reads the daemon's config right before writing, so a preset never drops other settings. */
+  async function savePreset() {
+    const name = (presetName() ?? "").trim();
+    if (!name) {
+      toasts.error("Preset name is required");
+      return;
+    }
+    if (presetBusy()) return;
+    if (presets().length >= MAX_PRESETS) {
+      toasts.error(`At most ${MAX_PRESETS} presets`);
+      return;
+    }
+    if (presets().some((p) => p.name.trim().toLowerCase() === name.toLowerCase())) {
+      toasts.error(`A preset named "${name}" already exists`);
+      return;
+    }
+    setPresetBusy(true);
+    // Pin the values being saved; a config fetch that lands now must not change them.
+    agentTouched = true;
+    modelTouched = true;
+    effortTouched = true;
+    const values = { agent: agent(), model: model(), effort: effort(), mode: agentMode() };
+    try {
+      const cfg = await daemon.api.getConfig();
+      const preset: SessionPreset = {
+        id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        name,
+        ...values,
+      };
+      const next = [...(cfg.sessionPresets ?? []), preset];
+      await daemon.api.putConfig({ ...cfg, sessionPresets: next });
+      presetsVersion += 1;
+      setPresets(next);
+      setPresetName(null);
+      setStartChoice({ kind: "preset", id: preset.id });
+      toasts.push({ tone: "success", title: `Preset "${name}" saved` });
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setPresetBusy(false);
+    }
+  }
+
+  async function removePreset(preset: SessionPreset) {
+    if (presetBusy()) return;
+    setPresetBusy(true);
+    try {
+      const cfg = await daemon.api.getConfig();
+      const next = (cfg.sessionPresets ?? []).filter((p) => p.id !== preset.id);
+      await daemon.api.putConfig({ ...cfg, sessionPresets: next });
+      presetsVersion += 1;
+      setPresets(next);
+      const choice = startChoice();
+      if (choice.kind === "preset" && choice.id === preset.id) setStartChoice({ kind: "custom" });
+      toasts.push({ tone: "success", title: `Preset "${preset.name}" removed` });
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setPresetBusy(false);
+    }
   }
 
   async function submit() {
@@ -281,6 +489,71 @@ export function NewSessionOverlay() {
           </div>
         </div>
 
+        <Show when={showStartPills()}>
+          <div>
+            <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Start from</label>
+            <div data-start-presets="" class="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+              <Show when={lastUsed()} keyed>
+                {(values) => (
+                  <button
+                    type="button"
+                    data-preset="last"
+                    aria-pressed={selectedLast() ? "true" : "false"}
+                    title={`${agentDisplayName(values.agent)} · ${presetSummary(values)}`}
+                    onClick={chooseLast}
+                    class={pillCls(selectedLast())}
+                  >
+                    <AgentIcon agent={values.agent} class="h-4 w-4" />
+                    <span class="font-semibold text-foreground">Last used</span>
+                    <span class="text-[11px]">{presetSummary(values)}</span>
+                  </button>
+                )}
+              </Show>
+              <For each={savedPresets()}>
+                {(preset) => (
+                  <div class="relative shrink-0">
+                    <button
+                      type="button"
+                      data-preset={preset.id}
+                      aria-pressed={selectedPresetId() === preset.id ? "true" : "false"}
+                      title={`${agentDisplayName(preset.agent)} · ${presetSummary(preset)}`}
+                      onClick={() => choosePreset(preset)}
+                      class={[pillCls(selectedPresetId() === preset.id), selectedPresetId() === preset.id ? "pr-8" : ""].join(" ")}
+                    >
+                      <AgentIcon agent={preset.agent} class="h-4 w-4" />
+                      <span class="font-semibold text-foreground">{preset.name}</span>
+                      <span class="text-[11px]">{presetSummary(preset)}</span>
+                    </button>
+                    <Show when={selectedPresetId() === preset.id}>
+                      <button
+                        type="button"
+                        title={`Remove preset "${preset.name}"`}
+                        aria-label={`Remove preset ${preset.name}`}
+                        disabled={presetBusy()}
+                        onClick={() => void removePreset(preset)}
+                        class="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground disabled:opacity-50"
+                      >
+                        <PhosphorIcon name="x" class="h-3 w-3" />
+                      </button>
+                    </Show>
+                  </div>
+                )}
+              </For>
+              <button
+                type="button"
+                data-preset="custom"
+                aria-pressed={editingCustom() ? "true" : "false"}
+                onClick={chooseCustom}
+                class={pillCls(editingCustom())}
+              >
+                <PhosphorIcon name="wrench" class="h-4 w-4" />
+                <span class="font-semibold text-foreground">Custom</span>
+                <span class="text-[11px]">agent, model, effort, mode</span>
+              </button>
+            </div>
+          </div>
+        </Show>
+
         <Show when={mode() === "room" ? slots.rooms : null}>
           {(rooms) => (
             <div class="space-y-2.5">
@@ -331,7 +604,7 @@ export function NewSessionOverlay() {
           )}
         </Show>
 
-        <Show when={mode() !== "room"}>
+        <Show when={mode() !== "room" && (mode() !== "acp" || editingCustom())}>
           <div>
             <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Agent</label>
             <Show
@@ -351,6 +624,7 @@ export function NewSessionOverlay() {
                       aria-pressed={agent() === info().agent ? "true" : "false"}
                       onClick={() => {
                         if (agent() === info().agent) return;
+                        setStartChoice({ kind: "custom" });
                         agentTouched = true;
                         setAgent(info().agent);
                         // Models and levels differ per agent; start from its configured defaults.
@@ -401,19 +675,14 @@ export function NewSessionOverlay() {
               </For>
             </div>
           </Show>
-          <input
+          <DirectoryPicker
             id="new-session-cwd"
-            type="text"
             value={cwd()}
-            onInput={(e) => setCwd(e.currentTarget.value)}
+            onChange={setCwd}
+            quickPaths={quickCwds()}
             placeholder="/path/to/repo"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck={false}
-            class={`${INPUT_CLS} font-mono`}
           />
         </div>
-
         <Show when={mode() !== "room"}>
           <div class="space-y-2.5 rounded-xl border border-border bg-background/70 p-3">
             <label class="flex cursor-pointer items-center justify-between gap-3">
@@ -460,7 +729,7 @@ export function NewSessionOverlay() {
               />
             </div>
           </Show>
-          <Show when={mode() === "acp"}>
+          <Show when={mode() === "acp" && editingCustom()}>
             <ModelEffortPicker
               id="new-session"
               bare
@@ -468,18 +737,62 @@ export function NewSessionOverlay() {
               model={model()}
               effort={effort()}
               onModel={(v) => {
+                setStartChoice({ kind: "custom" });
                 modelTouched = true;
                 setModel(v);
               }}
               onEffort={(v) => {
+                setStartChoice({ kind: "custom" });
                 effortTouched = true;
                 setEffort(v);
               }}
               mode={agentMode()}
-              onMode={setAgentMode}
+              onMode={(v) => {
+                setStartChoice({ kind: "custom" });
+                setAgentMode(v);
+              }}
             />
           </Show>
         </div>
+
+        <Show when={mode() === "acp" && editingCustom()}>
+          <Show
+            when={presetName() !== null}
+            fallback={
+              <div class="flex justify-end">
+                <UiButton
+                  variant="outline"
+                  size="sm"
+                  disabled={presets().length >= MAX_PRESETS}
+                  title={presets().length >= MAX_PRESETS ? `At most ${MAX_PRESETS} presets` : undefined}
+                  onClick={() => setPresetName(suggestedPresetName())}
+                >
+                  <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Save as preset
+                </UiButton>
+              </div>
+            }
+          >
+            <div class="flex flex-col gap-2 rounded-xl border border-border bg-background p-3 sm:flex-row sm:items-center">
+              <input
+                type="text"
+                value={presetName() ?? ""}
+                onInput={(e) => setPresetName(e.currentTarget.value)}
+                maxlength={MAX_PRESET_NAME}
+                placeholder="Preset name"
+                aria-label="Preset name"
+                class={INPUT_CLS}
+              />
+              <div class="flex shrink-0 gap-1.5">
+                <UiButton size="sm" disabled={presetBusy() || !presetName()?.trim()} onClick={() => void savePreset()}>
+                  {presetBusy() ? "Saving…" : "Save preset"}
+                </UiButton>
+                <UiButton variant="ghost" size="sm" onClick={() => setPresetName(null)}>
+                  Cancel
+                </UiButton>
+              </div>
+            </div>
+          </Show>
+        </Show>
       </div>
     </Overlay>
   );

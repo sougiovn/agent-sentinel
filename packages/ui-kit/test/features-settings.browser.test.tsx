@@ -20,6 +20,7 @@ function config(): SentinelConfig {
     ignoredAuthors: ["dependabot[bot]"],
     failingConclusions: ["failure"],
     defaultAgent: "claude",
+    sessionPresets: [],
     agents: { claude: agent("claude"), codex: agent("codex"), agy: agent("agy"), opencode: agent("opencode") },
     spawn: { layout: "tiled", maxPanesPerTab: 4, maxConcurrent: 0, busyTimeoutMin: 60, startTimeoutSec: 300, sessionName: "sentinel" },
     fixPromptTemplate: "fix {{pr}}",
@@ -204,13 +205,14 @@ describe("settings", () => {
 });
 
 describe("config fields", () => {
-  test("cover every SentinelConfig key except remotes", () => {
+  test("cover every SentinelConfig key except the separately managed ones", () => {
     const cfg = config();
     const leaves: string[] = [];
     const walk = (obj: Record<string, unknown>, prefix: string) => {
       for (const [k, v] of Object.entries(obj)) {
         const path = prefix ? `${prefix}.${k}` : k;
-        if (path === "remotes" || path === "notifications.events") continue;
+        // Remotes and presets are edited by their own managers, not the settings form.
+        if (path === "remotes" || path === "sessionPresets" || path === "notifications.events") continue;
         if (v && typeof v === "object" && !Array.isArray(v)) walk(v as Record<string, unknown>, path);
         else leaves.push(path);
       }

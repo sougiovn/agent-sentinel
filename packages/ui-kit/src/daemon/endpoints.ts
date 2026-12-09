@@ -8,11 +8,13 @@ import type {
   AttachMultiplexerRequest,
   BotProfile,
   CreateBotRequest,
+  CreateDirectoryRequest,
   CreateRoomRequest,
   CreateSessionRequest,
   CreateTerminalRequest,
   DaemonStatus,
   DiffScope,
+  DirListing,
   DraftRequest,
   FileDiffDetail,
   HumanCommentRow,
@@ -86,6 +88,8 @@ export type PromoteSessionToRoomBody = WithDefaults<PromoteSessionToRoomRequest,
 
 // ad-hoc JSON in server.rs: the success body of most mutating handlers
 export type OkResult = { ok: true };
+// ad-hoc JSON in server.rs create_dir
+export type CreateDirResult = { ok: true; path: string };
 // ad-hoc JSON in server.rs health
 export type HealthResult = { ok: true };
 // ad-hoc JSON in server.rs reload_config
@@ -189,6 +193,10 @@ export const ENDPOINTS = {
 
   // repos/worktrees
   listRepos: ["GET", "/api/repos"],
+
+  // filesystem (New Session folder picker)
+  listDirs: ["GET", "/api/fs/dirs"],
+  createDir: ["POST", "/api/fs/dirs"],
 
   // agents
   agentDiagnostics: ["GET", "/api/agents/diagnostics"],
@@ -339,6 +347,11 @@ export function createDaemonApi(client: DaemonClient) {
 
     // repos/worktrees
     listRepos: (): Promise<RepoView> => call(E.listRepos),
+
+    // filesystem (New Session folder picker)
+    listDirs: (path?: string): Promise<DirListing> => call(E.listDirs, { query: { path } }),
+    createDir: (path: string): Promise<CreateDirResult> =>
+      call(E.createDir, { body: { path } satisfies CreateDirectoryRequest }),
 
     // agents
     agentDiagnostics: (): Promise<AgentDiagnostic[]> => call(E.agentDiagnostics),

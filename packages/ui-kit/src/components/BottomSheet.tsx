@@ -9,6 +9,8 @@ export function BottomSheet(props: {
   title: string;
   description?: string;
   tall?: boolean;
+  /** Fill the visual viewport instead of a bottom sheet, for a focused sub-flow. */
+  cover?: boolean;
   footer?: JSX.Element;
   children?: JSX.Element;
 }) {
@@ -18,13 +20,23 @@ export function BottomSheet(props: {
       <DialogContent
         data-overlay="sheet"
         // Sized to the visual viewport (useVisualViewport) so the iOS keyboard can't push it off.
-        style={{
-          bottom: "var(--app-offset-bottom, 0px)",
-          "max-height": props.tall
-            ? "calc(var(--app-height, 100dvh) * 0.92)"
-            : "calc(var(--app-height, 100dvh) * 0.85)",
-        }}
-        class="fixed inset-x-0 z-50 mx-auto flex max-w-2xl flex-col rounded-t-2xl border-t border-border bg-card shadow-2xl safe-bottom"
+        style={
+          props.cover
+            ? {
+                top: "var(--app-offset-top, 0px)",
+                height: "var(--app-height, 100dvh)",
+              }
+            : {
+                bottom: "var(--app-offset-bottom, 0px)",
+                "max-height": props.tall
+                  ? "calc(var(--app-height, 100dvh) * 0.92)"
+                  : "calc(var(--app-height, 100dvh) * 0.85)",
+              }
+        }
+        class={[
+          "fixed inset-x-0 z-50 mx-auto flex flex-col bg-card shadow-2xl safe-bottom",
+          props.cover ? "safe-top max-w-none border-b border-border" : "max-w-2xl rounded-t-2xl border-t border-border",
+        ].join(" ")}
       >
         <div class="flex shrink-0 flex-col items-center pt-2.5 pb-1">
           <div class="h-1 w-10 rounded-full bg-zinc-700" />

@@ -73,7 +73,7 @@ const agentSection = (agent: AgentKind): ConfigSection => ({
   ],
 });
 
-/** Every `SentinelConfig` field except `remotes`, which the remote-hosts manager owns. */
+/** Every `SentinelConfig` field except `remotes` and `sessionPresets`, which their own managers own. */
 export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     id: "general",

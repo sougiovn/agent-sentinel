@@ -23,6 +23,8 @@ export interface OverlayProps {
   size?: OverlaySize;
   /** Let the sheet take more of a phone screen. */
   tall?: boolean;
+  /** On narrow screens, fill the visual viewport instead of a bottom sheet. */
+  cover?: boolean;
   footer?: JSX.Element;
   children?: JSX.Element;
 }
@@ -40,6 +42,7 @@ export function Overlay(props: OverlayProps) {
           title={props.title}
           description={props.description}
           tall={props.tall}
+          cover={props.cover}
           footer={props.footer}
         >
           {props.children}

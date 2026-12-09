@@ -84,9 +84,14 @@ export function SettingsView() {
     setNotice(null);
     setFieldError(null);
     try {
-      // Remote hosts are edited elsewhere while this form is open; keep the daemon's list.
+      // Remote hosts and New Session presets are edited elsewhere while this form is open;
+      // keep the daemon's copies.
       const latest = await daemon.api.getConfig().catch(() => null);
-      await daemon.api.putConfig({ ...plain, remotes: latest?.remotes ?? plain.remotes });
+      await daemon.api.putConfig({
+        ...plain,
+        remotes: latest?.remotes ?? plain.remotes,
+        sessionPresets: latest?.sessionPresets ?? plain.sessionPresets,
+      });
       setDirty(false);
       setNotice({ kind: "success", text: "Configuration saved and applied." });
       void Promise.all([daemon.refreshStatus(), daemon.refreshRepos(), daemon.refreshRoutines()]);

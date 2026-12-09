@@ -13,11 +13,12 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::{SinkExt, StreamExt};
 use sentinel_core::config::SentinelConfig;
 use sentinel_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_file};
+use sentinel_core::fs::{create_directory, list_directories};
 use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_isolated_worktree};
 use sentinel_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
-    CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest,
+    CreateDirectoryRequest, CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest,
     DaemonEvent, DaemonStatus, DiffScope, DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest,
     PromptFile, PromptImage, PromptRequest, PromptSource, PushSubscribeRequest, PushUnsubscribeRequest,
     RemoteHostConfig, RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest,
@@ -85,6 +86,13 @@ pub struct PrQuery {
 pub struct OptionalPrQuery {
     token: Option<String>,
     pr: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DirsQuery {
+    token: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -283,6 +291,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Repos & Worktrees
         .route("/api/repos", get(list_repos))
+        .route("/api/fs/dirs", get(list_dirs).post(create_dir))
         // Web Push (W3C VAPID for PWA clients)
         .route("/api/push/vapid-key", get(push_vapid_key))
         .route("/api/push/subscribe", post(push_subscribe))
@@ -1950,6 +1959,47 @@ async fn list_repos(
         return resp;
     }
     Json(state.engine.repos_view().await).into_response()
+}
+
+async fn list_dirs(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<DirsQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match list_directories(q.path.as_deref().unwrap_or("")) {
+        Ok(listing) => Json(listing).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn create_dir(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<CreateDirectoryRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match create_directory(&req.path) {
+        Ok(path) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "ok": true, "path": path })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 // ---- Terminals & WebSockets ----

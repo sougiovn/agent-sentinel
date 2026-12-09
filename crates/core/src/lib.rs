@@ -4,6 +4,7 @@ pub mod config;
 pub mod db;
 pub mod diff;
 pub mod evaluator;
+pub mod fs;
 pub mod github;
 pub mod pr_ref;
 pub mod routines;

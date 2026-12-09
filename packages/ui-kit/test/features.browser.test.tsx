@@ -3,8 +3,11 @@ import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
 import type {
+  DirListing,
   PendingApproval,
   PendingElicitation,
+  RoomMemberSummary,
+  SentinelConfig,
   SessionSummary,
   SessionTodos,
   TimelineItem,
@@ -17,7 +20,7 @@ import { isApplePlatform } from "../src/lib/device";
 import type { Platform } from "../src/platform";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
 import { FakeWebSocket, fakeConnection, fakePlatform, fakeStatus, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
-import { agentCatalog, approval, session } from "./fixtures";
+import { agentCatalog, approval, room, session } from "./fixtures";
 
 // The suite runs once per viewport instance in vitest.config.ts.
 const wide = window.innerWidth >= 1024;
@@ -114,6 +117,22 @@ const SESSIONS: SessionSummary[] = [
   session("s3", { title: "Beta", cwd: "/work/beta", agent: "claude", updated_at_ms: 200 }),
   session("s4", { title: "Finished", cwd: "/work/beta", status: "exited", agent: "claude", updated_at_ms: 100 }),
 ];
+
+function dirListing(path: string, names: Array<[string, boolean?]>, extra: Partial<DirListing> = {}): DirListing {
+  return {
+    path,
+    parent: path === "/" ? null : path.slice(0, path.lastIndexOf("/")) || "/",
+    home: "/home/dev",
+    truncated: false,
+    entries: names.map(([name, git]) => ({
+      name,
+      path: `${path === "/" ? "" : path}/${name}`,
+      hidden: name.startsWith("."),
+      git: git ?? false,
+    })),
+    ...extra,
+  };
+}
 
 beforeEach(() => {
   FakeWebSocket.instances = [];
@@ -1305,5 +1324,434 @@ describe("new session", () => {
     });
     await vi.waitFor(() => expect(form.textContent).toContain("No agents are ready"));
     expect(button("Start ACP session").disabled).toBe(true);
+  });
+
+  test("starts from the last hand-started ACP session", async () => {
+    const previous = session("s8", {
+      title: "Previous manual",
+      cwd: "/work/previous",
+      agent: "codex",
+      runtime_kind: "acp",
+      manual: true,
+      model: "gpt-5",
+      effort: "high",
+      mode: "auto",
+      created_at_ms: 200,
+    });
+    const automated = session("s10", {
+      title: "Newer PR session",
+      cwd: "/work/pr",
+      agent: "claude",
+      runtime_kind: "acp",
+      manual: false,
+      model: "sonnet",
+      effort: "low",
+      mode: "plan",
+      created_at_ms: 300,
+    });
+    const roomBot = session("s11", {
+      title: "Room (@arch)",
+      cwd: "/work/room",
+      agent: "agy",
+      runtime_kind: "acp",
+      manual: true,
+      model: "gemini-3-pro",
+      effort: "high",
+      mode: "plan",
+      created_at_ms: 400,
+    });
+    const created = session("s9", {
+      title: "Fresh",
+      cwd: "/work/new",
+      agent: "codex",
+      runtime_kind: "acp",
+      manual: true,
+      model: "gpt-5",
+      effort: "high",
+      mode: "auto",
+    });
+    mount({
+      sessions: [...SESSIONS, previous, automated, roomBot],
+      catalogs: [
+        agentCatalog("codex", { "gpt-5": ["minimal", "high"] }, { modes: [{ value: "auto", name: "Auto" }], default_mode: "auto" }),
+        agentCatalog("claude", { sonnet: ["low", "high"] }),
+      ],
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/rooms") {
+          return [room("r1", { members: [{ session_id: roomBot.id } as RoomMemberSummary] })];
+        }
+        if (req.method === "POST" && req.path === "/api/sessions") return created;
+        if (req.method === "GET" && req.path === `/api/sessions/${created.id}`) {
+          return { session: created, timeline: [], approvals: [], elicitations: [], queued_prompts: [] };
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const pill = await vi.waitFor(() => {
+      const el = $('[data-preset="last"]', form);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(pill.getAttribute("aria-pressed")).toBe("true");
+    expect(pill.textContent).toContain("Last used");
+    expect(pill.textContent).toContain("GPT-5");
+    expect(pill.textContent).toContain("HIGH");
+    expect(pill.textContent).toContain("Auto");
+    // A quick start hides the full pickers; the form is only behind Custom.
+    expect($('[data-agent="codex"]', form)).toBeNull();
+    expect($("#new-session-model", form)).toBeNull();
+
+    typeInto($("#new-session-cwd", form) as HTMLInputElement, "/work/new");
+    button("Start ACP session").click();
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions")).toHaveLength(1));
+    expect(sent("POST", "/api/sessions")[0]!.body).toMatchObject({
+      agent: "codex",
+      cwd: "/work/new",
+      model: "gpt-5",
+      effort: "high",
+      mode: "auto",
+      runtime_kind: "acp",
+    });
+  });
+
+  test("a saved preset starts its agent, model, effort and mode", async () => {
+    const cfg = {
+      sessionPresets: [
+        { id: "p1", name: "Antigravity Plan", agent: "agy", model: "gemini-3-pro", effort: "high", mode: "plan" },
+      ],
+    };
+    const created = session("s9", {
+      title: "Fresh",
+      cwd: "/work/agy",
+      agent: "agy",
+      runtime_kind: "acp",
+      manual: true,
+      model: "gemini-3-pro",
+      effort: "high",
+      mode: "plan",
+    });
+    mount({
+      sessions: SESSIONS,
+      catalogs: [
+        agentCatalog("agy", { "gemini-3-pro": ["high"] }, { modes: [{ value: "plan", name: "Plan" }], default_mode: "plan" }),
+      ],
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/config") return cfg;
+        if (req.method === "POST" && req.path === "/api/sessions") return created;
+        if (req.method === "GET" && req.path === `/api/sessions/${created.id}`) {
+          return { session: created, timeline: [], approvals: [], elicitations: [], queued_prompts: [] };
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const pill = await vi.waitFor(() => {
+      const el = $('[data-preset="p1"]', form);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    // With no previous manual session the custom form starts open.
+    expect($("#new-session-model", form)).not.toBeNull();
+    expect(pill.textContent).toContain("Antigravity Plan");
+    expect(pill.textContent).toContain("GEMINI-3-PRO");
+    expect(pill.textContent).toContain("HIGH");
+    expect(pill.textContent).toContain("Plan");
+
+    tap(pill);
+    expect(pill.getAttribute("aria-pressed")).toBe("true");
+    expect($("#new-session-model", form)).toBeNull();
+
+    typeInto($("#new-session-cwd", form) as HTMLInputElement, "/work/agy");
+    button("Start ACP session").click();
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions")).toHaveLength(1));
+    expect(sent("POST", "/api/sessions")[0]!.body).toMatchObject({
+      agent: "agy",
+      cwd: "/work/agy",
+      model: "gemini-3-pro",
+      effort: "high",
+      mode: "plan",
+      runtime_kind: "acp",
+    });
+  });
+
+  test("saves the custom combination as a named preset", async () => {
+    const cfg: { sessionPresets: unknown[] } = { sessionPresets: [] };
+    mount({
+      sessions: SESSIONS,
+      catalogs: [agentCatalog("codex", { "gpt-5": ["minimal", "high"] })],
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/config") return cfg;
+        if (req.method === "PUT" && req.path === "/api/config") {
+          Object.assign(cfg, req.body);
+          return { ok: true };
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    tap($('[data-agent="codex"]', form)!);
+    await vi.waitFor(() => expect(optionValues($("#new-session-model", form))).toContain("gpt-5"));
+    choose($("#new-session-model", form) as HTMLSelectElement, "gpt-5");
+    choose($("#new-session-effort", form) as HTMLSelectElement, "high");
+    tap(button("Save as preset", form));
+
+    const nameInput = await vi.waitFor(() => {
+      const el = $('input[aria-label="Preset name"]', form) as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(nameInput.value).toBe("Codex · GPT-5");
+    typeInto(nameInput, "My Codex");
+    tap(button("Save preset", form));
+
+    await vi.waitFor(() => expect(sent("PUT", "/api/config")).toHaveLength(1));
+    const body = sent("PUT", "/api/config")[0]!.body as SentinelConfig;
+    expect(body.sessionPresets).toMatchObject([
+      { name: "My Codex", agent: "codex", model: "gpt-5", effort: "high", mode: "" },
+    ]);
+    // The new preset is selected, so the pickers give way to its pill.
+    await vi.waitFor(() => expect($("#new-session-model", form)).toBeNull());
+    expect($$('[data-start-presets] button', form).some((b) => b.textContent?.includes("My Codex"))).toBe(true);
+  });
+
+  test("removes a saved preset", async () => {
+    const cfg = {
+      sessionPresets: [
+        { id: "p1", name: "Antigravity Plan", agent: "agy", model: "gemini-3-pro", effort: "high", mode: "plan" },
+      ],
+    };
+    mount({
+      sessions: SESSIONS,
+      catalogs: [agentCatalog("agy", { "gemini-3-pro": ["high"] }, { modes: [{ value: "plan", name: "Plan" }] })],
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/config") return cfg;
+        if (req.method === "PUT" && req.path === "/api/config") {
+          Object.assign(cfg, req.body);
+          return { ok: true };
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const pill = await vi.waitFor(() => {
+      const el = $('[data-preset="p1"]', form);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    tap(pill);
+
+    const remove = await vi.waitFor(() => {
+      const el = $('[aria-label="Remove preset Antigravity Plan"]', form);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    tap(remove);
+
+    await vi.waitFor(() => expect(sent("PUT", "/api/config")).toHaveLength(1));
+    expect((sent("PUT", "/api/config")[0]!.body as SentinelConfig).sessionPresets).toEqual([]);
+    // Nothing is left to choose, so the form is open again.
+    await vi.waitFor(() => expect($('[data-preset="p1"]', form)).toBeNull());
+    expect($("#new-session-model", form)).not.toBeNull();
+  });
+
+  test("hides last-used and presets whose agent is not ready", async () => {
+    mount({
+      sessions: [
+        ...SESSIONS,
+        session("s9", {
+          agent: "agy",
+          runtime_kind: "acp",
+          manual: true,
+          model: "gemini-3-pro",
+          effort: "high",
+          mode: "plan",
+          created_at_ms: 500,
+        }),
+      ],
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/status") {
+          return {
+            ...fakeStatus(PROTOCOL_VERSION),
+            available_agents: [
+              { agent: "agy", command: "agy", available: false, acp_supported: true },
+              { agent: "codex", command: "codex", available: true, acp_supported: true },
+            ],
+          };
+        }
+        if (req.method === "GET" && req.path === "/api/config") {
+          return {
+            sessionPresets: [
+              { id: "p1", name: "Agy Plan", agent: "agy", model: "gemini-3-pro", effort: "high", mode: "plan" },
+            ],
+          };
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect($('[data-agent="codex"]', form)).not.toBeNull());
+    expect($('[data-preset="last"]', form)).toBeNull();
+    expect($('[data-preset="p1"]', form)).toBeNull();
+    expect($("[data-start-presets]", form)).toBeNull();
+    // The custom form is the fallback: the only ready agent is picked.
+    expect($("#new-session-model", form)).not.toBeNull();
+  });
+
+  test("browses folders and picks one for the working directory", async () => {
+    mount({
+      sessions: SESSIONS,
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/fs/dirs") {
+          const path = req.query.get("path") ?? "~";
+          if (path === "~" || path === "/home/dev") {
+            return dirListing("/home/dev", [["alpha", true], ["beta"], [".hidden"]]);
+          }
+          if (path === "/home/dev/alpha") return dirListing("/home/dev/alpha", [["nested"]]);
+          if (path === "/home/dev/alpha/nested") return dirListing("/home/dev/alpha/nested", []);
+          return new Response(JSON.stringify({ error: `no such folder: ${path}` }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    // The selected session's cwd can be the default here; start the browser at home.
+    typeInto($("#new-session-cwd", form) as HTMLInputElement, "~");
+    tap(button("Browse", form));
+
+    const picker = await vi.waitFor(() => {
+      const el = $("[data-directory-picker]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect($('[data-dir-entry="/home/dev/alpha"]', picker)).not.toBeNull());
+    expect($('[data-dir-entry="/home/dev/beta"]', picker)).not.toBeNull();
+    expect($('[data-dir-entry="/home/dev/.hidden"]', picker)).toBeNull();
+
+    // Hidden folders arrive from the daemon but stay out of the list until asked for.
+    tap($('input[type="checkbox"]', picker)!);
+    expect($('[data-dir-entry="/home/dev/.hidden"]', picker)).not.toBeNull();
+
+    tap($('[data-dir-entry="/home/dev/alpha"]', picker)!);
+    await vi.waitFor(() =>
+      expect(($('input[aria-label="Folder path"]', picker) as HTMLInputElement).value).toBe("/home/dev/alpha"),
+    );
+    await vi.waitFor(() => expect($('[data-dir-entry="/home/dev/alpha/nested"]', picker)).not.toBeNull());
+
+    // Home is a quick place; the folder list updates with it.
+    tap($('[data-dir-quick="/home/dev"]', picker)!);
+    await vi.waitFor(() =>
+      expect(($('input[aria-label="Folder path"]', picker) as HTMLInputElement).value).toBe("/home/dev"),
+    );
+    tap($('[data-dir-entry="/home/dev/alpha"]', picker)!);
+    await vi.waitFor(() =>
+      expect(($('input[aria-label="Folder path"]', picker) as HTMLInputElement).value).toBe("/home/dev/alpha"),
+    );
+
+    tap(button("Use this folder"));
+    await vi.waitFor(() => expect($("[data-directory-picker]")).toBeNull());
+    expect(($("#new-session-cwd", form) as HTMLInputElement).value).toBe("/home/dev/alpha");
+  });
+
+  test("creates a folder from the picker", async () => {
+    const created: string[] = [];
+    mount({
+      sessions: SESSIONS,
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/fs/dirs") {
+          const path = req.query.get("path") ?? "~";
+          if (path === "~" || path === "/home/dev") return dirListing("/home/dev", [["alpha"]]);
+          if (path === "/home/dev/gamma") return dirListing("/home/dev/gamma", []);
+          return new Response(JSON.stringify({ error: `no such folder: ${path}` }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (req.method === "POST" && req.path === "/api/fs/dirs") {
+          const path = (req.body as { path: string }).path;
+          created.push(path);
+          return { ok: true, path };
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    // The selected session's cwd can be the default here; start the browser at home.
+    typeInto($("#new-session-cwd", form) as HTMLInputElement, "~");
+    tap(button("Browse", form));
+
+    const picker = await vi.waitFor(() => {
+      const el = $("[data-directory-picker]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect($('[data-dir-entry="/home/dev/alpha"]', picker)).not.toBeNull());
+    tap(button("New folder", picker));
+
+    const name = await vi.waitFor(() => {
+      const el = $('input[aria-label="New folder name"]', picker) as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    typeInto(name, "gamma");
+    tap(button("Create", picker));
+
+    await vi.waitFor(() => expect(created).toEqual(["/home/dev/gamma"]));
+    await vi.waitFor(() =>
+      expect(($('input[aria-label="Folder path"]', picker) as HTMLInputElement).value).toBe("/home/dev/gamma"),
+    );
+    expect(picker.textContent).toContain("No folders here");
+
+    tap(button("Use this folder"));
+    await vi.waitFor(() => expect($("[data-directory-picker]")).toBeNull());
+    expect(($("#new-session-cwd", form) as HTMLInputElement).value).toBe("/home/dev/gamma");
   });
 });

@@ -85,6 +85,8 @@ export interface FakeDaemonOptions {
 export interface FakeRequest {
   method: string;
   path: string;
+  /** Parsed query string, for routes that take options (`?path=…`, `?pr=…`). */
+  query: URLSearchParams;
   body: unknown;
 }
 
@@ -111,6 +113,7 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
     const req: FakeRequest = {
       method: init?.method ?? "GET",
       path: url.pathname,
+      query: url.searchParams,
       body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
     };
     options.requests?.push(req);

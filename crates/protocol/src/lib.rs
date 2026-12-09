@@ -910,6 +910,38 @@ pub struct RepoView {
     pub repos: Vec<RepoEntry>,
 }
 
+/// One subdirectory in the New Session folder browser.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct DirEntryInfo {
+    pub name: String,
+    pub path: String,
+    /// Starts with `.`; the picker hides it unless "Show hidden" is on.
+    pub hidden: bool,
+    /// Contains `.git` (a checkout or a worktree).
+    pub git: bool,
+}
+
+/// A directory and its immediate subdirectories, for the New Session folder browser.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct DirListing {
+    /// Canonical absolute path with `~` expanded.
+    pub path: String,
+    pub parent: Option<String>,
+    pub home: String,
+    pub entries: Vec<DirEntryInfo>,
+    /// More than `MAX_DIR_ENTRIES` subdirectories; only the first sorted ones are listed.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct CreateDirectoryRequest {
+    /// Absolute path (or `~`-relative) of the directory to create.
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(optional_fields = nullable)]
 pub struct RefreshResult {

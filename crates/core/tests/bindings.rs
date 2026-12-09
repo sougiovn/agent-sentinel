@@ -125,6 +125,7 @@ types!(
     PromoteSessionToRoomRequest,
     // crates/core/src/config.rs
     SentinelConfig,
+    SessionPreset,
     EvaluatorConfig,
     AgentCmdConfig,
     AgentsConfig,

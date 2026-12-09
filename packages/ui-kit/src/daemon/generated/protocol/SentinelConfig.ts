@@ -4,11 +4,11 @@
 import type { AgentKind } from "./AgentKind";
 import type { AgentsConfig } from "./AgentsConfig";
 import type { EvaluatorConfig } from "./EvaluatorConfig";
-import type { JiraConfig } from "./JiraConfig";
 import type { NewWatchConfig } from "./NewWatchConfig";
 import type { NotificationsConfig } from "./NotificationsConfig";
 import type { RemoteHostConfig } from "./RemoteHostConfig";
 import type { RoutinesConfig } from "./RoutinesConfig";
+import type { SessionPreset } from "./SessionPreset";
 import type { SpawnConfig } from "./SpawnConfig";
 
 export type SentinelConfig = { 
@@ -23,7 +23,11 @@ multiplexer: string, pollIntervalSec: number, evaluator: EvaluatorConfig, ignore
 /**
  * The agent a manual New Session starts with; if it isn't ready, the first ready agent is used.
  */
-defaultAgent: AgentKind, agents: AgentsConfig, spawn: SpawnConfig, fixPromptTemplate: string, introPromptTemplate: string, newWatch: NewWatchConfig, jira: JiraConfig, routines: RoutinesConfig, notifications: NotificationsConfig, 
+defaultAgent: AgentKind, 
+/**
+ * Saved New Session combinations, shown as quick starts above the custom form.
+ */
+sessionPresets: Array<SessionPreset>, agents: AgentsConfig, spawn: SpawnConfig, fixPromptTemplate: string, introPromptTemplate: string, newWatch: NewWatchConfig, routines: RoutinesConfig, notifications: NotificationsConfig, 
 /**
  * Phase 2: configured remote Sentinel hosts (Tailscale HTTP or SSH tunnel).
  */

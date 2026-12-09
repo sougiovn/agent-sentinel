@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -51,6 +51,39 @@ pub fn agent_pref(value: &str) -> Option<String> {
     (!v.is_empty() && v != AGENT_DEFAULT).then(|| v.to_string())
 }
 
+/// Most presets the New Session dialog offers; keeps a runaway config from filling the strip.
+pub const MAX_SESSION_PRESETS: usize = 24;
+pub const MAX_SESSION_PRESET_NAME: usize = 60;
+
+/// A saved New Session combination: an agent with its model, thinking level and permission mode.
+/// The dialog shows these as one-click starts; the working directory stays its own field.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
+pub struct SessionPreset {
+    /// Stable id, so the UI can remove this preset.
+    pub id: String,
+    pub name: String,
+    pub agent: AgentKind,
+    /// Empty leaves the agent's own choice for that option.
+    pub model: String,
+    pub effort: String,
+    pub mode: String,
+}
+
+impl Default for SessionPreset {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            agent: AgentKind::Claude,
+            model: String::new(),
+            effort: String::new(),
+            mode: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(optional_fields = nullable)]
@@ -65,6 +98,8 @@ pub struct SentinelConfig {
     pub failing_conclusions: Vec<String>,
     /// The agent a manual New Session starts with; if it isn't ready, the first ready agent is used.
     pub default_agent: AgentKind,
+    /// Saved New Session combinations, shown as quick starts above the custom form.
+    pub session_presets: Vec<SessionPreset>,
     pub agents: AgentsConfig,
     pub spawn: SpawnConfig,
     pub fix_prompt_template: String,
@@ -94,6 +129,7 @@ impl Default for SentinelConfig {
                 "STARTUP_FAILURE".into(),
             ],
             default_agent: AgentKind::Claude,
+            session_presets: Vec::new(),
             agents: AgentsConfig::default(),
             spawn: SpawnConfig::default(),
             fix_prompt_template: DEFAULT_FIX_TEMPLATE.into(),
@@ -342,6 +378,32 @@ impl SentinelConfig {
         if self.routines.bun_command.trim().is_empty() {
             bail!("routines.bunCommand cannot be empty");
         }
+        if self.session_presets.len() > MAX_SESSION_PRESETS {
+            bail!("sessionPresets allows at most {MAX_SESSION_PRESETS} presets");
+        }
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        for preset in &self.session_presets {
+            if preset.id.trim().is_empty() || !ids.insert(preset.id.trim()) {
+                bail!("sessionPresets ids must be non-empty and unique");
+            }
+            let name = preset.name.trim();
+            if name.is_empty() {
+                bail!("sessionPresets names cannot be empty");
+            }
+            if name.chars().count() > MAX_SESSION_PRESET_NAME {
+                bail!("sessionPresets names are at most {MAX_SESSION_PRESET_NAME} characters");
+            }
+            if !names.insert(name.to_lowercase()) {
+                bail!("sessionPresets names must be unique");
+            }
+            if [&preset.model, &preset.effort, &preset.mode]
+                .iter()
+                .any(|value| value.chars().count() > 120)
+            {
+                bail!("sessionPresets model, effort and mode are at most 120 characters");
+            }
+        }
         Ok(())
     }
 }
@@ -401,6 +463,59 @@ mod tests {
 
         let chosen = parse_config(r#"{"defaultAgent":"opencode"}"#).unwrap();
         assert_eq!(chosen.default_agent, AgentKind::Opencode);
+        assert!(chosen.session_presets.is_empty());
+    }
+
+    #[test]
+    fn loads_and_validates_session_presets() {
+        let raw = r#"{
+            "sessionPresets": [{
+                "id": "p1",
+                "name": "Antigravity · Plan",
+                "agent": "agy",
+                "model": "gemini-3-pro",
+                "effort": "high",
+                "mode": "plan"
+            }]
+        }"#;
+        let cfg = parse_config(raw).unwrap();
+        assert_eq!(cfg.session_presets.len(), 1);
+        assert_eq!(cfg.session_presets[0].agent, AgentKind::Agy);
+        assert_eq!(cfg.session_presets[0].mode, "plan");
+
+        // Missing fields in a preset take their defaults instead of rejecting the file.
+        let partial = parse_config(r#"{"sessionPresets":[{"id":"p2","name":"Bare"}]}"#).unwrap();
+        assert_eq!(partial.session_presets[0].agent, AgentKind::Claude);
+        assert!(partial.session_presets[0].model.is_empty());
+
+        let duplicate_id = parse_config(
+            r#"{"sessionPresets":[
+                {"id":"p1","name":"One"},
+                {"id":"p1","name":"Two"}
+            ]}"#,
+        );
+        assert!(duplicate_id.is_err());
+
+        let duplicate_name = parse_config(
+            r#"{"sessionPresets":[
+                {"id":"p1","name":"One"},
+                {"id":"p2","name":"one"}
+            ]}"#,
+        );
+        assert!(duplicate_name.is_err());
+
+        let blank_name = parse_config(r#"{"sessionPresets":[{"id":"p1","name":"  "}]}"#);
+        assert!(blank_name.is_err());
+
+        let mut too_many = SentinelConfig::default();
+        for i in 0..=MAX_SESSION_PRESETS {
+            too_many.session_presets.push(SessionPreset {
+                id: format!("p{i}"),
+                name: format!("Preset {i}"),
+                ..SessionPreset::default()
+            });
+        }
+        assert!(too_many.validate().is_err());
     }
 
     #[test]
