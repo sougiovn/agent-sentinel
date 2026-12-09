@@ -31,22 +31,6 @@ Get familiar with it:
 Then stop and wait. Sentinel will resume this session with review comments and failing checks that need fixing.
 - Never reply to, react to, or resolve comments written by humans."#;
 
-pub const DEFAULT_TICKET_TEMPLATE: &str = r#"Sentinel started this session to work on the Jira ticket {{key}}: {{summary}}
-{{url}}
-
-Ticket description:
-{{description}}
-
-Where to work:
-- You are in {{cwd}}, which holds the user's local repositories. Work out from the ticket which repository it belongs to and work there.
-- If you are not sure which repository to use, or it isn't available locally, stop and ask the user for instructions. Don't guess and don't clone without asking.
-
-What to do:
-{{modeInstructions}}
-
-Rules:
-- Never reply to, react to, or resolve comments written by humans."#;
-
 pub const DEFAULT_ROUTINE_TEMPLATE: &str = r#"Sentinel started this session to run the routine "{{name}}" ({{id}}), scheduled `{{schedule}}`. This is the run for {{slot}}.
 {{description}}
 
@@ -86,7 +70,6 @@ pub struct SentinelConfig {
     pub fix_prompt_template: String,
     pub intro_prompt_template: String,
     pub new_watch: NewWatchConfig,
-    pub jira: JiraConfig,
     pub routines: RoutinesConfig,
     pub notifications: NotificationsConfig,
     /// Phase 2: configured remote Sentinel hosts (Tailscale HTTP or SSH tunnel).
@@ -116,7 +99,6 @@ impl Default for SentinelConfig {
             fix_prompt_template: DEFAULT_FIX_TEMPLATE.into(),
             intro_prompt_template: DEFAULT_INTRO_TEMPLATE.into(),
             new_watch: NewWatchConfig::default(),
-            jira: JiraConfig::default(),
             routines: RoutinesConfig::default(),
             notifications: NotificationsConfig::default(),
             remotes: Vec::new(),
@@ -279,52 +261,6 @@ impl Default for NewWatchConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(optional_fields = nullable)]
-pub struct JiraConfig {
-    pub enabled: bool,
-    pub command: String,
-    pub poll_interval_sec: u64,
-    pub label: String,
-    pub statuses: Vec<String>,
-    pub cwd: String,
-    pub model: String,
-    pub effort: String,
-    /// The permission mode ticket sessions start in; `default` keeps the agent's.
-    pub agent_mode: String,
-    pub mode: String,
-    pub transition_to: String,
-    pub review_status: String,
-    pub merged_status: String,
-    pub closed_status: String,
-    pub final_statuses: Vec<String>,
-    pub prompt_template: String,
-}
-
-impl Default for JiraConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            command: "acli".into(),
-            poll_interval_sec: 600,
-            label: "sentinel".into(),
-            statuses: vec!["To Do".into(), "In Progress".into()],
-            cwd: "~/work".into(),
-            model: AGENT_DEFAULT.into(),
-            effort: AGENT_DEFAULT.into(),
-            agent_mode: AGENT_DEFAULT.into(),
-            mode: "pr-watch".into(),
-            transition_to: "In Progress".into(),
-            review_status: "In Review".into(),
-            merged_status: "Done".into(),
-            closed_status: "In Progress".into(),
-            final_statuses: vec!["Done".into(), "CANCELED".into()],
-            prompt_template: DEFAULT_TICKET_TEMPLATE.into(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase", default)]
-#[ts(optional_fields = nullable)]
 pub struct RoutinesConfig {
     pub enabled: bool,
     pub tick_sec: u64,
@@ -334,6 +270,8 @@ pub struct RoutinesConfig {
     pub effort: String,
     /// The permission mode routine sessions start in; `default` keeps the agent's.
     pub agent_mode: String,
+    /// Path or binary name for Bun, used to execute scripted routines and plugins.
+    pub bun_command: String,
     pub prompt_template: String,
 }
 
@@ -347,6 +285,7 @@ impl Default for RoutinesConfig {
             model: AGENT_DEFAULT.into(),
             effort: AGENT_DEFAULT.into(),
             agent_mode: AGENT_DEFAULT.into(),
+            bun_command: "bun".into(),
             prompt_template: DEFAULT_ROUTINE_TEMPLATE.into(),
         }
     }
@@ -366,9 +305,6 @@ impl Default for NotificationsConfig {
         let mut events = BTreeMap::new();
         for ev in [
             "prWatched",
-            "ticketFound",
-            "ticketTransitioned",
-            "ticketDone",
             "mergeConflict",
             "fixNeeded",
             "humanComments",
@@ -376,6 +312,7 @@ impl Default for NotificationsConfig {
             "routineSkipped",
             "routineFailed",
             "routineInvalid",
+            "routineNotification",
             "todosCompleted",
         ] {
             events.insert(ev.into(), true);
@@ -393,23 +330,17 @@ impl SentinelConfig {
         if self.poll_interval_sec < 30 {
             bail!("pollIntervalSec must be >= 30");
         }
-        if self.jira.poll_interval_sec < 60 {
-            bail!("jira.pollIntervalSec must be >= 60");
-        }
-        if self.jira.statuses.is_empty() {
-            bail!("jira.statuses must not be empty");
-        }
         if !(10..=300).contains(&self.routines.tick_sec) {
             bail!("routines.tickSec must be between 10 and 300");
-        }
-        if !matches!(self.jira.mode.as_str(), "pr-watch" | "pr" | "plan") {
-            bail!("jira.mode must be pr-watch, pr, or plan");
         }
         if !matches!(self.routines.session.as_str(), "new" | "reuse") {
             bail!("routines.session must be new or reuse");
         }
         if !matches!(self.routines.overlap.as_str(), "skip" | "queue") {
             bail!("routines.overlap must be skip or queue");
+        }
+        if self.routines.bun_command.trim().is_empty() {
+            bail!("routines.bunCommand cannot be empty");
         }
         Ok(())
     }
@@ -455,8 +386,6 @@ mod tests {
         assert_eq!(cfg.runtime, "embedded");
         assert_eq!(cfg.multiplexer, "rex");
         assert_eq!(cfg.poll_interval_sec, 120);
-        assert!(cfg.jira.enabled);
-        assert_eq!(cfg.jira.label, "sentinel");
         assert_eq!(cfg.routines.tick_sec, 30);
         assert_eq!(cfg.agents.claude.command, "claude");
         assert_eq!(cfg.agents.claude.model, AGENT_DEFAULT);
@@ -496,6 +425,6 @@ mod tests {
     #[test]
     fn rejects_invalid_intervals() {
         assert!(parse_config(r#"{"pollIntervalSec":10}"#).is_err());
-        assert!(parse_config(r#"{"jira":{"pollIntervalSec":10}}"#).is_err());
+        assert!(parse_config(r#"{"routines":{"tickSec":5}}"#).is_err());
     }
 }

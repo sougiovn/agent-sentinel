@@ -3,7 +3,6 @@ import type { PromptImage, PromptSource, TimelineItem } from "../daemon/generate
 const SENTINEL_PROMPT_LABELS: Record<Exclude<PromptSource, "user">, string> = {
   pr_handoff: "PR handoff",
   pr_fix: "PR fix",
-  ticket: "Ticket",
   routine: "Routine",
   room: "Room",
 };

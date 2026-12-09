@@ -11,7 +11,7 @@ import {
 } from "./state";
 
 /** Lists the reducer can't patch from the event alone; the store refetches them. */
-export type RefreshTarget = "status" | "prs" | "tickets" | "routines" | "bots" | "agentCatalogs";
+export type RefreshTarget = "status" | "prs" | "routines" | "bots" | "agentCatalogs";
 
 export type DaemonEffect =
   | { type: "refresh"; target: RefreshTarget }
@@ -155,8 +155,6 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
     // These events carry no payload; status holds the pollers' last-run info, so it is refetched too.
     case "prs_changed":
       return [refresh("prs"), refresh("status")];
-    case "tickets_changed":
-      return [refresh("tickets"), refresh("status")];
     case "routines_changed":
       return [refresh("routines"), refresh("status")];
     case "bots_changed":

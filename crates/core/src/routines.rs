@@ -1,16 +1,28 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
 use regex::Regex;
+use sentinel_protocol::{RoutineEmitDef, RoutineKind};
 use serde::Deserialize;
 
+use crate::bun_runtime::run_bun_install;
 use crate::worktrees::expand_home;
 
+pub fn is_valid_id(id: &str) -> bool {
+    static ID_RE: OnceLock<Regex> = OnceLock::new();
+    let re = ID_RE.get_or_init(|| Regex::new(r"^[a-z0-9]+(?:-[a-z0-9]+)*$").unwrap());
+    re.is_match(id)
+}
+
 pub const ROUTINE_FILE: &str = "ROUTINE.md";
+pub const ROUTINE_MANIFEST_FILE: &str = "routine.toml";
+pub const ROUTINE_SCRIPT_TS: &str = "routine.ts";
+pub const ROUTINE_SCRIPT_JS: &str = "routine.js";
+pub const DEFAULT_ROUTINE_TIMEOUT_SEC: u64 = 60;
 
 #[derive(Debug, Clone)]
 pub struct Cron {
@@ -254,19 +266,48 @@ pub struct RoutineDef {
     pub dir: String,
     pub name: String,
     pub description: String,
-    pub schedule: String,
-    pub cron: Cron,
+    pub kind: RoutineKind,
+    pub schedule: Option<String>,
+    pub cron: Option<Cron>,
+    pub interval_sec: Option<u64>,
+    /// Execution timeout in seconds for scripted routines (default 60).
+    pub timeout_sec: u64,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub cwd: String,
     pub enabled: bool,
+    /// Markdown instructions (for `RoutineKind::Markdown`).
     pub body: String,
+    /// Script source (for `RoutineKind::Script`).
+    pub script: Option<String>,
+    /// Entrypoint path (`routine.ts` or `routine.js`) for `RoutineKind::Script`.
+    pub entry_file: Option<PathBuf>,
+    /// Sentinel or routine events this routine subscribes to.
+    pub events: Vec<String>,
+    /// Events declared in this routine's `[emits]` table.
+    pub emits: Vec<RoutineEmitDef>,
+    /// Arbitrary `[config]` table from `routine.toml`, exposed as `ctx.config`.
+    pub config: serde_json::Value,
 }
 
 #[derive(Debug, Clone)]
 pub enum RoutineScan {
     Valid(RoutineDef),
-    Invalid { id: String, dir: String, error: String },
+    Invalid {
+        id: String,
+        dir: String,
+        kind: RoutineKind,
+        error: String,
+    },
+}
+
+impl RoutineScan {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Valid(d) => &d.id,
+            Self::Invalid { id, .. } => id,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -285,8 +326,75 @@ struct Frontmatter {
     enabled: bool,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum EmitSpec {
+    Description(String),
+    Table {
+        #[serde(default)]
+        description: String,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+struct RoutineManifest {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+    #[serde(default)]
+    schedule: Option<String>,
+    #[serde(default)]
+    interval_sec: Option<u64>,
+    #[serde(default = "default_routine_timeout_sec")]
+    timeout_sec: u64,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    events: Vec<String>,
+    #[serde(default)]
+    emits: BTreeMap<String, EmitSpec>,
+    #[serde(default)]
+    config: Option<toml::Value>,
+}
+
 fn default_true() -> bool {
     true
+}
+
+fn default_routine_timeout_sec() -> u64 {
+    DEFAULT_ROUTINE_TIMEOUT_SEC
+}
+
+pub fn find_routine_entry(dir: &Path) -> Option<PathBuf> {
+    let ts = dir.join(ROUTINE_SCRIPT_TS);
+    if ts.is_file() {
+        return Some(ts);
+    }
+    let js = dir.join(ROUTINE_SCRIPT_JS);
+    if js.is_file() {
+        return Some(js);
+    }
+    None
+}
+
+fn resolve_cwd(raw: Option<&str>, dir: &Path, fallback_home: bool) -> String {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => {
+            if fallback_home {
+                expand_home("~")
+            } else {
+                dir.display().to_string()
+            }
+        }
+        Some(r) if r.starts_with('~') || Path::new(r).is_absolute() => expand_home(r),
+        Some(rel) => dir.join(rel).display().to_string(),
+    }
 }
 
 pub fn parse_routine(id: &str, dir: &Path, text: &str) -> Result<RoutineDef> {
@@ -310,37 +418,139 @@ pub fn parse_routine(id: &str, dir: &Path, text: &str) -> Result<RoutineDef> {
     }
     let schedule = fm.schedule.trim().to_string();
     let cron = parse_cron(&schedule).map_err(|e| anyhow::anyhow!("schedule \"{schedule}\": {e}"))?;
-
-    let cwd = match fm.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None => dir.display().to_string(),
-        Some(raw) if raw.starts_with('~') || Path::new(raw).is_absolute() => expand_home(raw),
-        Some(rel) => dir.join(rel).display().to_string(),
-    };
+    let cwd = resolve_cwd(fm.cwd.as_deref(), dir, false);
 
     Ok(RoutineDef {
         id: id.to_string(),
         dir: dir.display().to_string(),
         name,
         description: fm.description.trim().to_string(),
-        schedule,
-        cron,
+        kind: RoutineKind::Markdown,
+        schedule: Some(schedule),
+        cron: Some(cron),
+        interval_sec: None,
+        timeout_sec: DEFAULT_ROUTINE_TIMEOUT_SEC,
         model: fm.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         effort: fm.effort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         cwd,
         enabled: fm.enabled,
         body,
+        script: None,
+        entry_file: None,
+        events: Vec::new(),
+        emits: Vec::new(),
+        config: serde_json::json!({}),
+    })
+}
+
+pub fn parse_script_routine(
+    id: &str,
+    dir_str: &str,
+    dir_path: Option<&Path>,
+    entry_file: Option<PathBuf>,
+    manifest_text: &str,
+    script_text: &str,
+) -> Result<RoutineDef> {
+    let manifest: RoutineManifest = toml::from_str(manifest_text)
+        .with_context(|| format!("invalid {ROUTINE_MANIFEST_FILE}"))?;
+    let name = manifest.name.trim().to_string();
+    if name.is_empty() {
+        bail!("name must not be empty in {ROUTINE_MANIFEST_FILE}");
+    }
+    if script_text.trim().is_empty() {
+        bail!("routine script must not be empty");
+    }
+    if manifest.timeout_sec < 1 {
+        bail!(
+            "timeout_sec must be >= 1 in {ROUTINE_MANIFEST_FILE} (got {})",
+            manifest.timeout_sec
+        );
+    }
+
+    let (schedule, cron) = match manifest.schedule.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sc) => {
+            let parsed = parse_cron(sc).map_err(|e| anyhow::anyhow!("schedule \"{sc}\": {e}"))?;
+            (Some(sc.to_string()), Some(parsed))
+        }
+        None => (None, None),
+    };
+    if let Some(sec) = manifest.interval_sec
+        && sec < 10
+    {
+        bail!("interval_sec must be >= 10 (got {sec})");
+    }
+
+    let mut events = Vec::new();
+    let mut seen_events = BTreeSet::new();
+    for ev in manifest.events {
+        let ev = ev.trim().to_string();
+        if !ev.is_empty() && seen_events.insert(ev.clone()) {
+            events.push(ev);
+        }
+    }
+
+    let mut emits = Vec::new();
+    for (ev_name, spec) in manifest.emits {
+        let trimmed = ev_name.trim().to_string();
+        if trimmed.is_empty() {
+            bail!("empty event name in [emits]");
+        }
+        let description = match spec {
+            EmitSpec::Description(s) => s.trim().to_string(),
+            EmitSpec::Table { description } => description.trim().to_string(),
+        };
+        emits.push(RoutineEmitDef {
+            name: trimmed,
+            description,
+        });
+    }
+
+    let cwd = match dir_path {
+        Some(p) => resolve_cwd(manifest.cwd.as_deref(), p, false),
+        None => resolve_cwd(manifest.cwd.as_deref(), Path::new("."), true),
+    };
+
+    let config = match manifest.config {
+        Some(v) => serde_json::to_value(v).context("failed converting routine [config] to JSON")?,
+        None => serde_json::json!({}),
+    };
+
+    Ok(RoutineDef {
+        id: id.to_string(),
+        dir: dir_str.to_string(),
+        name,
+        description: manifest.description.trim().to_string(),
+        kind: RoutineKind::Script,
+        schedule,
+        cron,
+        interval_sec: manifest.interval_sec,
+        timeout_sec: manifest.timeout_sec,
+        model: manifest
+            .model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        effort: manifest
+            .effort
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        cwd,
+        enabled: manifest.enabled,
+        body: String::new(),
+        script: Some(script_text.to_string()),
+        entry_file,
+        events,
+        emits,
+        config,
     })
 }
 
 pub fn scan_routines(root: &Path) -> Vec<RoutineScan> {
-    static ID_RE: OnceLock<Regex> = OnceLock::new();
-    let id_re = ID_RE.get_or_init(|| Regex::new(r"^[a-z0-9]+(?:-[a-z0-9]+)*$").unwrap());
+    let mut by_id: BTreeMap<String, RoutineScan> = BTreeMap::new();
 
-    if !root.exists() {
-        return Vec::new();
-    }
-    let mut entries: Vec<(String, PathBuf)> = match fs::read_dir(root) {
-        Ok(rd) => rd
+    if root.exists()
+        && let Ok(rd) = fs::read_dir(root)
+    {
+        let mut entries: Vec<(String, PathBuf)> = rd
             .flatten()
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -348,51 +558,157 @@ pub fn scan_routines(root: &Path) -> Vec<RoutineScan> {
                     return None;
                 }
                 let p = e.path();
-                if p.is_dir() {
-                    Some((name, p))
-                } else {
-                    None
-                }
+                if p.is_dir() { Some((name, p)) } else { None }
             })
-            .collect(),
-        Err(_) => return Vec::new(),
-    };
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut out = Vec::new();
-    for (name, dir) in entries {
-        if !id_re.is_match(&name) {
-            out.push(RoutineScan::Invalid {
-                id: name.clone(),
-                dir: dir.display().to_string(),
-                error: format!(
-                    "directory name \"{name}\" must be lower kebab-case (like \"morning-digest\")"
-                ),
-            });
-            continue;
-        }
-        let file = dir.join(ROUTINE_FILE);
-        if !file.exists() {
-            out.push(RoutineScan::Invalid {
-                id: name,
-                dir: dir.display().to_string(),
-                error: format!("no {ROUTINE_FILE} in {}", dir.display()),
-            });
-            continue;
-        }
-        match fs::read_to_string(&file).and_then(|text| {
-            parse_routine(&name, &dir, &text)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
-        }) {
-            Ok(def) => out.push(RoutineScan::Valid(def)),
-            Err(e) => out.push(RoutineScan::Invalid {
-                id: name,
-                dir: dir.display().to_string(),
-                error: e.to_string(),
-            }),
+        for (name, dir) in entries {
+            let dir_str = dir.display().to_string();
+            if !is_valid_id(&name) {
+                by_id.insert(
+                    name.clone(),
+                    RoutineScan::Invalid {
+                        id: name.clone(),
+                        dir: dir_str,
+                        kind: RoutineKind::Markdown,
+                        error: format!(
+                            "directory name \"{name}\" must be lower kebab-case (like \"morning-digest\")"
+                        ),
+                    },
+                );
+                continue;
+            }
+
+            let manifest_file = dir.join(ROUTINE_MANIFEST_FILE);
+            let script_entry = find_routine_entry(&dir);
+            let md_file = dir.join(ROUTINE_FILE);
+
+            if manifest_file.exists() || script_entry.is_some() {
+                let scan = match (
+                    fs::read_to_string(&manifest_file),
+                    script_entry.as_ref().map(fs::read_to_string),
+                ) {
+                    (Err(_), _) => RoutineScan::Invalid {
+                        id: name.clone(),
+                        dir: dir_str,
+                        kind: RoutineKind::Script,
+                        error: format!("missing {ROUTINE_MANIFEST_FILE} in {}", dir.display()),
+                    },
+                    (_, None) => RoutineScan::Invalid {
+                        id: name.clone(),
+                        dir: dir_str,
+                        kind: RoutineKind::Script,
+                        error: format!(
+                            "missing {ROUTINE_SCRIPT_TS} or {ROUTINE_SCRIPT_JS} in {}",
+                            dir.display()
+                        ),
+                    },
+                    (_, Some(Err(e))) => RoutineScan::Invalid {
+                        id: name.clone(),
+                        dir: dir_str,
+                        kind: RoutineKind::Script,
+                        error: format!("failed reading routine script: {e}"),
+                    },
+                    (Ok(manifest_text), Some(Ok(script_text))) => match parse_script_routine(
+                        &name,
+                        &dir_str,
+                        Some(&dir),
+                        script_entry,
+                        &manifest_text,
+                        &script_text,
+                    ) {
+                        Ok(def) => RoutineScan::Valid(def),
+                        Err(e) => RoutineScan::Invalid {
+                            id: name.clone(),
+                            dir: dir_str,
+                            kind: RoutineKind::Script,
+                            error: e.to_string(),
+                        },
+                    },
+                };
+                by_id.insert(name, scan);
+            } else if md_file.exists() {
+                let scan = match fs::read_to_string(&md_file).and_then(|text| {
+                    parse_routine(&name, &dir, &text).map_err(|e| {
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
+                    })
+                }) {
+                    Ok(def) => RoutineScan::Valid(def),
+                    Err(e) => RoutineScan::Invalid {
+                        id: name.clone(),
+                        dir: dir_str,
+                        kind: RoutineKind::Markdown,
+                        error: e.to_string(),
+                    },
+                };
+                by_id.insert(name, scan);
+            } else {
+                by_id.insert(
+                    name.clone(),
+                    RoutineScan::Invalid {
+                        id: name,
+                        dir: dir_str,
+                        kind: RoutineKind::Markdown,
+                        error: format!(
+                            "expected {ROUTINE_FILE} or {ROUTINE_MANIFEST_FILE} + {ROUTINE_SCRIPT_TS}/{ROUTINE_SCRIPT_JS} in {}",
+                            dir.display()
+                        ),
+                    },
+                );
+            }
         }
     }
-    out
+
+    by_id.into_values().collect()
+}
+
+/// Runs `<bun_command> install` in one routine directory (when `id` is `Some`) or every routine
+/// directory under `routines_dir` that contains a `package.json`.
+pub fn install_routine_dependencies(
+    routines_dir: &Path,
+    id: Option<&str>,
+    bun_command: &str,
+) -> Result<Vec<(String, PathBuf)>> {
+    let mut installed = Vec::new();
+    if let Some(routine_id) = id {
+        if !is_valid_id(routine_id) {
+            bail!("invalid routine id \"{routine_id}\"");
+        }
+        let dir = routines_dir.join(routine_id);
+        if !dir.is_dir() {
+            bail!("routine directory does not exist: {}", dir.display());
+        }
+        run_bun_install(&dir, bun_command)?;
+        installed.push((routine_id.to_string(), dir));
+        return Ok(installed);
+    }
+
+    if !routines_dir.exists() {
+        return Ok(installed);
+    }
+    let mut dirs: Vec<(String, PathBuf)> = fs::read_dir(routines_dir)?
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                return None;
+            }
+            let p = e.path();
+            if p.is_dir() && p.join("package.json").is_file() {
+                Some((name, p))
+            } else {
+                None
+            }
+        })
+        .collect();
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (name, dir) in dirs {
+        run_bun_install(&dir, bun_command)?;
+        installed.push((name, dir));
+    }
+    Ok(installed)
 }
 
 pub fn render_routine_prompt(template: &str, def: &RoutineDef, slot_label: &str) -> String {
@@ -400,7 +716,7 @@ pub fn render_routine_prompt(template: &str, def: &RoutineDef, slot_label: &str)
         .replace("{{id}}", &def.id)
         .replace("{{name}}", &def.name)
         .replace("{{description}}", &def.description)
-        .replace("{{schedule}}", &def.schedule)
+        .replace("{{schedule}}", def.schedule.as_deref().unwrap_or(""))
         .replace("{{slot}}", slot_label)
         .replace("{{dir}}", &def.dir)
         .replace("{{cwd}}", &def.cwd)
@@ -420,8 +736,109 @@ mod tests {
         assert!(!c.weekdays.contains(&0));
 
         let md = "---\nname: Morning digest\nschedule: \"@daily\"\n---\nCheck PRs.\n";
-        let def = parse_routine("morning-digest", Path::new("/tmp/routines/morning-digest"), md).unwrap();
+        let def =
+            parse_routine("morning-digest", Path::new("/tmp/routines/morning-digest"), md).unwrap();
         assert_eq!(def.name, "Morning digest");
+        assert_eq!(def.kind, RoutineKind::Markdown);
         assert_eq!(def.body, "Check PRs.");
+    }
+
+    #[test]
+    fn empty_routines_dir_has_no_builtin_routines() {
+        let tmp =
+            std::env::temp_dir().join(format!("sentinel-routines-empty-{}", uuid::Uuid::new_v4()));
+        let scans = scan_routines(&tmp.join("routines"));
+        assert!(scans.is_empty());
+    }
+
+    #[test]
+    fn local_ts_routine_scans_with_timeout_and_emits() {
+        let tmp =
+            std::env::temp_dir().join(format!("sentinel-routines-test-{}", uuid::Uuid::new_v4()));
+        let routine_dir = tmp.join("routines").join("jira-tickets");
+        fs::create_dir_all(&routine_dir).unwrap();
+        fs::write(
+            routine_dir.join(ROUTINE_MANIFEST_FILE),
+            r#"
+name = "Jira Tickets"
+enabled = true
+interval_sec = 600
+timeout_sec = 90
+events = ["pr.watched", "pr.merged", "pr.closed"]
+
+[emits]
+"ticket.picked" = { description = "Picked a Jira ticket" }
+"ticket.done" = { description = "Ticket reached final status" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            routine_dir.join(ROUTINE_SCRIPT_TS),
+            r#"
+export async function onRun(ctx: any) {
+  return ctx.config;
+}
+"#,
+        )
+        .unwrap();
+
+        let scans = scan_routines(&tmp.join("routines"));
+        let jira = scans
+            .iter()
+            .find(|s| s.id() == "jira-tickets")
+            .expect("local jira-tickets present");
+        match jira {
+            RoutineScan::Valid(def) => {
+                assert_eq!(def.kind, RoutineKind::Script);
+                assert!(def.enabled);
+                assert_eq!(def.interval_sec, Some(600));
+                assert_eq!(def.timeout_sec, 90);
+                assert!(
+                    def.entry_file
+                        .as_ref()
+                        .is_some_and(|p| p.ends_with("routine.ts"))
+                );
+                assert!(def.events.contains(&"pr.watched".to_string()));
+                assert!(def.emits.iter().any(|e| e.name == "ticket.picked"));
+                assert!(def.emits.iter().any(|e| e.name == "ticket.done"));
+            }
+            RoutineScan::Invalid { error, .. } => panic!("jira-tickets invalid: {error}"),
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_script_routine_with_emits_and_validates_timeout() {
+        let manifest = r#"
+name = "On-call watcher"
+interval_sec = 60
+events = ["ticket.picked"]
+
+[emits]
+"incident.detected" = { description = "New incident" }
+"incident.resolved" = "Incident resolved"
+"#;
+        let def = parse_script_routine(
+            "oncall",
+            "/tmp/routines/oncall",
+            Some(Path::new("/tmp/routines/oncall")),
+            Some(PathBuf::from("/tmp/routines/oncall/routine.ts")),
+            manifest,
+            "export async function onRun(ctx) { return { ok: true }; }",
+        )
+        .unwrap();
+        assert_eq!(def.interval_sec, Some(60));
+        assert_eq!(def.timeout_sec, DEFAULT_ROUTINE_TIMEOUT_SEC);
+        assert_eq!(def.emits.len(), 2);
+
+        let bad_timeout = parse_script_routine(
+            "bad-timeout",
+            "/tmp/routines/bad-timeout",
+            None,
+            None,
+            "name = \"Bad\"\ntimeout_sec = 0\n",
+            "export async function onRun() {}",
+        );
+        assert!(bad_timeout.is_err());
     }
 }

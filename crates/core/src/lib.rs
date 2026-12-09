@@ -1,10 +1,10 @@
 pub mod bots;
+pub mod bun_runtime;
 pub mod config;
 pub mod db;
 pub mod diff;
 pub mod evaluator;
 pub mod github;
-pub mod jira;
 pub mod pr_ref;
 pub mod routines;
 pub mod worktrees;

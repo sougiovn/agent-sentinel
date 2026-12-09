@@ -4,7 +4,7 @@ import { Badge } from "../components/primitives";
 import { useDaemon } from "../daemon/context";
 import { folderName, repoGroupFromPrId, sessionStatusLabel, sessionStatusVariant, statusDotClass } from "../lib/format";
 import { useNavigation } from "./navigation";
-import { prHash, ticketHash } from "./route-selection";
+import { prHash, routineHash } from "./route-selection";
 
 const CHIP_CLS =
   "inline-flex max-w-full min-h-6 cursor-pointer touch-manipulation items-center gap-1.5 truncate rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:min-h-8";
@@ -49,16 +49,16 @@ export function PrChip(props: { prId: string }) {
   );
 }
 
-export function TicketChip(props: { ticketKey: string }) {
+export function RoutineItemChip(props: { routineId: string; itemKey: string }) {
   const nav = useNavigation();
   return (
     <button
       type="button"
-      data-ticket-link={props.ticketKey}
-      onClick={() => nav.open(ticketHash(props.ticketKey))}
+      data-routine-item-link={props.itemKey}
+      onClick={() => nav.open(routineHash(props.routineId))}
       class={`${CHIP_CLS} border-border bg-secondary font-mono text-foreground hover:bg-accent`}
     >
-      {props.ticketKey}
+      {props.itemKey}
     </button>
   );
 }

@@ -16,14 +16,14 @@ use sentinel_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_fi
 use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_isolated_worktree};
 use sentinel_protocol::{
-    AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest, CreateRoomRequest,
-    CreateSessionRequest, CreateTerminalRequest, DaemonEvent, DaemonStatus, DiffScope,
-    DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest, PromptFile, PromptImage,
-    PromptRequest, PromptSource, PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig,
-    RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest, ResolveElicitationRequest,
-    RuntimeKind, SendRoomMessageRequest, SetSessionConfigOptionRequest, StageFileRequest,
-    SyncBotFilesRequest, TerminalClientMsg, TerminalServerMsg, UpdateAgentConfigRequest,
-    UpdateBotRequest, UpdateRoomRequest, WatchPrRequest,
+    AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
+    CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest,
+    DaemonEvent, DaemonStatus, DiffScope, DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest,
+    PromptFile, PromptImage, PromptRequest, PromptSource, PushSubscribeRequest, PushUnsubscribeRequest,
+    RemoteHostConfig, RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest,
+    ResolveElicitationRequest, RuntimeKind, SendRoomMessageRequest, SetSessionConfigOptionRequest,
+    StageFileRequest, SyncBotFilesRequest, TerminalClientMsg, TerminalServerMsg,
+    UpdateAgentConfigRequest, UpdateBotRequest, UpdateRoomRequest, WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -274,13 +274,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/pr-comments", get(pr_comments))
         .route("/api/pr-draft", post(save_draft))
         .route("/api/pr-resolve-comment", post(resolve_comment))
-        // Jira Tickets
-        .route("/api/tickets", get(list_tickets))
-        .route("/api/tickets/check", post(check_tickets))
-        .route("/api/tickets/{key}/dismiss", post(dismiss_ticket))
         // Routines
         .route("/api/routines", get(list_routines))
         .route("/api/routines/{id}/run", post(run_routine))
+        .route(
+            "/api/routines/{id}/items/{key}/dismiss",
+            post(dismiss_routine_item),
+        )
         // Repos & Worktrees
         .route("/api/repos", get(list_repos))
         // Web Push (W3C VAPID for PWA clients)
@@ -452,7 +452,7 @@ async fn status(
     }
     let cfg = state.engine.config.read().await.clone();
     let cfg_err = state.engine.config_error.read().await.clone();
-    let (next_poll_at, poll_in_progress, jira, routines) = state.engine.status_extras().await;
+    let (next_poll_at, poll_in_progress, routines) = state.engine.status_extras().await;
     let sessions = state.agents.list_sessions().await.len();
     let terminals = state.terminals.list().await.len();
     let prs = state.engine.store.list_prs().map(|v| v.len()).unwrap_or(0);
@@ -471,7 +471,6 @@ async fn status(
         sessions,
         terminals,
         prs,
-        jira,
         routines,
         available_agents: detect_available_agents(&cfg),
     })
@@ -1898,66 +1897,6 @@ async fn resolve_comment(
     }
 }
 
-// ---- Tickets ----
-
-async fn list_tickets(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
-        return resp;
-    }
-    match state.engine.store.list_tickets(false) {
-        Ok(tickets) => Json(tickets).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-async fn check_tickets(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
-        return resp;
-    }
-    match state.engine.poll_jira().await {
-        Ok(keys) => Json(serde_json::json!({ "tickets": keys })).into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-async fn dismiss_ticket(
-    State(state): State<AppState>,
-    Path(key): Path<String>,
-    headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
-) -> Response {
-    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
-        return resp;
-    }
-    match state.engine.store.dismiss_ticket(&key) {
-        Ok(removed) => {
-            let _ = state.events.send(DaemonEvent::TicketsChanged);
-            Json(serde_json::json!({ "removed": removed })).into_response()
-        }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
 // ---- Routines & Repos ----
 
 async fn list_routines(
@@ -1980,7 +1919,26 @@ async fn run_routine(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    Json(state.engine.run_routine(&id, true, None).await).into_response()
+    Json(state.engine.run_routine(&id, true, None, "manual").await).into_response()
+}
+
+async fn dismiss_routine_item(
+    State(state): State<AppState>,
+    Path((id, key)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.dismiss_routine_item(&id, &key) {
+        Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn list_repos(

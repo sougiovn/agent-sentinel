@@ -19,14 +19,14 @@ export type DaemonEvent = { "type": "hello", version: string, pid: number, start
 /**
  * The accepted answers, so an open timeline can show them without a refetch.
  */
-content?: JsonValue | null, } | { "type": "queue_updated", session_id: string, queue: Array<QueuedPrompt>, } | { "type": "terminal_updated", terminal: TerminalSummary, } | { "type": "terminal_removed", terminal_id: string, } | { "type": "prs_changed" } | { "type": "tickets_changed" } | { "type": "routines_changed" } | { "type": "agent_catalogs_changed" } | { "type": "notification", event: string, title: string, body: string, session_id: string | null, 
+content?: JsonValue | null, } | { "type": "queue_updated", session_id: string, queue: Array<QueuedPrompt>, } | { "type": "terminal_updated", terminal: TerminalSummary, } | { "type": "terminal_removed", terminal_id: string, } | { "type": "prs_changed" } | { "type": "routines_changed" } | { "type": "agent_catalogs_changed" } | { "type": "notification", event: string, title: string, body: string, session_id: string | null, 
 /**
  * An external page (e.g. a PR on GitHub); in-app targets use `link`.
  */
 url: string | null, 
 /**
  * The in-app route the notification opens, without a leading `#/`: `session/{id}`,
- * `room/{id}`, `prs/{id}`, `tickets/{key}`, `routines/{id}`, ids percent-encoded. The
+ * `room/{id}`, `prs/{id}`, `routines/{id}`, ids percent-encoded. The
  * OS notification opens it as `sentinel://{link}`, the UI as `#/{link}`.
  */
 link: string | null, } | { "type": "bots_changed" } | { "type": "room_updated", room: RoomSummary, } | { "type": "room_removed", room_id: string, } | { "type": "room_message_added", room_id: string, message: RoomMessage, } | { "type": "room_bot_stream", room_id: string, handle: string, session_id: string, message_id: string, kind: DeltaKind, delta: string, ts_ms: number, } | { "type": "room_bot_tool_call", room_id: string, handle: string, session_id: string, item: TimelineItem, } | { "type": "room_handoff_paused", room_id: string, pause: RoomHandoffPause, };

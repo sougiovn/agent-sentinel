@@ -221,11 +221,6 @@ export function usePrs() {
   return () => daemon.state.prs;
 }
 
-export function useTickets() {
-  const daemon = useDaemon();
-  return () => daemon.state.tickets;
-}
-
 export function useRoutines() {
   const daemon = useDaemon();
   return () => daemon.state.routines;

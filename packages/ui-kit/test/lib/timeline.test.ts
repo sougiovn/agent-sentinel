@@ -12,7 +12,6 @@ describe("sentinel prompt label", () => {
   test("names why Sentinel sent the prompt", () => {
     expect(sentinelPromptLabel("pr_fix")).toBe("PR fix");
     expect(sentinelPromptLabel("pr_handoff")).toBe("PR handoff");
-    expect(sentinelPromptLabel("ticket")).toBe("Ticket");
     expect(sentinelPromptLabel("routine")).toBe("Routine");
     expect(sentinelPromptLabel("room")).toBe("Room");
   });

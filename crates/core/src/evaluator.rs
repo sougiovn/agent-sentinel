@@ -162,40 +162,6 @@ pub fn render_fix_prompt(template: &str, groups: &[FixGroup]) -> String {
         .join("\n\n---\n\n")
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn render_ticket_prompt(
-    template: &str,
-    key: &str,
-    url: &str,
-    summary: &str,
-    description: &str,
-    cwd: &str,
-    mode: &str,
-    session_id: &str,
-) -> String {
-    // The agent's own session id (e.g. $CLAUDE_CODE_SESSION_ID) differs from Sentinel's id for
-    // an ACP session, so `watch` must name Sentinel's id or the PR lands on a new session and
-    // the ticket never moves to review.
-    let mode_instructions = match mode {
-        "pr" => "- Implement the ticket on a new branch, commit, push, and open a pull request that links the ticket.\n- Then stop and tell the user the PR is ready.".to_string(),
-        "plan" => "- Explore the code and write an implementation plan for the ticket.\n- Then stop and wait for the user to approve the plan. Don't change code before they do.".to_string(),
-        _ => format!("- Implement the ticket on a new branch, commit, push, and open a pull request that links the ticket.\n- Then hand the PR to Sentinel from this session: `sentinel watch <pr-url> --session {session_id}`. Sentinel moves the ticket to review and will resume this session with review comments and failing checks. Don't change the ticket's status yourself."),
-    };
-    let desc = if description.trim().is_empty() {
-        "(empty)".into()
-    } else {
-        truncate(description.trim(), MAX_BODY * 2)
-    };
-    template
-        .replace("{{key}}", key)
-        .replace("{{url}}", url)
-        .replace("{{summary}}", summary)
-        .replace("{{description}}", &desc)
-        .replace("{{cwd}}", cwd)
-        .replace("{{modeInstructions}}", &mode_instructions)
-        .replace("{{sessionId}}", session_id)
-}
-
 #[async_trait]
 pub trait EvaluatorProvider: Send + Sync {
     async fn evaluate(&self, input: &EvalInput) -> Result<Verdict>;
@@ -325,22 +291,5 @@ mod tests {
         assert!(v.should_fix);
         assert_eq!(v.items, vec!["inline:1"]);
         assert_eq!(v.cost_usd, Some(0.012));
-    }
-
-    #[test]
-    fn pr_watch_ticket_prompt_names_sentinel_session() {
-        let p = render_ticket_prompt(
-            "{{key}} {{modeInstructions}}",
-            "CP-1",
-            "https://jira/CP-1",
-            "s",
-            "d",
-            "/w",
-            "pr-watch",
-            "sid-123",
-        );
-        assert!(p.contains("`sentinel watch <pr-url> --session sid-123`"));
-        let plan = render_ticket_prompt("{{modeInstructions}}", "CP-1", "u", "s", "d", "/w", "plan", "sid-123");
-        assert!(!plan.contains("sentinel watch"));
     }
 }

@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { RepoView } from "../src/daemon/generated/protocol";
 import { prHash } from "../src/app/route-selection";
 import { filterRepos } from "../src/features/repos/ReposView";
-import { $, $$, button, detail, expectLayout, find, prEntry, repoEntry, tap, ticketRow, typeInto, useWorkHarness, wide, worktree } from "./helpers-work";
+import { $, $$, button, detail, expectLayout, find, prEntry, repoEntry, routineEntry, routineItemRow, tap, typeInto, useWorkHarness, wide, worktree } from "./helpers-work";
 
 const h = useWorkHarness();
 
@@ -12,7 +12,7 @@ const VIEW: RepoView = {
   repos: [
     repoEntry("/work/api", [
       worktree("/work/api", { branch: "main", main: true }),
-      worktree("/work/api-wt/retries", { branch: "feat/retries", prs: [PR], tickets: ["API-1"] }),
+      worktree("/work/api-wt/retries", { branch: "feat/retries", prs: [PR], items: ["API-1"] }),
     ], { remote: "git@github.com:acme/api.git" }),
     repoEntry("/work/web", [worktree("/work/web", { branch: "main", main: true, locked: true })]),
   ],
@@ -40,7 +40,7 @@ describe("repos view", () => {
     const api = $('[data-repo-path="/work/api"]')!;
     expect(api.textContent).toContain("2 wt");
     expect(api.textContent).toContain("1 PR");
-    expect(api.textContent).toContain("1 ticket");
+    expect(api.textContent).toContain("1 item");
 
     typeInto($('[data-repo-list] input[type="search"]') as HTMLInputElement, "web");
     await vi.waitFor(() => expect(paths()).toEqual(["/work/web"]));
@@ -72,8 +72,15 @@ describe("repos view", () => {
     }
   });
 
-  test("a worktree's PR and ticket chips open them", async () => {
-    h.mount({ repoView: VIEW, prs: [prEntry(PR)], tickets: [ticketRow("API-1")] }, { hash: repoHash("/work/api") });
+  test("a worktree's PR and item chips open them", async () => {
+    h.mount(
+      {
+        repoView: VIEW,
+        prs: [prEntry(PR)],
+        routines: [routineEntry("jira-tickets", { items: [routineItemRow("jira-tickets", "API-1")] })],
+      },
+      { hash: repoHash("/work/api") },
+    );
     const wt = await find('[data-worktree="/work/api-wt/retries"]', await detailFor("/work/api"));
     tap($(`[data-pr-link="${CSS.escape(PR)}"]`, wt)!);
     await find(`[data-split-detail] [data-pr-detail="${CSS.escape(PR)}"]`);
@@ -81,9 +88,9 @@ describe("repos view", () => {
 
     location.hash = repoHash("/work/api");
     const again = await find('[data-worktree="/work/api-wt/retries"]', await detailFor("/work/api"));
-    tap($('[data-ticket-link="API-1"]', again)!);
-    await find('[data-split-detail] [data-ticket-detail="API-1"]');
-    expect(location.hash).toBe("#/tickets/API-1");
+    tap($('[data-routine-item-link="API-1"]', again)!);
+    await find('[data-split-detail] [data-routine-detail="jira-tickets"]');
+    expect(location.hash).toBe("#/routines/jira-tickets");
   });
 
   test("+ Session opens the new-session overlay in the worktree", async () => {

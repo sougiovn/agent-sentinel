@@ -25,7 +25,6 @@ describe("daemon state", () => {
       elicitations: [],
       terminals: [terminal("t")],
       prs: [],
-      tickets: [],
       routines: [],
       repoView: {} as RepoView,
       rooms: [room("r")],

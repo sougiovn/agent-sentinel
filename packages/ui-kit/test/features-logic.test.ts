@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { PrListEntry, TicketRow } from "../src/daemon/generated/protocol";
+import type { PrListEntry, RoutineItemRow } from "../src/daemon/generated/protocol";
 import { approvalChoices } from "../src/features/approvals/choices";
 import { firstSessionId, groupSessions, isSessionDone, linksBySession } from "../src/features/sessions/grouping";
 import { room, session } from "./fixtures";
@@ -28,15 +28,16 @@ describe("approvalChoices", () => {
 
 describe("groupSessions", () => {
   const pr = (session_id: string) => ({ id: "o/r#1", session_id, human_open: 0 }) as PrListEntry;
-  const ticket = (session_id: string, last_status: string) => ({ key: "T-1", session_id, last_status }) as TicketRow;
+  const item = (session_id: string, status: string) =>
+    ({ routine_id: "jira-tickets", item_key: "T-1", session_id, status, dismissed: false }) as RoutineItemRow;
 
-  test("a session is done when exited, or when all its tickets are done and no PR is watched", () => {
+  test("a session is done when exited, or when all its routine items are done and no PR is watched", () => {
     const none = linksBySession([], []);
     expect(isSessionDone(session("a", { status: "exited" }), none)).toBe(true);
     expect(isSessionDone(session("a"), none)).toBe(false);
-    expect(isSessionDone(session("a"), linksBySession([], [ticket("a", "Done")]))).toBe(true);
-    expect(isSessionDone(session("a"), linksBySession([pr("a")], [ticket("a", "Done")]))).toBe(false);
-    expect(isSessionDone(session("a"), linksBySession([], [ticket("a", "Done"), ticket("a", "In Progress")]))).toBe(false);
+    expect(isSessionDone(session("a"), linksBySession([], [item("a", "Done")]))).toBe(true);
+    expect(isSessionDone(session("a"), linksBySession([pr("a")], [item("a", "Done")]))).toBe(false);
+    expect(isSessionDone(session("a"), linksBySession([], [item("a", "Done"), item("a", "In Progress")]))).toBe(false);
   });
 
   test("groups by folder with rooms, ordered by latest activity", () => {

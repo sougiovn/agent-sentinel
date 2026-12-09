@@ -11,7 +11,7 @@ import type {
 // Only the fields the UI logic reads; the casts keep fixtures short.
 
 export function session(id: string, extra: Partial<SessionSummary> = {}): SessionSummary {
-  return { id, title: id, cwd: "/tmp", status: "idle", pending_approvals: 0, ...extra } as SessionSummary;
+  return { id, title: id, cwd: "/tmp", status: "idle", pending_approvals: 0, manual: false, ...extra } as SessionSummary;
 }
 
 /** A probed catalog: `models` maps each model value to the thinking levels it offers. */

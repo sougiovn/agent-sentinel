@@ -9,15 +9,14 @@ _sentinel_complete() {
     COMPREPLY=()
 
     if ((COMP_CWORD == 1)); then
-        COMPREPLY=($(compgen -W "start stop restart status reload watch unwatch list check comments draft tickets routines repos agents mux remotes diff skill completion hook --host --token --sentinel-home" -- "$cur"))
+        COMPREPLY=($(compgen -W "start stop restart status reload watch unwatch list check comments draft routines repos agents mux remotes diff skill completion hook --host --token --sentinel-home" -- "$cur"))
         return
     fi
 
     case "$cmd" in
         watch) COMPREPLY=($(compgen -W "--agent --session --cwd --include-existing" -- "$cur")) ;;
         draft) COMPREPLY=($(compgen -W "--summary --change --reply" -- "$cur")) ;;
-        tickets) COMPREPLY=($(compgen -W "check dismiss --json" -- "$cur")) ;;
-        routines) COMPREPLY=($(compgen -W "check run --json" -- "$cur")) ;;
+        routines) COMPREPLY=($(compgen -W "check run install dismiss --json" -- "$cur")) ;;
         skill) COMPREPLY=($(compgen -W "show install" -- "$cur")) ;;
         hook) COMPREPLY=($(compgen -W "idle busy exit --session" -- "$cur")) ;;
         diff) COMPREPLY=($(compgen -W "--scope --json" -- "$cur") $(compgen -d -- "$cur")) ;;

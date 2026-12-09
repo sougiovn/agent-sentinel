@@ -5,7 +5,7 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { ListSkeleton } from "../../components/panes";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { PrListEntry, RoomSummary, SessionSummary, TicketRow } from "../../daemon/generated/protocol";
+import type { PrListEntry, RoomSummary, RoutineItemRow, SessionSummary } from "../../daemon/generated/protocol";
 import {
   agentShortName,
   folderName,
@@ -44,7 +44,7 @@ function DeleteButton(props: { label: string; onClick: () => void }) {
 function SessionRow(props: {
   session: SessionSummary;
   prs: PrListEntry[];
-  tickets: TicketRow[];
+  items: RoutineItemRow[];
   approvals: number;
   selected: boolean;
   onSelect: () => void;
@@ -99,8 +99,8 @@ function SessionRow(props: {
           <For each={props.prs}>
             {(pr) => <Badge variant={pr.human_open > 0 ? "warning" : "info"}>PR {repoGroupFromPrId(pr.id).number || ""}</Badge>}
           </For>
-          <For each={props.tickets}>
-            {(t) => <Badge variant={t.last_status.toLowerCase() === "done" ? "success" : "secondary"}>{t.key}</Badge>}
+          <For each={props.items}>
+            {(item) => <Badge variant={item.status.toLowerCase() === "done" ? "success" : "secondary"}>{item.item_key}</Badge>}
           </For>
           <Show when={props.session.eval_cost_usd > 0}>
             <span class="ml-auto font-mono text-[10px] text-muted-foreground">{formatUsd(props.session.eval_cost_usd)}</span>
@@ -205,7 +205,7 @@ export function SessionList() {
   const [deleteSessionId, setDeleteSessionId] = createSignal<string | null>(null);
   const [deleteRoomId, setDeleteRoomId] = createSignal<string | null>(null);
 
-  const links = createMemo(() => linksBySession(s.prs, s.tickets));
+  const links = createMemo(() => linksBySession(s.prs, s.routines));
   const grouped = createMemo(() =>
     groupSessions({ sessions: s.sessions, rooms: slots.rooms ? s.rooms : [], links: links(), query: query() }),
   );
@@ -222,7 +222,7 @@ export function SessionList() {
     <SessionRow
       session={session()}
       prs={links().prs.get(session().id) ?? []}
-      tickets={links().tickets.get(session().id) ?? []}
+      items={links().items.get(session().id) ?? []}
       approvals={s.approvals[session().id]?.length ?? 0}
       selected={isSelected({ kind: "session", id: session().id })}
       onSelect={() => select({ kind: "session", id: session().id })}

@@ -214,13 +214,6 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
     ]);
   },
 
-  tickets_changed() {
-    expect(reduceDaemonEvent(initialDaemonState(), { type: "tickets_changed" })).toEqual([
-      { type: "refresh", target: "tickets" },
-      { type: "refresh", target: "status" },
-    ]);
-  },
-
   routines_changed() {
     expect(reduceDaemonEvent(initialDaemonState(), { type: "routines_changed" })).toEqual([
       { type: "refresh", target: "routines" },

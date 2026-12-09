@@ -163,7 +163,9 @@ function LoadedSessionChat(props: {
     return (found as ActivityGroupEntry | undefined) ?? null;
   });
   const linkedPrs = createMemo(() => daemon.state.prs.filter((p) => p.session_id === session().id));
-  const linkedTickets = createMemo(() => daemon.state.tickets.filter((t) => t.session_id === session().id));
+  const linkedItems = createMemo(() =>
+    daemon.state.routines.flatMap((r) => r.items).filter((i) => i.session_id === session().id && !i.dismissed),
+  );
   const activeTerminalId = createMemo(
     () =>
       localTerminalId() ??
@@ -373,7 +375,7 @@ function LoadedSessionChat(props: {
           </div>
         </Show>
 
-        <Show when={linkedPrs().length > 0 || linkedTickets().length > 0}>
+        <Show when={linkedPrs().length > 0 || linkedItems().length > 0}>
           <div
             data-linked-bar=""
             class="no-scrollbar pointer-events-auto mx-auto flex max-w-full items-center gap-2 overflow-x-auto rounded-full border border-border/70 bg-card/90 px-3 py-1 text-[11px] shadow-lg backdrop-blur-sm"
@@ -393,15 +395,15 @@ function LoadedSessionChat(props: {
                 </button>
               )}
             </For>
-            <For each={linkedTickets()}>
-              {(t) => (
+            <For each={linkedItems()}>
+              {(item) => (
                 <button
                   type="button"
-                  onClick={() => nav.open({ kind: "view", view: "tickets", rest: [t.key] })}
+                  onClick={() => nav.open({ kind: "view", view: "routines", rest: [item.routine_id] })}
                   class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-foreground hover:bg-accent active:bg-accent"
                 >
-                  <span class="font-mono">{t.key}</span>
-                  <span class="text-muted-foreground">· {t.last_status}</span>
+                  <span class="font-mono">{item.item_key}</span>
+                  <span class="text-muted-foreground">· {item.status}</span>
                 </button>
               )}
             </For>

@@ -17,7 +17,8 @@ import {
   prEntry,
   prEvent,
   tap,
-  ticketRow,
+  routineEntry,
+  routineItemRow,
   toggle,
   typeInto,
   useWorkHarness,
@@ -184,7 +185,7 @@ describe("prs view", () => {
       sessions: SESSIONS,
       prs: PRS,
       handle: (req) =>
-        req.path === "/api/prs/refresh" ? { accepted: false, error: "Too soon.", retry_after_sec: 30, checked: [], tickets: [] } : undefined,
+        req.path === "/api/prs/refresh" ? { accepted: false, error: "Too soon.", retry_after_sec: 30, checked: [] } : undefined,
     }, { hash: "#/prs" });
     await vi.waitFor(() => expect(rowFor(API_12)).not.toBeNull());
     tap(button("Refresh", $("[data-pr-list]")!));
@@ -247,21 +248,25 @@ describe("prs view", () => {
     await vi.waitFor(() => expect(document.querySelector('[data-toast="error"]')?.textContent).toContain("not allowed by scope"));
   });
 
-  test("the linked session and ticket chips navigate", async () => {
+  test("the linked session and routine item chips navigate", async () => {
     h.mount(
-      { sessions: SESSIONS, prs: PRS, tickets: [ticketRow("API-9", { pr_id: API_12 })] },
+      {
+        sessions: SESSIONS,
+        prs: PRS,
+        routines: [routineEntry("jira-tickets", { items: [routineItemRow("jira-tickets", "API-9", { pr_id: API_12 })] })],
+      },
       { hash: prHash(API_12) },
     );
     const pane = await detailFor(API_12);
-    await find('[data-ticket-link="API-9"]', pane);
+    await find('[data-routine-item-link="API-9"]', pane);
     tap($('[data-session-link="s1"]', pane)!);
     await find('[data-split-detail] [data-session-chat="s1"]');
     expect(location.hash).toBe("#/session/s1");
 
     location.hash = prHash(API_12);
-    tap(await find('[data-ticket-link="API-9"]', await detailFor(API_12)));
-    await find('[data-split-detail] [data-ticket-detail="API-9"]');
-    expect(location.hash).toBe("#/tickets/API-9");
+    tap(await find('[data-routine-item-link="API-9"]', await detailFor(API_12)));
+    await find('[data-split-detail] [data-routine-detail="jira-tickets"]');
+    expect(location.hash).toBe("#/routines/jira-tickets");
   });
 });
 

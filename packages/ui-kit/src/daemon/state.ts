@@ -14,7 +14,6 @@ import type {
   SessionSummary,
   SessionTodos,
   TerminalSummary,
-  TicketRow,
   TimelineItem,
 } from "./generated/protocol";
 
@@ -49,7 +48,6 @@ export interface DaemonState {
   todos: Record<string, SessionTodos | null>;
   terminals: TerminalSummary[];
   prs: PrListEntry[];
-  tickets: TicketRow[];
   routines: RoutineListEntry[];
   repoView: RepoView | null;
   rooms: RoomSummary[];
@@ -73,7 +71,6 @@ export function initialDaemonState(): DaemonState {
     todos: {},
     terminals: [],
     prs: [],
-    tickets: [],
     routines: [],
     repoView: null,
     rooms: [],
@@ -96,7 +93,6 @@ export interface DaemonSnapshot {
   elicitations: PendingElicitation[];
   terminals: TerminalSummary[];
   prs: PrListEntry[];
-  tickets: TicketRow[];
   routines: RoutineListEntry[];
   repoView: RepoView;
   rooms: RoomSummary[];
@@ -122,7 +118,6 @@ export function applySnapshot(s: DaemonState, snap: DaemonSnapshot): void {
   s.elicitations = groupElicitations(snap.elicitations);
   s.terminals = snap.terminals;
   s.prs = snap.prs;
-  s.tickets = snap.tickets;
   s.routines = snap.routines;
   s.repoView = snap.repoView;
   s.rooms = snap.rooms;

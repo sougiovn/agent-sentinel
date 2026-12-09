@@ -1,21 +1,44 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { ExternalLink } from "../../components/links";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon, useRoutines } from "../../daemon/context";
-import type { RoutineListEntry, RoutineRunRow } from "../../daemon/generated/protocol";
+import type { RoutineItemRow, RoutineListEntry, RoutineRunRow } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
-import { SessionChip } from "../../app/chips";
+import { PrChip, SessionChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, Notice, listRowState } from "../../components/panes";
+
+export type RoutineItemFilter = "all" | "active" | "done";
+
+export const isRoutineItemDone = (item: Pick<RoutineItemRow, "status">) =>
+  item.status.toLowerCase() === "done";
+
+export function filterRoutineItems(items: RoutineItemRow[], mode: RoutineItemFilter): RoutineItemRow[] {
+  const shown = items.filter((i) => !i.dismissed);
+  if (mode === "done") return shown.filter(isRoutineItemDone);
+  if (mode === "active") return shown.filter((i) => !isRoutineItemDone(i));
+  return shown;
+}
+
 /** Invalid routines first (they need fixing), then by name. */
 export function sortRoutines(list: RoutineListEntry[]): RoutineListEntry[] {
   return [...list].sort((a, b) => Number(a.valid) - Number(b.valid) || a.name.localeCompare(b.name));
 }
 
+export function formatRoutineTrigger(r: Pick<RoutineListEntry, "schedule" | "interval_sec" | "events">): string {
+  const parts: string[] = [];
+  if (r.schedule) parts.push(r.schedule);
+  if (r.interval_sec) parts.push(`every ${r.interval_sec}s`);
+  if (r.events.length > 0) parts.push(`on ${r.events.join(", ")}`);
+  return parts.length > 0 ? parts.join(" · ") : "manual";
+}
+
 function RoutineListRow(props: { routine: RoutineListEntry; selected: boolean; onSelect: () => void }) {
+  const activeItems = () => props.routine.items.filter((i) => !i.dismissed && !isRoutineItemDone(i)).length;
   return (
     <button
       type="button"
@@ -27,17 +50,23 @@ function RoutineListRow(props: { routine: RoutineListEntry; selected: boolean; o
     >
       <div class="flex items-start justify-between gap-2">
         <span class="min-w-0 truncate text-sm font-semibold text-foreground pointer-fine:text-xs">{props.routine.name}</span>
-        <Show when={props.routine.valid} fallback={<Badge variant="destructive">invalid</Badge>}>
-          <Badge variant={sessionStatusVariant(props.routine.status)}>{props.routine.status}</Badge>
-        </Show>
+        <div class="flex shrink-0 items-center gap-1">
+          <Badge variant="secondary">{props.routine.kind === "script" ? "script" : "md"}</Badge>
+          <Show when={props.routine.valid} fallback={<Badge variant="destructive">invalid</Badge>}>
+            <Badge variant={sessionStatusVariant(props.routine.status)}>{props.routine.status}</Badge>
+          </Show>
+        </div>
       </div>
       <Show when={!props.routine.valid && props.routine.error}>
         {(err) => <div class="line-clamp-2 font-mono text-[11px] text-red-400">{err()}</div>}
       </Show>
       <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground">
-        <Show when={props.routine.schedule}>{(sc) => <span class="font-mono">{sc()}</span>}</Show>
+        <span class="font-mono">{formatRoutineTrigger(props.routine)}</span>
         <Show when={!props.routine.enabled}>
           <span>disabled</span>
+        </Show>
+        <Show when={activeItems() > 0}>
+          <span class="text-sky-300">{activeItems()} item(s)</span>
         </Show>
         <span class="ml-auto">last {formatRelativeTime(props.routine.last_run_at)}</span>
       </div>
@@ -108,8 +137,9 @@ export function RoutineList(props: { selection: RouteSelection }) {
           fallback={
             <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading routines" />}>
               <EmptyState>
-                No routines in <span class="font-mono">{info()?.dir ?? "routines/"}</span>. Add a folder with a{" "}
-                <span class="font-mono">ROUTINE.md</span> that has a cron schedule in its frontmatter.
+                No routines in <span class="font-mono">{info()?.dir ?? "routines/"}</span>. Add a folder with{" "}
+                <span class="font-mono">ROUTINE.md</span> or <span class="font-mono">routine.toml</span> +{" "}
+                <span class="font-mono">routine.js</span>.
               </EmptyState>
             </Show>
           }
@@ -127,16 +157,89 @@ export function RoutineList(props: { selection: RouteSelection }) {
   );
 }
 
-function RunRow(props: { run: RoutineRunRow }) {
+function RoutineItemCard(props: {
+  routineId: string;
+  item: RoutineItemRow;
+  onDismiss: (key: string) => Promise<void>;
+}) {
+  const [dismissing, setDismissing] = createSignal(false);
+  async function handleDismiss() {
+    setDismissing(true);
+    try {
+      await props.onDismiss(props.item.item_key);
+    } finally {
+      setDismissing(false);
+    }
+  }
   return (
-    <div data-routine-run={props.run.id} class="space-y-1 rounded-xl border border-border bg-card px-3 py-2 text-xs">
+    <div
+      data-routine-item={props.item.item_key}
+      class="space-y-1.5 rounded-xl border border-border bg-card px-3 py-2.5 text-xs"
+    >
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="font-mono font-semibold text-sky-300">{props.item.item_key}</span>
+        <Badge variant={sessionStatusVariant(props.item.status)}>{props.item.status}</Badge>
+        <div class="ml-auto flex items-center gap-1.5">
+          <Show when={props.item.url}>
+            {(url) => (
+              <ExternalLink
+                href={url()}
+                class="inline-flex h-6 items-center rounded border border-border px-2 text-[11px] font-medium text-sky-400 hover:bg-accent"
+              >
+                Open <PhosphorIcon name="arrow-square-out" class="ml-1 inline h-3 w-3" />
+              </ExternalLink>
+            )}
+          </Show>
+          <UiButton
+            size="sm"
+            variant="secondary"
+            disabled={dismissing() || props.item.dismissed}
+            onClick={handleDismiss}
+          >
+            {dismissing() ? "…" : "Dismiss"}
+          </UiButton>
+        </div>
+      </div>
+      <div class="font-medium text-foreground break-words">{props.item.title}</div>
+      <Show when={props.item.reason}>{(reason) => <div class="text-muted-foreground">{reason()}</div>}</Show>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <Show when={props.item.session_id}>{(sid) => <SessionChip sessionId={sid()} />}</Show>
+        <Show when={props.item.pr_id}>{(pid) => <PrChip prId={pid()} />}</Show>
+        <span class="ml-auto text-[10px] text-muted-foreground">updated {formatRelativeTime(props.item.updated_at)}</span>
+      </div>
+    </div>
+  );
+}
+
+function RunRow(props: { run: RoutineRunRow }) {
+  const sessionIds = () =>
+    props.run.session_ids.length > 0
+      ? props.run.session_ids
+      : props.run.session_id
+        ? [props.run.session_id]
+        : [];
+  const triggerLabel = () => props.run.trigger || (props.run.manual ? "manual" : "cron");
+  return (
+    <div data-routine-run={props.run.id} class="space-y-1.5 rounded-xl border border-border bg-card px-3 py-2 text-xs">
       <div class="flex flex-wrap items-center gap-1.5">
         <Badge variant={sessionStatusVariant(props.run.status)}>{props.run.status}</Badge>
-        <Badge variant={props.run.manual ? "info" : "secondary"}>{props.run.manual ? "manual" : "cron"}</Badge>
+        <Badge variant={props.run.manual ? "info" : "secondary"}>{triggerLabel()}</Badge>
         <span class="ml-auto font-mono text-[11px] text-muted-foreground">{formatTimestamp(props.run.started_at)}</span>
       </div>
       <Show when={props.run.reason}>{(r) => <div class="text-muted-foreground">{r()}</div>}</Show>
-      <Show when={props.run.session_id}>{(sid) => <SessionChip sessionId={sid()} />}</Show>
+      <Show when={sessionIds().length > 0}>
+        <div class="flex flex-wrap gap-1.5">
+          <For each={sessionIds()}>{(sid) => <SessionChip sessionId={sid} />}</For>
+        </div>
+      </Show>
+      <Show when={props.run.logs.length > 0}>
+        <pre
+          data-routine-run-logs=""
+          class="max-h-40 overflow-y-auto rounded-lg border border-border/60 bg-background/70 p-2 font-mono text-[11px] whitespace-pre-wrap break-words text-muted-foreground"
+        >
+          {props.run.logs.join("\n")}
+        </pre>
+      </Show>
     </div>
   );
 }
@@ -146,7 +249,13 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
   const toasts = useToasts();
   const routine = createMemo(() => daemon.state.routines.find((r) => r.id === props.routineId) ?? null);
   const [running, setRunning] = createSignal(false);
+  const [itemFilter, setItemFilter] = createSignal<RoutineItemFilter>("all");
   const [notice, setNotice] = createSignal<{ ok: boolean; text: string; sessionId?: string | null } | null>(null);
+
+  const visibleItems = createMemo(() => {
+    const r = routine();
+    return r ? filterRoutineItems(r.items, itemFilter()) : [];
+  });
 
   async function runNow() {
     setRunning(true);
@@ -155,14 +264,23 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
       const res = await daemon.api.runRoutine(props.routineId);
       setNotice(
         res.ok
-          ? { ok: true, text: "Routine started.", sessionId: res.session_id }
-          : { ok: false, text: res.error ?? "The routine didn't start." },
+          ? { ok: true, text: "Routine completed.", sessionId: res.session_id }
+          : { ok: false, text: res.error ?? "The routine failed." },
       );
       void daemon.refreshRoutines();
     } catch (err) {
       toasts.error(errorMessage(err));
     } finally {
       setRunning(false);
+    }
+  }
+
+  async function dismissItem(key: string) {
+    try {
+      await daemon.api.dismissRoutineItem(props.routineId, key);
+      void daemon.refreshRoutines();
+    } catch (err) {
+      toasts.error(errorMessage(err));
     }
   }
 
@@ -191,7 +309,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                 <>
                   <UiButton size="sm" disabled={!r().valid || running()} onClick={runNow}>
                     {running() ? (
-                      "Starting…"
+                      "Running…"
                     ) : (
                       <>
                         <PhosphorIcon name="play" class="h-3.5 w-3.5" /> Run now
@@ -203,6 +321,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
               }
             >
               <div class="flex flex-wrap items-center gap-1.5">
+                <Badge variant="secondary">{r().kind === "script" ? "script" : "markdown"}</Badge>
                 <Badge variant={r().valid ? "success" : "destructive"}>{r().valid ? "valid" : "invalid"}</Badge>
                 <Badge variant={r().enabled ? "info" : "secondary"}>{r().enabled ? "enabled" : "disabled"}</Badge>
                 <Badge variant={sessionStatusVariant(r().status)}>{r().status}</Badge>
@@ -231,8 +350,8 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                 <p class="text-foreground">{r().description}</p>
               </Show>
               <dl class="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1.5 rounded-xl border border-border bg-card p-3">
-                <dt class="text-muted-foreground">Schedule</dt>
-                <dd class="font-mono">{r().schedule ?? "none"}</dd>
+                <dt class="text-muted-foreground">Trigger</dt>
+                <dd class="font-mono">{formatRoutineTrigger(r())}</dd>
                 <Show when={r().cwd}>
                   <dt class="text-muted-foreground">Folder</dt>
                   <dd class="font-mono break-all">{r().cwd}</dd>
@@ -243,8 +362,66 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                 <dd>{r().next_run_at ? formatRelativeTime(r().next_run_at) : "—"}</dd>
                 <dt class="text-muted-foreground">Definition</dt>
                 <dd class="font-mono break-all">{r().dir}</dd>
+                <Show when={r().emits.length > 0}>
+                  <dt class="text-muted-foreground">Emits</dt>
+                  <dd class="space-y-0.5">
+                    <For each={r().emits}>
+                      {(ev) => (
+                        <div>
+                          <span class="font-mono text-sky-300">{ev.name}</span>
+                          <Show when={ev.description}>
+                            <span class="text-muted-foreground"> — {ev.description}</span>
+                          </Show>
+                        </div>
+                      )}
+                    </For>
+                  </dd>
+                </Show>
+                <Show when={r().timeout_sec != null}>
+                  <dt class="text-muted-foreground">Timeout</dt>
+                  <dd class="font-mono">{r().timeout_sec}s</dd>
+                </Show>
               </dl>
+
               <Show when={r().reason}>{(reason) => <div class="text-muted-foreground">{reason()}</div>}</Show>
+
+              <Show when={r().items.length > 0}>
+                <section data-routine-items="" class="space-y-2">
+                  <div class="flex items-center justify-between gap-2 px-1">
+                    <h3 class="text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                      Tracked items ({r().items.filter((i) => !i.dismissed).length})
+                    </h3>
+                    <div class="flex items-center rounded-md border border-border bg-background p-0.5 text-[11px]">
+                      <For each={["all", "active", "done"] as RoutineItemFilter[]}>
+                        {(m) => (
+                          <button
+                            type="button"
+                            data-routine-item-filter={m}
+                            aria-pressed={itemFilter() === m ? "true" : "false"}
+                            onClick={() => setItemFilter(m)}
+                            class={[
+                              "cursor-pointer touch-manipulation rounded px-2 py-0.5 capitalize transition-colors",
+                              itemFilter() === m ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
+                            ].join(" ")}
+                          >
+                            {m}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                  <For
+                    each={visibleItems()}
+                    keyed={(item) => item.item_key}
+                    fallback={<EmptyState>No matching items.</EmptyState>}
+                  >
+                    {(item) => (
+                      <RoutineItemCard routineId={r().id} item={item()} onDismiss={dismissItem} />
+                    )}
+                  </For>
+                </section>
+              </Show>
+
               <section class="space-y-1.5">
                 <h3 class="px-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
                   Recent runs ({r().recent_runs.length})
@@ -261,7 +438,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
   );
 }
 
-/** `#/routines` and `#/routines/{id}`: scheduled routines, their errors and recent runs. */
+/** `#/routines` and `#/routines/{id}`: scheduled & scripted routines, their items, errors and recent runs. */
 export function RoutinesView(props: { selection: RouteSelection }) {
   const bp = useBreakpoint();
   const sel = props.selection;
@@ -277,7 +454,7 @@ export function RoutinesView(props: { selection: RouteSelection }) {
           <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <h2 class="text-base font-semibold">Routines</h2>
             <p class="max-w-md text-xs text-muted-foreground">
-              Routines start an agent session on a cron schedule. Pick one to run it now or see its recent runs.
+              Routines automate your workflow on a schedule, polling interval, or event — using Markdown prompts or Bun/TypeScript scripts.
             </p>
           </div>
         }
@@ -290,4 +467,3 @@ export function RoutinesView(props: { selection: RouteSelection }) {
     </div>
   );
 }
-

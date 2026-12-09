@@ -11,14 +11,14 @@ import { errorMessage, folderName } from "../../lib/format";
 import { Overlay } from "../../components/Overlay";
 import { useFeatures, useNewSession } from "../context";
 import { DiffView } from "../diff/DiffView";
-import { PrChip, TicketChip } from "../../app/chips";
+import { PrChip, RoutineItemChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, listRowState } from "../../components/panes";
 export function worktreeLabel(wt: Pick<WorktreeEntry, "branch" | "head">): string {
   return wt.branch ?? `detached ${wt.head?.slice(0, 8) ?? ""}`.trim();
 }
 
-/** Matches the repo's path and remote, and its worktrees' branches, paths, PRs and tickets. */
+/** Matches the repo's path and remote, and its worktrees' branches, paths, PRs and routine items. */
 export function filterRepos(repos: RepoEntry[], query: string): RepoEntry[] {
   const q = query.trim().toLowerCase();
   if (!q) return repos;
@@ -27,13 +27,13 @@ export function filterRepos(repos: RepoEntry[], query: string): RepoEntry[] {
     (r) =>
       has(r.path) ||
       has(r.remote) ||
-      r.worktrees.some((w) => has(w.branch) || has(w.path) || w.prs.some(has) || w.tickets.some(has)),
+      r.worktrees.some((w) => has(w.branch) || has(w.path) || w.prs.some(has) || w.items.some(has)),
   );
 }
 
 function RepoListRow(props: { repo: RepoEntry; selected: boolean; onSelect: () => void }) {
   const linkedPrs = () => props.repo.worktrees.reduce((n, w) => n + w.prs.length, 0);
-  const linkedTickets = () => props.repo.worktrees.reduce((n, w) => n + w.tickets.length, 0);
+  const linkedItems = () => props.repo.worktrees.reduce((n, w) => n + w.items.length, 0);
   return (
     <button
       type="button"
@@ -51,8 +51,8 @@ function RepoListRow(props: { repo: RepoEntry; selected: boolean; onSelect: () =
         <Show when={linkedPrs() > 0}>
           <Badge variant="info">{linkedPrs()} PR</Badge>
         </Show>
-        <Show when={linkedTickets() > 0}>
-          <Badge variant="secondary">{linkedTickets()} ticket</Badge>
+        <Show when={linkedItems() > 0}>
+          <Badge variant="secondary">{linkedItems()} item</Badge>
         </Show>
         <Show when={props.repo.error}>
           <Badge variant="destructive">scan error</Badge>
@@ -100,7 +100,7 @@ export function RepoList(props: { selection: RouteSelection }) {
           aria-label="Filter repos"
           value={query()}
           onInput={(e) => setQuery(e.currentTarget.value)}
-          placeholder="Filter by name, branch, PR or ticket…"
+          placeholder="Filter by name, branch, PR or item…"
           autocapitalize="off"
           autocorrect="off"
           spellcheck={false}
@@ -192,10 +192,19 @@ function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
         </Show>
       </div>
       <div class="font-mono text-[11px] break-all text-muted-foreground">{wt().path}</div>
-      <Show when={wt().prs.length > 0 || wt().tickets.length > 0}>
+      <Show when={wt().prs.length > 0 || wt().items.length > 0}>
         <div class="flex flex-wrap items-center gap-1.5">
           <For each={wt().prs}>{(id) => <PrChip prId={id} />}</For>
-          <For each={wt().tickets}>{(key) => <TicketChip ticketKey={key} />}</For>
+          <For each={wt().items}>
+            {(key) => {
+              const routine = daemon.state.routines.find((r) => r.items.some((i) => i.item_key === key));
+              return routine ? (
+                <RoutineItemChip routineId={routine.id} itemKey={key} />
+              ) : (
+                <Badge variant="secondary"><span class="font-mono">{key}</span></Badge>
+              );
+            }}
+          </For>
         </div>
       </Show>
       <div class="flex flex-wrap gap-1.5 pt-0.5">

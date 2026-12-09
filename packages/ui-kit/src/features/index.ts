@@ -13,6 +13,5 @@ export * from "./routines";
 export * from "./sessions";
 export * from "./settings";
 export * from "./terminal";
-export * from "./tickets";
 export { SentinelFeatures } from "./SentinelFeatures";
 export { SentinelUi, sentinelShellViews, type SentinelUiProps } from "./SentinelUi";

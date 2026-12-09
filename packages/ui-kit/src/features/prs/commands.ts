@@ -3,7 +3,7 @@ import { useDaemon } from "../../daemon/context";
 import { errorMessage } from "../../lib/format";
 import { usePaletteCommands } from "../palette/commands";
 
-/** "Refresh PRs and tickets" in the command palette; the result shows as a toast. */
+/** "Refresh PRs" in the command palette; the result shows as a toast. */
 export function usePrPaletteCommands(): void {
   const daemon = useDaemon();
   const toasts = useToasts();
@@ -16,12 +16,12 @@ export function usePrPaletteCommands(): void {
         toasts.error(`${res.error ?? "Refresh is cooling down."}${wait}`);
         return;
       }
-      await Promise.all([daemon.refreshPrs(), daemon.refreshTickets()]);
+      await daemon.refreshPrs();
       toasts.push({
         tone: "success",
         tag: "prs_refreshed",
-        title: "PRs and tickets checked",
-        body: `Checked ${res.checked.length} PR(s) and ${res.tickets.length} ticket(s).`,
+        title: "PRs checked",
+        body: `Checked ${res.checked.length} PR(s).`,
       });
     } catch (err) {
       toasts.error(errorMessage(err));
@@ -32,9 +32,9 @@ export function usePrPaletteCommands(): void {
     {
       id: "action:refresh-prs",
       group: "Actions",
-      title: "Refresh PRs and tickets",
-      subtitle: "Check every watched PR and ticket now",
-      keywords: "poll sync github jira check reviews",
+      title: "Refresh PRs",
+      subtitle: "Check every watched PR now",
+      keywords: "poll sync github check reviews",
       run: () => void refresh(),
     },
   ]);

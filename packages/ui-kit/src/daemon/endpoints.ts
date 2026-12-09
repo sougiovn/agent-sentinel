@@ -54,7 +54,6 @@ import type {
   SyncBotFilesResult,
   TerminalServerMsg,
   TerminalSummary,
-  TicketRow,
   UpdateAgentConfigRequest,
   UpdateBotRequest,
   UpdateRoomRequest,
@@ -91,7 +90,7 @@ export type OkResult = { ok: true };
 export type HealthResult = { ok: true };
 // ad-hoc JSON in server.rs reload_config
 export type ReloadResult = { ok: boolean; error: string | null };
-// ad-hoc JSON in server.rs stop_session, kill_terminal, unwatch_pr, dismiss_ticket, delete_remote, push_unsubscribe
+// ad-hoc JSON in server.rs stop_session, kill_terminal, unwatch_pr, dismiss_routine_item, delete_remote, push_unsubscribe
 export type RemovedResult = { removed: boolean };
 // ad-hoc JSON in server.rs delete_bot, delete_room
 export type DeletedResult = { deleted: boolean };
@@ -107,8 +106,6 @@ export type ClearPromptQueueResult = { ok: true; cleared: number };
 export type DrainPromptQueueResult = { ok: true; started: boolean };
 // ad-hoc JSON in server.rs check_prs
 export type CheckPrsResult = { checked: string[] };
-// ad-hoc JSON in server.rs check_tickets
-export type CheckTicketsResult = { tickets: string[] };
 // ad-hoc JSON in server.rs disconnect_remote
 export type DisconnectRemoteResult = { disconnected: boolean };
 // ad-hoc JSON in server.rs remote_token
@@ -185,14 +182,10 @@ export const ENDPOINTS = {
   savePrDraft: ["POST", "/api/pr-draft"],
   resolvePrComment: ["POST", "/api/pr-resolve-comment"],
 
-  // tickets
-  listTickets: ["GET", "/api/tickets"],
-  checkTickets: ["POST", "/api/tickets/check"],
-  dismissTicket: ["POST", "/api/tickets/{key}/dismiss"],
-
   // routines
   listRoutines: ["GET", "/api/routines"],
   runRoutine: ["POST", "/api/routines/{id}/run"],
+  dismissRoutineItem: ["POST", "/api/routines/{id}/items/{key}/dismiss"],
 
   // repos/worktrees
   listRepos: ["GET", "/api/repos"],
@@ -338,14 +331,11 @@ export function createDaemonApi(client: DaemonClient) {
     resolvePrComment: (pr: string, body: ResolveCommentRequest): Promise<OkResult> =>
       call(E.resolvePrComment, { query: { pr }, body }),
 
-    // tickets
-    listTickets: (): Promise<TicketRow[]> => call(E.listTickets),
-    checkTickets: (): Promise<CheckTicketsResult> => call(E.checkTickets),
-    dismissTicket: (key: string): Promise<RemovedResult> => call(E.dismissTicket, { params: { key } }),
-
     // routines
     listRoutines: (): Promise<RoutineListEntry[]> => call(E.listRoutines),
     runRoutine: (id: string): Promise<RunRoutineResult> => call(E.runRoutine, { params: { id } }),
+    dismissRoutineItem: (id: string, key: string): Promise<RemovedResult> =>
+      call(E.dismissRoutineItem, { params: { id, key } }),
 
     // repos/worktrees
     listRepos: (): Promise<RepoView> => call(E.listRepos),

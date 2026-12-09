@@ -7,7 +7,7 @@ export function itemHash(viewId: string, id: string | null): string {
 }
 
 export const prHash = (prId: string) => itemHash("prs", prId);
-export const ticketHash = (key: string) => itemHash("tickets", key);
+export const routineHash = (routineId: string) => itemHash("routines", routineId);
 
 /** `#/{viewId}/{id}` → id; ids with unencoded slashes (PR ids, paths) come back joined. */
 export function itemIdFromLink(link: DeepLink | null, viewId: string): string | null | undefined {

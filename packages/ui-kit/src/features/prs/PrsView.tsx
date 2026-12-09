@@ -11,7 +11,7 @@ import { errorMessage, formatRelativeTime, formatTimestamp, formatUsd, repoGroup
 import { CommentCard } from "./CommentCard";
 import { filterPrs, groupPrsByRepo, hasMergeConflict, isCommentResolved } from "./grouping";
 import { WatchPrOverlay } from "./WatchPrOverlay";
-import { SessionChip, TicketChip } from "../../app/chips";
+import { RoutineItemChip, SessionChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, Notice, listRowState, type NoticeTone } from "../../components/panes";
 function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void }) {
@@ -71,7 +71,7 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
         const wait = res.retry_after_sec != null ? ` Retry in ${res.retry_after_sec}s.` : "";
         setNotice({ tone: "warning", text: `${res.error ?? "Refresh is cooling down."}${wait}` });
       } else {
-        setNotice({ tone: "info", text: `Checked ${res.checked.length} PR(s) and ${res.tickets.length} ticket(s).` });
+        setNotice({ tone: "info", text: `Checked ${res.checked.length} PR(s).` });
         void daemon.refreshPrs();
       }
     } catch (err) {
@@ -198,7 +198,9 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
   const daemon = useDaemon();
   const toasts = useToasts();
   const pr = createMemo(() => daemon.state.prs.find((p) => p.id === props.prId) ?? null);
-  const tickets = createMemo(() => daemon.state.tickets.filter((t) => t.pr_id === props.prId && !t.dismissed));
+  const linkedItems = createMemo(() =>
+    daemon.state.routines.flatMap((r) => r.items).filter((i) => i.pr_id === props.prId && !i.dismissed),
+  );
   const [comments, setComments] = createSignal<HumanCommentRow[]>([]);
   const [history, setHistory] = createSignal<PrEventRow[]>([]);
   const [loading, setLoading] = createSignal(true);
@@ -322,8 +324,8 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                   <Badge variant="secondary">session paused</Badge>
                 </Show>
                 <SessionChip sessionId={p().session_id} />
-                <For each={tickets()} keyed={(t) => t.key}>
-                  {(t) => <TicketChip ticketKey={t().key} />}
+                <For each={linkedItems()} keyed={(i) => `${i.routine_id}:${i.item_key}`}>
+                  {(i) => <RoutineItemChip routineId={i().routine_id} itemKey={i().item_key} />}
                 </For>
               </div>
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">

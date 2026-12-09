@@ -8,6 +8,7 @@ mod pty;
 mod push;
 mod remotes;
 mod rooms;
+mod scripting;
 mod server;
 mod todos;
 mod tool_images;
@@ -210,6 +211,9 @@ async fn run(args: Args) -> Result<()> {
 
     let pid_path = sentinel_home.join("sentinel.pid");
     let _ = std::fs::write(&pid_path, std::process::id().to_string());
+    if let Err(err) = sentinel_core::bun_runtime::ensure_runtime_files(&sentinel_home) {
+        warn!(%err, "failed materializing Bun runtime files");
+    }
 
     let started_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)

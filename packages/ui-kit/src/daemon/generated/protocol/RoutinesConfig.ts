@@ -6,4 +6,8 @@ export type RoutinesConfig = { enabled: boolean, tickSec: number, session: strin
 /**
  * The permission mode routine sessions start in; `default` keeps the agent's.
  */
-agentMode: string, promptTemplate: string, };
+agentMode: string, 
+/**
+ * Path or binary name for Bun, used to execute scripted routines and plugins.
+ */
+bunCommand: string, promptTemplate: string, };

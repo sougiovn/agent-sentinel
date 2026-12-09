@@ -168,7 +168,7 @@ fn owner_of<'a>(dir: &str, worktrees: &'a [String]) -> Option<&'a str> {
 pub async fn build_repo_view(
     roots: &[String],
     prs: &[(String, String)],
-    tickets: &[(String, String, Option<String>)],
+    items: &[(String, String, Option<String>)],
 ) -> RepoView {
     let mut seen = HashSet::new();
     let mut repos = Vec::new();
@@ -224,7 +224,7 @@ pub async fn build_repo_view(
 
     let wt_paths: Vec<String> = all_worktrees.iter().map(|(_, w)| w.path.clone()).collect();
     let mut links_prs: HashMap<String, Vec<String>> = HashMap::new();
-    let mut links_tickets: HashMap<String, Vec<String>> = HashMap::new();
+    let mut links_items: HashMap<String, Vec<String>> = HashMap::new();
     let mut pr_home: HashMap<String, String> = HashMap::new();
 
     for (pr_id, cwd) in prs {
@@ -234,7 +234,7 @@ pub async fn build_repo_view(
         }
     }
 
-    for (key, cwd, pr_id) in tickets {
+    for (key, cwd, pr_id) in items {
         let mut homes = HashSet::new();
         if let Some(pid) = pr_id
             && let Some(h) = pr_home.get(pid)
@@ -252,12 +252,13 @@ pub async fn build_repo_view(
             }
         }
         if homes.is_empty()
+            && !cwd.is_empty()
             && let Some(w) = owner_of(cwd, &wt_paths)
         {
             homes.insert(w.to_string());
         }
         for h in homes {
-            links_tickets.entry(h).or_default().push(key.clone());
+            links_items.entry(h).or_default().push(key.clone());
         }
     }
 
@@ -268,7 +269,7 @@ pub async fn build_repo_view(
         *count += 1;
         repos[repo_idx].worktrees.push(WorktreeEntry {
             prs: links_prs.remove(&w.path).unwrap_or_default(),
-            tickets: links_tickets.remove(&w.path).unwrap_or_default(),
+            items: links_items.remove(&w.path).unwrap_or_default(),
             path: w.path,
             branch: w.branch,
             head: w.head,

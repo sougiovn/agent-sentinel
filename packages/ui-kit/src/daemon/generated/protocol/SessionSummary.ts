@@ -10,6 +10,11 @@ import type { TitleSource } from "./TitleSource";
 
 export type SessionSummary = { id: string, agent: AgentKind, runtime_kind: RuntimeKind, cwd: string, title: string, title_source: TitleSource, status: SessionStatus, paused: boolean, 
 /**
+ * Started by the user (New Session, or a room's bot) rather than by Sentinel for a PR,
+ * ticket or routine.
+ */
+manual: boolean, 
+/**
  * The agent's permission mode: the current `mode` option value once the session runs, the
  * requested one before. `None`: the agent's default (or it has no modes).
  */

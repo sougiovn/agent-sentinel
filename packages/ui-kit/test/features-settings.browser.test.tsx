@@ -25,25 +25,7 @@ function config(): SentinelConfig {
     fixPromptTemplate: "fix {{pr}}",
     introPromptTemplate: "hi",
     newWatch: { onlyMine: true, repoRoots: ["~/work"], model: "", effort: "", agentMode: "", startNow: false, includeExisting: false },
-    jira: {
-      enabled: false,
-      command: "acli",
-      pollIntervalSec: 120,
-      label: "sentinel",
-      statuses: ["To Do"],
-      cwd: "",
-      model: "",
-      effort: "",
-      agentMode: "",
-      mode: "pr-watch",
-      transitionTo: "",
-      reviewStatus: "",
-      mergedStatus: "",
-      closedStatus: "",
-      finalStatuses: [],
-      promptTemplate: "",
-    },
-    routines: { enabled: true, tickSec: 30, session: "new", overlap: "skip", model: "", effort: "", agentMode: "", promptTemplate: "" },
+    routines: { enabled: true, tickSec: 30, session: "new", overlap: "skip", model: "", effort: "", agentMode: "", bunCommand: "bun", promptTemplate: "" },
     notifications: { enabled: true, method: "osascript", events: { approval: true, error: false } },
     remotes: [],
   };
@@ -73,7 +55,6 @@ describe("settings", () => {
       "general",
       "agents",
       "prs",
-      "tickets",
       "routines",
       "notifications",
       "device",
@@ -97,7 +78,7 @@ describe("settings", () => {
     const body = sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig;
     expect(body.pollIntervalSec).toBe(45);
     expect(body.ignoredAuthors).toEqual(["dependabot[bot]", "renovate[bot]"]);
-    expect(body.jira).toEqual(config().jira);
+    expect(body.routines).toEqual(config().routines);
     await waitFor(() => expect($('[data-settings-notice="success"]')).not.toBeNull());
   });
 
@@ -135,18 +116,20 @@ describe("settings", () => {
   });
 
   test("a daemon validation error shows on its field, in its group", async () => {
-    mountSettings({ routes: { "PUT /api/config": () => jsonError(400, "jira.statuses must not be empty") } });
+    mountSettings({ routes: { "PUT /api/config": () => jsonError(400, "routines.tickSec must be between 10 and 300") } });
     await loaded();
-    tap($('[data-settings-group="tickets"]')!);
-    await waitFor(() => expect(input("jira.statuses")).not.toBeNull());
-    typeInto(input("jira.statuses"), "");
+    tap($('[data-settings-group="routines"]')!);
+    await waitFor(() => expect(input("routines.tickSec")).not.toBeNull());
+    typeInto(input("routines.tickSec"), "5");
     tap($('[data-settings-group="general"]')!);
     tap(button("Save"));
-    await waitFor(() => expect($('[data-field-error="jira.statuses"]')?.textContent).toBe("jira.statuses must not be empty"));
-    expect($('[data-settings-group="tickets"]')?.getAttribute("aria-current")).toBe("page");
-    expect($('[data-settings-notice="error"]')?.textContent).toContain("jira.statuses must not be empty");
+    await waitFor(() =>
+      expect($('[data-field-error="routines.tickSec"]')?.textContent).toBe("routines.tickSec must be between 10 and 300"),
+    );
+    expect($('[data-settings-group="routines"]')?.getAttribute("aria-current")).toBe("page");
+    expect($('[data-settings-notice="error"]')?.textContent).toContain("routines.tickSec must be between 10 and 300");
     // Editing the field clears its error.
-    typeInto(input("jira.statuses"), "To Do");
+    typeInto(input("routines.tickSec"), "30");
     await waitFor(() => expect($("[data-field-error]")).toBeNull());
   });
 
@@ -241,8 +224,8 @@ describe("config fields", () => {
 
   test("read and write by dotted path", () => {
     const cfg = config();
-    setConfigValue(cfg, "jira.pollIntervalSec", 300);
-    expect(getConfigValue(cfg, "jira.pollIntervalSec")).toBe(300);
+    setConfigValue(cfg, "routines.tickSec", 60);
+    expect(getConfigValue(cfg, "routines.tickSec")).toBe(60);
     expect(getConfigValue(cfg, "agents.codex.command")).toBe("codex");
   });
 

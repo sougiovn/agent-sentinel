@@ -4,11 +4,13 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use sentinel_core::routines::{RoutineScan, scan_routines};
+use sentinel_core::bun_runtime::validate_routine_scans_with_bun;
+use sentinel_core::config::parse_config;
+use sentinel_core::routines::{RoutineScan, install_routine_dependencies, scan_routines};
 use sentinel_protocol::{
     AgentDiagnostic, AgentKind, DaemonStatus, DraftRequest, HumanCommentRow, MultiplexerInfo,
     PrListEntry, RemoteHostStatus, RepoView, RoutineListEntry, RunRoutineResult,
-    SessionDiffSummary, TicketRow, WatchPrRequest, WatchPrResult,
+    SessionDiffSummary, WatchPrRequest, WatchPrResult,
 };
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -87,21 +89,14 @@ enum Commands {
         #[arg(long)]
         reply: Option<String>,
     },
-    /// Manage Jira tickets
-    Tickets {
-        #[command(subcommand)]
-        action: Option<TicketAction>,
-        #[arg(long)]
-        json: bool,
-    },
-    /// Manage scheduled routines
+    /// Manage scheduled and scripted routines
     Routines {
         #[command(subcommand)]
         action: Option<RoutineAction>,
         #[arg(long)]
         json: bool,
     },
-    /// Show local repos and git worktrees with linked PRs/tickets
+    /// Show local repos and git worktrees with linked PRs/items
     Repos {
         #[arg(long)]
         json: bool,
@@ -148,15 +143,15 @@ enum Commands {
 }
 
 #[derive(Debug, Subcommand)]
-enum TicketAction {
-    Check,
-    Dismiss { key: String },
-}
-
-#[derive(Debug, Subcommand)]
 enum RoutineAction {
+    /// Validate all routines (Markdown and Script) using Bun and exit 1 if any are invalid
     Check,
+    /// Run a routine immediately
     Run { id: String },
+    /// Install npm dependencies (`bun install`) for one routine or all routines with package.json
+    Install { id: Option<String> },
+    /// Dismiss a tracked item on a routine
+    Dismiss { routine_id: String, key: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -513,7 +508,6 @@ async fn main() -> Result<()> {
                 println!("Sessions:   {}", st.sessions);
                 println!("Terminals:  {}", st.terminals);
                 println!("PRs:        {}", st.prs);
-                println!("Tickets:    {} (jira enabled={})", st.jira.tickets, st.jira.enabled);
                 println!(
                     "Routines:   {} total, {} invalid",
                     st.routines.total, st.routines.invalid
@@ -646,33 +640,6 @@ async fn main() -> Result<()> {
                 client.request("POST", "/api/pr-draft", Some(&body)).await?;
             println!("Draft saved.");
         }
-        Commands::Tickets { action, json } => match action {
-            None => {
-                let rows: Vec<TicketRow> = client.request("GET", "/api/tickets", None).await?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&rows)?);
-                } else {
-                    for t in rows {
-                        println!(
-                            "{:<12} {:<16} {}",
-                            t.key,
-                            t.last_status,
-                            t.summary.unwrap_or_default()
-                        );
-                    }
-                }
-            }
-            Some(TicketAction::Check) => {
-                let res: serde_json::Value =
-                    client.request("POST", "/api/tickets/check", None).await?;
-                println!("{}", serde_json::to_string_pretty(&res)?);
-            }
-            Some(TicketAction::Dismiss { key }) => {
-                let path = format!("/api/tickets/{}/dismiss", url_encode_query(&key));
-                let res: serde_json::Value = client.request("POST", &path, None).await?;
-                println!("{}", serde_json::to_string(&res)?);
-            }
-        },
         Commands::Routines { action, json } => match action {
             None => {
                 let rows: Vec<RoutineListEntry> =
@@ -681,21 +648,42 @@ async fn main() -> Result<()> {
                     println!("{}", serde_json::to_string_pretty(&rows)?);
                 } else {
                     for r in rows {
-                        println!(
-                            "{:<24} {:<12} {}",
-                            r.id,
-                            r.status,
-                            r.schedule.unwrap_or_else(|| r.error.unwrap_or_default())
-                        );
+                        let trigger = r
+                            .schedule
+                            .or_else(|| r.interval_sec.map(|s| format!("every {s}s")))
+                            .or_else(|| {
+                                (!r.events.is_empty()).then(|| format!("on {}", r.events.join(",")))
+                            })
+                            .or(r.error)
+                            .unwrap_or_default();
+                        let kind = match r.kind {
+                            sentinel_protocol::RoutineKind::Markdown => "md",
+                            sentinel_protocol::RoutineKind::Script => "script",
+                        };
+                        println!("{:<22} {:<7} {:<10} {}", r.id, kind, r.status, trigger);
                     }
                 }
             }
             Some(RoutineAction::Check) => {
+                let bun_cmd = bun_command_for_home(&home);
                 let scans = scan_routines(&home.join("routines"));
+                let scans = validate_routine_scans_with_bun(&home, &bun_cmd, scans);
                 let mut invalid = 0;
                 for s in scans {
                     match s {
-                        RoutineScan::Valid(d) => println!("✓ {} ({})", d.id, d.schedule),
+                        RoutineScan::Valid(d) => {
+                            let trig = d
+                                .schedule
+                                .or_else(|| d.interval_sec.map(|s| format!("every {s}s")))
+                                .unwrap_or_else(|| {
+                                    if d.events.is_empty() {
+                                        "manual".into()
+                                    } else {
+                                        format!("on {}", d.events.join(", "))
+                                    }
+                                });
+                            println!("✓ {} ({trig})", d.id);
+                        }
                         RoutineScan::Invalid { id, error, .. } => {
                             invalid += 1;
                             eprintln!("✗ {id}: {error}");
@@ -706,14 +694,50 @@ async fn main() -> Result<()> {
                     std::process::exit(1);
                 }
             }
+            Some(RoutineAction::Install { id }) => {
+                let bun_cmd = bun_command_for_home(&home);
+                let installed =
+                    install_routine_dependencies(&home.join("routines"), id.as_deref(), &bun_cmd)?;
+                if installed.is_empty() {
+                    println!("No routines with package.json found.");
+                } else {
+                    for (rid, dir) in installed {
+                        println!("Installed dependencies for routine `{rid}` ({})", dir.display());
+                    }
+                }
+            }
             Some(RoutineAction::Run { id }) => {
                 let path = format!("/api/routines/{}/run", url_encode_query(&id));
                 let res: RunRoutineResult = client.request("POST", &path, None).await?;
-                if res.ok {
-                    println!("Started routine `{id}` (session {})", res.session_id.unwrap_or_default());
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else if res.ok {
+                    if let Some(sid) = res.session_id {
+                        println!("Ran routine `{id}` (session {sid})");
+                    } else {
+                        println!("Ran routine `{id}`");
+                    }
+                    for line in res.logs {
+                        println!("  {line}");
+                    }
+                    if !res.emitted_events.is_empty() {
+                        println!("  emitted: {}", res.emitted_events.join(", "));
+                    }
                 } else {
+                    for line in res.logs {
+                        eprintln!("  {line}");
+                    }
                     bail!("{}", res.error.unwrap_or_else(|| "routine run failed".into()));
                 }
+            }
+            Some(RoutineAction::Dismiss { routine_id, key }) => {
+                let path = format!(
+                    "/api/routines/{}/items/{}/dismiss",
+                    url_encode_query(&routine_id),
+                    url_encode_query(&key)
+                );
+                let res: serde_json::Value = client.request("POST", &path, None).await?;
+                println!("{}", serde_json::to_string(&res)?);
             }
         },
         Commands::Repos { json } => {
@@ -725,11 +749,11 @@ async fn main() -> Result<()> {
                     println!("{} ({})", r.remote.unwrap_or_else(|| r.path.clone()), r.worktrees.len());
                     for w in r.worktrees {
                         println!(
-                            "  {} [{}] prs={} tickets={}",
+                            "  {} [{}] prs={} items={}",
                             w.path,
                             w.branch.unwrap_or_else(|| "detached".into()),
                             w.prs.len(),
-                            w.tickets.len()
+                            w.items.len()
                         );
                     }
                 }
@@ -859,4 +883,14 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn bun_command_for_home(home: &Path) -> String {
+    let cfg_path = home.join("config.json");
+    std::fs::read_to_string(&cfg_path)
+        .ok()
+        .and_then(|raw| parse_config(&raw).ok())
+        .map(|cfg| cfg.routines.bun_command)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "bun".into())
 }

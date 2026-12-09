@@ -7,8 +7,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
     ActivityItem, AgentKind, AgentModelCatalog, BotProfile, DraftRequest, ElicitationAction,
     HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptFile, PromptImage,
-    RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineRunRow, RuntimeKind,
-    SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TicketRow, TimelineItem,
+    RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineItemRow, RoutineRunRow, RuntimeKind,
+    SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TimelineItem,
     TitleSource,
 };
 
@@ -325,6 +325,46 @@ const MIGRATIONS: &[&str] = &[
     // 18 — Text-file attachments on room messages
     r#"
     ALTER TABLE room_messages ADD COLUMN files_json TEXT NOT NULL DEFAULT '[]';
+    "#,
+    // 19 — Scripted routines: per-routine KV store, tracked items, and richer run records.
+    // Any legacy rows in `tickets` are copied into `routine_items` under `jira-tickets`.
+    r#"
+    CREATE TABLE routine_kv (
+      routine_id TEXT NOT NULL,
+      key TEXT NOT NULL,
+      value_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (routine_id, key)
+    );
+    CREATE TABLE routine_items (
+      routine_id TEXT NOT NULL,
+      item_key TEXT NOT NULL,
+      title TEXT NOT NULL,
+      url TEXT,
+      status TEXT NOT NULL,
+      reason TEXT,
+      session_id TEXT,
+      pr_id TEXT,
+      cwd TEXT,
+      metadata_json TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      dismissed INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (routine_id, item_key)
+    );
+    CREATE INDEX routine_items_session ON routine_items(session_id);
+    CREATE INDEX routine_items_pr ON routine_items(pr_id);
+    ALTER TABLE routine_runs ADD COLUMN trigger TEXT NOT NULL DEFAULT 'cron';
+    ALTER TABLE routine_runs ADD COLUMN logs_json TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE routine_runs ADD COLUMN session_ids_json TEXT NOT NULL DEFAULT '[]';
+    INSERT OR IGNORE INTO routine_items (
+      routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd,
+      metadata_json, created_at, updated_at, dismissed
+    )
+    SELECT
+      'jira-tickets', key, COALESCE(NULLIF(summary, ''), key), url, last_status, last_reason,
+      session_id, pr_id, cwd, NULL, picked_at, picked_at, dismissed
+    FROM tickets;
     "#,
 ];
 
@@ -737,7 +777,8 @@ impl Store {
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
               s.usage_json,
               s.config_options_json,
-              s.title_source
+              s.title_source,
+              s.manual
             FROM sessions s
             ORDER BY COALESCE(s.updated_at, s.created_at, 0) DESC, s.session_id ASC
             "#,
@@ -762,7 +803,8 @@ impl Store {
               (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
               s.usage_json,
               s.config_options_json,
-              s.title_source
+              s.title_source,
+              s.manual
             FROM sessions s
             WHERE s.session_id = ?1
             "#,
@@ -1388,28 +1430,103 @@ impl Store {
         Ok(out)
     }
 
-    // ---- Jira Tickets ----
+    // ---- Routine KV & Items ----
 
-    pub fn get_ticket(&self, key: &str) -> Result<Option<TicketRow>> {
+    pub fn kv_get(&self, routine_id: &str, key: &str) -> Result<Option<serde_json::Value>> {
+        let conn = self.conn.lock().unwrap();
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM routine_kv WHERE routine_id = ?1 AND key = ?2",
+                params![routine_id, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match raw {
+            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub fn kv_set(
+        &self,
+        routine_id: &str,
+        key: &str,
+        value: &serde_json::Value,
+        now_ms: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let json = serde_json::to_string(value)?;
+        conn.execute(
+            r#"
+            INSERT INTO routine_kv (routine_id, key, value_json, updated_at)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(routine_id, key) DO UPDATE SET
+              value_json = excluded.value_json,
+              updated_at = excluded.updated_at
+            "#,
+            params![routine_id, key, json, now_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn kv_delete(&self, routine_id: &str, key: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM routine_kv WHERE routine_id = ?1 AND key = ?2",
+            params![routine_id, key],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn get_routine_item(
+        &self,
+        routine_id: &str,
+        item_key: &str,
+    ) -> Result<Option<RoutineItemRow>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT key, url, summary, session_id, cwd, picked_at, last_status, last_reason, dismissed, pr_id FROM tickets WHERE key = ?1",
-            params![key],
-            map_ticket,
+            r#"
+            SELECT routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd,
+                   metadata_json, created_at, updated_at, dismissed
+            FROM routine_items
+            WHERE routine_id = ?1 AND item_key = ?2
+            "#,
+            params![routine_id, item_key],
+            map_routine_item,
         )
         .optional()
         .map_err(Into::into)
     }
 
-    pub fn list_tickets(&self, include_dismissed: bool) -> Result<Vec<TicketRow>> {
+    pub fn list_routine_items(
+        &self,
+        routine_id: &str,
+        include_dismissed: bool,
+    ) -> Result<Vec<RoutineItemRow>> {
         let conn = self.conn.lock().unwrap();
         let sql = if include_dismissed {
-            "SELECT key, url, summary, session_id, cwd, picked_at, last_status, last_reason, dismissed, pr_id FROM tickets ORDER BY picked_at ASC"
+            "SELECT routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd, metadata_json, created_at, updated_at, dismissed FROM routine_items WHERE routine_id = ?1 ORDER BY created_at DESC"
         } else {
-            "SELECT key, url, summary, session_id, cwd, picked_at, last_status, last_reason, dismissed, pr_id FROM tickets WHERE dismissed = 0 ORDER BY picked_at ASC"
+            "SELECT routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd, metadata_json, created_at, updated_at, dismissed FROM routine_items WHERE routine_id = ?1 AND dismissed = 0 ORDER BY created_at DESC"
         };
         let mut stmt = conn.prepare(sql)?;
-        let rows = stmt.query_map([], map_ticket)?;
+        let rows = stmt.query_map(params![routine_id], map_routine_item)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_all_routine_items(&self, include_dismissed: bool) -> Result<Vec<RoutineItemRow>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = if include_dismissed {
+            "SELECT routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd, metadata_json, created_at, updated_at, dismissed FROM routine_items ORDER BY created_at DESC"
+        } else {
+            "SELECT routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd, metadata_json, created_at, updated_at, dismissed FROM routine_items WHERE dismissed = 0 ORDER BY created_at DESC"
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt.query_map([], map_routine_item)?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -1418,73 +1535,123 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn insert_ticket(
+    pub fn upsert_routine_item(
         &self,
-        key: &str,
-        url: &str,
-        summary: &str,
-        session_id: &str,
-        cwd: &str,
-        agent: AgentKind,
-        model: Option<&str>,
-        effort: Option<&str>,
+        routine_id: &str,
+        item_key: &str,
+        title: &str,
+        url: Option<&str>,
+        status: &str,
+        reason: Option<&str>,
+        session_id: Option<&str>,
+        pr_id: Option<&str>,
+        cwd: Option<&str>,
+        metadata: Option<&serde_json::Value>,
         now_ms: i64,
-    ) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        tx.execute(
-            r#"
-            INSERT INTO tickets (key, url, summary, session_id, cwd, picked_at, last_status)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued')
-            "#,
-            params![key, url, summary, session_id, cwd, now_ms],
-        )?;
-        tx.execute(
-            r#"
-            INSERT INTO sessions (session_id, agent, cwd, model, effort, runtime_kind, title, created_at, updated_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, 'acp', ?6, ?7, ?7)
-            ON CONFLICT(session_id) DO NOTHING
-            "#,
-            params![session_id, agent.as_str(), cwd, model, effort, format!("{key}: {summary}"), now_ms],
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-
-    pub fn set_ticket_status(&self, key: &str, status: &str, reason: Option<&str>) -> Result<()> {
+    ) -> Result<RoutineItemRow> {
         let conn = self.conn.lock().unwrap();
+        let meta_json = metadata.map(serde_json::to_string).transpose()?;
         conn.execute(
-            "UPDATE tickets SET last_status = ?2, last_reason = ?3 WHERE key = ?1",
-            params![key, status, reason],
+            r#"
+            INSERT INTO routine_items (
+              routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd,
+              metadata_json, created_at, updated_at, dismissed
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, 0)
+            ON CONFLICT(routine_id, item_key) DO UPDATE SET
+              title = excluded.title,
+              url = COALESCE(excluded.url, routine_items.url),
+              status = excluded.status,
+              reason = excluded.reason,
+              session_id = COALESCE(excluded.session_id, routine_items.session_id),
+              pr_id = COALESCE(excluded.pr_id, routine_items.pr_id),
+              cwd = COALESCE(excluded.cwd, routine_items.cwd),
+              metadata_json = COALESCE(excluded.metadata_json, routine_items.metadata_json),
+              updated_at = excluded.updated_at
+            "#,
+            params![
+                routine_id,
+                item_key,
+                title,
+                url,
+                status,
+                reason,
+                session_id,
+                pr_id,
+                cwd,
+                meta_json,
+                now_ms,
+            ],
         )?;
-        Ok(())
+        conn.query_row(
+            r#"
+            SELECT routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd,
+                   metadata_json, created_at, updated_at, dismissed
+            FROM routine_items
+            WHERE routine_id = ?1 AND item_key = ?2
+            "#,
+            params![routine_id, item_key],
+            map_routine_item,
+        )
+        .map_err(Into::into)
     }
 
-    pub fn set_ticket_pr(&self, key: &str, pr_id: &str) -> Result<()> {
+    pub fn set_routine_item_status(
+        &self,
+        routine_id: &str,
+        item_key: &str,
+        status: &str,
+        reason: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE tickets SET pr_id = ?2 WHERE key = ?1",
-            params![key, pr_id],
+        let n = conn.execute(
+            "UPDATE routine_items SET status = ?3, reason = ?4, updated_at = ?5 WHERE routine_id = ?1 AND item_key = ?2",
+            params![routine_id, item_key, status, reason, now_ms],
         )?;
-        Ok(())
+        Ok(n > 0)
     }
 
-    pub fn ticket_for_session(&self, session_id: &str) -> Result<Option<TicketRow>> {
+    pub fn set_routine_item_pr(
+        &self,
+        routine_id: &str,
+        item_key: &str,
+        pr_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE routine_items SET pr_id = ?3, updated_at = ?4 WHERE routine_id = ?1 AND item_key = ?2",
+            params![routine_id, item_key, pr_id, now_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn routine_item_for_session(
+        &self,
+        routine_id: &str,
+        session_id: &str,
+    ) -> Result<Option<RoutineItemRow>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT key, url, summary, session_id, cwd, picked_at, last_status, last_reason, dismissed, pr_id FROM tickets WHERE session_id = ?1",
-            params![session_id],
-            map_ticket,
+            r#"
+            SELECT routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd,
+                   metadata_json, created_at, updated_at, dismissed
+            FROM routine_items
+            WHERE routine_id = ?1 AND session_id = ?2
+            "#,
+            params![routine_id, session_id],
+            map_routine_item,
         )
         .optional()
         .map_err(Into::into)
     }
 
-    pub fn dismiss_ticket(&self, key: &str) -> Result<bool> {
+    pub fn dismiss_routine_item(&self, routine_id: &str, item_key: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute(
-            "UPDATE tickets SET dismissed = 1 WHERE key = ?1",
-            params![key],
+            "UPDATE routine_items SET dismissed = 1 WHERE routine_id = ?1 AND item_key = ?2",
+            params![routine_id, item_key],
         )?;
         Ok(n > 0)
     }
@@ -1553,30 +1720,39 @@ impl Store {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_routine_run(
         &self,
         routine_id: &str,
         slot: i64,
         manual: bool,
+        trigger: &str,
         session_id: Option<&str>,
+        session_ids: &[String],
         started_at: i64,
         status: &str,
         reason: Option<&str>,
+        logs: &[String],
     ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
+        let logs_json = serde_json::to_string(logs)?;
+        let session_ids_json = serde_json::to_string(session_ids)?;
         conn.execute(
             r#"
-            INSERT INTO routine_runs (routine_id, slot, manual, session_id, started_at, status, reason)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO routine_runs (routine_id, slot, manual, trigger, session_id, session_ids_json, started_at, status, reason, logs_json)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
             "#,
             params![
                 routine_id,
                 slot,
                 if manual { 1 } else { 0 },
+                trigger,
                 session_id,
+                session_ids_json,
                 started_at,
                 status,
                 reason,
+                logs_json,
             ],
         )?;
         conn.execute(
@@ -1591,18 +1767,38 @@ impl Store {
     pub fn routine_runs(&self, routine_id: &str) -> Result<Vec<RoutineRunRow>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, routine_id, slot, manual, session_id, started_at, status, reason FROM routine_runs WHERE routine_id = ?1 ORDER BY id DESC",
+            "SELECT id, routine_id, slot, manual, trigger, session_id, session_ids_json, started_at, status, reason, logs_json FROM routine_runs WHERE routine_id = ?1 ORDER BY id DESC",
         )?;
         let rows = stmt.query_map(params![routine_id], |r| {
+            let manual = r.get::<_, i64>(3)? != 0;
+            let trigger: String = r.get(4)?;
+            let session_id: Option<String> = r.get(5)?;
+            let session_ids_raw: String = r.get(6)?;
+            let mut session_ids: Vec<String> =
+                serde_json::from_str(&session_ids_raw).unwrap_or_default();
+            if session_ids.is_empty()
+                && let Some(ref sid) = session_id
+            {
+                session_ids.push(sid.clone());
+            }
+            let logs_raw: String = r.get(10)?;
+            let logs: Vec<String> = serde_json::from_str(&logs_raw).unwrap_or_default();
             Ok(RoutineRunRow {
                 id: r.get(0)?,
                 routine_id: r.get(1)?,
                 slot: r.get(2)?,
-                manual: r.get::<_, i64>(3)? != 0,
-                session_id: r.get(4)?,
-                started_at: r.get(5)?,
-                status: r.get(6)?,
-                reason: r.get(7)?,
+                manual,
+                trigger: if manual && trigger == "cron" {
+                    "manual".into()
+                } else {
+                    trigger
+                },
+                session_id,
+                session_ids,
+                started_at: r.get(7)?,
+                status: r.get(8)?,
+                reason: r.get(9)?,
+                logs,
             })
         })?;
         let mut out = Vec::new();
@@ -1647,8 +1843,9 @@ fn prune_orphan_sessions(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         WHERE manual = 0
           AND session_id NOT IN (
             SELECT session_id FROM prs
-            UNION SELECT session_id FROM tickets
             UNION SELECT session_id FROM routines WHERE session_id IS NOT NULL
+            UNION SELECT session_id FROM routine_items WHERE session_id IS NOT NULL
+            UNION SELECT session_id FROM room_members
           )
         "#,
         [],
@@ -1692,6 +1889,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         .and_then(|raw| serde_json::from_str::<Vec<SessionConfigOptionInfo>>(raw).ok())
         .unwrap_or_default();
     let title_source: String = r.get(21)?;
+    let manual: i64 = r.get(22)?;
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
     let status = match state_str.as_str() {
@@ -1713,6 +1911,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         title_source: TitleSource::from_str_loose(&title_source),
         status,
         paused: paused != 0,
+        manual: manual != 0,
         mode,
         model,
         effort,
@@ -1733,18 +1932,23 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
     })
 }
 
-fn map_ticket(r: &rusqlite::Row<'_>) -> rusqlite::Result<TicketRow> {
-    Ok(TicketRow {
-        key: r.get(0)?,
-        url: r.get(1)?,
-        summary: r.get(2)?,
-        session_id: r.get(3)?,
-        cwd: r.get(4)?,
-        picked_at: r.get(5)?,
-        last_status: r.get(6)?,
-        last_reason: r.get(7)?,
-        dismissed: r.get::<_, i64>(8)? != 0,
-        pr_id: r.get(9)?,
+fn map_routine_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoutineItemRow> {
+    let meta_raw: Option<String> = r.get(9)?;
+    let metadata = meta_raw.and_then(|s| serde_json::from_str(&s).ok());
+    Ok(RoutineItemRow {
+        routine_id: r.get(0)?,
+        item_key: r.get(1)?,
+        title: r.get(2)?,
+        url: r.get(3)?,
+        status: r.get(4)?,
+        reason: r.get(5)?,
+        session_id: r.get(6)?,
+        pr_id: r.get(7)?,
+        cwd: r.get(8)?,
+        metadata,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+        dismissed: r.get::<_, i64>(12)? != 0,
     })
 }
 
@@ -2320,7 +2524,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 18);
+        assert_eq!(store.schema_version().unwrap(), 19);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -2374,6 +2578,7 @@ mod tests {
             .update_session_config_options("manual-1", &cfg_opts, 2600)
             .unwrap();
         let loaded = store.get_session("manual-1").unwrap().unwrap();
+        assert!(loaded.manual);
         assert_eq!(loaded.usage.as_ref(), Some(&usage));
         assert_eq!(loaded.config_options, cfg_opts);
         let (latest, _) = store
@@ -2591,7 +2796,7 @@ mod tests {
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 18);
+        assert_eq!(store.schema_version().unwrap(), 19);
 
         let bot = BotProfile {
             id: "bot-1".into(),
@@ -2823,5 +3028,97 @@ mod tests {
             }
             other => panic!("expected elicitation request, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn migration_19_copies_tickets_and_supports_routine_kv_items_and_logs() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for (idx, sql) in MIGRATIONS[..18].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
+                params![(idx + 1).to_string()],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO tickets (key, url, summary, session_id, cwd, picked_at, last_status, last_reason, dismissed, pr_id) VALUES ('ENG-42', 'https://jira.example/browse/ENG-42', 'Fix login', 'sess-1', '/work', 1000, 'started', 'picked', 0, 'github.com/a/b#7')",
+            [],
+        )
+        .unwrap();
+
+        let store = Store::init(conn).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 19);
+
+        let migrated = store
+            .get_routine_item("jira-tickets", "ENG-42")
+            .unwrap()
+            .expect("legacy ticket migrated into routine_items");
+        assert_eq!(migrated.title, "Fix login");
+        assert_eq!(migrated.session_id.as_deref(), Some("sess-1"));
+        assert_eq!(migrated.pr_id.as_deref(), Some("github.com/a/b#7"));
+        assert_eq!(migrated.status, "started");
+
+        // KV round-trip
+        assert_eq!(store.kv_get("oncall", "cursor").unwrap(), None);
+        store
+            .kv_set("oncall", "cursor", &serde_json::json!({"last": 99}), 2000)
+            .unwrap();
+        assert_eq!(
+            store.kv_get("oncall", "cursor").unwrap(),
+            Some(serde_json::json!({"last": 99}))
+        );
+        assert!(store.kv_delete("oncall", "cursor").unwrap());
+        assert_eq!(store.kv_get("oncall", "cursor").unwrap(), None);
+
+        // Item upsert, status update, dismiss
+        let item = store
+            .upsert_routine_item(
+                "oncall",
+                "INC-7",
+                "API latency spike",
+                Some("https://app.incident.io/inc/7"),
+                "investigating",
+                Some("p99 > 2s"),
+                Some("sess-inc"),
+                None,
+                Some("/work/api"),
+                Some(&serde_json::json!({"severity": "high"})),
+                3000,
+            )
+            .unwrap();
+        assert_eq!(item.item_key, "INC-7");
+        assert!(store.dismiss_routine_item("oncall", "INC-7").unwrap());
+        assert!(store.list_routine_items("oncall", false).unwrap().is_empty());
+        assert_eq!(store.list_routine_items("oncall", true).unwrap().len(), 1);
+
+        // Rich routine_runs with trigger, logs, session_ids
+        store
+            .upsert_routine("oncall", "/tmp/routines/oncall", "On-call", 3000)
+            .unwrap();
+        store
+            .record_routine_run(
+                "oncall",
+                3000,
+                false,
+                "interval",
+                Some("sess-inc"),
+                &["sess-inc".into(), "sess-inc-2".into()],
+                3000,
+                "ok",
+                Some("1 incident found"),
+                &["[log] checking incident.io".into()],
+            )
+            .unwrap();
+        let runs = store.routine_runs("oncall").unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].trigger, "interval");
+        assert_eq!(runs[0].session_ids, vec!["sess-inc", "sess-inc-2"]);
+        assert_eq!(runs[0].logs, vec!["[log] checking incident.io"]);
     }
 }

@@ -12,10 +12,10 @@ import type {
   PrListEntry,
   RepoEntry,
   RepoView,
+  RoutineItemRow,
   RoutineListEntry,
   RoutineRunRow,
   SessionSummary,
-  TicketRow,
   WorktreeEntry,
 } from "../src/daemon/generated/protocol";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
@@ -25,7 +25,6 @@ import { prsShellView } from "../src/features/prs/view";
 import { reposShellView } from "../src/features/repos/view";
 import { routinesShellView } from "../src/features/routines/view";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
-import { ticketsShellView } from "../src/features/tickets/view";
 import type { Platform } from "../src/platform";
 import { FakeWebSocket, fakeDaemonFetch, fakePlatform, fakeStatus } from "./fake-daemon";
 
@@ -43,7 +42,6 @@ export interface WorkRequest {
 export interface WorkData {
   sessions?: SessionSummary[];
   prs?: PrListEntry[];
-  tickets?: TicketRow[];
   routines?: RoutineListEntry[];
   repoView?: RepoView;
   myPrs?: MyPr[];
@@ -88,8 +86,6 @@ export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch
           return json(data.comments?.[query.pr ?? ""] ?? []);
         case "/api/pr-history":
           return json(data.history?.[query.pr ?? ""] ?? []);
-        case "/api/tickets":
-          return json(data.tickets ?? []);
         case "/api/routines":
           return json(data.routines ?? []);
         case "/api/repos":
@@ -108,7 +104,7 @@ const slots: FeatureSlots = {
 };
 
 function WorkShell() {
-  const views = [sessionsShellView(), prsShellView(), ticketsShellView(), routinesShellView(), reposShellView()];
+  const views = [sessionsShellView(), prsShellView(), routinesShellView(), reposShellView()];
   return createComponent(SentinelShell, { views });
 }
 
@@ -298,22 +294,44 @@ export function myPr(owner: string, repo: string, number: number, extra: Partial
   };
 }
 
-export function ticketRow(key: string, extra: Partial<TicketRow> = {}): TicketRow {
+export function routineItemRow(
+  routineId: string,
+  itemKey: string,
+  extra: Partial<RoutineItemRow> = {},
+): RoutineItemRow {
   return {
-    key,
-    url: `https://tickets.test/browse/${key}`,
-    summary: `Summary of ${key}`,
+    routine_id: routineId,
+    item_key: itemKey,
+    title: `Summary of ${itemKey}`,
+    url: `https://tracker.test/browse/${itemKey}`,
+    status: "in_progress",
+    reason: null,
     session_id: "s1",
+    pr_id: null,
     cwd: "/work/api",
-    picked_at: Date.now() - 3_600_000,
-    last_status: "in_progress",
+    metadata: null,
+    created_at: Date.now() - 3_600_000,
+    updated_at: Date.now() - 1_800_000,
     dismissed: false,
     ...extra,
-  } as TicketRow;
+  };
 }
 
 export function routineRun(routineId: string, id: number, extra: Partial<RoutineRunRow> = {}): RoutineRunRow {
-  return { id, routine_id: routineId, slot: id, manual: false, started_at: Date.now() - id * 60_000, status: "done", ...extra } as RoutineRunRow;
+  return {
+    id,
+    routine_id: routineId,
+    slot: id,
+    manual: false,
+    trigger: extra.manual ? "manual" : "cron",
+    session_id: null,
+    session_ids: [],
+    started_at: Date.now() - id * 60_000,
+    status: "done",
+    reason: null,
+    logs: [],
+    ...extra,
+  };
 }
 
 export function routineEntry(id: string, extra: Partial<RoutineListEntry> = {}): RoutineListEntry {
@@ -322,17 +340,29 @@ export function routineEntry(id: string, extra: Partial<RoutineListEntry> = {}):
     dir: `/home/me/.config/sentinel/routines/${id}`,
     name: `Routine ${id}`,
     description: `What ${id} does`,
+    kind: "markdown",
     schedule: "0 9 * * 1-5",
+    interval_sec: null,
+    timeout_sec: null,
+    cwd: "/work",
     enabled: true,
     valid: true,
+    error: null,
     status: "idle",
+    reason: null,
+    session_id: null,
+    last_run_at: null,
+    next_run_at: null,
+    events: [],
+    emits: [],
+    items: [],
     recent_runs: [],
     ...extra,
-  } as RoutineListEntry;
+  };
 }
 
 export function worktree(path: string, extra: Partial<WorktreeEntry> = {}): WorktreeEntry {
-  return { path, branch: "main", head: "abcdef1234", main: false, locked: false, prunable: false, prs: [], tickets: [], ...extra };
+  return { path, branch: "main", head: "abcdef1234", main: false, locked: false, prunable: false, prs: [], items: [], ...extra };
 }
 
 export function repoEntry(path: string, worktrees: WorktreeEntry[], extra: Partial<RepoEntry> = {}): RepoEntry {

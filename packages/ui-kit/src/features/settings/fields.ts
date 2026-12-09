@@ -38,7 +38,7 @@ export interface ConfigSection {
   fields: ConfigField[];
 }
 
-export type ConfigGroupId = "general" | "agents" | "prs" | "tickets" | "routines" | "notifications";
+export type ConfigGroupId = "general" | "agents" | "prs" | "routines" | "notifications";
 
 export interface ConfigGroup {
   id: ConfigGroupId;
@@ -197,45 +197,6 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
     ],
   },
   {
-    id: "tickets",
-    label: "Tickets",
-    sections: [
-      {
-        id: "jira",
-        title: "Jira",
-        fields: [
-          { path: "jira.enabled", label: "Pick up Jira tickets", kind: "bool", wide: true },
-          { path: "jira.command", label: "CLI command", kind: "text", mono: true },
-          { path: "jira.pollIntervalSec", label: "Poll interval (sec, ≥ 60)", kind: "number", min: 60 },
-          { path: "jira.label", label: "Label", kind: "text", mono: true },
-          {
-            path: "jira.mode",
-            label: "Mode",
-            kind: "select",
-            options: ["pr-watch", "pr", "plan"].map((v) => ({ value: v, label: v })),
-          },
-          { path: "jira.cwd", label: "Working directory", kind: "text", mono: true, wide: true },
-          { path: "jira.statuses", label: "Pick-up statuses (comma-separated, not empty)", kind: "list", wide: true },
-          { path: "jira.transitionTo", label: "Transition to", kind: "text" },
-          { path: "jira.reviewStatus", label: "Review status", kind: "text" },
-          { path: "jira.mergedStatus", label: "Merged status", kind: "text" },
-          { path: "jira.closedStatus", label: "Closed status", kind: "text" },
-          { path: "jira.finalStatuses", label: "Final statuses (comma-separated)", kind: "list", wide: true },
-          {
-            path: "jira.model",
-            label: "Model, effort and permission mode (Claude Code)",
-            kind: "modelEffort",
-            agent: "claude",
-            effortPath: "jira.effort",
-            modePath: "jira.agentMode",
-            wide: true,
-          },
-          { path: "jira.promptTemplate", label: "Ticket prompt template", kind: "textarea", wide: true },
-        ],
-      },
-    ],
-  },
-  {
     id: "routines",
     label: "Routines",
     sections: [
@@ -245,6 +206,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
         fields: [
           { path: "routines.enabled", label: "Run routines", kind: "bool", wide: true },
           { path: "routines.tickSec", label: "Tick interval (sec, 10–300)", kind: "number", min: 10, max: 300 },
+          { path: "routines.bunCommand", label: "Bun command (for scripted routines)", kind: "text", mono: true },
           {
             path: "routines.session",
             label: "Session policy",

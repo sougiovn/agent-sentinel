@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import type { DaemonStatus } from "../src/daemon/generated/protocol";
 import { sortRoutines } from "../src/features/routines/RoutinesView";
 import { session } from "./fixtures";
-import { $, $$, button, detail, expectLayout, find, routineEntry, routineRun, tap, useWorkHarness, wide } from "./helpers-work";
+import { $, $$, button, detail, expectLayout, find, routineEntry, routineItemRow, routineRun, tap, useWorkHarness, wide } from "./helpers-work";
 
 const h = useWorkHarness();
 
@@ -90,5 +90,65 @@ describe("routines view", () => {
     const before = h.sent("GET", "/api/routines").length;
     tap(button("Check"));
     await vi.waitFor(() => expect(h.sent("GET", "/api/routines").length).toBe(before + 1));
+  });
+
+  test("scripted routine shows timeout, emits, run logs and tracked items with dismiss", async () => {
+    let items = [
+      routineItemRow("jira-tickets", "ENG-1", { title: "Fix login", status: "started", session_id: "s1" }),
+      routineItemRow("jira-tickets", "ENG-2", { title: "Ship docs", status: "done", session_id: "s1" }),
+    ];
+    const scripted = () =>
+      routineEntry("jira-tickets", {
+        name: "Jira Tickets",
+        kind: "script",
+        schedule: null,
+        interval_sec: 600,
+        timeout_sec: 90,
+        events: ["pr.watched", "pr.merged"],
+        emits: [{ name: "ticket.picked", description: "New ticket picked" }],
+        items,
+        recent_runs: [
+          routineRun("jira-tickets", 5, {
+            trigger: "interval",
+            status: "ok",
+            session_ids: ["s1"],
+            logs: ["Jira search returned 1 ticket(s)"],
+          }),
+        ],
+      });
+
+    h.mount(
+      {
+        sessions: [session("s1")],
+        handle: (req) => {
+          if (req.method === "GET" && req.path === "/api/routines") return [scripted()];
+          if (req.method === "POST" && req.path === "/api/routines/jira-tickets/items/ENG-1/dismiss") {
+            items = items.map((i) => (i.item_key === "ENG-1" ? { ...i, dismissed: true } : i));
+            return { removed: true };
+          }
+          return undefined;
+        },
+      },
+      { hash: "#/routines/jira-tickets" },
+    );
+
+    const pane = await detailFor("jira-tickets");
+    expect(pane.textContent).toContain("every 600s");
+    expect(pane.textContent).toContain("ticket.picked");
+    expect(pane.textContent).toContain("90s");
+    expect($("[data-routine-run-logs]", pane)!.textContent).toContain("Jira search returned 1 ticket(s)");
+    expect($$("[data-routine-item]", pane).map((el) => el.dataset.routineItem)).toEqual(["ENG-1", "ENG-2"]);
+
+    tap($('[data-routine-item-filter="done"]', pane)!);
+    await vi.waitFor(() =>
+      expect($$("[data-routine-item]", pane).map((el) => el.dataset.routineItem)).toEqual(["ENG-2"]),
+    );
+
+    tap($('[data-routine-item-filter="all"]', pane)!);
+    const eng1 = await find('[data-routine-item="ENG-1"]', pane);
+    tap(button("Dismiss", eng1));
+    await vi.waitFor(() =>
+      expect(h.sent("POST", "/api/routines/jira-tickets/items/ENG-1/dismiss")).toHaveLength(1),
+    );
   });
 });

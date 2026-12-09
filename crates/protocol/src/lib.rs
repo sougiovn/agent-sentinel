@@ -6,7 +6,7 @@ use ts_rs::TS;
 /// Bump on any change a client built against the previous version could break on: a removed or
 /// renamed field, endpoint or event, or a changed meaning. The UI compares it with the version it
 /// was generated from and warns when the daemon is out of sync.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -241,6 +241,10 @@ pub struct SessionSummary {
     pub title_source: TitleSource,
     pub status: SessionStatus,
     pub paused: bool,
+    /// Started by the user (New Session, or a room's bot) rather than by Sentinel for a PR,
+    /// ticket or routine.
+    #[serde(default)]
+    pub manual: bool,
     /// The agent's permission mode: the current `mode` option value once the session runs, the
     /// requested one before. `None`: the agent's default (or it has no modes).
     pub mode: Option<String>,
@@ -278,8 +282,8 @@ pub enum PromptSource {
     PrHandoff,
     /// New review comments or failing checks on a watched PR.
     PrFix,
-    /// The start prompt of a session created for a ticket.
-    Ticket,
+    /// A prompt sent by a routine (legacy `"ticket"` rows deserialize as `routine`).
+    #[serde(alias = "ticket")]
     Routine,
     /// A room message forwarded to a bot's session.
     Room,
@@ -780,19 +784,39 @@ pub struct PrEventRow {
     pub detail: Option<serde_json::Value>,
 }
 
+/// How a routine is defined on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineKind {
+    Markdown,
+    Script,
+}
+
+/// Event declared in a routine's `[emits]` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct RoutineEmitDef {
+    pub name: String,
+    pub description: String,
+}
+
+/// A structured item tracked by a scripted routine (e.g., a Jira ticket or on-call incident).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(optional_fields = nullable)]
-pub struct TicketRow {
-    pub key: String,
-    pub url: String,
-    pub summary: Option<String>,
-    pub session_id: String,
-    pub cwd: String,
-    pub picked_at: i64,
-    pub last_status: String,
-    pub last_reason: Option<String>,
-    pub dismissed: bool,
+pub struct RoutineItemRow {
+    pub routine_id: String,
+    pub item_key: String,
+    pub title: String,
+    pub url: Option<String>,
+    pub status: String,
+    pub reason: Option<String>,
+    pub session_id: Option<String>,
     pub pr_id: Option<String>,
+    pub cwd: Option<String>,
+    pub metadata: Option<serde_json::Value>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub dismissed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -802,10 +826,15 @@ pub struct RoutineRunRow {
     pub routine_id: String,
     pub slot: i64,
     pub manual: bool,
+    pub trigger: String,
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
     pub started_at: i64,
     pub status: String,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub logs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -815,7 +844,10 @@ pub struct RoutineListEntry {
     pub dir: String,
     pub name: String,
     pub description: String,
+    pub kind: RoutineKind,
     pub schedule: Option<String>,
+    pub interval_sec: Option<u64>,
+    pub timeout_sec: Option<u64>,
     pub cwd: Option<String>,
     pub enabled: bool,
     pub valid: bool,
@@ -825,6 +857,12 @@ pub struct RoutineListEntry {
     pub session_id: Option<String>,
     pub last_run_at: Option<i64>,
     pub next_run_at: Option<i64>,
+    #[serde(default)]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub emits: Vec<RoutineEmitDef>,
+    #[serde(default)]
+    pub items: Vec<RoutineItemRow>,
     pub recent_runs: Vec<RoutineRunRow>,
 }
 
@@ -833,6 +871,12 @@ pub struct RoutineListEntry {
 pub struct RunRoutineResult {
     pub ok: bool,
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    #[serde(default)]
+    pub logs: Vec<String>,
+    #[serde(default)]
+    pub emitted_events: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -846,7 +890,7 @@ pub struct WorktreeEntry {
     pub locked: bool,
     pub prunable: bool,
     pub prs: Vec<String>,
-    pub tickets: Vec<String>,
+    pub items: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -873,7 +917,6 @@ pub struct RefreshResult {
     pub error: Option<String>,
     pub retry_after_sec: Option<i64>,
     pub checked: Vec<String>,
-    pub tickets: Vec<String>,
     pub next_poll_at: Option<i64>,
 }
 
@@ -929,17 +972,6 @@ pub struct AgentModelCatalog {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(optional_fields = nullable)]
-pub struct JiraStatusInfo {
-    pub enabled: bool,
-    pub label: String,
-    pub poll_interval_sec: u64,
-    pub next_poll_at: Option<i64>,
-    pub tickets: usize,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(optional_fields = nullable)]
 pub struct RoutinesStatusInfo {
     pub enabled: bool,
     pub dir: String,
@@ -964,7 +996,6 @@ pub struct DaemonStatus {
     pub sessions: usize,
     pub terminals: usize,
     pub prs: usize,
-    pub jira: JiraStatusInfo,
     pub routines: RoutinesStatusInfo,
     pub available_agents: Vec<AgentAvailability>,
 }
@@ -1030,7 +1061,6 @@ pub enum DaemonEvent {
         terminal_id: String,
     },
     PrsChanged,
-    TicketsChanged,
     RoutinesChanged,
     /// An agent's model catalog changed (a probe finished); refetch `/api/agents/catalog`.
     AgentCatalogsChanged,
@@ -1042,7 +1072,7 @@ pub enum DaemonEvent {
         /// An external page (e.g. a PR on GitHub); in-app targets use `link`.
         url: Option<String>,
         /// The in-app route the notification opens, without a leading `#/`: `session/{id}`,
-        /// `room/{id}`, `prs/{id}`, `tickets/{key}`, `routines/{id}`, ids percent-encoded. The
+        /// `room/{id}`, `prs/{id}`, `routines/{id}`, ids percent-encoded. The
         /// OS notification opens it as `sentinel://{link}`, the UI as `#/{link}`.
         link: Option<String>,
     },

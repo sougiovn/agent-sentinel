@@ -4,32 +4,38 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use async_trait::async_trait;
 use chrono::{Local, TimeZone};
 use sentinel_core::config::{SentinelConfig, agent_pref, load_or_create_config, save_config};
 use sentinel_core::db::Store;
 use sentinel_core::evaluator::{
     ClaudeEvaluator, EvalInput, EvaluatorProvider, FixGroup, render_fix_prompt,
-    render_ticket_prompt,
 };
 use sentinel_core::github::{
     FilterOptions, GhCli, human_items, new_items, normalize_activity, resolved_inline_ids,
 };
-use sentinel_core::jira::{AcliJira, keys_jql, ticket_jql};
 use sentinel_core::pr_ref::parse_pr_ref;
 use sentinel_core::routines::{
-    RoutineScan, last_fire_today_ms, next_fire_ms, render_routine_prompt, scan_routines,
+    RoutineDef, RoutineScan, last_fire_today_ms, next_fire_ms, render_routine_prompt,
+    scan_routines,
 };
-use sentinel_core::worktrees::{build_repo_view, expand_home};
+use sentinel_core::worktrees::build_repo_view;
 use sentinel_protocol::{
-    ActivityItem, AgentKind, DaemonEvent, ItemKind, JiraStatusInfo, MyPr, PromptSource,
-    RefreshResult, RepoView, RoutineListEntry, RoutinesStatusInfo, RunRoutineResult, SessionStatus,
-    WatchPrRequest, WatchPrResult,
+    ActivityItem, AgentKind, DaemonEvent, ItemKind, MyPr, PrListEntry, PromptSource,
+    RefreshResult, RepoView, RoutineKind, RoutineListEntry, RoutinesStatusInfo, RunRoutineResult,
+    SessionStatus, SessionSummary, WatchPrRequest, WatchPrResult,
 };
 use tokio::sync::{Mutex, RwLock, broadcast};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::notify::emit_notification;
+use crate::scripting::{
+    EmittedRoutineEvent, ScriptCreateSession, ScriptHost, ScriptInvocation, execute_script_routine,
+};
 use crate::traits::AgentRuntime;
+
+const MAX_EVENT_DEPTH: usize = 8;
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -43,11 +49,9 @@ struct PollBookkeeping {
     in_progress: bool,
     last_manual_refresh_ms: Option<i64>,
     next_pr_poll_ms: Option<i64>,
-    next_jira_poll_ms: Option<i64>,
-    last_jira_error: Option<String>,
 }
 
-/// Unified Sentinel v2 domain engine: PR watcher, Evaluator, Jira poller, Routines scheduler,
+/// Unified Sentinel v2 domain engine: PR watcher, Evaluator, Routines & Plugins scheduler,
 /// and Repos/Worktrees view — delivering work directly into `AgentRuntime`.
 pub struct SentinelEngine {
     pub sentinel_home: PathBuf,
@@ -58,6 +62,7 @@ pub struct SentinelEngine {
     pub events: broadcast::Sender<DaemonEvent>,
     gh: GhCli,
     poll_lock: Arc<Mutex<()>>,
+    running_routines: Arc<Mutex<HashSet<String>>>,
     bookkeeping: Arc<RwLock<PollBookkeeping>>,
 }
 
@@ -79,6 +84,7 @@ impl SentinelEngine {
             events,
             gh: GhCli::new(),
             poll_lock: Arc::new(Mutex::new(())),
+            running_routines: Arc::new(Mutex::new(HashSet::new())),
             bookkeeping: Arc::new(RwLock::new(PollBookkeeping::default())),
         }
     }
@@ -113,7 +119,7 @@ impl SentinelEngine {
         Ok(())
     }
 
-    /// Starts the background PR, Jira, and Routines schedulers.
+    /// Starts the background PR poll, Routines scheduler, and internal event listener loops.
     pub fn spawn_background_loops(self: &Arc<Self>) {
         // PR poll loop
         let pr_engine = Arc::clone(self);
@@ -130,27 +136,7 @@ impl SentinelEngine {
             }
         });
 
-        // Jira poll loop
-        let jira_engine = Arc::clone(self);
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-            loop {
-                let (enabled, interval) = {
-                    let c = jira_engine.config.read().await;
-                    (c.jira.enabled, c.jira.poll_interval_sec.max(60))
-                };
-                if enabled {
-                    let _ = jira_engine.poll_jira().await;
-                    jira_engine.bookkeeping.write().await.next_jira_poll_ms =
-                        Some(now_ms() + (interval as i64) * 1000);
-                } else {
-                    jira_engine.bookkeeping.write().await.next_jira_poll_ms = None;
-                }
-                tokio::time::sleep(std::time::Duration::from_secs(interval)).await;
-            }
-        });
-
-        // Routines tick loop
+        // Routines tick loop (handles both cron schedules and interval_sec polling)
         let routine_engine = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(4)).await;
@@ -165,12 +151,45 @@ impl SentinelEngine {
                 tokio::time::sleep(std::time::Duration::from_secs(tick)).await;
             }
         });
+
+        // Forward `turnFinished` notifications into `session.finished` routine events
+        let ev_engine = Arc::clone(self);
+        let mut rx = self.events.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(DaemonEvent::Notification {
+                        event,
+                        session_id: Some(sid),
+                        ..
+                    }) if event == "turnFinished" => {
+                        if let Some(detail) = ev_engine.agents.get_session(&sid).await {
+                            let session = detail.session;
+                            let payload = serde_json::json!({
+                                "session_id": session.id,
+                                "title": session.title,
+                                "agent": session.agent.as_str(),
+                                "cwd": session.cwd,
+                                "status": session.status,
+                            });
+                            let eng = Arc::clone(&ev_engine);
+                            tokio::spawn(async move {
+                                eng.dispatch_event("session.finished", "sentinel", payload)
+                                    .await;
+                            });
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
     }
 
-    pub async fn status_extras(&self) -> (Option<i64>, bool, JiraStatusInfo, RoutinesStatusInfo) {
+    pub async fn status_extras(&self) -> (Option<i64>, bool, RoutinesStatusInfo) {
         let cfg = self.config.read().await.clone();
         let bk = self.bookkeeping.read().await;
-        let tickets_count = self.store.list_tickets(false).map(|v| v.len()).unwrap_or(0);
         let routines_dir = self.routines_dir();
         let scans = scan_routines(&routines_dir);
         let invalid = scans
@@ -181,19 +200,14 @@ impl SentinelEngine {
         let next_run_at = scans
             .iter()
             .filter_map(|s| match s {
-                RoutineScan::Valid(d) if d.enabled => next_fire_ms(&d.cron, now),
+                RoutineScan::Valid(d) if d.enabled => {
+                    let row = self.store.get_routine(&d.id).ok().flatten();
+                    compute_next_run_at(d, row.as_ref(), now)
+                }
                 _ => None,
             })
             .min();
 
-        let jira = JiraStatusInfo {
-            enabled: cfg.jira.enabled,
-            label: cfg.jira.label,
-            poll_interval_sec: cfg.jira.poll_interval_sec,
-            next_poll_at: bk.next_jira_poll_ms,
-            tickets: tickets_count,
-            error: bk.last_jira_error.clone(),
-        };
         let routines = RoutinesStatusInfo {
             enabled: cfg.routines.enabled,
             dir: routines_dir.display().to_string(),
@@ -201,33 +215,35 @@ impl SentinelEngine {
             invalid,
             next_run_at,
         };
-        (bk.next_pr_poll_ms, bk.in_progress, jira, routines)
+        (bk.next_pr_poll_ms, bk.in_progress, routines)
     }
 
     // ---- PR Watching & Polling ----
 
-    pub async fn watch_prs(&self, req: WatchPrRequest) -> Vec<WatchPrResult> {
-        let _guard = self.poll_lock.lock().await;
+    pub async fn watch_prs(self: &Arc<Self>, req: WatchPrRequest) -> Vec<WatchPrResult> {
         let mut results = Vec::new();
-        let now = now_ms();
+        let mut watched_events: Vec<serde_json::Value> = Vec::new();
+        {
+            let _guard = self.poll_lock.lock().await;
+            let now = now_ms();
 
-        for input in req.prs {
-            let parsed = match parse_pr_ref(&input, "github.com") {
-                Ok(r) => r,
-                Err(e) => {
-                    results.push(WatchPrResult {
-                        input,
-                        ok: false,
-                        pr_id: None,
-                        session_id: None,
-                        error: Some(e.to_string()),
-                    });
-                    continue;
-                }
-            };
+            for input in req.prs {
+                let parsed = match parse_pr_ref(&input, "github.com") {
+                    Ok(r) => r,
+                    Err(e) => {
+                        results.push(WatchPrResult {
+                            input,
+                            ok: false,
+                            pr_id: None,
+                            session_id: None,
+                            error: Some(e.to_string()),
+                        });
+                        continue;
+                    }
+                };
 
-            let state = match self.gh.pr_state(&parsed).await {
-                Ok(s) => s,
+                let state = match self.gh.pr_state(&parsed).await {
+                    Ok(s) => s,
                 Err(e) => {
                     results.push(WatchPrResult {
                         input,
@@ -286,34 +302,6 @@ impl SentinelEngine {
                 Some(serde_json::json!({ "agent": req.agent.as_str(), "sessionId": sid })),
                 now,
             );
-
-            // If this session originated from a Jira ticket, link PR and transition to reviewStatus.
-            if let Ok(Some(ticket)) = self.store.ticket_for_session(&sid)
-                && ticket.pr_id.is_none()
-            {
-                let _ = self.store.set_ticket_pr(&ticket.key, &pr_id);
-                let cfg = self.config.read().await.clone();
-                if !cfg.jira.review_status.is_empty() {
-                    let jira = AcliJira::new(cfg.jira.command.clone());
-                    match jira.transition(&ticket.key, &cfg.jira.review_status).await {
-                        Ok(()) => {
-                            let _ = self.store.set_ticket_status(
-                                &ticket.key,
-                                "in_review",
-                                Some(&format!("PR {pr_id} handed off")),
-                            );
-                        }
-                        Err(err) => {
-                            let _ = self.store.set_ticket_status(
-                                &ticket.key,
-                                "transition_failed",
-                                Some(&err.to_string()),
-                            );
-                        }
-                    }
-                    let _ = self.events.send(DaemonEvent::TicketsChanged);
-                }
-            }
 
             if !req.include_existing {
                 if let Ok(activity) = self.gh.fetch_activity(&parsed).await {
@@ -378,6 +366,23 @@ impl SentinelEngine {
                     .add_pr_event(&pr_id, "session_started", None, now_ms());
             }
 
+            let pr_title = self
+                .store
+                .get_pr(&pr_id)
+                .ok()
+                .flatten()
+                .and_then(|r| r.title)
+                .unwrap_or_else(|| pr_id.clone());
+            watched_events.push(serde_json::json!({
+                "pr_id": pr_id,
+                "url": pr_url,
+                "title": pr_title,
+                "repo": format!("{}/{}", parsed.owner, parsed.repo),
+                "number": parsed.number,
+                "session_id": sid,
+                "cwd": req.cwd,
+            }));
+
             results.push(WatchPrResult {
                 input,
                 ok: true,
@@ -385,9 +390,13 @@ impl SentinelEngine {
                 session_id: Some(sid),
                 error: None,
             });
+            }
         }
 
         let _ = self.events.send(DaemonEvent::PrsChanged);
+        for payload in watched_events {
+            self.dispatch_event("pr.watched", "sentinel", payload).await;
+        }
         results
     }
 
@@ -402,22 +411,27 @@ impl SentinelEngine {
         self.gh.list_my_prs(only_mine, &watched).await
     }
 
-    pub async fn check_pr(&self, pr_filter: Option<&str>) -> Result<Vec<String>> {
-        let _guard = self.poll_lock.lock().await;
+    pub async fn check_pr(self: &Arc<Self>, pr_filter: Option<&str>) -> Result<Vec<String>> {
         if let Some(raw) = pr_filter {
             let pr_id = parse_pr_ref(raw, "github.com")
                 .map(|r| r.id())
                 .unwrap_or_else(|_| raw.to_string());
-            self.check_single_pr_locked(&pr_id).await?;
-            self.deliver_pending_locked().await;
+            let pr_event = {
+                let _guard = self.poll_lock.lock().await;
+                let ev = self.check_single_pr_locked(&pr_id).await?;
+                self.deliver_pending_locked().await;
+                ev
+            };
             let _ = self.events.send(DaemonEvent::PrsChanged);
+            if let Some((ev_type, payload)) = pr_event {
+                self.dispatch_event(&ev_type, "sentinel", payload).await;
+            }
             return Ok(vec![pr_id]);
         }
-        drop(_guard);
         self.poll_all_prs().await
     }
 
-    pub async fn manual_refresh(&self) -> RefreshResult {
+    pub async fn manual_refresh(self: &Arc<Self>) -> RefreshResult {
         let now = now_ms();
         {
             let bk = self.bookkeeping.read().await;
@@ -427,7 +441,6 @@ impl SentinelEngine {
                     error: Some("Poll already in progress".into()),
                     retry_after_sec: None,
                     checked: Vec::new(),
-                    tickets: Vec::new(),
                     next_poll_at: bk.next_pr_poll_ms,
                 };
             }
@@ -439,7 +452,6 @@ impl SentinelEngine {
                         error: Some(format!("Manual refresh cooldown ({}s remaining)", 30 - elapsed)),
                         retry_after_sec: Some(30 - elapsed),
                         checked: Vec::new(),
-                        tickets: Vec::new(),
                         next_poll_at: bk.next_pr_poll_ms,
                     };
                 }
@@ -447,34 +459,37 @@ impl SentinelEngine {
         }
         self.bookkeeping.write().await.last_manual_refresh_ms = Some(now);
         let checked = self.poll_all_prs().await.unwrap_or_default();
-        let tickets = if self.config.read().await.jira.enabled {
-            self.poll_jira().await.unwrap_or_default()
-        } else {
-            Vec::new()
-        };
         let next = self.bookkeeping.read().await.next_pr_poll_ms;
         RefreshResult {
             accepted: true,
             error: None,
             retry_after_sec: None,
             checked,
-            tickets,
             next_poll_at: next,
         }
     }
 
-    pub async fn poll_all_prs(&self) -> Result<Vec<String>> {
-        let _guard = self.poll_lock.lock().await;
-        self.bookkeeping.write().await.in_progress = true;
-        let prs = self.store.list_prs()?;
-        let mut checked = Vec::new();
-        for entry in prs {
-            let _ = self.check_single_pr_locked(&entry.pr.id).await;
-            checked.push(entry.pr.id);
-        }
-        self.deliver_pending_locked().await;
-        self.bookkeeping.write().await.in_progress = false;
+    pub async fn poll_all_prs(self: &Arc<Self>) -> Result<Vec<String>> {
+        let (checked, pr_events) = {
+            let _guard = self.poll_lock.lock().await;
+            self.bookkeeping.write().await.in_progress = true;
+            let prs = self.store.list_prs()?;
+            let mut checked = Vec::new();
+            let mut pr_events = Vec::new();
+            for entry in prs {
+                if let Ok(Some(ev)) = self.check_single_pr_locked(&entry.pr.id).await {
+                    pr_events.push(ev);
+                }
+                checked.push(entry.pr.id);
+            }
+            self.deliver_pending_locked().await;
+            self.bookkeeping.write().await.in_progress = false;
+            (checked, pr_events)
+        };
         let _ = self.events.send(DaemonEvent::PrsChanged);
+        for (ev_type, payload) in pr_events {
+            self.dispatch_event(&ev_type, "sentinel", payload).await;
+        }
         Ok(checked)
     }
 
@@ -501,9 +516,12 @@ impl SentinelEngine {
         }
     }
 
-    async fn check_single_pr_locked(&self, pr_id: &str) -> Result<()> {
+    async fn check_single_pr_locked(
+        &self,
+        pr_id: &str,
+    ) -> Result<Option<(String, serde_json::Value)>> {
         let Some(pr) = self.store.get_pr(pr_id)? else {
-            return Ok(());
+            return Ok(None);
         };
         let pr_ref = parse_pr_ref(pr_id, "github.com")?;
         let now = now_ms();
@@ -519,35 +537,23 @@ impl SentinelEngine {
                     Some(serde_json::json!({ "message": msg })),
                     now,
                 );
-                return Ok(());
+                return Ok(None);
             }
         };
 
-        // Closed / merged cleanup + Jira ticket transition
+        // Closed / merged cleanup; emit `pr.merged` or `pr.closed` for subscribed routines.
         if activity.view.state == "CLOSED" || activity.view.state == "MERGED" {
             let merged = activity.view.state == "MERGED";
-            if let Ok(Some(ticket)) = self.store.ticket_for_session(&pr.session_id)
-                && ticket.pr_id.as_deref() == Some(pr_id)
-            {
-                let cfg = self.config.read().await.clone();
-                let target = if merged {
-                    &cfg.jira.merged_status
-                } else {
-                    &cfg.jira.closed_status
-                };
-                if !target.is_empty() {
-                    let jira = AcliJira::new(cfg.jira.command.clone());
-                    let _ = jira.transition(&ticket.key, target).await;
-                }
-                let _ = self.store.set_ticket_status(
-                    &ticket.key,
-                    if merged { "done" } else { "started" },
-                    Some(&format!("PR {}", activity.view.state.to_lowercase())),
-                );
-                let _ = self.events.send(DaemonEvent::TicketsChanged);
-            }
+            let event_type = if merged { "pr.merged" } else { "pr.closed" }.to_string();
+            let payload = serde_json::json!({
+                "pr_id": pr_id,
+                "url": pr.url,
+                "title": activity.view.title,
+                "session_id": pr.session_id,
+                "cwd": pr.cwd,
+            });
             let _ = self.store.delete_pr(pr_id);
-            return Ok(());
+            return Ok(Some((event_type, payload)));
         }
 
         let _ = self.store.set_pr_meta(
@@ -578,7 +584,7 @@ impl SentinelEngine {
                     Some(now),
                 );
             }
-            return Ok(());
+            return Ok(None);
         }
 
         // Attach failed CI log tails for up to 5 failing checks
@@ -676,7 +682,7 @@ impl SentinelEngine {
                         Some(serde_json::json!({ "message": msg })),
                         now_ms(),
                     );
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
@@ -694,7 +700,7 @@ impl SentinelEngine {
                 .store
                 .set_pr_status(pr_id, "fix_spawned", Some(&reason), Some(now));
         }
-        Ok(())
+        Ok(None)
     }
 
     async fn deliver_pending_locked(&self) {
@@ -802,158 +808,15 @@ impl SentinelEngine {
         }
     }
 
-    // ---- Jira Polling ----
-
-    pub async fn poll_jira(&self) -> Result<Vec<String>> {
-        let _guard = self.poll_lock.lock().await;
-        let cfg = self.config.read().await.clone();
-        if !cfg.jira.enabled {
-            return Ok(Vec::new());
-        }
-        let jira = AcliJira::new(cfg.jira.command.clone());
-        let jql = ticket_jql(&cfg.jira.label, &cfg.jira.statuses);
-
-        let tickets = match jira.search(&jql).await {
-            Ok(t) => {
-                self.bookkeeping.write().await.last_jira_error = None;
-                t
-            }
-            Err(err) => {
-                self.bookkeeping.write().await.last_jira_error = Some(err.to_string());
-                return Err(err);
-            }
-        };
-
-        let mut keys = Vec::new();
-        let now = now_ms();
-        let returned_keys: HashSet<String> = tickets.iter().map(|t| t.key.clone()).collect();
-
-        for t in tickets {
-            keys.push(t.key.clone());
-            if self.store.get_ticket(&t.key)?.is_some() {
-                continue;
-            }
-            let sid = Uuid::new_v4().to_string();
-            let cwd = expand_home(&cfg.jira.cwd);
-            let model = if cfg.jira.model == "default" {
-                None
-            } else {
-                Some(cfg.jira.model.clone())
-            };
-            let effort = if cfg.jira.effort == "default" {
-                None
-            } else {
-                Some(cfg.jira.effort.clone())
-            };
-
-            self.store.insert_ticket(
-                &t.key,
-                &t.url,
-                &t.summary,
-                &sid,
-                &cwd,
-                AgentKind::Claude,
-                model.as_deref(),
-                effort.as_deref(),
-                now,
-            )?;
-
-            let prompt = render_ticket_prompt(
-                &cfg.jira.prompt_template,
-                &t.key,
-                &t.url,
-                &t.summary,
-                &t.description,
-                &cwd,
-                &cfg.jira.mode,
-                &sid,
-            );
-            match self
-                .agents
-                .create_session(
-                    Some(sid.clone()),
-                    AgentKind::Claude,
-                    cwd,
-                    Some(format!("{}: {}", t.key, t.summary)),
-                    agent_pref(&cfg.jira.agent_mode),
-                    model,
-                    effort,
-                    None,
-                    None,
-                    false,
-                )
-                .await
-            {
-                Ok(_) => {
-                    let _ = self
-                        .agents
-                        .send_prompt(&sid, prompt, Vec::new(), Vec::new(), PromptSource::Ticket)
-                        .await;
-                    if !cfg.jira.transition_to.is_empty()
-                        && !t.status.eq_ignore_ascii_case(&cfg.jira.transition_to)
-                    {
-                        match jira.transition(&t.key, &cfg.jira.transition_to).await {
-                            Ok(()) => {
-                                let _ = self.store.set_ticket_status(&t.key, "started", None);
-                            }
-                            Err(err) => {
-                                let _ = self.store.set_ticket_status(
-                                    &t.key,
-                                    "transition_failed",
-                                    Some(&err.to_string()),
-                                );
-                            }
-                        }
-                    } else {
-                        let _ = self.store.set_ticket_status(&t.key, "started", None);
-                    }
-                }
-                Err(err) => {
-                    let _ = self.store.set_ticket_status(
-                        &t.key,
-                        "spawn_failed",
-                        Some(&err.to_string()),
-                    );
-                }
-            }
-        }
-
-        // Check tracked non-done tickets not in the search for final statuses
-        let tracked = self.store.list_tickets(true)?;
-        let missing: Vec<String> = tracked
-            .iter()
-            .filter(|t| t.last_status != "done" && !returned_keys.contains(&t.key))
-            .map(|t| t.key.clone())
-            .collect();
-        if !missing.is_empty()
-            && let Ok(found) = jira.search(&keys_jql(&missing)).await
-        {
-            for t in found {
-                let is_final = cfg
-                    .jira
-                    .final_statuses
-                    .iter()
-                    .any(|f| f.eq_ignore_ascii_case(&t.status));
-                if is_final {
-                    let _ = self.store.set_ticket_status(
-                        &t.key,
-                        "done",
-                        Some(&format!("Jira status: {}", t.status)),
-                    );
-                    if let Some(row) = tracked.iter().find(|r| r.key == t.key)
-                        && let Some(ref pr_id) = row.pr_id
-                    {
-                        let _ = self.store.delete_pr(pr_id);
-                    }
-                }
-            }
-        }
-
-        let _ = self.events.send(DaemonEvent::TicketsChanged);
-        Ok(keys)
-    }
-
     // ---- Routines ----
+
+    pub fn dismiss_routine_item(&self, routine_id: &str, item_key: &str) -> Result<bool> {
+        let removed = self.store.dismiss_routine_item(routine_id, item_key)?;
+        if removed {
+            let _ = self.events.send(DaemonEvent::RoutinesChanged);
+        }
+        Ok(removed)
+    }
 
     pub async fn list_routines(&self) -> Vec<RoutineListEntry> {
         let scans = scan_routines(&self.routines_dir());
@@ -964,6 +827,7 @@ impl SentinelEngine {
                 RoutineScan::Valid(def) => {
                     let db_row = self.store.upsert_routine(&def.id, &def.dir, &def.name, now).ok();
                     let runs = self.store.routine_runs(&def.id).unwrap_or_default();
+                    let items = self.store.list_routine_items(&def.id, false).unwrap_or_default();
                     let status = if !def.enabled {
                         "disabled".to_string()
                     } else {
@@ -972,12 +836,20 @@ impl SentinelEngine {
                             .map(|r| r.last_status.clone())
                             .unwrap_or_else(|| "waiting".into())
                     };
+                    let next_run_at = if def.enabled {
+                        compute_next_run_at(&def, db_row.as_ref(), now)
+                    } else {
+                        None
+                    };
                     out.push(RoutineListEntry {
                         id: def.id,
                         dir: def.dir,
                         name: def.name,
                         description: def.description,
-                        schedule: Some(def.schedule),
+                        kind: def.kind,
+                        schedule: def.schedule,
+                        interval_sec: def.interval_sec,
+                        timeout_sec: (def.kind == RoutineKind::Script).then_some(def.timeout_sec),
                         cwd: Some(def.cwd),
                         enabled: def.enabled,
                         valid: true,
@@ -986,22 +858,30 @@ impl SentinelEngine {
                         reason: db_row.as_ref().and_then(|r| r.last_reason.clone()),
                         session_id: db_row.as_ref().and_then(|r| r.session_id.clone()),
                         last_run_at: db_row.as_ref().and_then(|r| r.last_run_at),
-                        next_run_at: if def.enabled {
-                            next_fire_ms(&def.cron, now)
-                        } else {
-                            None
-                        },
+                        next_run_at,
+                        events: def.events,
+                        emits: def.emits,
+                        items,
                         recent_runs: runs,
                     });
                 }
-                RoutineScan::Invalid { id, dir, error } => {
+                RoutineScan::Invalid {
+                    id,
+                    dir,
+                    kind,
+                    error,
+                } => {
                     let runs = self.store.routine_runs(&id).unwrap_or_default();
+                    let items = self.store.list_routine_items(&id, false).unwrap_or_default();
                     out.push(RoutineListEntry {
                         id: id.clone(),
                         dir,
                         name: id,
                         description: String::new(),
+                        kind,
                         schedule: None,
+                        interval_sec: None,
+                        timeout_sec: None,
                         cwd: None,
                         enabled: false,
                         valid: false,
@@ -1011,6 +891,9 @@ impl SentinelEngine {
                         session_id: None,
                         last_run_at: None,
                         next_run_at: None,
+                        events: Vec::new(),
+                        emits: Vec::new(),
+                        items,
                         recent_runs: runs,
                     });
                 }
@@ -1019,7 +902,13 @@ impl SentinelEngine {
         out
     }
 
-    pub async fn run_routine(&self, id: &str, manual: bool, slot_ms: Option<i64>) -> RunRoutineResult {
+    pub async fn run_routine(
+        self: &Arc<Self>,
+        id: &str,
+        manual: bool,
+        slot_ms: Option<i64>,
+        trigger: &str,
+    ) -> RunRoutineResult {
         let scans = scan_routines(&self.routines_dir());
         let def = match scans.into_iter().find_map(|s| match s {
             RoutineScan::Valid(d) if d.id == id => Some(d),
@@ -1030,11 +919,43 @@ impl SentinelEngine {
                 return RunRoutineResult {
                     ok: false,
                     session_id: None,
+                    session_ids: Vec::new(),
+                    logs: Vec::new(),
+                    emitted_events: Vec::new(),
                     error: Some(format!("routine `{id}` not found or invalid")),
                 };
             }
         };
 
+        // Prevent overlapping runs of the same routine
+        {
+            let mut running = self.running_routines.lock().await;
+            if !running.insert(def.id.clone()) {
+                return RunRoutineResult {
+                    ok: false,
+                    session_id: None,
+                    session_ids: Vec::new(),
+                    logs: Vec::new(),
+                    emitted_events: Vec::new(),
+                    error: Some(format!("routine `{id}` is already running")),
+                };
+            }
+        }
+        let result = match def.kind {
+            RoutineKind::Markdown => self.run_markdown_routine(&def, manual, slot_ms, trigger).await,
+            RoutineKind::Script => self.run_script_routine_inner(&def, manual, slot_ms, trigger).await,
+        };
+        self.running_routines.lock().await.remove(&def.id);
+        result
+    }
+
+    async fn run_markdown_routine(
+        &self,
+        def: &RoutineDef,
+        manual: bool,
+        slot_ms: Option<i64>,
+        trigger: &str,
+    ) -> RunRoutineResult {
         let now = now_ms();
         let slot = slot_ms.unwrap_or(now);
         let cfg = self.config.read().await.clone();
@@ -1063,16 +984,16 @@ impl SentinelEngine {
                 .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
                 .unwrap_or_else(|| slot.to_string())
         };
-        let prompt = render_routine_prompt(&cfg.routines.prompt_template, &def, &slot_label);
+        let prompt = render_routine_prompt(&cfg.routines.prompt_template, def, &slot_label);
 
-        let model = def.model.or_else(|| {
+        let model = def.model.clone().or_else(|| {
             if cfg.routines.model == "default" {
                 None
             } else {
                 Some(cfg.routines.model.clone())
             }
         });
-        let effort = def.effort.or_else(|| {
+        let effort = def.effort.clone().or_else(|| {
             if cfg.routines.effort == "default" {
                 None
             } else {
@@ -1114,15 +1035,21 @@ impl SentinelEngine {
                     &def.id,
                     slot,
                     manual,
+                    trigger,
                     Some(&sid),
+                    std::slice::from_ref(&sid),
                     now,
                     "started",
                     None,
+                    &[],
                 );
                 let _ = self.events.send(DaemonEvent::RoutinesChanged);
                 RunRoutineResult {
                     ok: true,
-                    session_id: Some(sid),
+                    session_id: Some(sid.clone()),
+                    session_ids: vec![sid],
+                    logs: Vec::new(),
+                    emitted_events: Vec::new(),
                     error: None,
                 }
             }
@@ -1140,22 +1067,222 @@ impl SentinelEngine {
                     &def.id,
                     slot,
                     manual,
+                    trigger,
                     None,
+                    &[],
                     now,
                     "spawn_failed",
                     Some(&msg),
+                    &[],
                 );
                 let _ = self.events.send(DaemonEvent::RoutinesChanged);
                 RunRoutineResult {
                     ok: false,
                     session_id: None,
+                    session_ids: Vec::new(),
+                    logs: Vec::new(),
+                    emitted_events: Vec::new(),
                     error: Some(msg),
                 }
             }
         }
     }
 
-    pub async fn tick_routines(&self) {
+    async fn run_script_routine_inner(
+        self: &Arc<Self>,
+        def: &RoutineDef,
+        manual: bool,
+        slot_ms: Option<i64>,
+        trigger: &str,
+    ) -> RunRoutineResult {
+        let now = now_ms();
+        let slot = slot_ms.unwrap_or(now);
+        let _ = self.store.upsert_routine(&def.id, &def.dir, &def.name, now);
+        let bun_cmd = self.config.read().await.routines.bun_command.clone();
+        let host = Arc::new(EngineScriptHost {
+            engine: Arc::clone(self),
+        });
+        let outcome = execute_script_routine(
+            &self.sentinel_home,
+            &bun_cmd,
+            def,
+            self.store.clone(),
+            host,
+            ScriptInvocation::Run {
+                slot_ms: slot,
+                manual,
+                trigger: trigger.to_string(),
+            },
+        )
+        .await;
+
+        let primary_sid = outcome.session_ids.first().cloned();
+        let status = if outcome.ok { "ok" } else { "failed" };
+        let reason = outcome.error.clone().or_else(|| {
+            if outcome.session_ids.is_empty() {
+                None
+            } else {
+                Some(format!("{} session(s)", outcome.session_ids.len()))
+            }
+        });
+        let _ = self.store.update_routine_run_state(
+            &def.id,
+            status,
+            reason.as_deref(),
+            primary_sid.as_deref(),
+            if manual { None } else { Some(slot) },
+            now,
+        );
+        let _ = self.store.record_routine_run(
+            &def.id,
+            slot,
+            manual,
+            trigger,
+            primary_sid.as_deref(),
+            &outcome.session_ids,
+            now,
+            status,
+            reason.as_deref(),
+            &outcome.logs,
+        );
+        let _ = self.events.send(DaemonEvent::RoutinesChanged);
+
+        let emitted_names: Vec<String> = outcome
+            .emitted_events
+            .iter()
+            .map(|e| e.event_type.clone())
+            .collect();
+        self.dispatch_emitted_events(outcome.emitted_events, 1).await;
+
+        RunRoutineResult {
+            ok: outcome.ok,
+            session_id: primary_sid,
+            session_ids: outcome.session_ids,
+            logs: outcome.logs,
+            emitted_events: emitted_names,
+            error: outcome.error,
+        }
+    }
+
+    pub async fn dispatch_event(
+        self: &Arc<Self>,
+        event_type: &str,
+        source: &str,
+        payload: serde_json::Value,
+    ) {
+        self.dispatch_event_with_depth(event_type, source, payload, 0)
+            .await;
+    }
+
+    fn dispatch_event_with_depth<'a>(
+        self: &'a Arc<Self>,
+        event_type: &'a str,
+        source: &'a str,
+        payload: serde_json::Value,
+        depth: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
+            if depth >= MAX_EVENT_DEPTH {
+                warn!(
+                    event = event_type,
+                    source = source,
+                    depth,
+                    "skipping routine event dispatch: max recursion depth reached"
+                );
+                return;
+            }
+            let qualified = format!("{source}:{event_type}");
+            let scans = scan_routines(&self.routines_dir());
+
+            for scan in scans {
+                let RoutineScan::Valid(def) = scan else {
+                    continue;
+                };
+                if !def.enabled || def.kind != RoutineKind::Script {
+                    continue;
+                }
+                // Never bounce a routine's own emitted event back into itself
+                if source == def.id {
+                    continue;
+                }
+                let subscribed = def
+                    .events
+                    .iter()
+                    .any(|e| e == event_type || e == &qualified);
+                if !subscribed {
+                    continue;
+                }
+
+                let now = now_ms();
+                let _ = self.store.upsert_routine(&def.id, &def.dir, &def.name, now);
+                let bun_cmd = self.config.read().await.routines.bun_command.clone();
+                let host = Arc::new(EngineScriptHost {
+                    engine: Arc::clone(self),
+                });
+                let outcome = execute_script_routine(
+                    &self.sentinel_home,
+                    &bun_cmd,
+                    &def,
+                    self.store.clone(),
+                    host,
+                    ScriptInvocation::Event {
+                        event_type: event_type.to_string(),
+                        source: source.to_string(),
+                        payload: payload.clone(),
+                    },
+                )
+                .await;
+
+                let primary_sid = outcome.session_ids.first().cloned();
+                let status = if outcome.ok { "ok" } else { "failed" };
+                let trigger = format!("event:{event_type}");
+                let _ = self.store.update_routine_run_state(
+                    &def.id,
+                    status,
+                    outcome.error.as_deref(),
+                    primary_sid.as_deref(),
+                    None,
+                    now,
+                );
+                let _ = self.store.record_routine_run(
+                    &def.id,
+                    now,
+                    false,
+                    &trigger,
+                    primary_sid.as_deref(),
+                    &outcome.session_ids,
+                    now,
+                    status,
+                    outcome.error.as_deref(),
+                    &outcome.logs,
+                );
+                let _ = self.events.send(DaemonEvent::RoutinesChanged);
+
+                if !outcome.emitted_events.is_empty() {
+                    self.dispatch_emitted_events(outcome.emitted_events, depth + 1)
+                        .await;
+                }
+            }
+        })
+    }
+
+    async fn dispatch_emitted_events(
+        self: &Arc<Self>,
+        emitted: Vec<EmittedRoutineEvent>,
+        depth: usize,
+    ) {
+        for ev in emitted {
+            self.dispatch_event_with_depth(
+                &ev.event_type,
+                &ev.source_routine_id,
+                ev.payload,
+                depth,
+            )
+            .await;
+        }
+    }
+
+    pub async fn tick_routines(self: &Arc<Self>) {
         let scans = scan_routines(&self.routines_dir());
         let now = now_ms();
         for scan in scans {
@@ -1168,17 +1295,31 @@ impl SentinelEngine {
             if !def.enabled {
                 continue;
             }
-            let Some(due_slot) = last_fire_today_ms(&def.cron, now) else {
-                continue;
-            };
-            if due_slot < row.first_seen_at {
-                continue;
+            if let Some(interval_sec) = def.interval_sec {
+                let interval_ms = (interval_sec as i64) * 1000;
+                let due = match row.last_attempt_at {
+                    None => true,
+                    Some(last) => now.saturating_sub(last) >= interval_ms,
+                };
+                if due {
+                    info!(routine = %def.id, interval_sec, "triggering interval routine");
+                    let _ = self.run_routine(&def.id, false, Some(now), "interval").await;
+                }
+            } else if let Some(ref cron) = def.cron {
+                let Some(due_slot) = last_fire_today_ms(cron, now) else {
+                    continue;
+                };
+                if due_slot < row.first_seen_at {
+                    continue;
+                }
+                if row.last_slot_run.is_some_and(|last| last >= due_slot) {
+                    continue;
+                }
+                info!(routine = %def.id, slot = due_slot, "triggering scheduled routine");
+                let _ = self
+                    .run_routine(&def.id, false, Some(due_slot), "cron")
+                    .await;
             }
-            if row.last_slot_run.is_some_and(|last| last >= due_slot) {
-                continue;
-            }
-            info!(routine = %def.id, slot = due_slot, "triggering scheduled routine");
-            let _ = self.run_routine(&def.id, false, Some(due_slot)).await;
         }
     }
 
@@ -1193,13 +1334,217 @@ impl SentinelEngine {
             .into_iter()
             .map(|p| (p.pr.id, p.pr.cwd))
             .collect();
-        let tickets: Vec<(String, String, Option<String>)> = self
+        let items: Vec<(String, String, Option<String>)> = self
             .store
-            .list_tickets(false)
+            .list_all_routine_items(false)
             .unwrap_or_default()
             .into_iter()
-            .map(|t| (t.key, t.cwd, t.pr_id))
+            .map(|i| (i.item_key, i.cwd.unwrap_or_default(), i.pr_id))
             .collect();
-        build_repo_view(&roots, &prs, &tickets).await
+        build_repo_view(&roots, &prs, &items).await
+    }
+}
+
+fn compute_next_run_at(
+    def: &RoutineDef,
+    row: Option<&sentinel_core::db::RoutineDbRow>,
+    now: i64,
+) -> Option<i64> {
+    if let Some(interval_sec) = def.interval_sec {
+        let interval_ms = (interval_sec as i64) * 1000;
+        return Some(match row.and_then(|r| r.last_attempt_at) {
+            Some(last) => (last + interval_ms).max(now),
+            None => now,
+        });
+    }
+    def.cron.as_ref().and_then(|c| next_fire_ms(c, now))
+}
+
+struct EngineScriptHost {
+    engine: Arc<SentinelEngine>,
+}
+
+#[async_trait]
+impl ScriptHost for EngineScriptHost {
+    async fn create_session(&self, req: ScriptCreateSession) -> Result<SessionSummary> {
+        self.engine
+            .agents
+            .create_session(
+                None,
+                req.agent,
+                req.cwd,
+                req.title,
+                req.mode,
+                req.model,
+                req.effort,
+                None,
+                None,
+                false,
+            )
+            .await
+    }
+
+    async fn send_prompt(&self, session_id: &str, text: String) -> Result<()> {
+        let _ = self
+            .engine
+            .agents
+            .send_prompt(session_id, text, Vec::new(), Vec::new(), PromptSource::Routine)
+            .await?;
+        Ok(())
+    }
+
+    async fn get_session(&self, session_id: &str) -> Result<Option<SessionSummary>> {
+        Ok(self
+            .engine
+            .agents
+            .get_session(session_id)
+            .await
+            .map(|d| d.session))
+    }
+
+    async fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
+        Ok(self.engine.agents.list_sessions().await)
+    }
+
+    async fn watch_pr(&self, req: WatchPrRequest) -> Result<WatchPrResult> {
+        let mut results = self.engine.watch_prs(req).await;
+        results
+            .pop()
+            .ok_or_else(|| anyhow::anyhow!("watch_pr returned no result"))
+    }
+
+    async fn unwatch_pr(&self, pr_id: &str) -> Result<bool> {
+        let removed = self.engine.store.delete_pr(pr_id)?;
+        if removed {
+            let _ = self.engine.events.send(DaemonEvent::PrsChanged);
+        }
+        Ok(removed)
+    }
+
+    async fn list_prs(&self) -> Result<Vec<PrListEntry>> {
+        self.engine.store.list_prs()
+    }
+
+    async fn notify(
+        &self,
+        event: String,
+        title: String,
+        body: String,
+        session_id: Option<String>,
+        url: Option<String>,
+        link: Option<String>,
+    ) {
+        if url.is_some() {
+            let _ = self.engine.events.send(DaemonEvent::Notification {
+                event,
+                title,
+                body,
+                session_id,
+                url,
+                link,
+            });
+        } else {
+            emit_notification(&self.engine.events, &event, title, body, session_id, link);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::AcpRuntimeManager;
+
+    #[tokio::test]
+    async fn routine_emitted_event_triggers_subscribed_routine() {
+        let home =
+            std::env::temp_dir().join(format!("sentinel-engine-ev-{}", uuid::Uuid::new_v4()));
+        let routines_dir = home.join("routines");
+        std::fs::create_dir_all(routines_dir.join("detector")).unwrap();
+        std::fs::create_dir_all(routines_dir.join("responder")).unwrap();
+
+        std::fs::write(
+            routines_dir.join("detector/routine.toml"),
+            r#"
+name = "Incident Detector"
+interval_sec = 60
+
+[emits]
+"incident.detected" = { description = "Triggered when a new alert fires" }
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            routines_dir.join("detector/routine.ts"),
+            r#"
+export async function onRun(_ctx: any) {
+  console.log("detecting");
+  await sentinel.emit("incident.detected", { id: "INC-99", severity: "critical" });
+}
+"#,
+        )
+        .unwrap();
+
+        std::fs::write(
+            routines_dir.join("responder/routine.toml"),
+            r#"
+name = "Incident Responder"
+events = ["incident.detected"]
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            routines_dir.join("responder/routine.ts"),
+            r#"
+export async function onEvent(event: any, ctx: any) {
+  console.log("received", event.type, event.payload.id);
+  await ctx.kv.set("last_incident", event.payload.id);
+  await ctx.items.upsert({
+    key: event.payload.id,
+    title: "Severity: " + event.payload.severity,
+    status: "investigating",
+  });
+}
+"#,
+        )
+        .unwrap();
+
+        let store = Store::open_in_memory().unwrap();
+        let config = Arc::new(RwLock::new(SentinelConfig::default()));
+        let config_error = Arc::new(RwLock::new(None));
+        let (events_tx, _) = broadcast::channel(64);
+        let agents: Arc<dyn AgentRuntime> = Arc::new(AcpRuntimeManager::new(
+            store.clone(),
+            Arc::clone(&config),
+            events_tx.clone(),
+        ));
+        let engine = Arc::new(SentinelEngine::new(
+            home.clone(),
+            store.clone(),
+            config,
+            config_error,
+            agents,
+            events_tx,
+        ));
+
+        let res = engine.run_routine("detector", true, None, "manual").await;
+        assert!(res.ok, "detector failed: {:?}", res.error);
+        assert_eq!(res.emitted_events, vec!["incident.detected"]);
+
+        // Responder should have been invoked via onEvent and persisted KV + item + run logs!
+        assert_eq!(
+            store.kv_get("responder", "last_incident").unwrap(),
+            Some(serde_json::json!("INC-99"))
+        );
+        let item = store
+            .get_routine_item("responder", "INC-99")
+            .unwrap()
+            .expect("responder recorded item");
+        assert_eq!(item.status, "investigating");
+        let runs = store.routine_runs("responder").unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].trigger, "event:incident.detected");
+        assert!(runs[0].logs.iter().any(|l| l.contains("INC-99")));
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

@@ -24,11 +24,11 @@ import list from "@phosphor-icons/core/assets/regular/list.svg?raw";
 import magnifyingGlass from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
 import play from "@phosphor-icons/core/assets/regular/play.svg?raw";
 import plus from "@phosphor-icons/core/assets/regular/plus.svg?raw";
+import puzzlePiece from "@phosphor-icons/core/assets/regular/puzzle-piece.svg?raw";
 import question from "@phosphor-icons/core/assets/regular/question.svg?raw";
 import robot from "@phosphor-icons/core/assets/regular/robot.svg?raw";
 import sealCheck from "@phosphor-icons/core/assets/regular/seal-check.svg?raw";
 import terminalWindow from "@phosphor-icons/core/assets/regular/terminal-window.svg?raw";
-import ticket from "@phosphor-icons/core/assets/regular/ticket.svg?raw";
 import trash from "@phosphor-icons/core/assets/regular/trash.svg?raw";
 import wrench from "@phosphor-icons/core/assets/regular/wrench.svg?raw";
 import x from "@phosphor-icons/core/assets/regular/x.svg?raw";
@@ -61,11 +61,11 @@ const ICONS = {
   "magnifying-glass": magnifyingGlass,
   play,
   plus,
+  "puzzle-piece": puzzlePiece,
   question,
   robot,
   "seal-check": sealCheck,
   "terminal-window": terminalWindow,
-  ticket,
   trash,
   wrench,
   x,

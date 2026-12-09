@@ -25,7 +25,7 @@ export function SessionsView() {
 
   const firstId = createMemo(() =>
     firstSessionId(
-      groupSessions({ sessions: daemon.state.sessions, links: linksBySession(daemon.state.prs, daemon.state.tickets) }),
+      groupSessions({ sessions: daemon.state.sessions, links: linksBySession(daemon.state.prs, daemon.state.routines) }),
     ),
   );
 

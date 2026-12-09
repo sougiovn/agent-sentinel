@@ -22,7 +22,6 @@ import { settingsShellView } from "./settings/view";
 import { useTerminalPaletteCommands } from "./terminal/commands";
 import { useTerminalDrawer } from "./terminal/controller";
 import { TerminalDrawer } from "./terminal/TerminalDrawer";
-import { ticketsShellView } from "./tickets/view";
 
 export interface SentinelUiProps {
   platform: Platform;
@@ -41,7 +40,6 @@ export function sentinelShellViews(): ShellView[] {
     sessionsShellView(),
     approvalsShellView(),
     prsShellView(),
-    ticketsShellView(),
     routinesShellView(),
     reposShellView(),
     settingsShellView(),

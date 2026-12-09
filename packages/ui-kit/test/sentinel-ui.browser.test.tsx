@@ -8,7 +8,7 @@ import { TerminalEngineContext } from "../src/features/terminal/engine";
 import { FakeWebSocket, fakePlatform } from "./fake-daemon";
 import { room, session, terminal } from "./fixtures";
 import { fakeEngines, file, fileDetail, summary } from "./helpers-diff-terminal";
-import { prEntry, repoEntry, routineEntry, ticketRow, workFetch, worktree, type WorkRequest } from "./helpers-work";
+import { prEntry, repoEntry, routineEntry, workFetch, worktree, type WorkRequest } from "./helpers-work";
 
 // The whole app as both apps mount it, against one fake daemon. Runs once per viewport.
 const wide = () => window.innerWidth >= 1024;
@@ -55,7 +55,6 @@ function mount() {
     {
       sessions: SESSIONS,
       prs: [prEntry("acme/api#7", { session_id: "s1" })],
-      tickets: [ticketRow("PROJ-1")],
       routines: [routineEntry("nightly")],
       repoView: { roots: ["/work"], repos: [repoEntry("/work/alpha", [worktree("/work/alpha", { main: true })])] },
       handle: (req) => {
@@ -119,7 +118,6 @@ const VIEW_MARKERS: Array<[string, string]> = [
   ["sessions", '[data-session-id="s1"]'],
   ["approvals", '[data-view-root="approvals"]'],
   ["prs", '[data-view-root="prs"]'],
-  ["tickets", '[data-view-root="tickets"]'],
   ["routines", '[data-view-root="routines"]'],
   ["repos", '[data-view-root="repos"]'],
   ["settings", "[data-settings-view]"],

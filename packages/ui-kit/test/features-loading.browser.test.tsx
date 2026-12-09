@@ -16,7 +16,6 @@ function holdBack(path: string) {
 const CASES = [
   { name: "sessions", hash: undefined, path: "/api/sessions", label: "Loading sessions", empty: "No active sessions" },
   { name: "PRs", hash: "#/prs", path: "/api/prs", label: "Loading pull requests", empty: "No pull requests are watched" },
-  { name: "tickets", hash: "#/tickets", path: "/api/tickets", label: "Loading tickets", empty: "No tickets here" },
   { name: "routines", hash: "#/routines", path: "/api/routines", label: "Loading routines", empty: "No routines in" },
   { name: "repos", hash: "#/repos", path: "/api/repos", label: "Loading repos", empty: "No git repositories found" },
 ];
@@ -36,13 +35,13 @@ describe("loading state", () => {
     });
   }
 
-  test("a deep-linked ticket waits for the snapshot before saying it is not tracked", async () => {
-    const held = holdBack("/api/tickets");
-    h.mount({ handle: held.handle }, { hash: "#/tickets/API-1" });
-    await find('[data-ticket-detail="API-1"] [data-list-skeleton]');
-    expect(document.body.textContent).not.toContain("no longer tracked");
+  test("a deep-linked routine waits for the snapshot before saying it no longer exists", async () => {
+    const held = holdBack("/api/routines");
+    h.mount({ handle: held.handle }, { hash: "#/routines/missing-routine" });
+    await find('[data-routine-detail="missing-routine"] [data-list-skeleton]');
+    expect(document.body.textContent).not.toContain("no longer exists");
 
     held.release();
-    await expect.poll(() => document.body.textContent).toContain("This ticket is no longer tracked.");
+    await expect.poll(() => document.body.textContent).toContain("This routine no longer exists.");
   });
 });

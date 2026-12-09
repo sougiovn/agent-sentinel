@@ -1,4 +1,4 @@
-import type { PrListEntry, RoomSummary, SessionSummary, TicketRow } from "../../daemon/generated/protocol";
+import type { PrListEntry, RoomSummary, RoutineItemRow, RoutineListEntry, SessionSummary } from "../../daemon/generated/protocol";
 import { folderName } from "../../lib/format";
 
 export type SessionListItem =
@@ -19,28 +19,40 @@ export interface GroupedSessions {
 
 export interface SessionLinks {
   prs: Map<string, PrListEntry[]>;
-  tickets: Map<string, TicketRow[]>;
+  items: Map<string, RoutineItemRow[]>;
 }
 
-export function linksBySession(prs: PrListEntry[], tickets: TicketRow[]): SessionLinks {
-  const byId = <T extends { session_id: string }>(rows: T[]) => {
-    const map = new Map<string, T[]>();
-    for (const row of rows) {
-      const list = map.get(row.session_id);
-      if (list) list.push(row);
-      else map.set(row.session_id, [row]);
-    }
-    return map;
-  };
-  return { prs: byId(prs), tickets: byId(tickets) };
+export function linksBySession(
+  prs: PrListEntry[],
+  routinesOrItems: Array<RoutineListEntry | RoutineItemRow> = [],
+): SessionLinks {
+  const prsMap = new Map<string, PrListEntry[]>();
+  for (const row of prs) {
+    const list = prsMap.get(row.session_id);
+    if (list) list.push(row);
+    else prsMap.set(row.session_id, [row]);
+  }
+  const itemsMap = new Map<string, RoutineItemRow[]>();
+  const flatItems: RoutineItemRow[] = [];
+  for (const entry of routinesOrItems) {
+    if ("items" in entry) flatItems.push(...entry.items);
+    else flatItems.push(entry);
+  }
+  for (const item of flatItems) {
+    if (!item.session_id || item.dismissed) continue;
+    const list = itemsMap.get(item.session_id);
+    if (list) list.push(item);
+    else itemsMap.set(item.session_id, [item]);
+  }
+  return { prs: prsMap, items: itemsMap };
 }
 
-/** Exited, or its work is over: every linked ticket is done and no watched PR is left. */
+/** Exited, or its work is over: every linked routine item is done and no watched PR is left. */
 export function isSessionDone(session: SessionSummary, links: SessionLinks): boolean {
   if (session.status === "exited") return true;
   if ((links.prs.get(session.id) ?? []).length > 0) return false;
-  const tickets = links.tickets.get(session.id) ?? [];
-  return tickets.length > 0 && tickets.every((t) => t.last_status.toLowerCase() === "done");
+  const items = links.items.get(session.id) ?? [];
+  return items.length > 0 && items.every((i) => i.status.toLowerCase() === "done");
 }
 
 export function sessionMatches(session: SessionSummary, query: string): boolean {
