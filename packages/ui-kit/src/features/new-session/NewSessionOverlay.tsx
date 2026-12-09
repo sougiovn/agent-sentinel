@@ -44,10 +44,10 @@ const choiceCls = (active: boolean) =>
     active ? "border-primary bg-accent text-foreground" : "border-border bg-background text-muted-foreground hover:bg-muted",
   ].join(" ");
 
-/** One compact quick-start in the New Session dialog. */
+/** One quick-start card in the New Session dialog. */
 const pillCls = (active: boolean) =>
   [
-    "flex h-9 shrink-0 cursor-pointer touch-manipulation items-center gap-2 whitespace-nowrap rounded-full border px-3 text-xs transition-colors pointer-coarse:h-10",
+    "flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs transition-colors pointer-coarse:py-3",
     active ? "border-primary bg-accent text-foreground" : "border-border bg-background text-muted-foreground hover:bg-muted",
   ].join(" ");
 
@@ -312,7 +312,7 @@ export function NewSessionOverlay() {
   });
 
   // The session and room lists can land after the dialog opens; keep the last-used values in
-  // sync so the pill always starts what it shows.
+  // sync so the card always starts what it shows.
   createEffect(lastUsed, (values) => {
     if (startChoice().kind !== "last" || !values) return;
     applyValues(values);
@@ -492,7 +492,7 @@ export function NewSessionOverlay() {
         <Show when={showStartPills()}>
           <div>
             <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Start from</label>
-            <div data-start-presets="" class="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible">
+            <div data-start-presets="" class="flex flex-col gap-1.5">
               <Show when={lastUsed()} keyed>
                 {(values) => (
                   <button
@@ -504,14 +504,16 @@ export function NewSessionOverlay() {
                     class={pillCls(selectedLast())}
                   >
                     <AgentIcon agent={values.agent} class="h-4 w-4" />
-                    <span class="font-semibold text-foreground">Last used</span>
-                    <span class="text-[11px]">{presetSummary(values)}</span>
+                    <span class="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                      <span class="max-w-full truncate text-xs font-semibold text-foreground">Last used</span>
+                      <span class="max-w-full text-[11px] text-muted-foreground">{presetSummary(values)}</span>
+                    </span>
                   </button>
                 )}
               </Show>
               <For each={savedPresets()}>
                 {(preset) => (
-                  <div class="relative shrink-0">
+                  <div class="relative w-full">
                     <button
                       type="button"
                       data-preset={preset.id}
@@ -521,8 +523,10 @@ export function NewSessionOverlay() {
                       class={[pillCls(selectedPresetId() === preset.id), selectedPresetId() === preset.id ? "pr-8" : ""].join(" ")}
                     >
                       <AgentIcon agent={preset.agent} class="h-4 w-4" />
-                      <span class="font-semibold text-foreground">{preset.name}</span>
-                      <span class="text-[11px]">{presetSummary(preset)}</span>
+                      <span class="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                        <span class="max-w-full truncate text-xs font-semibold text-foreground">{preset.name}</span>
+                        <span class="max-w-full text-[11px] text-muted-foreground">{presetSummary(preset)}</span>
+                      </span>
                     </button>
                     <Show when={selectedPresetId() === preset.id}>
                       <button
@@ -531,7 +535,7 @@ export function NewSessionOverlay() {
                         aria-label={`Remove preset ${preset.name}`}
                         disabled={presetBusy()}
                         onClick={() => void removePreset(preset)}
-                        class="absolute right-1 top-1/2 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground disabled:opacity-50"
+                        class="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-background hover:text-foreground disabled:opacity-50"
                       >
                         <PhosphorIcon name="x" class="h-3 w-3" />
                       </button>
@@ -547,8 +551,10 @@ export function NewSessionOverlay() {
                 class={pillCls(editingCustom())}
               >
                 <PhosphorIcon name="wrench" class="h-4 w-4" />
-                <span class="font-semibold text-foreground">Custom</span>
-                <span class="text-[11px]">agent, model, effort, mode</span>
+                <span class="flex min-w-0 flex-1 flex-col items-start gap-0.5">
+                  <span class="max-w-full truncate text-xs font-semibold text-foreground">Custom</span>
+                  <span class="max-w-full text-[11px] text-muted-foreground">agent, model, effort, mode</span>
+                </span>
               </button>
             </div>
           </div>
