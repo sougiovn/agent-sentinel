@@ -150,6 +150,9 @@ function LoadedSessionChat(props: {
   let headerEl: HTMLElement | undefined;
   let lastClientHeight = 0;
   let cancelDrawerSwipe: (() => void) | undefined;
+  // Last id seen while mounted: reading `props.session` in cleanup would read the parent
+  // <Show>'s accessor after it has been disposed.
+  let lastSessionId = "";
 
   const session = () => props.session;
   const model = sessionModel(session);
@@ -186,10 +189,12 @@ function LoadedSessionChat(props: {
 
   createEffect(segment, (seg) => void props.onSegmentChange?.(seg));
   createEffect(segment, (seg) => {
-    setVisibleChatSession(seg === "chat" ? session().id : null);
+    const id = session().id;
+    lastSessionId = id;
+    setVisibleChatSession(seg === "chat" ? id : null);
   });
   onCleanup(() => {
-    if (visibleChatSession() === session().id) setVisibleChatSession(null);
+    if (visibleChatSession() === lastSessionId) setVisibleChatSession(null);
   });
 
   function scrollToBottom(smooth = true) {
