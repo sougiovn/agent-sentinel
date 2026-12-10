@@ -6,16 +6,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
-    CreateElicitationResponse, ElicitationAcceptAction, ElicitationAction as AcpElicitationAction,
-    ElicitationCapabilities, ElicitationContentValue, ElicitationFormCapabilities, ElicitationMode,
-    ElicitationSchema, ElicitationScope, ImageContent, InitializeRequest, ListSessionsRequest,
-    LoadSessionRequest, Meta, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-    SessionConfigKind, SessionConfigOption as AcpConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, SessionId as AcpSessionId, SessionInfo as AcpSessionInfo,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest as AcpSetConfigOptionRequest,
-    TextContent, Usage as AcpUsage, UsageUpdate,
+    AvailableCommand, AvailableCommandInput, CancelNotification, ClientCapabilities, ContentBlock,
+    CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
+    ElicitationAction as AcpElicitationAction, ElicitationCapabilities, ElicitationContentValue,
+    ElicitationFormCapabilities, ElicitationMode, ElicitationSchema, ElicitationScope, ImageContent,
+    InitializeRequest, ListSessionsRequest, LoadSessionRequest, Meta, NewSessionRequest,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption as AcpConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId as AcpSessionId,
+    SessionInfo as AcpSessionInfo, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest as AcpSetConfigOptionRequest, TextContent, Usage as AcpUsage,
+    UsageUpdate,
 };
 use agent_client_protocol::{AcpAgent, Agent};
 use anyhow::{Result, anyhow};
@@ -25,10 +26,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use sentinel_core::config::{SentinelConfig, agent_pref};
 use sentinel_core::db::Store;
 use sentinel_protocol::{
-    AgentAvailability, AgentKind, DaemonEvent, DeltaKind, ElicitationAction, PendingApproval,
-    PendingElicitation, PermissionOptionDto, PromptFile, PromptImage, PromptSource, QueuedPrompt,
-    RuntimeKind, SendPromptResult, SessionConfigChoice, SessionConfigOptionInfo, SessionDetail,
-    SessionStatus, SessionSummary, SessionTodos, SessionUsage, TimelineItem, TitleSource,
+    AgentAvailability, AgentCommandInfo, AgentKind, DaemonEvent, DeltaKind, ElicitationAction,
+    PendingApproval, PendingElicitation, PermissionOptionDto, PromptFile, PromptImage, PromptSource,
+    QueuedPrompt, RuntimeKind, SendPromptResult, SessionConfigChoice, SessionConfigOptionInfo,
+    SessionDetail, SessionStatus, SessionSummary, SessionTodos, SessionUsage, TimelineItem,
+    TitleSource,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -178,6 +180,8 @@ struct PooledAcpAgent {
     supports_load_session: bool,
     supports_list_sessions: bool,
     routes: Arc<RwLock<HashMap<String, RoutedSession>>>,
+    /// Commands that arrived before `session/new` returned and the route existed.
+    pending_commands: Arc<Mutex<HashMap<String, Vec<AgentCommandInfo>>>>,
 }
 
 /// Multiplexes multiple ACP sessions (including multi-bot Room members) over one shared
@@ -217,6 +221,9 @@ impl AcpProcessPool {
         let notif_routes = Arc::clone(&routes);
         let notif_store = store.clone();
         let notif_events = events.clone();
+        let pending_commands: Arc<Mutex<HashMap<String, Vec<AgentCommandInfo>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let notif_pending = Arc::clone(&pending_commands);
 
         let perm_routes = Arc::clone(&routes);
         let perm_store = store.clone();
@@ -248,6 +255,15 @@ impl AcpProcessPool {
                                 &notif_events,
                             )
                             .await;
+                        } else if let SessionUpdate::AvailableCommandsUpdate(upd) =
+                            notification.update
+                        {
+                            // `session/new` responses and their follow-up notifications race:
+                            // keep the first command list until the route exists.
+                            notif_pending.lock().await.insert(
+                                native_id.to_string(),
+                                convert_available_commands(upd.available_commands),
+                            );
                         }
                         Ok(())
                     },
@@ -347,6 +363,7 @@ impl AcpProcessPool {
                         supports_load_session,
                         supports_list_sessions,
                         routes: init_routes,
+                        pending_commands,
                     });
                     if let Some(tx) = ready_tx.lock().await.take() {
                         let _ = tx.send(Ok(pooled));
@@ -685,6 +702,7 @@ impl AgentRuntime for AcpRuntimeManager {
             queued_prompts: 0,
             usage: None,
             config_options: Vec::new(),
+            available_commands: Vec::new(),
         };
 
         self.spawn_worker(summary.clone(), Vec::new()).await?;
@@ -795,6 +813,22 @@ impl AgentRuntime for AcpRuntimeManager {
             queued_prompts: Vec::new(),
             todos,
         })
+    }
+
+    async fn refresh_commands(&self, id: &str) -> Result<SessionSummary> {
+        let (state, _tx) = self.ensure_worker(id).await?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let summary = state.lock().await.summary.clone();
+            let starting = summary.status == SessionStatus::Starting;
+            if !starting
+                || !summary.available_commands.is_empty()
+                || tokio::time::Instant::now() >= deadline
+            {
+                return Ok(summary);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     async fn send_prompt(
@@ -1678,6 +1712,16 @@ async fn run_acp_session(
                 .await
                 .insert(native_str.clone(), routed_entry);
             info!(session = %conn_sid, native = %native_str, "ACP session created");
+            if let Some(commands) = pooled.pending_commands.lock().await.remove(&native_str) {
+                apply_available_commands(
+                    &conn_sid,
+                    commands,
+                    &conn_state,
+                    &conn_store,
+                    &conn_events,
+                )
+                .await;
+            }
             let opts =
                 convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
             (sid, opts)
@@ -2707,6 +2751,16 @@ async fn handle_session_update(
             let _ = store.set_session_mode(session_id, updated.mode.as_deref());
             let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
         }
+        SessionUpdate::AvailableCommandsUpdate(upd) => {
+            apply_available_commands(
+                session_id,
+                convert_available_commands(upd.available_commands),
+                state,
+                store,
+                events,
+            )
+            .await;
+        }
         // The agent names its session (Claude Code from the first prompt, Codex its thread name,
         // also on `session/load`). A null title clears nothing: the current one stays.
         SessionUpdate::SessionInfoUpdate(info) => {
@@ -2858,6 +2912,39 @@ fn config_category_str(cat: &SessionConfigOptionCategory) -> String {
         SessionConfigOptionCategory::Other(s) => s.clone(),
         other => format!("{other:?}").to_lowercase(),
     }
+}
+
+/// ACP advertises skills as ordinary commands, so the list contains both.
+fn convert_available_commands(commands: Vec<AvailableCommand>) -> Vec<AgentCommandInfo> {
+    commands
+        .into_iter()
+        .map(|cmd| AgentCommandInfo {
+            name: cmd.name,
+            description: cmd.description,
+            input_hint: cmd.input.and_then(|input| match input {
+                AvailableCommandInput::Unstructured(text) => Some(text.hint),
+                _ => None,
+            }),
+        })
+        .collect()
+}
+
+async fn apply_available_commands(
+    session_id: &str,
+    commands: Vec<AgentCommandInfo>,
+    state: &Arc<Mutex<SessionState>>,
+    store: &Store,
+    events: &broadcast::Sender<DaemonEvent>,
+) {
+    let ts = now_ms();
+    let updated = {
+        let mut st = state.lock().await;
+        st.summary.available_commands = commands.clone();
+        st.summary.updated_at_ms = ts;
+        st.summary.clone()
+    };
+    let _ = store.update_session_available_commands(session_id, &commands, ts);
+    let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
 }
 
 fn convert_acp_config_options(opts: &[AcpConfigOption]) -> Vec<SessionConfigOptionInfo> {
@@ -3194,6 +3281,77 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
+    #[tokio::test]
+    async fn stores_the_available_commands_the_agent_advertises() {
+        use agent_client_protocol::v1::schema::{
+            AvailableCommand, AvailableCommandsUpdate, UnstructuredCommandInput,
+        };
+
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_session_titled(
+                "s1",
+                AgentKind::Agy,
+                RuntimeKind::Acp,
+                "/tmp",
+                Some("Commands"),
+                TitleSource::Explicit,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                1,
+            )
+            .unwrap();
+        let state = Arc::new(Mutex::new(SessionState {
+            summary: store.get_session("s1").unwrap().unwrap(),
+            timeline: Vec::new(),
+            approvals: HashMap::new(),
+            elicitations: HashMap::new(),
+            prompt_queue: VecDeque::new(),
+            turn_active: false,
+            replaying_load: false,
+            active_message_id: None,
+            active_thought_id: None,
+            todos: Default::default(),
+        }));
+        let (events, mut rx) = broadcast::channel(8);
+
+        let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
+            AvailableCommand::new("review", "Review changes").input(
+                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new("branch or PR")),
+            ),
+            AvailableCommand::new("grill-me", "Interview me about the plan"),
+        ]));
+        handle_session_update("s1", update, &state, &store, &events).await;
+
+        let expected = vec![
+            AgentCommandInfo {
+                name: "review".into(),
+                description: "Review changes".into(),
+                input_hint: Some("branch or PR".into()),
+            },
+            AgentCommandInfo {
+                name: "grill-me".into(),
+                description: "Interview me about the plan".into(),
+                input_hint: None,
+            },
+        ];
+        assert_eq!(state.lock().await.summary.available_commands, expected);
+        assert_eq!(
+            store.get_session("s1").unwrap().unwrap().available_commands,
+            expected
+        );
+        match rx.try_recv().unwrap() {
+            DaemonEvent::SessionUpdated { session } => {
+                assert_eq!(session.available_commands, expected)
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+
     #[test]
     fn converts_and_applies_acp_config_options() {
         use agent_client_protocol::v1::schema::{
@@ -3272,6 +3430,7 @@ mod tests {
             queued_prompts: 0,
             usage: None,
             config_options: Vec::new(),
+            available_commands: Vec::new(),
         };
         apply_config_options_to_summary(&mut summary, converted);
         assert_eq!(summary.model.as_deref(), Some("Gemini 4 Neon"));

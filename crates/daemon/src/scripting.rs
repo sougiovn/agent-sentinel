@@ -740,6 +740,7 @@ mod tests {
                 queued_prompts: 0,
                 usage: None,
                 config_options: Vec::new(),
+                available_commands: Vec::new(),
             };
             list.push(s.clone());
             Ok(s)

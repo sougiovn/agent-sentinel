@@ -202,6 +202,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/sessions/{id}/pause", post(pause_session))
         .route("/api/sessions/{id}/config", post(set_session_config_option))
         .route(
+            "/api/sessions/{id}/commands/refresh",
+            post(refresh_session_commands),
+        )
+        .route(
             "/api/sessions/{id}/cleanup-worktree",
             post(cleanup_session_worktree),
         )
@@ -729,6 +733,27 @@ async fn set_session_config_option(
         Ok(summary) => Json(summary).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// Starts a restored session's worker so its agent can announce slash commands. Bounded, so a
+/// silent agent doesn't hold the composer's menu open forever.
+async fn refresh_session_commands(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.agents.refresh_commands(&id).await {
+        Ok(summary) => Json(summary).into_response(),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),

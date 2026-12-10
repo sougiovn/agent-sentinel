@@ -4,14 +4,17 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { PromptFileChip } from "../../components/PromptFileChips";
 import { SentinelIcon } from "../../components/SentinelIcon";
 import { useDaemon } from "../../daemon/context";
-import type { QueuedPrompt, SessionSummary } from "../../daemon/generated/protocol";
+import type { AgentCommandInfo, QueuedPrompt, SessionSummary } from "../../daemon/generated/protocol";
+import { upsertSession } from "../../daemon/state";
 import { useComposerAttachments } from "../../hooks/useComposerAttachments";
 import { useHotkeys } from "../../hooks/useHotkeys";
 import { ATTACH_ACCEPT, MAX_PENDING_FILES, MAX_PENDING_IMAGES } from "../../lib/attachments";
 import { promptImageDataUrl } from "../../lib/image";
+import { applySlashCommand, filterSlashCommands, findSlashCommandToken } from "../../lib/slash-commands";
 import { sentinelPromptLabel } from "../../lib/timeline";
 import { ComposerControls } from "./ComposerControls";
 import type { sessionModel } from "./SessionInfo";
+import { SlashCommandMenu } from "./SlashCommandMenu";
 import type { SessionControls } from "./useSessionControls";
 
 function message(err: unknown): string {
@@ -40,6 +43,12 @@ export function Composer(props: {
   const [queueBusy, setQueueBusy] = createSignal(false);
   const [textareaFocused, setTextareaFocused] = createSignal(false);
   const [selectOpen, setSelectOpen] = createSignal(false);
+  const [cursor, setCursor] = createSignal(0);
+  const [commandActive, setCommandActive] = createSignal(0);
+  const [commandDismissed, setCommandDismissed] = createSignal(false);
+  const [commandsLoading, setCommandsLoading] = createSignal(false);
+  const [commandsFailed, setCommandsFailed] = createSignal(false);
+  let commandsRequestedFor = "";
   let textareaEl: HTMLTextAreaElement | undefined;
   let fileInputEl: HTMLInputElement | undefined;
 
@@ -51,11 +60,45 @@ export function Composer(props: {
   );
   // The one-line capsule stays collapsed until there is something to send or a select is open.
   const expanded = createMemo(() => hasDraft() || selectOpen());
+  const commandToken = createMemo(() => findSlashCommandToken(text(), cursor()));
+  const commandMatches = createMemo(() =>
+    filterSlashCommands(props.session.available_commands ?? [], commandToken()?.query ?? ""),
+  );
+  const commandMenuOpen = createMemo(() => commandToken() !== null && !commandDismissed());
   // Stop takes the button only while the turn runs and the user is not composing:
   // focusing the box or having a draft brings the arrow back (the prompt queues).
   const showStop = createMemo(
     () => canStop() && !textareaFocused() && !hasDraft() && !sending(),
   );
+
+  createEffect(
+    () => commandToken()?.query,
+    () => {
+      setCommandActive(0);
+      setCommandDismissed(false);
+    },
+  );
+  createEffect(
+    () => commandMatches().length,
+    (len) => {
+      if (commandActive() >= len) setCommandActive(Math.max(0, len - 1));
+    },
+  );
+  // A session restored without a worker has no commands yet: start it when the user asks for
+  // the `/` list, rather than spawning agents just for opening a chat.
+  createEffect(commandMenuOpen, (open) => {
+    if (!open) return;
+    if ((props.session.available_commands?.length ?? 0) > 0) return;
+    if (commandsRequestedFor === sessionId()) return;
+    commandsRequestedFor = sessionId();
+    setCommandsLoading(true);
+    setCommandsFailed(false);
+    void daemon.api
+      .refreshSessionCommands(sessionId())
+      .then((updated) => daemon.update((d) => upsertSession(d, updated)))
+      .catch(() => setCommandsFailed(true))
+      .finally(() => setCommandsLoading(false));
+  });
 
   function autoResize() {
     if (!textareaEl) return;
@@ -70,6 +113,51 @@ export function Composer(props: {
       queueMicrotask(autoResize);
     },
   );
+
+  function focusAt(pos: number) {
+    queueMicrotask(() => {
+      if (!textareaEl) return;
+      textareaEl.value = text();
+      autoResize();
+      textareaEl.focus();
+      textareaEl.setSelectionRange(pos, pos);
+    });
+  }
+
+  const syncCursor = (el: HTMLTextAreaElement) => setCursor(el.selectionStart ?? el.value.length);
+
+  // Selecting only inserts the command; the user adds arguments and sends it themselves.
+  function pickCommand(command: AgentCommandInfo) {
+    const token = commandToken();
+    if (!token) return;
+    const applied = applySlashCommand(text(), token, command.name);
+    setText(applied.text);
+    setCursor(applied.cursorPos);
+    setCommandDismissed(false);
+    focusAt(applied.cursorPos);
+  }
+
+  function onComposerKeyDown(e: KeyboardEvent) {
+    if (e.isComposing || !commandMenuOpen()) return;
+    const matches = commandMatches();
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (matches.length === 0) return;
+      e.preventDefault();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setCommandActive((i) => (i + step + matches.length) % matches.length);
+    } else if (
+      (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) ||
+      e.key === "Tab"
+    ) {
+      const command = matches[commandActive()];
+      if (!command) return;
+      e.preventDefault();
+      pickCommand(command);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setCommandDismissed(true);
+    }
+  }
 
   function onPaste(e: ClipboardEvent) {
     const pasted: File[] = [];
@@ -91,6 +179,8 @@ export function Composer(props: {
     if ((!body && imgs.length === 0 && fs.length === 0) || sending() || attachments.attaching()) return;
     setSending(true);
     setText("");
+    setCursor(0);
+    setCommandDismissed(false);
     attachments.clear();
     if (textareaEl) {
       textareaEl.value = "";
@@ -279,160 +369,189 @@ export function Composer(props: {
             </div>
           </Show>
 
-          <div
-            data-composer-surface=""
-            class="overflow-hidden rounded-[28px] border border-border bg-card/95 shadow-2xl backdrop-blur-sm transition-colors focus-within:border-ring/60"
-          >
-            <input
-              ref={fileInputEl}
-              type="file"
-              accept={ATTACH_ACCEPT}
-              multiple
-              data-attach-input=""
-              onChange={(e) => {
-                const input = e.currentTarget;
-                const selected = input.files ? Array.from(input.files) : [];
-                input.value = "";
-                void attachments.add(selected);
-              }}
-              class="hidden"
-            />
-
-            <Show when={attachments.images().length > 0 || attachments.files().length > 0}>
-              <div class="no-scrollbar flex items-start gap-2 overflow-x-auto px-3 pt-3">
-                <For each={attachments.images()} keyed={(img) => img.id}>
-                  {(img) => (
-                    <div class="relative shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => props.onOpenImage(img().previewUrl)}
-                        class="block h-14 w-14 cursor-pointer overflow-hidden rounded-2xl border border-border bg-background"
-                        aria-label="Preview image"
-                      >
-                        <img
-                          src={img().previewUrl}
-                          alt={img().name ?? "Attachment preview"}
-                          class="h-full w-full object-cover"
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => attachments.removeImage(img().id)}
-                        class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100 shadow-sm active:bg-zinc-700"
-                        aria-label="Remove image"
-                      >
-                        <PhosphorIcon name="x" class="h-3 w-3" />
-                      </button>
-                    </div>
-                  )}
-                </For>
-                <For each={attachments.files()}>
-                  {(file) => (
-                    <PromptFileChip
-                      file={file}
-                      onRemove={(removed) => attachments.removeFile(removed)}
-                    />
-                  )}
-                </For>
-              </div>
+          <div class="relative">
+            <Show when={commandMenuOpen()}>
+              <SlashCommandMenu
+                commands={commandMatches()}
+                query={commandToken()?.query ?? ""}
+                active={commandActive()}
+                loading={commandsLoading()}
+                failed={commandsFailed()}
+                onPick={pickCommand}
+                onHover={setCommandActive}
+              />
             </Show>
 
             <div
-              class={[
-                "grid min-w-0 items-center gap-1 px-2",
-                expanded()
-                  ? "grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_auto] pb-2"
-                  : "grid-cols-[auto_minmax(0,1fr)_auto] py-1",
-              ].join(" ")}
+              data-composer-surface=""
+              class="overflow-hidden rounded-[28px] border border-border bg-card/95 shadow-2xl backdrop-blur-sm transition-colors focus-within:border-ring/60"
             >
-              <button
-                type="button"
-                disabled={sending() || attachments.attaching()}
-                onClick={() => fileInputEl?.click()}
-                class={[
-                  "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground/80 hover:bg-accent hover:text-foreground active:bg-accent disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
-                  expanded() ? "col-start-1 row-start-2" : "col-start-1 row-start-1",
-                ].join(" ")}
-                aria-label="Attach image or text file"
-                title="Attach image or text file"
-              >
-                <Show when={!attachments.attaching()} fallback={<span class="font-mono text-xs">…</span>}>
-                  <PhosphorIcon name="plus" class="h-6 w-6" />
-                </Show>
-              </button>
-
-              <textarea
-                ref={textareaEl}
-                rows={1}
-                value={text()}
-                data-prompt-input=""
-                onFocus={() => {
-                  setTextareaFocused(true);
-                  props.onFocus?.();
+              <input
+                ref={fileInputEl}
+                type="file"
+                accept={ATTACH_ACCEPT}
+                multiple
+                data-attach-input=""
+                onChange={(e) => {
+                  const input = e.currentTarget;
+                  const selected = input.files ? Array.from(input.files) : [];
+                  input.value = "";
+                  void attachments.add(selected);
                 }}
-                onBlur={() => setTextareaFocused(false)}
-                onPaste={onPaste}
-                onInput={(e) => {
-                  setText(e.currentTarget.value);
-                  autoResize();
-                }}
-                placeholder="Message"
-                title="⌘/Ctrl+Enter to send"
-                class={[
-                  "block max-h-36 min-w-0 w-full resize-none bg-transparent text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none pointer-fine:text-[13px]",
-                  expanded()
-                    ? "col-span-3 row-start-1 px-2 pt-2 pb-0"
-                    : "col-start-2 row-start-1 px-1 py-2",
-                ].join(" ")}
+                class="hidden"
               />
 
-              <Show when={expanded()}>
-                <div class="col-start-2 row-start-2 min-w-0 overflow-hidden">
-                  <ComposerControls
-                    session={props.session}
-                    controls={props.controls}
-                    model={props.model}
-                    onSelectOpenChange={setSelectOpen}
-                  />
+              <Show when={attachments.images().length > 0 || attachments.files().length > 0}>
+                <div class="no-scrollbar flex items-start gap-2 overflow-x-auto px-3 pt-3">
+                  <For each={attachments.images()} keyed={(img) => img.id}>
+                    {(img) => (
+                      <div class="relative shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => props.onOpenImage(img().previewUrl)}
+                          class="block h-14 w-14 cursor-pointer overflow-hidden rounded-2xl border border-border bg-background"
+                          aria-label="Preview image"
+                        >
+                          <img
+                            src={img().previewUrl}
+                            alt={img().name ?? "Attachment preview"}
+                            class="h-full w-full object-cover"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => attachments.removeImage(img().id)}
+                          class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100 shadow-sm active:bg-zinc-700"
+                          aria-label="Remove image"
+                        >
+                          <PhosphorIcon name="x" class="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
+                  </For>
+                  <For each={attachments.files()}>
+                    {(file) => (
+                      <PromptFileChip
+                        file={file}
+                        onRemove={(removed) => attachments.removeFile(removed)}
+                      />
+                    )}
+                  </For>
                 </div>
               </Show>
 
-              <Show
-                when={showStop()}
-                fallback={
-                  <button
-                    type="button"
-                    disabled={sending() || attachments.attaching() || !hasDraft()}
-                    onClick={() => void send()}
-                    class={[
-                      "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-blue-500 text-zinc-950 hover:bg-blue-400 active:bg-blue-600 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
-                      expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
-                    ].join(" ")}
-                    aria-label={turnActive() ? "Queue prompt" : "Send prompt"}
-                    title={turnActive() ? "Queue prompt (⌘/Ctrl+Enter)" : "Send prompt (⌘/Ctrl+Enter)"}
-                  >
-                    <Show when={!sending()} fallback={<span class="font-mono text-xs">…</span>}>
-                      <PhosphorIcon name="arrow-up" class="h-5 w-5" />
-                    </Show>
-                  </button>
-                }
+              <div
+                class={[
+                  "grid min-w-0 items-center gap-1 px-2",
+                  expanded()
+                    ? "grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_auto] pb-2"
+                    : "grid-cols-[auto_minmax(0,1fr)_auto] py-1",
+                ].join(" ")}
               >
                 <button
                   type="button"
-                  disabled={cancelling()}
-                  onClick={() => void cancelTurn()}
+                  disabled={sending() || attachments.attaching()}
+                  onClick={() => fileInputEl?.click()}
                   class={[
-                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-zinc-950 hover:bg-white active:bg-zinc-200 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
-                    expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
+                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground/80 hover:bg-accent hover:text-foreground active:bg-accent disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                    expanded() ? "col-start-1 row-start-2" : "col-start-1 row-start-1",
                   ].join(" ")}
-                  aria-label="Stop current turn"
-                  title="Stop current turn"
+                  aria-label="Attach image or text file"
+                  title="Attach image or text file"
                 >
-                  <Show when={!cancelling()} fallback={<span class="font-mono text-xs">…</span>}>
-                    <span class="block h-3.5 w-3.5 rounded-[3px] bg-current" aria-hidden="true" />
+                  <Show when={!attachments.attaching()} fallback={<span class="font-mono text-xs">…</span>}>
+                    <PhosphorIcon name="plus" class="h-6 w-6" />
                   </Show>
                 </button>
-              </Show>
+
+                <textarea
+                  ref={textareaEl}
+                  rows={1}
+                  value={text()}
+                  data-prompt-input=""
+                  aria-autocomplete="list"
+                  aria-expanded={commandMenuOpen() ? "true" : "false"}
+                  aria-controls={commandMenuOpen() ? "slash-command-menu" : undefined}
+                  aria-activedescendant={
+                    commandMenuOpen() && commandMatches().length > 0
+                      ? `slash-command-${commandActive()}`
+                      : undefined
+                  }
+                  onFocus={() => {
+                    setTextareaFocused(true);
+                    props.onFocus?.();
+                  }}
+                  onBlur={() => setTextareaFocused(false)}
+                  onPaste={onPaste}
+                  onKeyDown={onComposerKeyDown}
+                  onKeyUp={(e) => syncCursor(e.currentTarget)}
+                  onClick={(e) => syncCursor(e.currentTarget)}
+                  onSelect={(e) => syncCursor(e.currentTarget)}
+                  onInput={(e) => {
+                    const value = e.currentTarget.value;
+                    setText(value);
+                    setCursor(e.currentTarget.selectionStart ?? value.length);
+                    setCommandDismissed(false);
+                    autoResize();
+                  }}
+                  placeholder="Message"
+                  title="⌘/Ctrl+Enter to send"
+                  class={[
+                    "block max-h-36 min-w-0 w-full resize-none bg-transparent text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none pointer-fine:text-[13px]",
+                    expanded()
+                      ? "col-span-3 row-start-1 px-2 pt-2 pb-0"
+                      : "col-start-2 row-start-1 px-1 py-2",
+                  ].join(" ")}
+                />
+
+                <Show when={expanded()}>
+                  <div class="col-start-2 row-start-2 min-w-0 overflow-hidden">
+                    <ComposerControls
+                      session={props.session}
+                      controls={props.controls}
+                      model={props.model}
+                      onSelectOpenChange={setSelectOpen}
+                    />
+                  </div>
+                </Show>
+
+                <Show
+                  when={showStop()}
+                  fallback={
+                    <button
+                      type="button"
+                      disabled={sending() || attachments.attaching() || !hasDraft()}
+                      onClick={() => void send()}
+                      class={[
+                        "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-blue-500 text-zinc-950 hover:bg-blue-400 active:bg-blue-600 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                        expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
+                      ].join(" ")}
+                      aria-label={turnActive() ? "Queue prompt" : "Send prompt"}
+                      title={turnActive() ? "Queue prompt (⌘/Ctrl+Enter)" : "Send prompt (⌘/Ctrl+Enter)"}
+                    >
+                      <Show when={!sending()} fallback={<span class="font-mono text-xs">…</span>}>
+                        <PhosphorIcon name="arrow-up" class="h-5 w-5" />
+                      </Show>
+                    </button>
+                  }
+                >
+                  <button
+                    type="button"
+                    disabled={cancelling()}
+                    onClick={() => void cancelTurn()}
+                    class={[
+                      "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-zinc-950 hover:bg-white active:bg-zinc-200 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                      expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
+                    ].join(" ")}
+                    aria-label="Stop current turn"
+                    title="Stop current turn"
+                  >
+                    <Show when={!cancelling()} fallback={<span class="font-mono text-xs">…</span>}>
+                      <span class="block h-3.5 w-3.5 rounded-[3px] bg-current" aria-hidden="true" />
+                    </Show>
+                  </button>
+                </Show>
+              </div>
             </div>
           </div>
         </div>

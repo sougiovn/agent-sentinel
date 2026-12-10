@@ -1743,6 +1743,12 @@ mod tests {
             Vec::new()
         }
 
+        async fn refresh_commands(&self, id: &str) -> Result<SessionSummary> {
+            self.store
+                .get_session(id)?
+                .ok_or_else(|| anyhow!("session not found"))
+        }
+
         async fn list_all_elicitations(&self) -> Vec<PendingElicitation> {
             Vec::new()
         }

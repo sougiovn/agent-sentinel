@@ -210,6 +210,7 @@ Every agent session runs through the Agent Client Protocol: Sentinel starts an A
 - `agents.<agent>.acpCommand` (an argument list, e.g. `["/opt/bin/claude-agent-acp", "--debug"]`) replaces the default. The adapter command is resolved when a session's worker starts.
 - **One process per adapter:** sessions with the same agent and command share one adapter process, multiplexed by ACP session id. This keeps rooms with several bots of the same agent cheap. If the process exits, its sessions go back to idle and the next prompt starts a new one.
 - Sentinel reads the adapter's capabilities on `initialize`: whether it accepts images in prompts, whether it supports `session/load`, and whether it can list sessions (`session/list`, used for OpenCode titles).
+- **Slash commands:** agents advertise their own commands through ACP `available_commands_update`; skills are ordinary commands in ACP, so they arrive the same way. Sentinel keeps the latest list per session (`available_commands`, persisted in `sessions.available_commands_json`), so it survives restarts, and lists it in the composer's `/` menu. Commands that arrive before `session/new` returns are buffered until the session is routed. `POST /api/sessions/{id}/commands/refresh` starts a restored session's worker when it has no persisted list; the composer calls it the first time you type `/`.
 
 ### Starting and resuming
 
@@ -505,7 +506,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 | Group | Routes |
 | --- | --- |
 | Daemon | `GET /api/health`, `GET /api/status`, `GET`/`PUT /api/config`, `POST /api/reload`, `POST /api/stop`, `POST /api/hook` |
-| Sessions | `GET`/`POST /api/sessions` (`?include_room_members=true`), `GET`/`PATCH` (rename)/`DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/prompt`, `DELETE /api/sessions/{id}/queue`, `POST /api/sessions/{id}/queue/drain`, `DELETE /api/sessions/{id}/queue/{queueId}`, `POST /api/sessions/{id}/cancel`, `POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/config`, `POST /api/sessions/{id}/cleanup-worktree`, `POST /api/sessions/{id}/promote-room` |
+| Sessions | `GET`/`POST /api/sessions` (`?include_room_members=true`), `GET`/`PATCH` (rename)/`DELETE /api/sessions/{id}`, `POST /api/sessions/{id}/prompt`, `DELETE /api/sessions/{id}/queue`, `POST /api/sessions/{id}/queue/drain`, `DELETE /api/sessions/{id}/queue/{queueId}`, `POST /api/sessions/{id}/cancel`, `POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/config`, `POST /api/sessions/{id}/commands/refresh`, `POST /api/sessions/{id}/cleanup-worktree`, `POST /api/sessions/{id}/promote-room` |
 | Approvals | `GET /api/approvals`, `POST /api/sessions/{id}/approvals/{requestId}` |
 | Questions | `GET /api/elicitations`, `POST /api/sessions/{id}/elicitations/{requestId}` |
 | Bots | `GET`/`POST /api/bots`, `POST /api/bots/sync-files`, `GET`/`PATCH`/`DELETE /api/bots/{id}` |
@@ -719,6 +720,7 @@ An agent-owned [**Tasks** strip](#todos-agent-task-lists) sits above the compose
 Composer:
 
 - A floating capsule: the empty state is one line — the round **+**, the `Message` placeholder and the round action button. Once you type or attach something, it expands to the prompt box plus a row with the permission mode, model and thinking level. Cmd/Ctrl+Enter sends; Enter adds a new line. The action is an arrow up: it sends the prompt, or queues it while the agent is working. While a turn is running it becomes a stop square once the box is empty and loses focus; focusing the box or typing a new prompt brings the arrow back.
+- Type `/` at the start of a message to list the session agent's commands and skills. Keep typing to filter; ↑/↓ moves the highlight, Enter or Tab inserts `/name ` without sending, and Esc closes the list. The command stays in the composer so you can add arguments or attachments before sending. The list comes from the agent (ACP `available_commands_update`), so it includes whatever skills that agent advertises. If a restored session has no stored list yet, typing `/` starts its worker once and shows **Loading commands…** while it asks the agent.
 - Attachments: the round **+** button opens the file picker for images and text files, and pasting an image also attaches it. Images keep their resize/recompress pipeline (at most eight; PNG, JPEG, WebP and GIF up to 600 KB and 1600 px on the longest side pass through, GIFs up to 4 MB; anything else is scaled and recompressed as JPEG). Text files are limited to eight per message, 256 KiB each and 1 MiB total; source, logs, Markdown, JSON, YAML, TOML, CSV, XML and similar text types are embedded into the prompt as text. Non-text files are rejected with a toast.
 - The capsule expands when there is a draft or an attachment. It shows the agent's permission mode, model and thinking level as chips; each opens a filterable select — type to narrow the choices, then use ↑/↓ and Enter or tap one. On wide screens the mode chip also follows Shift+Tab, which cycles the modes in the agent's order and never into `bypassPermissions`; the select itself lists every mode. The model chip shows the agent's logo, and the thinking level is left out when the agent reports none. On wide screens the row also shows the context window used and a `shift+tab` hint. On phones the chips stay inline and the select opens as a bottom sheet with its own search field.
 - Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A floating tray lists queued messages; per message you can remove it or move it back into the composer to edit it, including its images and files. **Clear** empties the queue, and **▶ Run next** starts it when the agent is idle but messages remain. The queue is held by the daemon.
@@ -872,6 +874,9 @@ These are all the shortcuts the UI defines. "Cmd/Ctrl" is Cmd on macOS and Ctrl 
 | Enter | Command palette | Run the selected item |
 | Esc | Command palette, dialogs | Close it |
 | Cmd/Ctrl+Enter | Session or room composer | Send the message |
+| Arrow Up / Arrow Down | Session composer, while the `/` list is open | Move through the agent's commands |
+| Enter or Tab | Session composer, while the `/` list is open | Insert the highlighted `/command` without sending |
+| Esc | Session composer, while the `/` list is open | Close the list |
 | Shift+Tab | Session prompt box, wide screens | The agent's next permission mode (skips `bypassPermissions`) |
 | Arrow Up / Arrow Down | Room composer, while the `@` list is open | Move through the bots |
 | Enter or Tab | Room composer, while the `@` list is open | Insert the highlighted `@handle` |

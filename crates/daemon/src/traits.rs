@@ -57,6 +57,9 @@ pub trait AgentRuntime: Send + Sync {
     ) -> Result<SessionSummary>;
     async fn list_sessions(&self) -> Vec<SessionSummary>;
     async fn get_session(&self, id: &str) -> Option<SessionDetail>;
+    /// Starts the session's worker if needed, then returns the summary once the agent has
+    /// announced its slash commands or finished starting (bounded wait).
+    async fn refresh_commands(&self, id: &str) -> Result<SessionSummary>;
     async fn list_all_approvals(&self) -> Vec<PendingApproval>;
     async fn list_all_elicitations(&self) -> Vec<PendingElicitation>;
     async fn send_prompt(

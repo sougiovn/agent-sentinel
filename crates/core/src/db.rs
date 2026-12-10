@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use sentinel_protocol::{
-    ActivityItem, AgentKind, AgentModelCatalog, BotProfile, DraftRequest, ElicitationAction,
-    HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptFile, PromptImage,
-    RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineItemRow, RoutineRunRow, RuntimeKind,
-    SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TimelineItem,
+    ActivityItem, AgentCommandInfo, AgentKind, AgentModelCatalog, BotProfile, DraftRequest,
+    ElicitationAction, HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptFile,
+    PromptImage, RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineItemRow, RoutineRunRow,
+    RuntimeKind, SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TimelineItem,
     TitleSource,
 };
 
@@ -366,6 +366,10 @@ const MIGRATIONS: &[&str] = &[
       session_id, pr_id, cwd, NULL, picked_at, picked_at, dismissed
     FROM tickets;
     "#,
+    // 20 — Slash commands (skills included) the agent advertised for the session
+    r#"
+    ALTER TABLE sessions ADD COLUMN available_commands_json TEXT;
+    "#,
 ];
 
 #[derive(Debug, Clone)]
@@ -698,6 +702,21 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_session_available_commands(
+        &self,
+        session_id: &str,
+        commands: &[AgentCommandInfo],
+        now_ms: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let payload = serde_json::to_string(commands)?;
+        conn.execute(
+            "UPDATE sessions SET available_commands_json = ?2, updated_at = ?3 WHERE session_id = ?1",
+            params![session_id, payload, now_ms],
+        )?;
+        Ok(())
+    }
+
     /// The config options of `agent`'s most recently updated session that reported any.
     pub fn latest_session_config_options(
         &self,
@@ -778,7 +797,8 @@ impl Store {
               s.usage_json,
               s.config_options_json,
               s.title_source,
-              s.manual
+              s.manual,
+              s.available_commands_json
             FROM sessions s
             ORDER BY COALESCE(s.updated_at, s.created_at, 0) DESC, s.session_id ASC
             "#,
@@ -804,7 +824,8 @@ impl Store {
               s.usage_json,
               s.config_options_json,
               s.title_source,
-              s.manual
+              s.manual,
+              s.available_commands_json
             FROM sessions s
             WHERE s.session_id = ?1
             "#,
@@ -1890,6 +1911,11 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         .unwrap_or_default();
     let title_source: String = r.get(21)?;
     let manual: i64 = r.get(22)?;
+    let available_commands_json: Option<String> = r.get(23)?;
+    let available_commands = available_commands_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Vec<AgentCommandInfo>>(raw).ok())
+        .unwrap_or_default();
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
     let status = match state_str.as_str() {
@@ -1929,6 +1955,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         queued_prompts: 0,
         usage,
         config_options,
+        available_commands,
     })
 }
 
@@ -2524,7 +2551,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -2796,7 +2823,7 @@ mod tests {
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
 
         let bot = BotProfile {
             id: "bot-1".into(),
@@ -3053,7 +3080,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 19);
+        assert_eq!(store.schema_version().unwrap(), 20);
 
         let migrated = store
             .get_routine_item("jira-tickets", "ENG-42")
@@ -3120,5 +3147,59 @@ mod tests {
         assert_eq!(runs[0].trigger, "interval");
         assert_eq!(runs[0].session_ids, vec!["sess-inc", "sess-inc-2"]);
         assert_eq!(runs[0].logs, vec!["[log] checking incident.io"]);
+    }
+
+    #[test]
+    fn migration_20_persists_available_commands() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for (idx, sql) in MIGRATIONS[..19].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
+                params![(idx + 1).to_string()],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO sessions (session_id, agent, cwd) VALUES ('s1', 'agy', '/tmp')",
+            [],
+        )
+        .unwrap();
+
+        let store = Store::init(conn).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 20);
+        assert!(
+            store
+                .get_session("s1")
+                .unwrap()
+                .unwrap()
+                .available_commands
+                .is_empty()
+        );
+
+        let commands = vec![
+            AgentCommandInfo {
+                name: "review".into(),
+                description: "Review the changes".into(),
+                input_hint: Some("branch or PR".into()),
+            },
+            AgentCommandInfo {
+                name: "grill-me".into(),
+                description: "Interview me about the plan".into(),
+                input_hint: None,
+            },
+        ];
+        store
+            .update_session_available_commands("s1", &commands, 2000)
+            .unwrap();
+        assert_eq!(
+            store.get_session("s1").unwrap().unwrap().available_commands,
+            commands
+        );
     }
 }

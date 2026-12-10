@@ -558,6 +558,88 @@ describe("chat", () => {
     expect(copy.getAttribute("aria-label")).toBe("Copied");
   });
 
+  test("typing / opens the agent's commands and picking one appends it", async () => {
+    const commands = [
+      { name: "review", description: "Review changes", input_hint: "branch or PR" },
+      { name: "grill-me", description: "Interview me about the plan" },
+      { name: "goal", description: "Keep working until the objective is met" },
+    ];
+    history.replaceState(null, "", "#/session/s2");
+    mount({
+      sessions: SESSIONS.map((s) => (s.id === "s2" ? { ...s, available_commands: commands } : s)),
+    });
+    const chat = await chatFor("s2");
+    const box = $("[data-prompt-input]", chat) as HTMLTextAreaElement;
+
+    typeInto(box, "/");
+    const menu = await vi.waitFor(() => {
+      const el = $("[data-slash-commands]", chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect($$("[data-slash-command]", menu).map((el) => el.getAttribute("data-slash-command"))).toEqual([
+      "review",
+      "grill-me",
+      "goal",
+    ]);
+    expect(menu.textContent).toContain("branch or PR");
+
+    typeInto(box, "/gr");
+    expect($$("[data-slash-command]", menu).map((el) => el.getAttribute("data-slash-command"))).toEqual([
+      "grill-me",
+    ]);
+
+    // Arrow keys move the highlight; Enter inserts without sending.
+    typeInto(box, "/");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    flush();
+    expect($('[data-slash-command="grill-me"]', menu)?.getAttribute("aria-selected")).toBe("true");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    flush();
+    await vi.waitFor(() => expect(box.value).toBe("/grill-me "));
+    expect($("[data-slash-commands]", chat)).toBeNull();
+    expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(0);
+
+    // A click also only appends the command.
+    typeInto(box, "/re");
+    await vi.waitFor(() => expect($('[data-slash-command="review"]', chat)).not.toBeNull());
+    tap($('[data-slash-command="review"]', chat)!);
+    await vi.waitFor(() => expect(box.value).toBe("/review "));
+    expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(0);
+  });
+
+  test("typing / starts a restored session to load its commands", async () => {
+    const commands = [{ name: "review", description: "Review changes" }];
+    history.replaceState(null, "", "#/session/s2");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "POST" && req.path === "/api/sessions/s2/commands/refresh"
+          ? { ...SESSIONS.find((s) => s.id === "s2")!, available_commands: commands }
+          : undefined,
+    });
+    const chat = await chatFor("s2");
+    typeInto($("[data-prompt-input]", chat) as HTMLTextAreaElement, "/");
+    await vi.waitFor(() => expect($('[data-slash-command="review"]', chat)).not.toBeNull());
+    expect(sent("POST", "/api/sessions/s2/commands/refresh")).toHaveLength(1);
+  });
+
+  test("typing / explains when the agent announced no commands", async () => {
+    history.replaceState(null, "", "#/session/s2");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "POST" && req.path === "/api/sessions/s2/commands/refresh"
+          ? SESSIONS.find((s) => s.id === "s2")!
+          : undefined,
+    });
+    const chat = await chatFor("s2");
+    typeInto($("[data-prompt-input]", chat) as HTMLTextAreaElement, "/");
+    await vi.waitFor(() =>
+      expect($("[data-slash-commands]", chat)?.textContent).toContain("hasn't announced any commands"),
+    );
+  });
+
   test("queued prompts from Sentinel are tagged", async () => {
     history.replaceState(null, "", "#/session/s1");
     mount({

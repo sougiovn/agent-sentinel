@@ -187,6 +187,20 @@ pub struct SessionConfigOptionInfo {
     pub options: Vec<SessionConfigChoice>,
 }
 
+/// A slash command the agent advertises for a session (ACP `available_commands_update`).
+/// Skills are ordinary commands in ACP, so they show up here too.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(optional_fields = nullable)]
+pub struct AgentCommandInfo {
+    /// The command name without the leading `/`.
+    pub name: String,
+    pub description: String,
+    /// ACP's hint for the text that follows the command, when it takes input.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<String>")]
+    pub input_hint: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq)]
 #[ts(optional_fields = nullable)]
 pub struct SessionUsage {
@@ -269,6 +283,10 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<SessionConfigOptionInfo>>")]
     pub config_options: Vec<SessionConfigOptionInfo>,
+    /// Slash commands (skills included) the agent advertised for this session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<AgentCommandInfo>>")]
+    pub available_commands: Vec<AgentCommandInfo>,
 }
 
 /// Who wrote a prompt: the user, or Sentinel itself and why. Prompts stored before this field

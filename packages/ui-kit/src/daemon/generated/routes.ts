@@ -81,6 +81,7 @@ export const DAEMON_ROUTES = [
   ["POST", "/api/sessions/{id}/approvals/{request_id}"],
   ["POST", "/api/sessions/{id}/cancel"],
   ["POST", "/api/sessions/{id}/cleanup-worktree"],
+  ["POST", "/api/sessions/{id}/commands/refresh"],
   ["POST", "/api/sessions/{id}/config"],
   ["POST", "/api/sessions/{id}/elicitations/{request_id}"],
   ["POST", "/api/sessions/{id}/pause"],

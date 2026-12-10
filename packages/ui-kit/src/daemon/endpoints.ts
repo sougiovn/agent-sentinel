@@ -156,6 +156,7 @@ export const ENDPOINTS = {
   cancelTurn: ["POST", "/api/sessions/{id}/cancel"],
   pauseSession: ["POST", "/api/sessions/{id}/pause"],
   setSessionConfigOption: ["POST", "/api/sessions/{id}/config"],
+  refreshSessionCommands: ["POST", "/api/sessions/{id}/commands/refresh"],
   cleanupWorktree: ["POST", "/api/sessions/{id}/cleanup-worktree"],
 
   // approvals
@@ -304,6 +305,8 @@ export function createDaemonApi(client: DaemonClient) {
       call(E.pauseSession, { params: { id }, body: { paused } satisfies PauseBody }),
     setSessionConfigOption: (id: string, body: SetSessionConfigOptionRequest): Promise<SessionSummary> =>
       call(E.setSessionConfigOption, { params: { id }, body }),
+    refreshSessionCommands: (id: string): Promise<SessionSummary> =>
+      call(E.refreshSessionCommands, { params: { id } }),
     cleanupWorktree: (id: string): Promise<CleanupWorktreeResult> => call(E.cleanupWorktree, { params: { id } }),
 
     // approvals
