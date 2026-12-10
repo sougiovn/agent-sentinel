@@ -65,6 +65,10 @@ export function Composer(props: {
     filterSlashCommands(props.session.available_commands ?? [], commandToken()?.query ?? ""),
   );
   const commandMenuOpen = createMemo(() => commandToken() !== null && !commandDismissed());
+  const commandMovesToStart = createMemo(() => {
+    const token = commandToken();
+    return token !== null && text().slice(0, token.start).trim().length > 0;
+  });
   // Stop takes the button only while the turn runs and the user is not composing:
   // focusing the box or having a draft brings the arrow back (the prompt queues).
   const showStop = createMemo(
@@ -377,6 +381,7 @@ export function Composer(props: {
                 active={commandActive()}
                 loading={commandsLoading()}
                 failed={commandsFailed()}
+                movesToStart={commandMovesToStart()}
                 onPick={pickCommand}
                 onHover={setCommandActive}
               />

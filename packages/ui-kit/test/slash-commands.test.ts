@@ -10,20 +10,26 @@ const commands: AgentCommandInfo[] = [
 ];
 
 describe("findSlashCommandToken", () => {
-  test("opens on a leading slash and tracks the query", () => {
+  test("finds a leading slash and tracks the query", () => {
     expect(findSlashCommandToken("/", 1)).toEqual({ start: 0, end: 1, query: "" });
     expect(findSlashCommandToken("/rev", 4)).toEqual({ start: 0, end: 4, query: "rev" });
   });
 
-  test("closes after the command name or when the slash is not first", () => {
+  test("finds a token after existing text", () => {
+    expect(findSlashCommandToken("hello /", 7)).toEqual({ start: 6, end: 7, query: "" });
+    expect(findSlashCommandToken("hello /rev", 10)).toEqual({ start: 6, end: 10, query: "rev" });
+    expect(findSlashCommandToken(" /", 2)).toEqual({ start: 1, end: 2, query: "" });
+  });
+
+  test("closes after the command name or when the slash is inside a path", () => {
     expect(findSlashCommandToken("/review ", 8)).toBeNull();
     expect(findSlashCommandToken("/review branch", 14)).toBeNull();
-    expect(findSlashCommandToken("hello /", 7)).toBeNull();
-    expect(findSlashCommandToken(" /", 2)).toBeNull();
+    expect(findSlashCommandToken("path/to", 4)).toBeNull();
+    expect(findSlashCommandToken("see /usr/bin", 12)).toBeNull();
   });
 
   test("stays open while editing inside the command name", () => {
-    expect(findSlashCommandToken("/review", 4)).toEqual({ start: 0, end: 4, query: "rev" });
+    expect(findSlashCommandToken("/review", 4)).toEqual({ start: 0, end: 7, query: "review" });
     expect(findSlashCommandToken("/review ", 7)).toEqual({ start: 0, end: 7, query: "review" });
   });
 
@@ -72,6 +78,22 @@ describe("applySlashCommand", () => {
     expect(applySlashCommand("/rev more", token, "review")).toEqual({
       text: "/review more",
       cursorPos: 8,
+    });
+  });
+
+  test("moves a mid-message command to the start and keeps the draft as input", () => {
+    const token = findSlashCommandToken("explain this /rev", 17)!;
+    expect(applySlashCommand("explain this /rev", token, "review")).toEqual({
+      text: "/review explain this ",
+      cursorPos: 21,
+    });
+  });
+
+  test("normalizes the join when text follows the mid-message token", () => {
+    const token = findSlashCommandToken("explain /rev the bug", 11)!;
+    expect(applySlashCommand("explain /rev the bug", token, "review")).toEqual({
+      text: "/review explain the bug",
+      cursorPos: 23,
     });
   });
 });

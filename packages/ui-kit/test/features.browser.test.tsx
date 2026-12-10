@@ -606,6 +606,14 @@ describe("chat", () => {
     tap($('[data-slash-command="review"]', chat)!);
     await vi.waitFor(() => expect(box.value).toBe("/review "));
     expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(0);
+
+    // With a draft already typed, the picker still opens and moves the command to the start.
+    typeInto(box, "explain this /re");
+    await vi.waitFor(() => expect($('[data-slash-command="review"]', chat)).not.toBeNull());
+    expect($("[data-slash-commands]", chat)?.textContent).toContain("move to the start");
+    tap($('[data-slash-command="review"]', chat)!);
+    await vi.waitFor(() => expect(box.value).toBe("/review explain this "));
+    expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(0);
   });
 
   test("typing / starts a restored session to load its commands", async () => {

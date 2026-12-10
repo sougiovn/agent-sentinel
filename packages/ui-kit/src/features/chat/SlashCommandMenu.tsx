@@ -11,6 +11,8 @@ export function SlashCommandMenu(props: {
   active: number;
   loading?: boolean;
   failed?: boolean;
+  /** The typed token is mid-message; picking moves the command to the front. */
+  movesToStart?: boolean;
   onPick: (command: AgentCommandInfo) => void;
   onHover: (index: number) => void;
 }) {
@@ -19,6 +21,11 @@ export function SlashCommandMenu(props: {
       data-slash-commands=""
       class="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl"
     >
+      <Show when={props.movesToStart}>
+        <div class="border-b border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-[10px] font-medium text-amber-300">
+          This command will move to the start of your message.
+        </div>
+      </Show>
       <div
         id="slash-command-menu"
         role="listbox"
@@ -76,7 +83,11 @@ export function SlashCommandMenu(props: {
         </Show>
       </div>
       <div class="hidden items-center justify-between border-t border-border bg-muted/30 px-3 py-1.5 text-[10px] text-muted-foreground pointer-fine:flex">
-        <span>↑↓ navigate · ↵ insert · esc close</span>
+        <span>
+          {props.movesToStart
+            ? "↑↓ navigate · ↵ insert at the start · esc close"
+            : "↑↓ navigate · ↵ insert · esc close"}
+        </span>
         <span>{props.commands.length} commands</span>
       </div>
     </div>
