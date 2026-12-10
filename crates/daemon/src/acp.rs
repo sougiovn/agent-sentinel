@@ -38,6 +38,7 @@ use uuid::Uuid;
 
 use crate::catalog::{CatalogProber, ProbeResult};
 use crate::notify::{emit_notification, session_route};
+use crate::opencode_skills;
 use crate::todos::{self, TodoState};
 use crate::traits::AgentRuntime;
 
@@ -452,6 +453,7 @@ impl AcpRuntimeManager {
         summary.status = SessionStatus::Starting;
         summary.queued_prompts = 0;
         summary.updated_at_ms = now_ms();
+        let summary = with_opencode_skills(summary);
 
         let todos = todos::rebuild(summary.agent, &timeline);
         let state = Arc::new(Mutex::new(SessionState {
@@ -706,7 +708,7 @@ impl AgentRuntime for AcpRuntimeManager {
         };
 
         self.spawn_worker(summary.clone(), Vec::new()).await?;
-        Ok(summary)
+        Ok(with_opencode_skills(summary))
     }
 
     async fn list_all_approvals(&self) -> Vec<PendingApproval> {
@@ -768,8 +770,20 @@ impl AgentRuntime for AcpRuntimeManager {
             let live = managed.state.lock().await.summary.clone();
             by_id.insert(id.clone(), live);
         }
+        drop(map);
 
         let mut out: Vec<SessionSummary> = by_id.into_values().collect();
+        if out.iter().any(|session| session.agent == AgentKind::Opencode) {
+            let skills = opencode_skills::global_skill_commands();
+            for session in &mut out {
+                if session.agent == AgentKind::Opencode {
+                    session.available_commands = opencode_skills::merge_skill_commands(
+                        std::mem::take(&mut session.available_commands),
+                        skills.clone(),
+                    );
+                }
+            }
+        }
         out.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
         out
     }
@@ -780,29 +794,33 @@ impl AgentRuntime for AcpRuntimeManager {
             map.get(id).map(|s| Arc::clone(&s.state))
         };
         if let Some(state_arc) = live_state {
-            let st = state_arc.lock().await;
-            let mut approvals: Vec<PendingApproval> = st
-                .approvals
-                .values()
-                .map(|slot| slot.approval.clone())
-                .collect();
-            approvals.sort_by_key(|a| a.created_at_ms);
-            let mut elicitations: Vec<PendingElicitation> = st
-                .elicitations
-                .values()
-                .map(|slot| slot.elicitation.clone())
-                .collect();
-            elicitations.sort_by_key(|a| a.created_at_ms);
-            return Some(SessionDetail {
-                session: st.summary.clone(),
-                timeline: st.timeline.clone(),
-                approvals,
-                elicitations,
-                queued_prompts: st.prompt_queue.iter().cloned().collect(),
-                todos: st.todos.snapshot(),
-            });
+            let mut detail = {
+                let st = state_arc.lock().await;
+                let mut approvals: Vec<PendingApproval> = st
+                    .approvals
+                    .values()
+                    .map(|slot| slot.approval.clone())
+                    .collect();
+                approvals.sort_by_key(|a| a.created_at_ms);
+                let mut elicitations: Vec<PendingElicitation> = st
+                    .elicitations
+                    .values()
+                    .map(|slot| slot.elicitation.clone())
+                    .collect();
+                elicitations.sort_by_key(|a| a.created_at_ms);
+                SessionDetail {
+                    session: st.summary.clone(),
+                    timeline: st.timeline.clone(),
+                    approvals,
+                    elicitations,
+                    queued_prompts: st.prompt_queue.iter().cloned().collect(),
+                    todos: st.todos.snapshot(),
+                }
+            };
+            detail.session = with_opencode_skills(detail.session);
+            return Some(detail);
         }
-        let persisted = self.store.get_session(id).ok()??;
+        let persisted = with_opencode_skills(self.store.get_session(id).ok()??);
         let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
         let todos = todos::rebuild(persisted.agent, &timeline).snapshot();
         Some(SessionDetail {
@@ -998,6 +1016,7 @@ impl AgentRuntime for AcpRuntimeManager {
                 None => return Ok(None),
             }
         };
+        let summary = with_opencode_skills(summary);
         let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
             session: summary.clone(),
         });
@@ -1014,6 +1033,7 @@ impl AgentRuntime for AcpRuntimeManager {
                 session: st.summary.clone(),
             });
         } else if let Some(summary) = self.store.get_session(id)? {
+            let summary = with_opencode_skills(summary);
             let _ = self
                 .daemon_events
                 .send(DaemonEvent::SessionUpdated { session: summary });
@@ -2929,6 +2949,18 @@ fn convert_available_commands(commands: Vec<AvailableCommand>) -> Vec<AgentComma
         .collect()
 }
 
+/// OpenCode's ACP adapter does not advertise its global skills, so add them to the commands the
+/// composer sees. The agent's own list wins on duplicate names.
+fn with_opencode_skills(mut summary: SessionSummary) -> SessionSummary {
+    if summary.agent == AgentKind::Opencode {
+        summary.available_commands = opencode_skills::merge_skill_commands(
+            std::mem::take(&mut summary.available_commands),
+            opencode_skills::global_skill_commands(),
+        );
+    }
+    summary
+}
+
 async fn apply_available_commands(
     session_id: &str,
     commands: Vec<AgentCommandInfo>,
@@ -2937,13 +2969,25 @@ async fn apply_available_commands(
     events: &broadcast::Sender<DaemonEvent>,
 ) {
     let ts = now_ms();
+    let agent = state.lock().await.summary.agent;
+    // Persist only what the agent advertised; OpenCode's global skills are added again on read
+    // and on every update, so edits on disk stay visible and stale skills fall away.
+    let stored = commands;
+    let display = if agent == AgentKind::Opencode {
+        opencode_skills::merge_skill_commands(
+            stored.clone(),
+            opencode_skills::global_skill_commands(),
+        )
+    } else {
+        stored.clone()
+    };
     let updated = {
         let mut st = state.lock().await;
-        st.summary.available_commands = commands.clone();
+        st.summary.available_commands = display;
         st.summary.updated_at_ms = ts;
         st.summary.clone()
     };
-    let _ = store.update_session_available_commands(session_id, &commands, ts);
+    let _ = store.update_session_available_commands(session_id, &stored, ts);
     let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
 }
 

@@ -4552,6 +4552,7 @@ dependencies = [
  "sentinel-protocol",
  "serde",
  "serde_json",
+ "serde_yml",
  "tokio",
  "toml 0.8.23",
  "tower-http",

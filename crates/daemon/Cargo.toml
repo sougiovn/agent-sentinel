@@ -26,6 +26,7 @@ sentinel-core.workspace = true
 sentinel-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yml.workspace = true
 tokio.workspace = true
 toml.workspace = true
 tower-http.workspace = true
