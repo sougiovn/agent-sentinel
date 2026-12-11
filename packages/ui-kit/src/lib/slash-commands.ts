@@ -47,19 +47,21 @@ export function filterSlashCommands(commands: AgentCommandInfo[], query: string)
 }
 
 /**
- * Replaces the typed token with `/name ` and leaves the caret ready for arguments. ACP only
- * runs a command at the start of the prompt, so a token picked mid-message moves to the front
- * and the rest of the draft becomes its input.
+ * Replaces the typed token with `/name ` and leaves the caret ready for arguments. Skills are
+ * inline, so they stay wherever they were mentioned. ACP only runs a command at the start of the
+ * prompt, so a command picked mid-message moves to the front and the rest of the draft becomes
+ * its input.
  */
 export function applySlashCommand(
   text: string,
   token: SlashCommandToken,
   name: string,
+  inline = false,
 ): { text: string; cursorPos: number } {
   const before = text.slice(0, token.start);
   const after = text.slice(token.end);
   const insertion = `/${name} `;
-  if (before.trim().length === 0) {
+  if (inline || before.trim().length === 0) {
     const nextText = `${before}${insertion}${after.startsWith(" ") ? after.slice(1) : after}`;
     return { text: nextText, cursorPos: before.length + insertion.length };
   }

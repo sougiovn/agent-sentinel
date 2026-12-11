@@ -2,8 +2,8 @@ import { For, Show } from "solid-js";
 import type { AgentCommandInfo } from "../../daemon/generated/protocol";
 
 /**
- * The commands (skills included) the session's agent advertised, shown above the composer while
- * the message starts with `/`. Purely presentational; Composer owns the query and selection.
+ * The commands and skills the session's agent advertised, shown above the composer while a
+ * `/` token is at the caret. Purely presentational; Composer owns the query and selection.
  */
 export function SlashCommandMenu(props: {
   commands: AgentCommandInfo[];
@@ -11,8 +11,8 @@ export function SlashCommandMenu(props: {
   active: number;
   loading?: boolean;
   failed?: boolean;
-  /** The typed token is mid-message; picking moves the command to the front. */
-  movesToStart?: boolean;
+  /** The token is mid-message; skills stay there, commands move to the front. */
+  midText?: boolean;
   onPick: (command: AgentCommandInfo) => void;
   onHover: (index: number) => void;
 }) {
@@ -21,9 +21,9 @@ export function SlashCommandMenu(props: {
       data-slash-commands=""
       class="absolute bottom-full left-0 right-0 z-30 mb-2 overflow-hidden rounded-2xl border border-border bg-popover shadow-2xl"
     >
-      <Show when={props.movesToStart}>
-        <div class="border-b border-amber-500/20 bg-amber-500/10 px-3 py-1.5 text-[10px] font-medium text-amber-300">
-          This command will move to the start of your message.
+      <Show when={props.midText}>
+        <div class="border-b border-sky-500/20 bg-sky-500/10 px-3 py-1.5 text-[10px] font-medium text-sky-300">
+          Skills insert here; commands move to the start.
         </div>
       </Show>
       <div
@@ -67,6 +67,11 @@ export function SlashCommandMenu(props: {
                     <span class="shrink-0 font-mono text-xs font-semibold text-foreground">
                       /{command.name}
                     </span>
+                    <Show when={command.kind === "skill"}>
+                      <span class="shrink-0 rounded border border-sky-500/30 bg-sky-500/10 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-sky-300">
+                        skill
+                      </span>
+                    </Show>
                     <span class="truncate text-[11px] text-muted-foreground">{command.description}</span>
                   </span>
                   <Show when={command.input_hint}>
@@ -83,11 +88,7 @@ export function SlashCommandMenu(props: {
         </Show>
       </div>
       <div class="hidden items-center justify-between border-t border-border bg-muted/30 px-3 py-1.5 text-[10px] text-muted-foreground pointer-fine:flex">
-        <span>
-          {props.movesToStart
-            ? "↑↓ navigate · ↵ insert at the start · esc close"
-            : "↑↓ navigate · ↵ insert · esc close"}
-        </span>
+        <span>↑↓ navigate · ↵ insert · esc close</span>
         <span>{props.commands.length} commands</span>
       </div>
     </div>

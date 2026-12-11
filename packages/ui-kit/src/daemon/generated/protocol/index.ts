@@ -6,6 +6,7 @@ export type * from "./AgentAvailability";
 export type * from "./AgentCatalogSource";
 export type * from "./AgentCmdConfig";
 export type * from "./AgentCommandInfo";
+export type * from "./AgentCommandKind";
 export type * from "./AgentDiagnostic";
 export type * from "./AgentKind";
 export type * from "./AgentModelCatalog";

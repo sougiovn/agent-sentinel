@@ -30,6 +30,7 @@ types!(
     SetSessionConfigOptionRequest,
     SessionConfigChoice,
     SessionConfigOptionInfo,
+    AgentCommandKind,
     AgentCommandInfo,
     SessionUsage,
     SessionSummary,

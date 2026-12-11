@@ -3187,11 +3187,13 @@ mod tests {
                 name: "review".into(),
                 description: "Review the changes".into(),
                 input_hint: Some("branch or PR".into()),
+                kind: sentinel_protocol::AgentCommandKind::Command,
             },
             AgentCommandInfo {
                 name: "grill-me".into(),
                 description: "Interview me about the plan".into(),
                 input_hint: None,
+                kind: sentinel_protocol::AgentCommandKind::Skill,
             },
         ];
         store

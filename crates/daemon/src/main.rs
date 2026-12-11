@@ -4,7 +4,7 @@ mod diagnostics;
 mod engine;
 mod mux;
 mod notify;
-mod opencode_skills;
+mod agent_skills;
 mod pty;
 mod push;
 mod remotes;

@@ -65,7 +65,7 @@ export function Composer(props: {
     filterSlashCommands(props.session.available_commands ?? [], commandToken()?.query ?? ""),
   );
   const commandMenuOpen = createMemo(() => commandToken() !== null && !commandDismissed());
-  const commandMovesToStart = createMemo(() => {
+  const commandMidText = createMemo(() => {
     const token = commandToken();
     return token !== null && text().slice(0, token.start).trim().length > 0;
   });
@@ -134,7 +134,7 @@ export function Composer(props: {
   function pickCommand(command: AgentCommandInfo) {
     const token = commandToken();
     if (!token) return;
-    const applied = applySlashCommand(text(), token, command.name);
+    const applied = applySlashCommand(text(), token, command.name, command.kind === "skill");
     setText(applied.text);
     setCursor(applied.cursorPos);
     setCommandDismissed(false);
@@ -381,7 +381,7 @@ export function Composer(props: {
                 active={commandActive()}
                 loading={commandsLoading()}
                 failed={commandsFailed()}
-                movesToStart={commandMovesToStart()}
+                midText={commandMidText()}
                 onPick={pickCommand}
                 onHover={setCommandActive}
               />

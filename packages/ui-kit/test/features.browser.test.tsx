@@ -3,6 +3,7 @@ import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
 import type {
+  AgentCommandInfo,
   DirListing,
   PendingApproval,
   PendingElicitation,
@@ -559,9 +560,9 @@ describe("chat", () => {
   });
 
   test("typing / opens the agent's commands and picking one appends it", async () => {
-    const commands = [
-      { name: "review", description: "Review changes", input_hint: "branch or PR" },
-      { name: "grill-me", description: "Interview me about the plan" },
+    const commands: AgentCommandInfo[] = [
+      { name: "review", description: "Review changes", input_hint: "branch or PR", kind: "skill" },
+      { name: "grill-me", description: "Interview me about the plan", kind: "skill" },
       { name: "goal", description: "Keep working until the objective is met" },
     ];
     history.replaceState(null, "", "#/session/s2");
@@ -607,12 +608,24 @@ describe("chat", () => {
     await vi.waitFor(() => expect(box.value).toBe("/review "));
     expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(0);
 
-    // With a draft already typed, the picker still opens and moves the command to the start.
+    // Skills stay where they are, so several can be mentioned in one draft.
     typeInto(box, "explain this /re");
     await vi.waitFor(() => expect($('[data-slash-command="review"]', chat)).not.toBeNull());
-    expect($("[data-slash-commands]", chat)?.textContent).toContain("move to the start");
+    expect($("[data-slash-commands]", chat)?.textContent).toContain("Skills insert here");
     tap($('[data-slash-command="review"]', chat)!);
-    await vi.waitFor(() => expect(box.value).toBe("/review explain this "));
+    await vi.waitFor(() => expect(box.value).toBe("explain this /review "));
+
+    typeInto(box, "explain this /review and /gr");
+    await vi.waitFor(() => expect($('[data-slash-command="grill-me"]', chat)).not.toBeNull());
+    tap($('[data-slash-command="grill-me"]', chat)!);
+    await vi.waitFor(() => expect(box.value).toBe("explain this /review and /grill-me "));
+    expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(0);
+
+    // Commands still move to the start because ACP only runs them there.
+    typeInto(box, "explain this /go");
+    await vi.waitFor(() => expect($('[data-slash-command="goal"]', chat)).not.toBeNull());
+    tap($('[data-slash-command="goal"]', chat)!);
+    await vi.waitFor(() => expect(box.value).toBe("/goal explain this "));
     expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(0);
   });
 

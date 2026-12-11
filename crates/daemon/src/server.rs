@@ -791,7 +791,8 @@ async fn cleanup_session_worktree(
             .into_response();
     }
     let _ = state.engine.store.clear_session_worktree(&id);
-    if let Ok(Some(updated)) = state.engine.store.get_session(&id) {
+    if let Ok(Some(mut updated)) = state.engine.store.get_session(&id) {
+        crate::agent_skills::apply_skill_metadata(&mut updated);
         let _ = state
             .events
             .send(DaemonEvent::SessionUpdated { session: updated });

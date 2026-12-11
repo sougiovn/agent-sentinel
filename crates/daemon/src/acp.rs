@@ -26,19 +26,19 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use sentinel_core::config::{SentinelConfig, agent_pref};
 use sentinel_core::db::Store;
 use sentinel_protocol::{
-    AgentAvailability, AgentCommandInfo, AgentKind, DaemonEvent, DeltaKind, ElicitationAction,
-    PendingApproval, PendingElicitation, PermissionOptionDto, PromptFile, PromptImage, PromptSource,
-    QueuedPrompt, RuntimeKind, SendPromptResult, SessionConfigChoice, SessionConfigOptionInfo,
-    SessionDetail, SessionStatus, SessionSummary, SessionTodos, SessionUsage, TimelineItem,
-    TitleSource,
+    AgentAvailability, AgentCommandInfo, AgentCommandKind, AgentKind, DaemonEvent, DeltaKind,
+    ElicitationAction, PendingApproval, PendingElicitation, PermissionOptionDto, PromptFile,
+    PromptImage, PromptSource, QueuedPrompt, RuntimeKind, SendPromptResult, SessionConfigChoice,
+    SessionConfigOptionInfo, SessionDetail, SessionStatus, SessionSummary, SessionTodos,
+    SessionUsage, TimelineItem, TitleSource,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+use crate::agent_skills;
 use crate::catalog::{CatalogProber, ProbeResult};
 use crate::notify::{emit_notification, session_route};
-use crate::opencode_skills;
 use crate::todos::{self, TodoState};
 use crate::traits::AgentRuntime;
 
@@ -453,7 +453,7 @@ impl AcpRuntimeManager {
         summary.status = SessionStatus::Starting;
         summary.queued_prompts = 0;
         summary.updated_at_ms = now_ms();
-        let summary = with_opencode_skills(summary);
+        let summary = with_skills(summary);
 
         let todos = todos::rebuild(summary.agent, &timeline);
         let state = Arc::new(Mutex::new(SessionState {
@@ -708,7 +708,7 @@ impl AgentRuntime for AcpRuntimeManager {
         };
 
         self.spawn_worker(summary.clone(), Vec::new()).await?;
-        Ok(with_opencode_skills(summary))
+        Ok(with_skills(summary))
     }
 
     async fn list_all_approvals(&self) -> Vec<PendingApproval> {
@@ -773,16 +773,9 @@ impl AgentRuntime for AcpRuntimeManager {
         drop(map);
 
         let mut out: Vec<SessionSummary> = by_id.into_values().collect();
-        if out.iter().any(|session| session.agent == AgentKind::Opencode) {
-            let skills = opencode_skills::global_skill_commands();
-            for session in &mut out {
-                if session.agent == AgentKind::Opencode {
-                    session.available_commands = opencode_skills::merge_skill_commands(
-                        std::mem::take(&mut session.available_commands),
-                        skills.clone(),
-                    );
-                }
-            }
+        let catalog = agent_skills::global_skill_catalog();
+        for session in &mut out {
+            catalog.apply(session);
         }
         out.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
         out
@@ -817,10 +810,10 @@ impl AgentRuntime for AcpRuntimeManager {
                     todos: st.todos.snapshot(),
                 }
             };
-            detail.session = with_opencode_skills(detail.session);
+            detail.session = with_skills(detail.session);
             return Some(detail);
         }
-        let persisted = with_opencode_skills(self.store.get_session(id).ok()??);
+        let persisted = with_skills(self.store.get_session(id).ok()??);
         let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
         let todos = todos::rebuild(persisted.agent, &timeline).snapshot();
         Some(SessionDetail {
@@ -1016,7 +1009,7 @@ impl AgentRuntime for AcpRuntimeManager {
                 None => return Ok(None),
             }
         };
-        let summary = with_opencode_skills(summary);
+        let summary = with_skills(summary);
         let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
             session: summary.clone(),
         });
@@ -1033,7 +1026,7 @@ impl AgentRuntime for AcpRuntimeManager {
                 session: st.summary.clone(),
             });
         } else if let Some(summary) = self.store.get_session(id)? {
-            let summary = with_opencode_skills(summary);
+            let summary = with_skills(summary);
             let _ = self
                 .daemon_events
                 .send(DaemonEvent::SessionUpdated { session: summary });
@@ -2934,30 +2927,51 @@ fn config_category_str(cat: &SessionConfigOptionCategory) -> String {
     }
 }
 
-/// ACP advertises skills as ordinary commands, so the list contains both.
+/// ACP advertises skills as ordinary commands, so the list contains both. Providers mark them
+/// differently; names are also classified against the global skill directories later.
 fn convert_available_commands(commands: Vec<AvailableCommand>) -> Vec<AgentCommandInfo> {
     commands
         .into_iter()
-        .map(|cmd| AgentCommandInfo {
-            name: cmd.name,
-            description: cmd.description,
-            input_hint: cmd.input.and_then(|input| match input {
-                AvailableCommandInput::Unstructured(text) => Some(text.hint),
-                _ => None,
-            }),
+        .map(|cmd| {
+            let kind = available_command_kind(&cmd);
+            AgentCommandInfo {
+                name: cmd.name,
+                description: cmd.description,
+                input_hint: cmd.input.and_then(|input| match input {
+                    AvailableCommandInput::Unstructured(text) => Some(text.hint),
+                    _ => None,
+                }),
+                kind,
+            }
         })
         .collect()
 }
 
-/// OpenCode's ACP adapter does not advertise its global skills, so add them to the commands the
-/// composer sees. The agent's own list wins on duplicate names.
-fn with_opencode_skills(mut summary: SessionSummary) -> SessionSummary {
-    if summary.agent == AgentKind::Opencode {
-        summary.available_commands = opencode_skills::merge_skill_commands(
-            std::mem::take(&mut summary.available_commands),
-            opencode_skills::global_skill_commands(),
-        );
+fn available_command_kind(cmd: &AvailableCommand) -> AgentCommandKind {
+    if cmd.name.starts_with('$') || cmd.name.starts_with("skill:") {
+        return AgentCommandKind::Skill;
     }
+    let Some(meta) = cmd.meta.as_ref() else {
+        return AgentCommandKind::Command;
+    };
+    if meta.get("commandType").and_then(|value| value.as_str()) == Some("Skill") {
+        return AgentCommandKind::Skill;
+    }
+    if meta
+        .get("jetbrains")
+        .and_then(|value| value.get("air"))
+        .and_then(|value| value.get("kind"))
+        .and_then(|value| value.as_str())
+        == Some("skill")
+    {
+        return AgentCommandKind::Skill;
+    }
+    AgentCommandKind::Command
+}
+
+/// Classifies known skills and, for OpenCode, appends the global skills its adapter doesn't list.
+fn with_skills(mut summary: SessionSummary) -> SessionSummary {
+    agent_skills::apply_skill_metadata(&mut summary);
     summary
 }
 
@@ -2970,14 +2984,14 @@ async fn apply_available_commands(
 ) {
     let ts = now_ms();
     let agent = state.lock().await.summary.agent;
+    let catalog = agent_skills::global_skill_catalog();
     // Persist only what the agent advertised; OpenCode's global skills are added again on read
     // and on every update, so edits on disk stay visible and stale skills fall away.
-    let stored = commands;
+    let mut stored = commands;
+    catalog.classify(&mut stored);
+    let stored = agent_skills::dedupe_commands(stored);
     let display = if agent == AgentKind::Opencode {
-        opencode_skills::merge_skill_commands(
-            stored.clone(),
-            opencode_skills::global_skill_commands(),
-        )
+        agent_skills::merge_skill_commands(stored.clone(), catalog.opencode_skills().to_vec())
     } else {
         stored.clone()
     };
@@ -3364,23 +3378,25 @@ mod tests {
         let (events, mut rx) = broadcast::channel(8);
 
         let update = SessionUpdate::AvailableCommandsUpdate(AvailableCommandsUpdate::new(vec![
-            AvailableCommand::new("review", "Review changes").input(
-                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new("branch or PR")),
+            AvailableCommand::new("deploy", "Deploy the app").input(
+                AvailableCommandInput::Unstructured(UnstructuredCommandInput::new("environment")),
             ),
-            AvailableCommand::new("grill-me", "Interview me about the plan"),
+            AvailableCommand::new("status", "Show status"),
         ]));
         handle_session_update("s1", update, &state, &store, &events).await;
 
         let expected = vec![
             AgentCommandInfo {
-                name: "review".into(),
-                description: "Review changes".into(),
-                input_hint: Some("branch or PR".into()),
+                name: "deploy".into(),
+                description: "Deploy the app".into(),
+                input_hint: Some("environment".into()),
+                kind: AgentCommandKind::Command,
             },
             AgentCommandInfo {
-                name: "grill-me".into(),
-                description: "Interview me about the plan".into(),
+                name: "status".into(),
+                description: "Show status".into(),
                 input_hint: None,
+                kind: AgentCommandKind::Command,
             },
         ];
         assert_eq!(state.lock().await.summary.available_commands, expected);
@@ -3394,6 +3410,28 @@ mod tests {
             }
             other => panic!("unexpected event {other:?}"),
         }
+    }
+
+    #[test]
+    fn recognizes_provider_skill_markers() {
+        assert_eq!(
+            available_command_kind(&AvailableCommand::new("review", "Review")),
+            AgentCommandKind::Command
+        );
+        assert_eq!(
+            available_command_kind(&AvailableCommand::new("$pdf", "PDF")),
+            AgentCommandKind::Skill
+        );
+        assert_eq!(
+            available_command_kind(&AvailableCommand::new("skill:pdf", "PDF")),
+            AgentCommandKind::Skill
+        );
+        let mut meta = Meta::new();
+        meta.insert("commandType".into(), serde_json::json!("Skill"));
+        assert_eq!(
+            available_command_kind(&AvailableCommand::new("pdf", "PDF").meta(meta)),
+            AgentCommandKind::Skill
+        );
     }
 
     #[test]

@@ -187,6 +187,22 @@ pub struct SessionConfigOptionInfo {
     pub options: Vec<SessionConfigChoice>,
 }
 
+/// Whether an advertised slash command is an ACP command or an Agent Skill. ACP v1 does not
+/// type skills, so the daemon marks them from provider metadata or the global skill directories.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCommandKind {
+    #[default]
+    Command,
+    Skill,
+}
+
+impl AgentCommandKind {
+    pub fn is_command(&self) -> bool {
+        matches!(self, Self::Command)
+    }
+}
+
 /// A slash command the agent advertises for a session (ACP `available_commands_update`).
 /// Skills are ordinary commands in ACP, so they show up here too.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
@@ -199,6 +215,10 @@ pub struct AgentCommandInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<String>")]
     pub input_hint: Option<String>,
+    /// Skills can be mentioned inline, unlike ACP commands.
+    #[serde(default, skip_serializing_if = "AgentCommandKind::is_command")]
+    #[ts(optional, as = "Option<AgentCommandKind>")]
+    pub kind: AgentCommandKind,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq)]

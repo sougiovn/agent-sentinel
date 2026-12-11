@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sentinel_protocol::AgentCommandInfo;
+use sentinel_protocol::{AgentCommandInfo, AgentCommandKind, AgentKind, SessionSummary};
 use serde::Deserialize;
 
 /// OpenCode scans skill sources this deep (directories below the source root).
@@ -16,27 +16,101 @@ struct SkillFrontmatter {
     disable_model_invocation: Option<serde_yml::Value>,
 }
 
+/// Global skills and the names used to recognize skills an agent advertises as commands.
+#[derive(Debug, Default)]
+pub struct SkillCatalog {
+    known_names: HashSet<String>,
+    opencode_skills: Vec<AgentCommandInfo>,
+}
+
+impl SkillCatalog {
+    /// Marks commands that are known global skills, so the composer knows they can be mentioned
+    /// inline. ACP v1 has no skill type of its own.
+    pub fn classify(&self, commands: &mut [AgentCommandInfo]) {
+        for command in commands {
+            if self.is_skill_name(&command.name) {
+                command.kind = AgentCommandKind::Skill;
+            }
+        }
+    }
+
+    /// Applies classification and, for OpenCode, appends global skills its adapter doesn't list.
+    pub fn apply(&self, summary: &mut SessionSummary) {
+        self.classify(&mut summary.available_commands);
+        let commands = std::mem::take(&mut summary.available_commands);
+        summary.available_commands = if summary.agent == AgentKind::Opencode {
+            merge_skill_commands(commands, self.opencode_skills.clone())
+        } else {
+            dedupe_commands(commands)
+        };
+    }
+
+    pub fn opencode_skills(&self) -> &[AgentCommandInfo] {
+        &self.opencode_skills
+    }
+
+    fn is_skill_name(&self, name: &str) -> bool {
+        let name = name
+            .strip_prefix('$')
+            .or_else(|| name.strip_prefix("skill:"))
+            .unwrap_or(name);
+        self.known_names.contains(name)
+    }
+}
+
+/// Applies skill classification and OpenCode's missing skills to a session summary.
+pub fn apply_skill_metadata(summary: &mut SessionSummary) {
+    global_skill_catalog().apply(summary);
+}
+
 /// Skills OpenCode loads globally, in its precedence order (later sources win).
 ///
 /// OpenCode's ACP adapter does not list these as commands yet. They are ordinary commands to
 /// OpenCode, so Sentinel adds them to the advertised list for OpenCode sessions only.
-pub fn global_skill_commands() -> Vec<AgentCommandInfo> {
-    let mut roots = Vec::new();
+pub fn global_skill_catalog() -> SkillCatalog {
+    let mut opencode_roots = Vec::new();
+    let mut known_roots = Vec::new();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     if let Some(home) = &home {
         // OpenCode's Claude Code and .agents compatibility sources.
-        roots.push(home.join(".claude/skills"));
-        roots.push(home.join(".agents/skills"));
+        known_roots.push(home.join(".claude/skills"));
+        known_roots.push(home.join(".agents/skills"));
+        // Other agents' global skill roots, used only to recognize their advertised skills.
+        known_roots.push(home.join(".codex/skills"));
+        known_roots.push(home.join(".gemini/config/skill"));
+        known_roots.push(home.join(".gemini/config/skills"));
+        opencode_roots.push(home.join(".claude/skills"));
+        opencode_roots.push(home.join(".agents/skills"));
     }
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| home.map(|home| home.join(".config")));
     if let Some(config) = config {
         let opencode = config.join("opencode");
-        roots.push(opencode.join("skill"));
-        roots.push(opencode.join("skills"));
+        opencode_roots.push(opencode.join("skill"));
+        opencode_roots.push(opencode.join("skills"));
+        known_roots.push(opencode.join("skill"));
+        known_roots.push(opencode.join("skills"));
     }
-    load_skill_commands(&roots)
+
+    let known_names = load_skill_commands(&known_roots)
+        .into_iter()
+        .map(|skill| skill.name)
+        .collect();
+    SkillCatalog {
+        known_names,
+        opencode_skills: load_skill_commands(&opencode_roots),
+    }
+}
+
+/// Keeps the agent's order and the first entry for each command name. Adapters can advertise the
+/// same skill twice (a built-in and a skill entry), so every list is deduplicated.
+pub fn dedupe_commands(commands: Vec<AgentCommandInfo>) -> Vec<AgentCommandInfo> {
+    let mut seen = HashSet::new();
+    commands
+        .into_iter()
+        .filter(|command| seen.insert(command.name.clone()))
+        .collect()
 }
 
 /// Adds discovered skills after the agent's own commands, keeping the agent's entry when a
@@ -45,13 +119,8 @@ pub fn merge_skill_commands(
     commands: Vec<AgentCommandInfo>,
     skills: Vec<AgentCommandInfo>,
 ) -> Vec<AgentCommandInfo> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for command in commands {
-        if seen.insert(command.name.clone()) {
-            out.push(command);
-        }
-    }
+    let mut out = dedupe_commands(commands);
+    let mut seen: HashSet<String> = out.iter().map(|command| command.name.clone()).collect();
     for skill in skills {
         if seen.insert(skill.name.clone()) {
             out.push(skill);
@@ -60,7 +129,7 @@ pub fn merge_skill_commands(
     out
 }
 
-/// Reads skills from explicit source roots. Split from [`global_skill_commands`] so tests never
+/// Reads skills from explicit source roots. Split from [`global_skill_catalog`] so tests never
 /// touch the real home directory.
 pub fn load_skill_commands(roots: &[PathBuf]) -> Vec<AgentCommandInfo> {
     let mut by_name: BTreeMap<String, AgentCommandInfo> = BTreeMap::new();
@@ -84,6 +153,7 @@ fn scan_root(root: &Path) -> Vec<AgentCommandInfo> {
                 name: id,
                 description,
                 input_hint: None,
+                kind: AgentCommandKind::Skill,
             });
         }
     }
@@ -197,7 +267,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "sentinel-opencode-skills-{name}-{}",
+            "sentinel-agent-skills-{name}-{}",
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&dir).unwrap();
@@ -212,6 +282,15 @@ mod tests {
 
     fn names(skills: &[AgentCommandInfo]) -> Vec<&str> {
         skills.iter().map(|skill| skill.name.as_str()).collect()
+    }
+
+    fn command(name: &str) -> AgentCommandInfo {
+        AgentCommandInfo {
+            name: name.into(),
+            description: name.into(),
+            input_hint: None,
+            kind: AgentCommandKind::Command,
+        }
     }
 
     #[test]
@@ -233,6 +312,7 @@ mod tests {
         let skills = load_skill_commands(&[link]);
         assert_eq!(names(&skills), ["release", "review", "standalone"]);
         assert_eq!(skills[1].description, "Review changes");
+        assert_eq!(skills[1].kind, AgentCommandKind::Skill);
     }
 
     #[test]
@@ -269,39 +349,59 @@ mod tests {
     }
 
     #[test]
+    fn classifies_prefixed_and_plain_skill_names() {
+        let catalog = SkillCatalog {
+            known_names: ["pdf", "grill-me"].into_iter().map(String::from).collect(),
+            opencode_skills: Vec::new(),
+        };
+        let mut commands = vec![command("pdf"), command("$grill-me"), command("skill:pdf"), command("review")];
+        catalog.classify(&mut commands);
+        assert_eq!(commands[0].kind, AgentCommandKind::Skill);
+        assert_eq!(commands[1].kind, AgentCommandKind::Skill);
+        assert_eq!(commands[2].kind, AgentCommandKind::Skill);
+        assert_eq!(commands[3].kind, AgentCommandKind::Command);
+    }
+
+    #[test]
+    fn dedupe_keeps_the_first_entry() {
+        let commands = vec![
+            command("review"),
+            AgentCommandInfo {
+                kind: AgentCommandKind::Skill,
+                ..command("review")
+            },
+            command("init"),
+        ];
+        let deduped = dedupe_commands(commands);
+        assert_eq!(names(&deduped), ["review", "init"]);
+        assert_eq!(deduped[0].kind, AgentCommandKind::Command);
+    }
+
+    #[test]
     fn merges_without_duplicating_agent_commands() {
         let commands = vec![
+            command("init"),
             AgentCommandInfo {
-                name: "init".into(),
-                description: "Set up the project".into(),
-                input_hint: None,
-            },
-            AgentCommandInfo {
-                name: "review".into(),
                 description: "Agent's review".into(),
-                input_hint: None,
+                ..command("review")
             },
-            AgentCommandInfo {
-                name: "review".into(),
-                description: "Duplicate review".into(),
-                input_hint: None,
-            },
+            command("review"),
         ];
         let skills = vec![
             AgentCommandInfo {
-                name: "review".into(),
+                kind: AgentCommandKind::Skill,
                 description: "Skill review".into(),
-                input_hint: None,
+                ..command("review")
             },
             AgentCommandInfo {
-                name: "grill-me".into(),
-                description: "Interview me".into(),
-                input_hint: None,
+                kind: AgentCommandKind::Skill,
+                ..command("grill-me")
             },
         ];
 
         let merged = merge_skill_commands(commands, skills);
         assert_eq!(names(&merged), ["init", "review", "grill-me"]);
         assert_eq!(merged[1].description, "Agent's review");
+        assert_eq!(merged[2].kind, AgentCommandKind::Skill);
     }
 }

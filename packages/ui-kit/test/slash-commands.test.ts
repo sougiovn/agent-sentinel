@@ -89,7 +89,23 @@ describe("applySlashCommand", () => {
     });
   });
 
-  test("normalizes the join when text follows the mid-message token", () => {
+  test("inserts a skill at the caret instead of moving it", () => {
+    const token = findSlashCommandToken("explain this /rev", 17)!;
+    expect(applySlashCommand("explain this /rev", token, "review", true)).toEqual({
+      text: "explain this /review ",
+      cursorPos: 21,
+    });
+  });
+
+  test("keeps a skill between surrounding text", () => {
+    const token = findSlashCommandToken("explain /rev the bug", 11)!;
+    expect(applySlashCommand("explain /rev the bug", token, "review", true)).toEqual({
+      text: "explain /review the bug",
+      cursorPos: 16,
+    });
+  });
+
+  test("normalizes the join when text follows the mid-message command", () => {
     const token = findSlashCommandToken("explain /rev the bug", 11)!;
     expect(applySlashCommand("explain /rev the bug", token, "review")).toEqual({
       text: "/review explain the bug",
