@@ -88,9 +88,9 @@ export function PushSettings() {
       {(p) => (
         <div class="space-y-4 py-6 first:pt-0 last:pb-0">
           <Show when={ios && !standalone}>
-            <div data-ios-install-tip="" class="space-y-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 p-3.5 text-xs">
-              <div class="text-sm font-semibold text-sky-300">Install on the Home Screen</div>
-              <p class="leading-relaxed text-zinc-200">
+            <div data-ios-install-tip="" class="space-y-1.5 rounded-xl border border-accent-gold/45 bg-accent-gold-soft/50 p-3.5 text-xs">
+              <div class="text-sm font-semibold text-action">Install on the Home Screen</div>
+              <p class="leading-relaxed text-foreground/90">
                 iOS only delivers Web Push to web apps on the Home Screen. In Safari tap <strong>Share</strong>, then{" "}
                 <strong>Add to Home Screen</strong>, and open Sentinel from there.
               </p>
@@ -111,13 +111,13 @@ export function PushSettings() {
               )}
             </Show>
             <Show when={!supported()}>
-              <div class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-200">
+              <div class="rounded-lg border border-status-waiting/35 bg-status-waiting/10 p-2.5 text-status-waiting">
                 Web Push needs HTTPS, a service worker and the Push API{ios && !standalone ? " (add to the Home Screen first)" : ""}.
               </div>
             </Show>
             <Show when={notice()}>
               {(msg) => (
-                <div data-push-notice="" class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-300">
+                <div data-push-notice="" class="rounded-lg border border-status-running/35 bg-status-running/10 p-2.5 text-status-running">
                   {msg()}
                 </div>
               )}
@@ -235,7 +235,7 @@ export function TokenSettings() {
           autocomplete="off"
           class={`${INPUT_CLS} font-mono`}
         />
-        <Show when={notice()}>{(m) => <div class="text-emerald-400">{m()}</div>}</Show>
+        <Show when={notice()}>{(m) => <div class="text-status-running">{m()}</div>}</Show>
         <div class="flex gap-2">
           <UiButton size="md" class="flex-1" disabled={busy() || !draft().trim()} onClick={() => void save()}>
             Save token

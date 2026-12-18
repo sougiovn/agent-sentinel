@@ -41,7 +41,7 @@ export function PrChip(props: { prId: string }) {
       type="button"
       data-pr-link={props.prId}
       onClick={() => nav.open(prHash(props.prId))}
-      class={`${CHIP_CLS} border-sky-500/30 bg-sky-500/10 font-mono text-sky-300 hover:bg-sky-500/20`}
+      class={`${CHIP_CLS} border-accent-gold/40 bg-accent-gold-soft/70 font-mono text-action hover:bg-accent-gold-soft`}
       title={props.prId}
     >
       PR {repoGroupFromPrId(props.prId).number || props.prId}

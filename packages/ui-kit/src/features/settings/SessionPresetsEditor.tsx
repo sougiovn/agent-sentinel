@@ -159,7 +159,7 @@ export function SessionPresetsEditor(props: {
 
       <Show when={props.error}>
         {(err) => (
-          <div data-field-error="sessionPresets" role="alert" class="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+          <div data-field-error="sessionPresets" role="alert" class="rounded-md border border-status-error/35 bg-status-error/10 px-3 py-2 text-xs text-status-error">
             {err()}
           </div>
         )}
@@ -180,7 +180,7 @@ export function SessionPresetsEditor(props: {
 
             <Show when={formError()}>
               {(err) => (
-                <div data-preset-form-error="" role="alert" class="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-300">
+                <div data-preset-form-error="" role="alert" class="rounded-md border border-status-error/35 bg-status-error/10 px-2.5 py-1.5 text-xs text-status-error">
                   {err()}
                 </div>
               )}
@@ -229,7 +229,7 @@ export function SessionPresetsEditor(props: {
                           "flex min-h-9 touch-manipulation items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-colors",
                           disabled()
                             ? active()
-                              ? "cursor-not-allowed border-amber-500/40 bg-amber-500/5 text-muted-foreground opacity-60"
+                              ? "cursor-not-allowed border-status-waiting/40 bg-status-waiting/8 text-muted-foreground opacity-60"
                               : "cursor-not-allowed border-border/60 bg-background/40 text-muted-foreground/70 opacity-45"
                             : active()
                               ? "cursor-pointer border-primary bg-accent text-foreground"
@@ -336,7 +336,7 @@ export function SessionPresetsEditor(props: {
                       variant="ghost"
                       size="sm"
                       disabled={props.disabled}
-                      class="text-red-400 hover:text-red-300"
+                      class="text-status-error hover:text-status-error/80"
                       onClick={() => remove(preset().id)}
                     >
                       Delete

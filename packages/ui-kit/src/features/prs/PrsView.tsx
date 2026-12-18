@@ -26,7 +26,7 @@ function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void
     >
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0 flex-1">
-          <span class="mr-1.5 font-mono font-semibold text-sky-300">{repoGroupFromPrId(props.pr.id).number}</span>
+          <span class="mr-1.5 font-mono font-semibold text-action">{repoGroupFromPrId(props.pr.id).number}</span>
           <span class="font-medium break-words text-foreground">{props.pr.title || props.pr.id}</span>
         </div>
         <span class="shrink-0 text-[10px] text-muted-foreground">{formatRelativeTime(props.pr.last_checked_at)}</span>
@@ -293,7 +293,7 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                 <>
                   <ExternalLink
                     href={p().url}
-                    class="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-xs font-medium text-sky-400 hover:bg-accent pointer-coarse:h-8"
+                    class="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-xs font-medium text-action hover:bg-accent pointer-coarse:h-8"
                   >
                     Open on GitHub <PhosphorIcon name="arrow-square-out" class="ml-1 inline h-3 w-3" />
                   </ExternalLink>

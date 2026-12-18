@@ -28,6 +28,7 @@ import image from "@phosphor-icons/core/assets/regular/image.svg?raw";
 import keyboard from "@phosphor-icons/core/assets/regular/keyboard.svg?raw";
 import list from "@phosphor-icons/core/assets/regular/list.svg?raw";
 import magnifyingGlass from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
+import moon from "@phosphor-icons/core/assets/regular/moon.svg?raw";
 import play from "@phosphor-icons/core/assets/regular/play.svg?raw";
 import plus from "@phosphor-icons/core/assets/regular/plus.svg?raw";
 import puzzlePiece from "@phosphor-icons/core/assets/regular/puzzle-piece.svg?raw";
@@ -37,6 +38,7 @@ import sealCheck from "@phosphor-icons/core/assets/regular/seal-check.svg?raw";
 import sidebarSimple from "@phosphor-icons/core/assets/regular/sidebar-simple.svg?raw";
 import slidersHorizontal from "@phosphor-icons/core/assets/regular/sliders-horizontal.svg?raw";
 import sparkle from "@phosphor-icons/core/assets/regular/sparkle.svg?raw";
+import sun from "@phosphor-icons/core/assets/regular/sun.svg?raw";
 import terminalWindow from "@phosphor-icons/core/assets/regular/terminal-window.svg?raw";
 import trash from "@phosphor-icons/core/assets/regular/trash.svg?raw";
 import wrench from "@phosphor-icons/core/assets/regular/wrench.svg?raw";
@@ -74,6 +76,7 @@ const ICONS = {
   keyboard,
   list,
   "magnifying-glass": magnifyingGlass,
+  moon,
   play,
   plus,
   "puzzle-piece": puzzlePiece,
@@ -83,6 +86,7 @@ const ICONS = {
   "sidebar-simple": sidebarSimple,
   "sliders-horizontal": slidersHorizontal,
   sparkle,
+  sun,
   "terminal-window": terminalWindow,
   trash,
   wrench,

@@ -50,15 +50,15 @@ export function statusDotClass(status: SessionStatus | string | null | undefined
   switch (status) {
     case "running":
     case "starting":
-      return "bg-sky-400 animate-pulse";
+      return "bg-status-running animate-pulse";
     case "waiting_approval":
-      return "bg-amber-400 animate-pulse";
+      return "bg-status-waiting animate-pulse";
     case "idle":
-      return "bg-emerald-400";
+      return "bg-status-idle";
     case "error":
-      return "bg-red-400";
+      return "bg-status-error";
     default:
-      return "bg-zinc-500";
+      return "bg-status-idle";
   }
 }
 

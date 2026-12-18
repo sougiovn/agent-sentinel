@@ -15,15 +15,15 @@ export interface StatusMeta {
 export function statusMeta(status: string): StatusMeta {
   switch (status) {
     case "added":
-      return { letter: "A", cls: "bg-emerald-500/15 text-emerald-400 border-emerald-500/35", title: "Added" };
+      return { letter: "A", cls: "bg-status-running/15 text-status-running border-status-running/35", title: "Added" };
     case "untracked":
-      return { letter: "?", cls: "bg-emerald-500/15 text-emerald-400 border-emerald-500/35", title: "Untracked" };
+      return { letter: "?", cls: "bg-status-running/15 text-status-running border-status-running/35", title: "Untracked" };
     case "deleted":
-      return { letter: "D", cls: "bg-red-500/15 text-red-400 border-red-500/35", title: "Deleted" };
+      return { letter: "D", cls: "bg-status-error/15 text-status-error border-status-error/35", title: "Deleted" };
     case "renamed":
-      return { letter: "R", cls: "bg-sky-500/15 text-sky-400 border-sky-500/35", title: "Renamed" };
+      return { letter: "R", cls: "bg-accent-gold-soft text-action border-accent-gold/40", title: "Renamed" };
     default:
-      return { letter: "M", cls: "bg-amber-500/15 text-amber-400 border-amber-500/35", title: "Modified" };
+      return { letter: "M", cls: "bg-status-waiting/15 text-status-waiting border-status-waiting/35", title: "Modified" };
   }
 }
 

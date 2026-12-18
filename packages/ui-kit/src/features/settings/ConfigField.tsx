@@ -98,7 +98,7 @@ function DraftInput(props: {
       class={[
         INPUT_CLS,
         props.mono ? "font-mono" : "",
-        props.invalid ? "border-red-500/70 focus:ring-red-500/70" : "",
+        props.invalid ? "border-status-error/70 focus:ring-status-error/60" : "",
       ].join(" ")}
     />
   );
@@ -150,7 +150,7 @@ function NotificationEventsEditor(props: {
         name={`${props.path}.${ev.key}`}
         checked={props.value?.[ev.key] ?? true}
         onChange={(e) => toggle(ev.key, e.currentTarget.checked)}
-        class="mt-0.5 h-4 w-4 shrink-0 accent-emerald-500"
+        class="mt-0.5 h-4 w-4 shrink-0 accent-action"
       />
       <span class="min-w-0">
         <span class="block text-xs font-medium text-foreground">{ev.label}</span>
@@ -187,7 +187,7 @@ function NotificationEventsEditor(props: {
                       name={`${props.path}.${key}`}
                       checked={Boolean(props.value?.[key])}
                       onChange={(e) => toggle(key, e.currentTarget.checked)}
-                      class="h-4 w-4 shrink-0 accent-emerald-500"
+                      class="h-4 w-4 shrink-0 accent-action"
                     />
                     <span class="truncate">{key}</span>
                   </label>
@@ -233,7 +233,7 @@ function NotificationEventsEditor(props: {
             Add event
           </UiButton>
         </div>
-        <Show when={customError()}>{(err) => <p role="alert" class="text-[11px] text-red-300">{err()}</p>}</Show>
+        <Show when={customError()}>{(err) => <p role="alert" class="text-[11px] text-status-error">{err()}</p>}</Show>
       </div>
     </div>
   );
@@ -292,7 +292,7 @@ export function ConfigFieldInput(props: {
               name={f().path}
               checked={Boolean(props.value)}
               onChange={(e) => commitDiscrete(e.currentTarget.checked)}
-              class="h-4 w-4 shrink-0 accent-emerald-500 pointer-coarse:h-5 pointer-coarse:w-5"
+              class="h-4 w-4 shrink-0 accent-action pointer-coarse:h-5 pointer-coarse:w-5"
             />
             {f().label}
           </label>
@@ -322,7 +322,7 @@ export function ConfigFieldInput(props: {
                       "flex min-h-10 touch-manipulation items-center gap-2 rounded-lg border px-3 py-2 text-left text-xs font-medium transition-colors",
                       disabled()
                         ? active()
-                          ? "cursor-not-allowed border-amber-500/40 bg-amber-500/5 text-muted-foreground opacity-60"
+                          ? "cursor-not-allowed border-status-waiting/40 bg-status-waiting/8 text-muted-foreground opacity-60"
                           : "cursor-not-allowed border-border/60 bg-background/40 text-muted-foreground/70 opacity-45"
                         : active()
                           ? "cursor-pointer border-primary bg-accent text-foreground"
@@ -350,7 +350,7 @@ export function ConfigFieldInput(props: {
             name={f().path}
             value={String(props.value ?? "")}
             onChange={(e) => commitDiscrete(e.currentTarget.value)}
-            class={[INPUT_CLS, invalid() ? "border-red-500/70 focus:ring-red-500/70" : ""].join(" ")}
+            class={[INPUT_CLS, invalid() ? "border-status-error/70 focus:ring-status-error/60" : ""].join(" ")}
           >
             <For each={f().options ?? []}>{(o) => <option value={o.value}>{o.label}</option>}</For>
             <Show when={!(f().options ?? []).some((o) => o.value === props.value)}>
@@ -392,7 +392,7 @@ export function ConfigFieldInput(props: {
             }}
             class={[
               `${TEXTAREA_CLS} font-mono`,
-              invalid() ? "border-red-500/70 focus:ring-red-500/70" : "",
+              invalid() ? "border-status-error/70 focus:ring-status-error/60" : "",
             ].join(" ")}
           />
         </Match>
@@ -532,7 +532,7 @@ export function ConfigFieldInput(props: {
       <Show when={f().hint}>{(hint) => <p class="mt-1 text-[11px] text-muted-foreground">{hint()}</p>}</Show>
       <Show when={props.error}>
         {(err) => (
-          <p data-field-error={f().path} role="alert" class="mt-1 text-[11px] text-red-300">
+          <p data-field-error={f().path} role="alert" class="mt-1 text-[11px] text-status-error">
             {err()}
           </p>
         )}

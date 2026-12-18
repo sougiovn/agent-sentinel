@@ -73,7 +73,7 @@ export function RemoteHostForm(props: {
     <form data-remote-form={props.editing?.id ?? "new"} onSubmit={(e) => void submit(e)} class="space-y-3">
       <Show when={formError()}>
         {(err) => (
-          <div role="alert" data-remote-form-error="" class="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-300">
+          <div role="alert" data-remote-form-error="" class="rounded-md border border-status-error/35 bg-status-error/10 px-2.5 py-1.5 text-xs text-status-error">
             {err()}
           </div>
         )}
@@ -243,12 +243,12 @@ function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdi
       data-active={active() ? "true" : undefined}
       class={[
         "space-y-2.5 rounded-xl border p-3.5 text-xs transition-colors",
-        active() ? "border-amber-500/50 bg-amber-500/5" : "border-border bg-background/60",
+        active() ? "border-accent-gold/55 bg-accent-gold-soft/45" : "border-border bg-background/60",
       ].join(" ")}
     >
       <div class="min-w-0 space-y-1">
         <div class="flex flex-wrap items-center gap-1.5">
-          <span class={["h-2 w-2 shrink-0 rounded-full", props.remote.connected ? "bg-emerald-400" : "bg-red-400"].join(" ")} />
+          <span class={["h-2 w-2 shrink-0 rounded-full", props.remote.connected ? "bg-status-running" : "bg-status-error"].join(" ")} />
           <span class="text-sm font-semibold text-foreground">{props.remote.name}</span>
           <span class="font-mono text-[11px] text-muted-foreground">({props.remote.id})</span>
           <Badge variant={props.remote.transport === "ssh_tunnel" ? "info" : "secondary"}>
@@ -263,7 +263,7 @@ function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdi
           </Show>
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 break-all font-mono text-[11px] text-muted-foreground">
-          <Show when={props.remote.effective_url}>{(u) => <span class="text-sky-300/90">{u()}</span>}</Show>
+          <Show when={props.remote.effective_url}>{(u) => <span class="text-action">{u()}</span>}</Show>
           <Show when={props.remote.ssh_target}>
             {(ssh) => (
               <span>
@@ -282,7 +282,7 @@ function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdi
         </Show>
       </div>
       <Show when={props.remote.error}>
-        {(err) => <div class="rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 font-mono text-[11px] text-red-300">{err()}</div>}
+        {(err) => <div class="rounded-md border border-status-error/35 bg-status-error/10 px-2.5 py-1.5 font-mono text-[11px] text-status-error">{err()}</div>}
       </Show>
       <div class="flex flex-wrap items-center gap-1.5">
         <Show when={!active()}>
@@ -308,7 +308,7 @@ function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdi
         <Show
           when={confirmDelete()}
           fallback={
-            <UiButton size="sm" variant="ghost" disabled={busy()} class="text-red-400" onClick={() => setConfirmDelete(true)}>
+            <UiButton size="sm" variant="ghost" disabled={busy()} class="text-status-error" onClick={() => setConfirmDelete(true)}>
               Delete
             </UiButton>
           }
@@ -356,7 +356,7 @@ export function RemotesPanel(props: { hosts?: RemoteHosts; onSwitched?: () => vo
   return (
     <div data-remotes-panel="" class="space-y-4 text-xs">
       <Show when={hosts.error() && !form()}>
-        <div role="alert" class="flex items-center justify-between gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-300">
+        <div role="alert" class="flex items-center justify-between gap-2 rounded-md border border-status-error/35 bg-status-error/10 px-3 py-2 text-status-error">
           <span class="min-w-0 break-words">{hosts.error()}</span>
           <button type="button" class="shrink-0 cursor-pointer underline" onClick={() => hosts.clearError()}>
             dismiss
@@ -372,12 +372,12 @@ export function RemotesPanel(props: { hosts?: RemoteHosts; onSwitched?: () => vo
               data-active={localActive() ? "true" : undefined}
               class={[
                 "flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3.5",
-                localActive() ? "border-emerald-500/40 bg-emerald-500/5" : "border-border bg-background/60",
+                localActive() ? "border-status-running/40 bg-status-running/8" : "border-border bg-background/60",
               ].join(" ")}
             >
               <div class="min-w-0 space-y-1">
                 <div class="flex items-center gap-2">
-                  <span class="h-2 w-2 rounded-full bg-emerald-400" />
+                  <span class="h-2 w-2 rounded-full bg-status-running" />
                   <span class="text-sm font-semibold text-foreground">Local daemon</span>
                   <Show when={localActive()}>
                     <Badge variant="success">active</Badge>

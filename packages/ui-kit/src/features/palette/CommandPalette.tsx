@@ -135,10 +135,10 @@ export function CommandPalette(props: { controller: CommandPaletteController }) 
       }
     >
       <Dialog open={props.controller.isOpen()} onOpenChange={(o) => props.controller.setOpen(o)}>
-        <DialogBackdrop class="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs" />
+        <DialogBackdrop class="fixed inset-0 z-50 bg-black/45 dark:bg-black/70 backdrop-blur-xs" />
         <DialogContent
           data-overlay="palette"
-          class="fixed left-1/2 top-[16%] z-50 flex w-full max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-border bg-card shadow-2xl"
+          class="fixed left-1/2 top-[16%] z-50 flex w-full max-w-xl -translate-x-1/2 flex-col overflow-hidden rounded-lg border border-border bg-popover shadow-2xl"
         >
           <DialogTitle class="sr-only">Command palette</DialogTitle>
           <DialogDescription class="sr-only">Search views, sessions, hosts and actions</DialogDescription>

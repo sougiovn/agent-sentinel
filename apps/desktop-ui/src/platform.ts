@@ -65,6 +65,11 @@ const tauriPlatform: Platform = {
   onNavigate: tauriOnNavigate,
   openExternal: (url) => openUrl(url),
   copyText: (text) => writeText(text),
+  setTheme: (resolved, preference) =>
+    invoke("set_app_theme", { resolved, preference }).then(
+      () => {},
+      () => {},
+    ),
 };
 
 // Plain `bun run dev` in a browser: vite proxies /api and /ws to the daemon on the page's origin.

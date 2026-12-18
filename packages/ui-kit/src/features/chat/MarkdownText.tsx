@@ -49,16 +49,16 @@ function FileLinkChip(props: {
       type="button"
       onClick={() => void handleCopy()}
       title={`${fullCopyText()} (tap to copy path)`}
-      class="inline-flex max-w-full items-baseline gap-1 rounded-md border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 text-left font-mono text-[12px] leading-snug text-sky-300 underline decoration-sky-400/45 underline-offset-2 transition-colors hover:bg-sky-500/20 active:bg-sky-500/25 cursor-pointer break-words align-baseline"
+      class="inline-flex max-w-full items-baseline gap-1 rounded-md border border-accent-gold/40 bg-accent-gold-soft/70 px-1.5 py-0.5 text-left font-mono text-[12px] leading-snug text-action underline decoration-action/45 underline-offset-2 transition-colors hover:bg-accent-gold-soft active:bg-accent-gold-soft cursor-pointer break-words align-baseline"
     >
       <span class="min-w-0 break-words">
         <InlineRuns tokens={props.children} />
         <Show when={showLineSuffix()}>
-          <span class="text-sky-400/75">:{props.lineRef}</span>
+          <span class="text-action/75">:{props.lineRef}</span>
         </Show>
       </span>
       <Show when={copied()}>
-        <PhosphorIcon name="check" class="h-3 w-3 shrink-0 text-emerald-300" />
+        <PhosphorIcon name="check" class="h-3 w-3 shrink-0 text-status-running" />
       </Show>
     </button>
   );
@@ -71,7 +71,7 @@ function InlineRuns(props: { tokens: InlineToken[] }) {
       {(tok) => (
         <Switch>
           <Match when={tok.type === "code"}>
-            <code class="rounded bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[12px] text-emerald-300 break-words">
+            <code class="rounded border border-border/70 bg-muted px-1.5 py-0.5 font-mono text-[12px] text-action break-words">
               {tok.type === "code" ? tok.text : ""}
             </code>
           </Match>
@@ -104,7 +104,7 @@ function InlineRuns(props: { tokens: InlineToken[] }) {
                 tok.type === "link" ? (tok.title || tok.href) : undefined
               }
               class={[
-                "text-sky-400 underline decoration-sky-400/60 underline-offset-2 hover:text-sky-300 active:text-sky-200",
+                "text-action underline decoration-action/60 underline-offset-2 hover:text-action-hover active:text-action-hover",
                 tok.type === "link" && tok.isRawUrl ? "break-all" : "break-words",
               ].join(" ")}
             >
@@ -142,8 +142,8 @@ function CodeBlock(props: { lang: string; code: string }) {
   }
 
   return (
-    <div class="my-2 overflow-hidden rounded-lg border border-border bg-[#0c0d10]">
-      <div class="flex items-center justify-between border-b border-border/80 bg-zinc-900/90 px-3 py-1.5">
+    <div class="my-2 overflow-hidden rounded-lg border border-border bg-code-surface">
+      <div class="flex items-center justify-between border-b border-border/80 bg-muted/80 px-3 py-1.5">
         <span class="font-mono text-[11px] uppercase tracking-wide text-muted-foreground">
           {props.lang || "code"}
         </span>
@@ -155,7 +155,7 @@ function CodeBlock(props: { lang: string; code: string }) {
           {copied() ? "Copied" : "Copy"}
         </button>
       </div>
-      <pre class="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed text-zinc-100">
+      <pre class="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed text-foreground">
         <code>{props.code}</code>
       </pre>
     </div>
@@ -191,14 +191,14 @@ export function MarkdownText(props: { text: string; class?: string }) {
               </div>
             </Match>
             <Match when={block.type === "blockquote"}>
-              <blockquote class="border-l-2 border-zinc-600 pl-3 text-muted-foreground whitespace-pre-wrap">
+              <blockquote class="border-l-2 border-border-strong pl-3 text-muted-foreground whitespace-pre-wrap">
                 <InlineRuns tokens={block.type === "blockquote" ? block.tokens : []} />
               </blockquote>
             </Match>
             <Match when={block.type === "table"}>
               <div class="my-2 overflow-x-auto rounded-lg border border-border">
                 <table class="w-full border-collapse text-left text-xs">
-                  <thead class="bg-zinc-900/90 text-muted-foreground">
+                  <thead class="bg-muted text-muted-foreground">
                     <tr>
                       <For each={block.type === "table" ? block.headers : []}>
                         {(cell) => (

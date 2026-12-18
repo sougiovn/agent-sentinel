@@ -288,7 +288,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
               </div>
               <Show when={syncNotice()}>
                 {(msg) => (
-                  <div data-bots-sync-notice="" class="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                  <div data-bots-sync-notice="" class="rounded-lg border border-status-running/35 bg-status-running/10 px-3 py-2 text-xs text-status-running">
                     {msg()}
                   </div>
                 )}
@@ -299,8 +299,8 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                   <div class="space-y-2 rounded-xl border border-border bg-background p-5 text-center">
                     <div class="text-sm font-semibold text-foreground">No bots yet</div>
                     <div class="text-xs text-muted-foreground">
-                      Create bots like <span class="font-mono text-sky-300">@architect</span>,{" "}
-                      <span class="font-mono text-amber-300">@rust</span> or <span class="font-mono text-violet-300">@reviewer</span>,
+                      Create bots like <span class="font-mono text-sky-700 dark:text-sky-300">@architect</span>,{" "}
+                      <span class="font-mono text-amber-700 dark:text-amber-300">@rust</span> or <span class="font-mono text-violet-700 dark:text-violet-300">@reviewer</span>,
                       each with its own agent, role and goals.
                     </div>
                   </div>
@@ -397,7 +397,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                 type="checkbox"
                 checked={draft().canEdit}
                 onChange={(e) => patch({ canEdit: e.currentTarget.checked })}
-                class="h-5 w-5 shrink-0 accent-emerald-500"
+                class="h-5 w-5 shrink-0 accent-action"
               />
             </label>
             <div>

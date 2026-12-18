@@ -255,10 +255,10 @@ export function RoomComposer(props: {
             {(r) => (
               <div
                 data-reply-banner={r().id}
-                class="mx-3 mt-3 flex items-center justify-between gap-2 rounded-2xl border border-emerald-500/35 bg-background px-2.5 py-1.5 text-xs"
+                class="mx-3 mt-3 flex items-center justify-between gap-2 rounded-2xl border border-action/40 bg-background px-2.5 py-1.5 text-xs"
               >
                 <div class="min-w-0 truncate text-muted-foreground">
-                  <PhosphorIcon name="arrow-u-up-left" class="mr-1 h-3.5 w-3.5 text-emerald-400" />
+                  <PhosphorIcon name="arrow-u-up-left" class="mr-1 h-3.5 w-3.5 text-action" />
                   <span class="mr-1.5 font-mono font-semibold text-foreground">{senderLabel(r())}</span>
                   <span>{r().text}</span>
                 </div>
@@ -318,7 +318,7 @@ export function RoomComposer(props: {
                     <button
                       type="button"
                       onClick={() => attachments.removeImage(img().id)}
-                      class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100"
+                      class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-popover text-[10px] font-bold text-foreground"
                       aria-label="Remove image"
                     >
                       <PhosphorIcon name="x" class="h-3 w-3" />
@@ -395,7 +395,7 @@ export function RoomComposer(props: {
                   disabled={sending() || attachments.attaching() || !hasDraft()}
                   onClick={() => void send()}
                   class={[
-                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-blue-500 text-zinc-950 hover:bg-blue-400 active:bg-blue-600 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-action text-action-foreground hover:bg-action-hover active:bg-action-hover disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
                     expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                   ].join(" ")}
                   aria-label="Send room message"
@@ -412,7 +412,7 @@ export function RoomComposer(props: {
                 disabled={stopping()}
                 onClick={() => void stopAll()}
                 class={[
-                  "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-zinc-950 hover:bg-white active:bg-zinc-200 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                  "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-status-error text-white hover:bg-status-error/90 active:bg-status-error/85 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
                   expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                 ].join(" ")}
                 aria-label="Stop all room bots"

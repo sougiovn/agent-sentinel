@@ -77,7 +77,7 @@ function RoomApprovalCard(props: { roomId: string; approval: PendingApproval; me
   }
 
   return (
-    <div data-room-approval={props.approval.request_id} class="space-y-2 rounded-xl border border-amber-500/45 bg-amber-950/35 p-3 shadow-lg">
+    <div data-room-approval={props.approval.request_id} class="space-y-2 rounded-xl border border-accent-gold/55 bg-accent-gold-soft/45 p-3 shadow-lg">
       <div class="flex min-w-0 items-center gap-1.5">
         <Badge variant="warning">Approval needed</Badge>
         <Show when={props.member}>
@@ -299,7 +299,7 @@ function LoadedRoomChat(props: {
     segment() === id ? "relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden" : "hidden";
 
   const statusDot = () =>
-    room().active_handle ? "bg-sky-400 animate-pulse" : room().paused ? "bg-amber-400" : "bg-emerald-400";
+    room().active_handle ? "bg-status-running animate-pulse" : room().paused ? "bg-status-waiting" : "bg-status-idle";
 
   return (
     <div data-room-chat={room().id} class="relative flex h-full min-h-0 flex-col bg-background">
@@ -334,7 +334,7 @@ function LoadedRoomChat(props: {
               </div>
               <div class="mt-0.5 flex max-w-full min-w-0 items-center justify-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
                 <Show when={!bp.isWide() && segment() !== "chat"}>
-                  <span class="shrink-0 font-medium text-zinc-200">{segment() === "diff" ? "Diff" : "Terminal"}</span>
+                  <span class="shrink-0 font-medium text-foreground">{segment() === "diff" ? "Diff" : "Terminal"}</span>
                   <span class="shrink-0">·</span>
                 </Show>
                 <span class="shrink-0">
@@ -342,11 +342,11 @@ function LoadedRoomChat(props: {
                 </span>
                 <span class="shrink-0">·</span>
                 <Show when={room().active_handle} fallback={<span class="truncate">{room().paused ? "paused" : "serial"}</span>}>
-                  {(h) => <span class="truncate font-mono text-sky-400">@{h()} running</span>}
+                  {(h) => <span class="truncate font-mono text-status-running">@{h()} running</span>}
                 </Show>
                 <Show when={room().worktree_branch}>
                   {(branch) => (
-                    <span class="hidden truncate font-mono text-sky-300 lg:inline">
+                    <span class="hidden truncate font-mono text-action lg:inline">
                       · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
                     </span>
                   )}
@@ -461,24 +461,24 @@ function LoadedRoomChat(props: {
                 </Show>
 
                 <Show when={room().queued_handles.length > 0}>
-                  <div data-room-queue="" class="flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-500/30 bg-sky-950/25 px-3 py-2 text-xs">
+                  <div data-room-queue="" class="flex flex-wrap items-center gap-1.5 rounded-xl border border-accent-gold/40 bg-accent-gold-soft/40 px-3 py-2 text-xs">
                     <span class="text-muted-foreground">Next in turn:</span>
                     <For each={room().queued_handles}>
-                      {(h) => <span class="rounded bg-sky-500/15 px-1.5 py-0.5 font-mono text-[11px] text-sky-300">@{h}</span>}
+                      {(h) => <span class="rounded bg-accent-gold-soft px-1.5 py-0.5 font-mono text-[11px] text-action">@{h}</span>}
                     </For>
                   </div>
                 </Show>
 
                 <Show when={room().handoff_paused}>
                   {(pause) => (
-                    <div data-room-handoff-paused="" class="space-y-2 rounded-xl border border-amber-500/45 bg-amber-950/30 p-3">
+                    <div data-room-handoff-paused="" class="space-y-2 rounded-xl border border-status-waiting/45 bg-status-waiting/10 p-3">
                       <div class="flex items-center justify-between gap-2">
                         <Badge variant="warning">Auto-handoff paused</Badge>
-                        <span class="font-mono text-[11px] text-amber-200/80">
+                        <span class="font-mono text-[11px] text-status-waiting">
                           {pause().hop_count} / {room().max_bot_hops} hops
                         </span>
                       </div>
-                      <div class="text-xs text-zinc-200">
+                      <div class="text-xs text-foreground">
                         Waiting to notify {pause().pending_handles.map((h) => `@${h}`).join(", ")}. Continue grants another{" "}
                         {room().max_bot_hops} bot turns.
                       </div>
@@ -525,7 +525,7 @@ function LoadedRoomChat(props: {
 
           <div ref={dockEl} data-composer-dock="" class="absolute inset-x-0 bottom-0 z-20 flex flex-col">
             <Show when={approvals().length > 0}>
-              <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
+              <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                 <div class="mx-auto w-full max-w-4xl space-y-2">
                   <For each={approvals()} keyed={(a) => a.request_id}>
                     {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
@@ -551,7 +551,7 @@ function LoadedRoomChat(props: {
               }
             >
               {(elicitation) => (
-                <div class="shrink-0 border-t border-sky-500/30 bg-background/95 px-3 py-2">
+                <div class="shrink-0 border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                   <div class="mx-auto w-full max-w-4xl">
                     <ElicitationCard elicitation={elicitation} />
                     <Show when={elicitations().length > 1}>
@@ -599,7 +599,7 @@ function LoadedRoomChat(props: {
                 <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                   <div class="text-sm font-semibold text-foreground">No shell attached</div>
                   <div class="max-w-xs text-xs text-muted-foreground">
-                    Start an interactive shell inside <span class="font-mono text-zinc-300">{folderName(cwd())}</span>.
+                    Start an interactive shell inside <span class="font-mono text-foreground">{folderName(cwd())}</span>.
                   </div>
                   <UiButton size="lg" disabled={creatingTerm()} onClick={() => void openShell()}>
                     {creatingTerm() ? (
@@ -663,12 +663,12 @@ function LoadedRoomChat(props: {
                       class={[
                         "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
                         segment() === seg.id && seg.id !== "chat"
-                          ? "border-emerald-500/50 bg-emerald-500/10"
+                          ? "border-action/50 bg-action/10"
                           : "border-border/80 bg-background hover:bg-accent active:bg-accent",
                       ].join(" ")}
                     >
                       <div class="flex min-w-0 items-center gap-2.5">
-                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-emerald-400">
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
                           <PhosphorIcon
                             name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
                             class="h-4 w-4"

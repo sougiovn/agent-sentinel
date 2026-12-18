@@ -5,10 +5,10 @@ import { PhosphorIcon } from "./PhosphorIcon";
 // Building blocks of the list/detail views (PRs, tickets, routines, repos).
 
 const NOTICE_TONES = {
-  info: "border-sky-500/30 bg-sky-500/10 text-sky-300",
-  success: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
-  warning: "border-amber-500/30 bg-amber-500/10 text-amber-300",
-  error: "border-red-500/30 bg-red-500/10 text-red-300",
+  info: "border-accent-gold/40 bg-accent-gold-soft/70 text-action",
+  success: "border-status-running/30 bg-status-running/10 text-status-running",
+  warning: "border-status-waiting/35 bg-status-waiting/10 text-status-waiting",
+  error: "border-status-error/30 bg-status-error/10 text-status-error",
 } as const;
 
 export type NoticeTone = keyof typeof NOTICE_TONES;

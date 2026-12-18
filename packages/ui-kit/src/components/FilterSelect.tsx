@@ -173,7 +173,7 @@ export function FilterSelect(props: {
                         </Show>
                       </div>
                       <ComboboxItemIndicator>
-                        <PhosphorIcon name="check" class="h-4 w-4 text-emerald-400" />
+                        <PhosphorIcon name="check" class="h-4 w-4 text-status-running" />
                       </ComboboxItemIndicator>
                     </ComboboxItem>
                   )}
@@ -289,7 +289,7 @@ function MobileSelect(props: {
                     </Show>
                   </div>
                   <Show when={option.value === props.value}>
-                    <PhosphorIcon name="check" class="h-4 w-4 shrink-0 text-emerald-400" />
+                    <PhosphorIcon name="check" class="h-4 w-4 shrink-0 text-status-running" />
                   </Show>
                 </button>
               )}

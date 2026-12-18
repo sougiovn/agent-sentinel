@@ -250,12 +250,12 @@ export function RepoDetail(props: { path: string; onBack?: () => void }) {
         {(r) => (
           <>
             <DetailHeader onBack={props.onBack} eyebrow={r().path} title={folderName(r().path)}>
-              <Show when={r().remote}>{(rem) => <div class="truncate font-mono text-[11px] text-sky-300/90">{rem()}</div>}</Show>
+              <Show when={r().remote}>{(rem) => <div class="truncate font-mono text-[11px] text-action">{rem()}</div>}</Show>
             </DetailHeader>
             <div class="scroll-touch min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5">
               <Show when={r().error}>
                 {(err) => (
-                  <div class="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">Scan error: {err()}</div>
+                  <div class="rounded-xl border border-status-error/35 bg-status-error/10 px-3 py-2 text-xs text-status-error">Scan error: {err()}</div>
                 )}
               </Show>
               <For each={r().worktrees} keyed={(w) => w.path} fallback={<EmptyState>No worktrees.</EmptyState>}>

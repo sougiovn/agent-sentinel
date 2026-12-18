@@ -24,6 +24,7 @@ import {
 import { RawJsonEditor } from "./RawJsonEditor";
 import { SessionPresetsEditor } from "./SessionPresetsEditor";
 import { ShortcutsSettings } from "./ShortcutsSettings";
+import { ThemeSettingsSection } from "./ThemeSettings";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
@@ -342,14 +343,14 @@ export function SettingsView(props: {
     if (s === "saving") {
       return (
         <span data-settings-status="saving" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-status-waiting" />
           Saving…
         </span>
       );
     }
     if (s === "saved" && !hasValidationErrors()) {
       return (
-        <span data-settings-status="saved" class="inline-flex items-center gap-1 text-xs text-emerald-400">
+        <span data-settings-status="saved" class="inline-flex items-center gap-1 text-xs text-status-running">
           <PhosphorIcon name="check" class="h-3.5 w-3.5" />
           Saved
         </span>
@@ -394,7 +395,7 @@ export function SettingsView(props: {
           <span
             data-tab-error={t.id}
             aria-label="Has invalid field"
-            class="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400"
+            class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-error"
           />
         </Show>
       </button>
@@ -406,7 +407,7 @@ export function SettingsView(props: {
       <Show when={loadError()} fallback={loading() ? "Loading the daemon's configuration…" : null}>
         {(err) => (
           <div class="space-y-2">
-            <div class="text-red-300">Could not load the configuration: {err()}</div>
+            <div class="text-status-error">Could not load the configuration: {err()}</div>
             <UiButton variant="secondary" size="sm" onClick={() => void load()}>
               Retry
             </UiButton>
@@ -495,62 +496,67 @@ export function SettingsView(props: {
 
           <Match when={activeGroup()}>
             {(grp) => (
-              <Show when={state.cfg} fallback={configFallback()}>
-                {(cfg) => (
-                  <div data-settings-panel={grp().id} class="divide-y divide-border/80">
-                    <For each={grp().sections}>
-                      {(section) => (
-                        <section data-settings-section={section.id} class="space-y-4 py-6 first:pt-0 last:pb-0">
-                          <div>
-                            <div class="flex items-center gap-2">
-                              <Show when={section.agent}>
-                                {(agent) => <AgentIcon agent={agent()} class="h-4 w-4" />}
+              <div data-settings-panel={grp().id} class="divide-y divide-border/80">
+                <Show when={grp().id === "general"}>
+                  <ThemeSettingsSection />
+                </Show>
+                <Show when={state.cfg} fallback={configFallback()}>
+                  {(cfg) => (
+                    <>
+                      <For each={grp().sections}>
+                        {(section) => (
+                          <section data-settings-section={section.id} class="space-y-4 py-6 first:pt-0 last:pb-0">
+                            <div>
+                              <div class="flex items-center gap-2">
+                                <Show when={section.agent}>
+                                  {(agent) => <AgentIcon agent={agent()} class="h-4 w-4" />}
+                                </Show>
+                                <h3 class="text-sm font-semibold tracking-tight text-foreground">
+                                  {section.title}
+                                </h3>
+                              </div>
+                              <Show when={section.description}>
+                                {(desc) => <p class="mt-0.5 text-xs text-muted-foreground">{desc()}</p>}
                               </Show>
-                              <h3 class="text-sm font-semibold tracking-tight text-foreground">
-                                {section.title}
-                              </h3>
                             </div>
-                            <Show when={section.description}>
-                              {(desc) => <p class="mt-0.5 text-xs text-muted-foreground">{desc()}</p>}
-                            </Show>
-                          </div>
-                          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                            <For each={section.fields}>
-                              {(field) => (
-                                <ConfigFieldInput
-                                  field={field}
-                                  value={getConfigValue(cfg(), field.path)}
-                                  error={fieldErrors()[field.path] ?? null}
-                                  resetTick={resetTick()}
-                                  onChange={(v) => change(field.path, v)}
-                                  onCommit={scheduleSave}
-                                  onFieldError={(err) => setFieldError(field.path, err)}
-                                  valueOf={(path) => getConfigValue(cfg(), path)}
-                                  onChangePath={change}
-                                />
-                              )}
-                            </For>
-                          </div>
-                        </section>
-                      )}
-                    </For>
+                            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                              <For each={section.fields}>
+                                {(field) => (
+                                  <ConfigFieldInput
+                                    field={field}
+                                    value={getConfigValue(cfg(), field.path)}
+                                    error={fieldErrors()[field.path] ?? null}
+                                    resetTick={resetTick()}
+                                    onChange={(v) => change(field.path, v)}
+                                    onCommit={scheduleSave}
+                                    onFieldError={(err) => setFieldError(field.path, err)}
+                                    valueOf={(path) => getConfigValue(cfg(), path)}
+                                    onChangePath={change}
+                                  />
+                                )}
+                              </For>
+                            </div>
+                          </section>
+                        )}
+                      </For>
 
-                    <Show when={grp().id === "sessions"}>
-                      <SessionPresetsEditor
-                        presets={cfg().sessionPresets ?? []}
-                        defaultAgent={cfg().defaultAgent}
-                        disabled={saveState() === "saving"}
-                        error={fieldErrors().sessionPresets ?? null}
-                        onChange={changePresets}
-                      />
-                    </Show>
+                      <Show when={grp().id === "sessions"}>
+                        <SessionPresetsEditor
+                          presets={cfg().sessionPresets ?? []}
+                          defaultAgent={cfg().defaultAgent}
+                          disabled={saveState() === "saving"}
+                          error={fieldErrors().sessionPresets ?? null}
+                          onChange={changePresets}
+                        />
+                      </Show>
 
-                    <Show when={grp().id === "runtime"}>
-                      <MuxPowerupsSection />
-                    </Show>
-                  </div>
-                )}
-              </Show>
+                      <Show when={grp().id === "runtime"}>
+                        <MuxPowerupsSection />
+                      </Show>
+                    </>
+                  )}
+                </Show>
+              </div>
             )}
           </Match>
         </Switch>
@@ -562,7 +568,7 @@ export function SettingsView(props: {
     <>
       <Show when={configError()}>
         {(err) => (
-          <div class="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-300">
+          <div class="shrink-0 border-b border-status-error/35 bg-status-error/10 px-4 py-1.5 text-xs text-status-error">
             The daemon's config file has an error: {err()}
           </div>
         )}
@@ -575,8 +581,8 @@ export function SettingsView(props: {
             class={[
               "flex shrink-0 items-center justify-between gap-2 border-b px-4 py-1.5 text-xs",
               n().kind === "success"
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                : "border-red-500/30 bg-red-500/10 text-red-300",
+                ? "border-status-running/35 bg-status-running/10 text-status-running"
+                : "border-status-error/35 bg-status-error/10 text-status-error",
             ].join(" ")}
           >
             <span>{n().text}</span>

@@ -16,7 +16,7 @@ export function BottomSheet(props: {
 }) {
   return (
     <Dialog open={props.open} onOpenChange={(o) => props.onOpenChange(o)}>
-      <DialogBackdrop class="fixed inset-0 z-40 bg-black/75 backdrop-blur-xs" />
+      <DialogBackdrop class="fixed inset-0 z-40 bg-black/45 dark:bg-black/75 backdrop-blur-xs" />
       <DialogContent
         data-overlay="sheet"
         // Sized to the visual viewport (useVisualViewport) so the iOS keyboard can't push it off.
@@ -39,7 +39,7 @@ export function BottomSheet(props: {
         ].join(" ")}
       >
         <div class="flex shrink-0 flex-col items-center pt-2.5 pb-1">
-          <div class="h-1 w-10 rounded-full bg-zinc-700" />
+          <div class="h-1 w-10 rounded-full bg-border-strong" />
         </div>
         <div class="flex shrink-0 items-start justify-between gap-3 border-b border-border/70 px-4 pt-1 pb-3">
           <div class="min-w-0">

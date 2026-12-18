@@ -144,7 +144,7 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
         onPointerDown={startResize}
         class="h-1 shrink-0 cursor-row-resize touch-none bg-border transition-colors hover:bg-ring"
       />
-      <div data-terminal-drawer="" style={{ height: `${size()}%` }} class="flex min-h-0 shrink-0 flex-col overflow-hidden bg-[#0c0d10]">
+      <div data-terminal-drawer="" style={{ height: `${size()}%` }} class="flex min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--surface-terminal)]">
         <div role="tablist" aria-label="Terminals" class="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-card px-2 py-1">
           <For each={drawer.terminals()} keyed={(t) => t.id}>
             {(term) => (
@@ -167,7 +167,7 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
                   title="Close terminal"
                   data-terminal-close={term().id}
                   onClick={() => void drawer.kill(term().id)}
-                  class="ml-0.5 cursor-pointer rounded p-1 text-muted-foreground hover:bg-destructive/20 hover:text-red-400"
+                  class="ml-0.5 cursor-pointer rounded p-1 text-muted-foreground hover:bg-status-error/15 hover:text-status-error"
                 >
                   <PhosphorIcon name="x" class="h-3 w-3" />
                 </button>
@@ -247,7 +247,7 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
                       onClick={() => drawer.select(term().id)}
                       class={[
                         "min-h-8 shrink-0 touch-manipulation rounded-full border px-3 font-mono text-xs",
-                        drawer.activeId() === term().id ? "border-emerald-500/50 bg-emerald-500/10 text-foreground" : "border-border text-muted-foreground active:bg-accent",
+                        drawer.activeId() === term().id ? "border-action/50 bg-action/10 text-foreground" : "border-border text-muted-foreground active:bg-accent",
                       ].join(" ")}
                     >
                       {term().title || term().id.slice(0, 8)}

@@ -21,7 +21,7 @@ export function ApprovalsList(props: { onOpenSession?: (sessionId: string) => vo
       when={approvals.all().length > 0 || approvals.elicitations().length > 0}
       fallback={
         <div data-approvals-empty="" class="flex flex-col items-center justify-center gap-2 py-16 text-center">
-          <PhosphorIcon name="seal-check" class="h-7 w-7 text-emerald-400" />
+          <PhosphorIcon name="seal-check" class="h-7 w-7 text-status-running" />
           <div class="text-sm font-semibold text-foreground">All caught up</div>
           <div class="max-w-xs text-xs text-muted-foreground">
             When an agent asks permission to run a shell command or edit files, or needs an answer, it shows up here.

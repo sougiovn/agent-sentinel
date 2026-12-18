@@ -81,9 +81,9 @@ export function SessionChat(props: {
               fallback={<ChatTimelineSkeleton />}
             >
               {(err) => (
-                <div class="space-y-2 rounded-xl border border-red-500/40 bg-red-950/35 p-3">
-                  <div class="text-xs font-semibold text-red-300">Failed to load session</div>
-                  <div class="whitespace-pre-wrap break-words text-xs text-red-200/90">{err()}</div>
+                <div class="space-y-2 rounded-xl border border-status-error/40 bg-status-error/10 p-3">
+                  <div class="text-xs font-semibold text-status-error">Failed to load session</div>
+                  <div class="whitespace-pre-wrap break-words text-xs text-foreground/90">{err()}</div>
                   <UiButton variant="secondary" size="sm" onClick={() => detail.reload()}>
                     Retry
                   </UiButton>
@@ -329,15 +329,15 @@ function LoadedSessionChat(props: {
               </div>
               <div class="mt-0.5 flex max-w-full min-w-0 items-center justify-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
                 <Show when={!bp.isWide() && segment() !== "chat"}>
-                  <span class="shrink-0 font-medium text-zinc-200">{segment() === "diff" ? "Diff" : "Terminal"}</span>
+                  <span class="shrink-0 font-medium text-foreground">{segment() === "diff" ? "Diff" : "Terminal"}</span>
                   <span class="shrink-0">·</span>
                 </Show>
-                <span class="shrink-0 font-mono text-zinc-300">{agentShortName(session().agent)}</span>
+                <span class="shrink-0 font-mono text-foreground/85">{agentShortName(session().agent)}</span>
                 <span class="shrink-0">·</span>
                 <span class="shrink-0">{session().status}</span>
                 <Show when={session().worktree_branch}>
                   {(branch) => (
-                    <span class="hidden truncate font-mono text-sky-300 lg:inline" title={session().worktree_path ?? undefined}>
+                    <span class="hidden truncate font-mono text-action lg:inline" title={session().worktree_path ?? undefined}>
                       · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
                     </span>
                   )}
@@ -391,11 +391,11 @@ function LoadedSessionChat(props: {
                 <button
                   type="button"
                   onClick={() => nav.open({ kind: "view", view: "prs", rest: [pr.id] })}
-                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-sky-300 hover:bg-sky-500/20 active:bg-sky-500/20"
+                  class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-accent-gold/40 bg-accent-gold-soft/70 px-2 py-0.5 text-action hover:bg-accent-gold-soft active:bg-accent-gold-soft"
                 >
                   <span>PR {repoGroupFromPrId(pr.id).number || pr.id}</span>
                   <Show when={pr.human_open > 0}>
-                    <span class="text-amber-300">({pr.human_open} human)</span>
+                    <span class="text-status-waiting">({pr.human_open} human)</span>
                   </Show>
                 </button>
               )}
@@ -438,11 +438,11 @@ function LoadedSessionChat(props: {
             >
               <div class="mx-auto max-w-4xl space-y-3">
                 <Show when={props.detail.error() || session().status === "error"}>
-                  <div class="space-y-2 rounded-xl border border-red-500/40 bg-red-950/35 p-3">
-                    <div class="text-xs font-semibold text-red-300">
+                  <div class="space-y-2 rounded-xl border border-status-error/40 bg-status-error/10 p-3">
+                    <div class="text-xs font-semibold text-status-error">
                       {props.detail.error() ? "Failed to load session" : "Session is in an error state"}
                     </div>
-                    <div class="whitespace-pre-wrap break-words text-xs text-red-200/90">
+                    <div class="whitespace-pre-wrap break-words text-xs text-foreground/90">
                       {props.detail.error() ||
                         session().last_error ||
                         "This session encountered an error and may no longer be usable."}
@@ -461,7 +461,7 @@ function LoadedSessionChat(props: {
                 </Show>
                 <Show when={!props.detail.error() && session().status !== "error" ? session().last_error : null}>
                   {(err) => (
-                    <div class="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300">
+                    <div class="rounded-lg border border-status-error/35 bg-status-error/10 px-3 py-1.5 text-xs text-status-error">
                       Last error: {err()}
                     </div>
                   )}
@@ -473,7 +473,7 @@ function LoadedSessionChat(props: {
                     <Show when={!props.detail.loading()} fallback={<ChatTimelineSkeleton />}>
                       <Show when={!props.detail.error()}>
                         <div data-chat-empty="" class="flex flex-col items-center justify-center gap-2 py-12 text-center">
-                          <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-emerald-400">
+                          <div class="rounded-full border border-border bg-card px-3 py-1 font-mono text-xs text-status-running">
                             {agentShortName(session().agent)}
                             <Show when={controls.mode()}>{(m) => <> · {modeName(m().options, m().current_value)}</>}</Show>
                           </div>
@@ -493,8 +493,8 @@ function LoadedSessionChat(props: {
                 </Show>
 
                 <Show when={session().status === "running" && props.detail.elicitations().length === 0}>
-                  <div class="flex items-center gap-2 px-1 text-xs text-sky-400">
-                    <span class="h-2 w-2 animate-ping rounded-full bg-sky-400" />
+                  <div class="flex items-center gap-2 px-1 text-xs text-status-running">
+                    <span class="h-2 w-2 animate-ping rounded-full bg-status-running" />
                     <span>Agent is working…</span>
                   </div>
                 </Show>
@@ -533,7 +533,7 @@ function LoadedSessionChat(props: {
             <TodoStrip todos={props.detail.todos()} />
 
             <Show when={props.detail.approvals().length > 0}>
-              <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-amber-500/30 bg-background/95 px-3 py-2">
+              <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                 <div class="mx-auto w-full max-w-4xl space-y-2">
                   <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
                     {(approval) => <ApprovalCard approval={approval()} />}
@@ -564,7 +564,7 @@ function LoadedSessionChat(props: {
               }
             >
               {(elicitation) => (
-                <div class="shrink-0 border-t border-sky-500/30 bg-background/95 px-3 py-2">
+                <div class="shrink-0 border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                   <div class="mx-auto w-full max-w-4xl">
                     <ElicitationCard elicitation={elicitation} />
                     <Show when={props.detail.elicitations().length > 1}>
@@ -615,7 +615,7 @@ function LoadedSessionChat(props: {
                 <div class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
                   <div class="text-sm font-semibold text-foreground">No shell attached</div>
                   <div class="max-w-xs text-xs text-muted-foreground">
-                    Start an interactive shell inside <span class="font-mono text-zinc-300">{folderName(session().cwd)}</span> to
+                    Start an interactive shell inside <span class="font-mono text-foreground">{folderName(session().cwd)}</span> to
                     run tests, inspect logs, or use git.
                   </div>
                   <UiButton size="lg" disabled={creatingTerm()} onClick={() => void openShell()}>
@@ -690,12 +690,12 @@ function LoadedSessionChat(props: {
                       class={[
                         "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
                         segment() === seg.id && seg.id !== "chat"
-                          ? "border-emerald-500/50 bg-emerald-500/10"
+                          ? "border-action/50 bg-action/10"
                           : "border-border/80 bg-background hover:bg-accent active:bg-accent",
                       ].join(" ")}
                     >
                       <div class="flex min-w-0 items-center gap-2.5">
-                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-emerald-400">
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
                           <PhosphorIcon
                             name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
                             class="h-4 w-4"
@@ -705,7 +705,7 @@ function LoadedSessionChat(props: {
                           <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                             {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
                             <Show when={seg.id === "term" && activeTerminalId()}>
-                              <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" title="Shell running" />
+                              <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-running" title="Shell running" />
                             </Show>
                           </div>
                           <div class="truncate text-[11px] text-muted-foreground">

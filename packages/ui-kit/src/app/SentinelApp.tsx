@@ -17,6 +17,7 @@ import { notificationTarget } from "./deep-link";
 import { ConnectionBadge, OfflineBanner, ProtocolBanner } from "./indicators";
 import { NavigationContext, createNavigation, useNavigation, type Navigation } from "./navigation";
 import { AuthScreen, DaemonGate } from "./screens";
+import { ThemeContext, createThemeController } from "./theme";
 import { ToastList } from "./ToastList";
 import { ToastContext, createToasts } from "./toasts";
 
@@ -73,29 +74,34 @@ export function SentinelProviders(props: SentinelProvidersProps) {
   const toasts = createToasts();
   const navigation = createNavigation(props.platform);
   const chrome = createShellChrome();
+  const theme = createThemeController({
+    onApply: (resolved, pref) => void props.platform.setTheme?.(resolved, pref),
+  });
   return (
     <PlatformProvider value={props.platform}>
-      <ShellChromeContext value={chrome}>
-        <ToastContext value={toasts}>
-          <NavigationContext value={navigation}>
-            <DaemonProvider
-              connection={props.connection}
-              onError={toasts.error}
-              onNotification={(n) => {
-                if (notificationIsOnScreen(n, navigation)) return;
-                toasts.push({
-                  tag: n.event,
-                  title: n.title,
-                  body: n.body,
-                  link: notificationTarget(n),
-                });
-              }}
-            >
-              <DaemonGate>{props.children}</DaemonGate>
-            </DaemonProvider>
-          </NavigationContext>
-        </ToastContext>
-      </ShellChromeContext>
+      <ThemeContext value={theme}>
+        <ShellChromeContext value={chrome}>
+          <ToastContext value={toasts}>
+            <NavigationContext value={navigation}>
+              <DaemonProvider
+                connection={props.connection}
+                onError={toasts.error}
+                onNotification={(n) => {
+                  if (notificationIsOnScreen(n, navigation)) return;
+                  toasts.push({
+                    tag: n.event,
+                    title: n.title,
+                    body: n.body,
+                    link: notificationTarget(n),
+                  });
+                }}
+              >
+                <DaemonGate>{props.children}</DaemonGate>
+              </DaemonProvider>
+            </NavigationContext>
+          </ToastContext>
+        </ShellChromeContext>
+      </ThemeContext>
     </PlatformProvider>
   );
 }
@@ -133,8 +139,8 @@ export interface SentinelShellProps {
 }
 
 const BADGE_TONES: Record<BadgeTone, string> = {
-  warning: "bg-amber-500 text-zinc-950",
-  destructive: "bg-red-500 text-white",
+  warning: "bg-status-waiting text-action-foreground",
+  destructive: "bg-status-error text-white",
   muted: "bg-secondary text-muted-foreground",
 };
 
@@ -218,7 +224,7 @@ function TabItem(props: {
         props.active ? "text-foreground" : "text-muted-foreground",
       ].join(" ")}
     >
-      <span class={["relative text-base leading-none", props.active ? "text-emerald-400" : ""].join(" ")}>
+      <span class={["relative text-base leading-none", props.active ? "text-action" : ""].join(" ")}>
         {props.icon}
         <Show when={props.count > 0}>
           <span
@@ -314,7 +320,7 @@ export function SentinelShell(props: SentinelShellProps) {
                 collapsed() ? "pointer-events-none -translate-x-1 opacity-0" : "translate-x-0 opacity-100",
               ].join(" ")}
             >
-              Agent Sentinel
+              Leash
             </span>
           </div>
           <div class="flex h-7 shrink-0 items-center px-2">

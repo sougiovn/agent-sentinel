@@ -183,12 +183,12 @@ export function Composer(props: {
           <Show when={props.queue.length > 0}>
             <div
               data-prompt-queue=""
-              class="scroll-touch max-h-40 overflow-y-auto rounded-2xl border border-sky-500/25 bg-background/95 p-2 shadow-lg"
+              class="scroll-touch max-h-40 overflow-y-auto rounded-2xl border border-accent-gold/40 bg-popover/95 p-2 shadow-lg"
             >
               <div class="space-y-1.5">
                 <div class="flex items-center justify-between gap-2 px-0.5">
-                  <div class="flex items-center gap-1.5 text-[11px] font-medium text-sky-300">
-                    <span class="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                  <div class="flex items-center gap-1.5 text-[11px] font-medium text-action">
+                    <span class="h-1.5 w-1.5 rounded-full bg-accent-gold" />
                     <span data-queue-label="">
                       {turnActive() ? `Queued (${props.queue.length})` : `Queue paused (${props.queue.length})`}
                     </span>
@@ -199,7 +199,7 @@ export function Composer(props: {
                         type="button"
                         disabled={queueBusy()}
                         onClick={() => void queueAction(() => daemon.api.drainPromptQueue(sessionId()))}
-                        class="flex cursor-pointer items-center gap-1 rounded-full border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-semibold text-sky-200 hover:bg-sky-500/25 active:bg-sky-500/25 disabled:opacity-45"
+                        class="flex cursor-pointer items-center gap-1 rounded-full border border-action/40 bg-action/15 px-2.5 py-1 text-[11px] font-semibold text-action hover:bg-action/25 active:bg-action/25 disabled:opacity-45"
                       >
                         <PhosphorIcon name="play" class="h-3 w-3" /> Run next
                       </button>
@@ -221,18 +221,18 @@ export function Composer(props: {
                         data-queued-prompt={item().id}
                         class="flex items-center gap-2 rounded-2xl border border-border/80 bg-card px-2.5 py-1.5"
                       >
-                        <span class="shrink-0 font-mono text-[10px] font-semibold text-sky-400/90">#{idx() + 1}</span>
+                        <span class="shrink-0 font-mono text-[10px] font-semibold text-action">#{idx() + 1}</span>
                         <div class="min-w-0 flex-1">
                           <Show when={sentinelPromptLabel(item().source)}>
                             {(label) => (
                               <div data-queued-source={item().source} class="mb-0.5 flex items-center gap-1 text-[10px]">
                                 <SentinelIcon class="h-3.5 w-3.5" />
-                                <span class="font-semibold text-emerald-300">Sentinel</span>
+                                <span class="font-semibold text-status-running">Sentinel</span>
                                 <span class="truncate text-muted-foreground">· {label()}</span>
                               </div>
                             )}
                           </Show>
-                          <div class="line-clamp-2 break-words text-xs leading-snug text-zinc-200">
+                          <div class="line-clamp-2 break-words text-xs leading-snug text-foreground">
                             {item().text.trim() || "(attachment)"}
                           </div>
                           <Show when={(item().images?.length ?? 0) > 0}>
@@ -264,7 +264,7 @@ export function Composer(props: {
                             type="button"
                             disabled={queueBusy()}
                             onClick={() => void queueAction(() => daemon.api.removeQueuedPrompt(sessionId(), item().id))}
-                            class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background text-xs text-muted-foreground hover:text-red-300 active:bg-red-950/70 active:text-red-300 disabled:opacity-45"
+                            class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background text-xs text-muted-foreground hover:text-status-error active:bg-status-error/15 active:text-status-error disabled:opacity-45"
                             aria-label="Remove queued prompt"
                             title="Remove from queue"
                           >
@@ -318,7 +318,7 @@ export function Composer(props: {
                       <button
                         type="button"
                         onClick={() => attachments.removeImage(img().id)}
-                        class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900 text-[10px] font-bold text-zinc-100 shadow-sm active:bg-zinc-700"
+                        class="absolute -right-1.5 -top-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full border border-border bg-popover text-[10px] font-bold text-foreground shadow-sm active:bg-accent"
                         aria-label="Remove image"
                       >
                         <PhosphorIcon name="x" class="h-3 w-3" />
@@ -405,7 +405,7 @@ export function Composer(props: {
                     disabled={sending() || attachments.attaching() || !hasDraft()}
                     onClick={() => void send()}
                     class={[
-                      "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-blue-500 text-zinc-950 hover:bg-blue-400 active:bg-blue-600 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                      "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-action text-action-foreground hover:bg-action-hover active:bg-action-hover disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
                       expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                     ].join(" ")}
                     aria-label={turnActive() ? "Queue prompt" : "Send prompt"}
@@ -422,7 +422,7 @@ export function Composer(props: {
                   disabled={cancelling()}
                   onClick={() => void cancelTurn()}
                   class={[
-                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-zinc-950 hover:bg-white active:bg-zinc-200 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-status-error text-white hover:bg-status-error/90 active:bg-status-error/85 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
                     expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                   ].join(" ")}
                   aria-label="Stop current turn"

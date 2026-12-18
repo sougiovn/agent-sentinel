@@ -15,15 +15,15 @@ const daemonTarget = process.env.SENTINEL_DAEMON_URL ?? "http://127.0.0.1:47821"
 function buildManifestJson(base: string): string {
   const manifest = {
     id: base,
-    name: "Agent Sentinel",
-    short_name: "Sentinel",
+    name: "Leash",
+    short_name: "Leash",
     description: "Mobile-first control plane for coding agents, approvals, diffs, and terminals.",
     start_url: base,
     scope: base,
     display: "standalone",
     orientation: "any",
-    background_color: "#09090b",
-    theme_color: "#111114",
+    background_color: "#FBF8F3",
+    theme_color: "#FBF8F3",
     icons: [
       {
         src: `${base}icons/icon-192.png`,
@@ -36,12 +36,6 @@ function buildManifestJson(base: string): string {
         sizes: "512x512",
         type: "image/png",
         purpose: "any maskable",
-      },
-      {
-        src: `${base}icons/icon.svg`,
-        sizes: "any",
-        type: "image/svg+xml",
-        purpose: "any",
       },
     ],
   };

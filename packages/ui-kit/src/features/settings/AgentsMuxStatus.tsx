@@ -17,7 +17,7 @@ function Row(props: { label: string; value: string; accent?: boolean }) {
   return (
     <div class="flex items-baseline justify-between gap-2">
       <span class="shrink-0 text-muted-foreground">{props.label}</span>
-      <span class={["truncate font-mono", props.accent ? "text-sky-300" : "text-foreground"].join(" ")} title={props.value}>
+      <span class={["truncate font-mono", props.accent ? "text-action" : "text-foreground"].join(" ")} title={props.value}>
         {props.value}
       </span>
     </div>
@@ -174,7 +174,7 @@ export function AgentSettingsBlock(props: {
             </div>
 
             <Show when={d().install_hint && !d().acp_ready}>
-              <div class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+              <div class="rounded-md border border-status-waiting/35 bg-status-waiting/10 px-2.5 py-2 text-[11px] text-status-waiting">
                 <span class="font-medium">Hint: </span>
                 <span class="break-all font-mono">{d().install_hint}</span>
               </div>
@@ -196,15 +196,15 @@ export function AgentSettingsBlock(props: {
                   class={[
                     "space-y-1.5 rounded-md border p-2.5 text-[11px]",
                     res().ok
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
-                      : "border-red-500/30 bg-red-500/10 text-red-200",
+                      ? "border-status-running/30 bg-status-running/10 text-status-running"
+                      : "border-status-error/30 bg-status-error/10 text-status-error",
                   ].join(" ")}
                 >
                   <div class="flex items-center justify-between gap-2">
                     <span class="font-medium">{res().ok ? "Adapter installed" : "Install failed"}</span>
                     <span class="truncate font-mono text-[10px] opacity-80">{res().command}</span>
                   </div>
-                  <Show when={res().error}>{(err) => <div class="text-red-300">{err()}</div>}</Show>
+                  <Show when={res().error}>{(err) => <div class="text-status-error">{err()}</div>}</Show>
                   <Show when={res().output.trim().length > 0}>
                     <pre class="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-background/80 p-2 font-mono text-[10px] text-muted-foreground">
                       {res().output}
@@ -282,7 +282,7 @@ function AgentCard(props: { diag: AgentDiagnostic; onInstalled: () => Promise<vo
       </div>
 
       <Show when={props.diag.install_hint && !props.diag.acp_ready}>
-        <div class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+        <div class="rounded-md border border-status-waiting/35 bg-status-waiting/10 px-2.5 py-2 text-[11px] text-status-waiting">
           <span class="font-medium">Hint: </span>
           <span class="break-all font-mono">{props.diag.install_hint}</span>
         </div>
@@ -303,14 +303,14 @@ function AgentCard(props: { diag: AgentDiagnostic; onInstalled: () => Promise<vo
             data-install-result={res().ok ? "ok" : "failed"}
             class={[
               "space-y-1.5 rounded-md border p-2.5 text-[11px]",
-              res().ok ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200" : "border-red-500/30 bg-red-500/10 text-red-200",
+              res().ok ? "border-status-running/30 bg-status-running/10 text-status-running" : "border-status-error/30 bg-status-error/10 text-status-error",
             ].join(" ")}
           >
             <div class="flex items-center justify-between gap-2">
               <span class="font-medium">{res().ok ? "Adapter installed" : "Install failed"}</span>
               <span class="truncate font-mono text-[10px] opacity-80">{res().command}</span>
             </div>
-            <Show when={res().error}>{(err) => <div class="text-red-300">{err()}</div>}</Show>
+            <Show when={res().error}>{(err) => <div class="text-status-error">{err()}</div>}</Show>
             <Show when={res().output.trim().length > 0}>
               <pre class="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-background/80 p-2 font-mono text-[10px] text-muted-foreground">{res().output}</pre>
             </Show>

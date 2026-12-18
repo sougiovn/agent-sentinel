@@ -198,7 +198,7 @@ export function RawJsonEditor(props: {
           <div
             data-json-error=""
             role="alert"
-            class="shrink-0 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 font-mono text-xs text-red-300"
+            class="shrink-0 rounded-md border border-status-error/35 bg-status-error/10 px-3 py-2 font-mono text-xs text-status-error"
           >
             {err()}
           </div>
@@ -208,10 +208,10 @@ export function RawJsonEditor(props: {
       <div
         data-json-editor-frame=""
         class={[
-          "relative min-h-0 flex-1 overflow-hidden rounded-lg border bg-[#0c0d10] transition-colors focus-within:ring-1",
+          "relative min-h-0 flex-1 overflow-hidden rounded-lg border bg-code-surface transition-colors focus-within:ring-2",
           shownError()
-            ? "border-red-500/70 focus-within:ring-red-500/70"
-            : "border-input focus-within:ring-ring",
+            ? "border-status-error/70 focus-within:ring-status-error/50"
+            : "border-input focus-within:ring-ring/60",
         ].join(" ")}
       >
         <pre
@@ -246,7 +246,7 @@ export function RawJsonEditor(props: {
             if (!dirty()) return;
             void commit(text());
           }}
-          class={`scroll-touch relative z-10 block h-full w-full resize-none overflow-auto bg-transparent text-transparent caret-foreground selection:bg-sky-500/30 focus:outline-none ${LAYER_CLS}`}
+          class={`scroll-touch relative z-10 block h-full w-full resize-none overflow-auto bg-transparent text-transparent caret-foreground selection:bg-accent-gold/30 focus:outline-none ${LAYER_CLS}`}
         />
       </div>
     </section>

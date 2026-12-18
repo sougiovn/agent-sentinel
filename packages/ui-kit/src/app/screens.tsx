@@ -17,10 +17,10 @@ function CenteredCard(props: { children: JSX.Element }) {
 function Brand(props: { subtitle: string }) {
   return (
     <div class="space-y-1">
-      <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background text-emerald-400">
-        <SentinelIcon class="h-6 w-6" />
+      <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background">
+        <SentinelIcon class="h-7 w-7" />
       </div>
-      <h1 class="pt-1 text-lg font-bold text-foreground">Agent Sentinel</h1>
+      <h1 class="pt-1 text-lg font-bold text-foreground">Leash</h1>
       <p class="text-xs text-muted-foreground">{props.subtitle}</p>
     </div>
   );
@@ -35,8 +35,8 @@ export function DaemonGate(props: { children?: JSX.Element }) {
       <Match when={daemon.readiness() === "error"}>
         <div data-screen="daemon-error" class="flex h-full flex-col bg-background text-foreground">
           <CenteredCard>
-            <Brand subtitle="Agent Sentinel could not connect to its daemon." />
-            <pre class="whitespace-pre-wrap break-words rounded-md border border-border bg-background p-3 font-mono text-xs text-red-300">
+            <Brand subtitle="Leash could not connect to its daemon." />
+            <pre class="whitespace-pre-wrap break-words rounded-md border border-border bg-background p-3 font-mono text-xs text-status-error">
               {daemon.readinessError()}
             </pre>
             <StartDaemonButton size="lg" class="w-full" />
@@ -103,7 +103,7 @@ export function AuthScreen() {
               autocomplete="current-password"
               class={`${INPUT_CLS} font-mono`}
             />
-            <Show when={error()}>{(msg) => <p class="text-xs text-red-300">{msg()}</p>}</Show>
+            <Show when={error()}>{(msg) => <p class="text-xs text-status-error">{msg()}</p>}</Show>
             <UiButton type="submit" size="lg" class="w-full" disabled={submitting() || draft().trim().length === 0}>
               {submitting() ? "Connecting…" : "Connect"}
             </UiButton>

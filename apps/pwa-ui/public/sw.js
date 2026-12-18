@@ -26,7 +26,7 @@ self.addEventListener("push", (event) => {
   const title =
     typeof payload.title === "string" && payload.title.trim().length > 0
       ? payload.title
-      : "Agent Sentinel";
+      : "Leash";
   const body =
     typeof payload.body === "string" && payload.body.trim().length > 0
       ? payload.body

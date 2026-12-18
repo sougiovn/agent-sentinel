@@ -174,12 +174,12 @@ export function ElicitationCard(props: {
   return (
     <div
       data-elicitation={props.elicitation.request_id}
-      class="space-y-3 rounded-xl border border-sky-500/40 bg-sky-950/30 p-3 shadow-sm"
+      class="space-y-3 rounded-xl border border-accent-gold/50 bg-accent-gold-soft/45 p-3 shadow-sm"
     >
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-1.5">
-            <Badge variant="default" class="border-sky-500/40 text-sky-300">
+            <Badge variant="info">
               Question
             </Badge>
             <Show when={formSteps().length > 1}>
@@ -214,7 +214,7 @@ export function ElicitationCard(props: {
             data-elicitation-countdown
             class={[
               "shrink-0 font-mono text-[11px] tabular-nums",
-              remainingMs()! <= 30_000 ? "text-amber-300" : "text-muted-foreground",
+              remainingMs()! <= 30_000 ? "text-status-waiting" : "text-muted-foreground",
             ].join(" ")}
             title="The agent stops waiting for an answer when this runs out"
           >
@@ -237,7 +237,7 @@ export function ElicitationCard(props: {
                 <div class="text-sm font-semibold text-foreground">
                   {elicitationLabel(step())}
                   <Show when={required().has(step().key)}>
-                    <span class="text-red-400"> *</span>
+                    <span class="text-status-error"> *</span>
                   </Show>
                 </div>
                 <Show when={elicitationDescription(step())}>
@@ -253,14 +253,14 @@ export function ElicitationCard(props: {
                         class={[
                           "flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-sm transition-colors",
                           selected(option.value)
-                            ? "border-sky-500/60 bg-sky-500/10 text-foreground"
-                            : "border-border/70 bg-background/40 text-zinc-200 hover:bg-accent/40",
+                            ? "border-action/60 bg-action/10 text-foreground"
+                            : "border-border/70 bg-background/60 text-foreground/90 hover:bg-accent/50",
                         ].join(" ")}
                       >
                         <input
                           type={step().schema.type === "array" ? "checkbox" : "radio"}
                           name={`elicit-${props.elicitation.request_id}-${step().key}`}
-                          class="mt-0.5 h-4 w-4 shrink-0 accent-sky-500"
+                          class="mt-0.5 h-4 w-4 shrink-0 accent-action"
                           checked={selected(option.value)}
                           onChange={(e) => {
                             if (step().schema.type === "array") {
@@ -292,14 +292,14 @@ export function ElicitationCard(props: {
                         class={[
                           "flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 text-sm transition-colors",
                           isOther(step())
-                            ? "border-sky-500/60 bg-sky-500/10 text-foreground"
-                            : "border-border/70 bg-background/40 text-zinc-200 hover:bg-accent/40",
+                            ? "border-action/60 bg-action/10 text-foreground"
+                            : "border-border/70 bg-background/60 text-foreground/90 hover:bg-accent/50",
                         ].join(" ")}
                       >
                         <input
                           type="radio"
                           name={`elicit-${props.elicitation.request_id}-${step().key}`}
-                          class="mt-0.5 h-4 w-4 shrink-0 accent-sky-500"
+                          class="mt-0.5 h-4 w-4 shrink-0 accent-action"
                           checked={isOther(step())}
                           onChange={() => selectOther(step())}
                         />
@@ -333,10 +333,10 @@ export function ElicitationCard(props: {
 
               <Show when={options().length === 0}>
                 <Show when={step().schema.type === "boolean"}>
-                  <label class="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border/70 bg-background/40 px-2.5 py-2 text-sm text-zinc-200">
+                  <label class="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border/70 bg-background/60 px-2.5 py-2 text-sm text-foreground">
                     <input
                       type="checkbox"
-                      class="h-4 w-4 accent-sky-500"
+                      class="h-4 w-4 accent-action"
                       checked={Boolean(value())}
                       onChange={(e) => setValue(step().key, e.currentTarget.checked)}
                     />
@@ -381,7 +381,7 @@ export function ElicitationCard(props: {
       </Show>
 
       <Show when={invalid()}>
-        {(text) => <div class="text-xs text-amber-300">{text()}</div>}
+        {(text) => <div class="text-xs text-status-waiting">{text()}</div>}
       </Show>
 
       <div class="flex items-center justify-between gap-2">

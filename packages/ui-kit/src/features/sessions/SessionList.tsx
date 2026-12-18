@@ -34,7 +34,7 @@ function DeleteButton(props: { label: string; onClick: () => void }) {
       onClick={() => props.onClick()}
       aria-label={props.label}
       title={props.label}
-      class="flex w-10 shrink-0 cursor-pointer touch-manipulation items-center justify-center border-l border-border/60 text-muted-foreground transition-colors hover:bg-red-950/40 hover:text-red-400 active:bg-red-950/70 active:text-red-300 pointer-coarse:w-11"
+      class="flex w-10 shrink-0 cursor-pointer touch-manipulation items-center justify-center border-l border-border/60 text-muted-foreground transition-colors hover:bg-status-error/12 hover:text-status-error active:bg-status-error/20 active:text-status-error pointer-coarse:w-11"
     >
       <PhosphorIcon name="trash" class="h-4 w-4" />
     </button>
@@ -111,7 +111,7 @@ function SessionRow(props: {
           </Show>
         </div>
         <Show when={props.session.last_error}>
-          {(err) => <div class="mt-1.5 truncate text-xs text-red-400">{err()}</div>}
+          {(err) => <div class="mt-1.5 truncate text-xs text-status-error">{err()}</div>}
         </Show>
       </button>
       <DeleteButton label={`Delete session ${title()}`} onClick={props.onDelete} />
@@ -122,15 +122,15 @@ function SessionRow(props: {
 function RoomRow(props: { room: RoomSummary; selected: boolean; onSelect: () => void; onDelete: () => void }) {
   const dotClass = () =>
     props.room.pending_approvals > 0
-      ? "bg-amber-400"
+      ? "bg-status-waiting"
       : props.room.active_handle
-        ? "animate-pulse bg-sky-400"
+        ? "animate-pulse bg-status-running"
         : props.room.paused
-          ? "bg-amber-400"
-          : "bg-emerald-400";
+          ? "bg-status-waiting"
+          : "bg-status-idle";
   const title = () => props.room.title || folderName(props.room.cwd);
   return (
-    <div data-room-id={props.room.id} class={[ROW_CLS, rowState(props.selected, "border-emerald-500/25")].join(" ")}>
+    <div data-room-id={props.room.id} class={[ROW_CLS, rowState(props.selected, "border-status-running/30")].join(" ")}>
       <button
         type="button"
         onClick={() => props.onSelect()}
@@ -149,7 +149,7 @@ function RoomRow(props: { room: RoomSummary; selected: boolean; onSelect: () => 
           {(preview) => (
             <div class="mt-1.5 truncate text-xs text-muted-foreground">
               <Show when={props.room.last_message_sender}>
-                {(sender) => <span class="mr-1 font-mono text-zinc-300">{sender()}:</span>}
+                {(sender) => <span class="mr-1 font-mono text-foreground/85">{sender()}:</span>}
               </Show>
               {preview()}
             </div>
@@ -264,11 +264,11 @@ export function SessionList() {
               class={[
                 "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
                 daemon.eventStream() === "open"
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                  : "border-amber-500/30 bg-amber-500/10 text-amber-400",
+                  ? "border-status-running/30 bg-status-running/10 text-status-running"
+                  : "border-status-waiting/35 bg-status-waiting/10 text-status-waiting",
               ].join(" ")}
             >
-              <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${daemon.eventStream() === "open" ? "bg-emerald-400" : "bg-amber-400"}`} />
+              <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${daemon.eventStream() === "open" ? "bg-status-running" : "bg-status-waiting"}`} />
               <span class="truncate">{daemon.activeHost().name}</span>
             </span>
           </div>

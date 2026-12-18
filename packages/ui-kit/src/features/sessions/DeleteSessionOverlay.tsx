@@ -94,7 +94,7 @@ export function DeleteSessionOverlay(props: { session: SessionSummary | null; on
               <div class="break-words text-sm font-semibold text-foreground">{sess().title || folderName(sess().cwd)}</div>
               <div class="break-all font-mono text-[11px] text-muted-foreground">{sess().cwd}</div>
               <Show when={sess().last_error}>
-                {(err) => <div class="break-words pt-1 text-xs text-red-400">Error: {err()}</div>}
+                {(err) => <div class="break-words pt-1 text-xs text-status-error">Error: {err()}</div>}
               </Show>
             </div>
             <p class="text-xs leading-relaxed text-muted-foreground">
@@ -107,7 +107,7 @@ export function DeleteSessionOverlay(props: { session: SessionSummary | null; on
                   type="checkbox"
                   checked={removeWorktree()}
                   onChange={(e) => setRemoveWorktree(e.currentTarget.checked)}
-                  class="mt-0.5 h-4 w-4 rounded border-border accent-red-500"
+                  class="mt-0.5 h-4 w-4 rounded border-border accent-status-error"
                 />
                 <div class="min-w-0 text-xs">
                   <div class="font-medium text-foreground">Also remove isolated git worktree</div>

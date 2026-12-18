@@ -25,15 +25,15 @@ export function modeName(choices: SessionConfigChoice[], value: string | null | 
 export function modeDot(value: string | null | undefined): string {
   switch (value) {
     case "acceptEdits":
-      return "bg-sky-400";
+      return "bg-status-running";
     case "plan":
-      return "bg-violet-400";
+      return "bg-action";
     case "auto":
     case "dontAsk":
-      return "bg-amber-400";
+      return "bg-status-waiting";
     case "bypassPermissions":
-      return "bg-red-400";
+      return "bg-status-error";
     default:
-      return "bg-zinc-400";
+      return "bg-status-idle";
   }
 }

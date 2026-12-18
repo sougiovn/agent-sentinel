@@ -1,6 +1,7 @@
 import { Show, createMemo, onCleanup } from "solid-js";
 import { useNavigation } from "../app/navigation";
 import { SentinelProviders, SentinelShell, type ShellView } from "../app/SentinelApp";
+import { useTheme } from "../app/theme";
 import { useShellChrome } from "../components/chrome";
 import { PhosphorIcon } from "../components/PhosphorIcon";
 import { RailTooltip } from "../components/RailTooltip";
@@ -65,9 +66,9 @@ function HeaderActions() {
           data-header-approvals=""
           onClick={() => nav.navigate("approvals")}
           title="Open the approvals inbox"
-          class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/15 px-2.5 text-xs font-medium text-amber-300 transition-colors hover:bg-amber-500/25"
+          class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-accent-gold/50 bg-accent-gold-soft/75 px-2.5 text-xs font-medium text-action transition-colors hover:bg-accent-gold-soft"
         >
-          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-status-waiting" />
           <span>
             {approvals()} {approvals() === 1 ? "Approval" : "Approvals"}
           </span>
@@ -120,7 +121,7 @@ function SidebarSettingsButton() {
         >
           <span class="min-w-0 flex-1 truncate">Settings</span>
           <Show when={hasError()}>
-            <span class="rounded bg-red-500 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white">
+            <span class="rounded bg-status-error px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white">
               1
             </span>
           </Show>
@@ -129,7 +130,7 @@ function SidebarSettingsButton() {
           <span
             aria-hidden={!collapsed() ? "true" : undefined}
             class={[
-              "pointer-events-none absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500 transition-opacity duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              "pointer-events-none absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-status-error transition-opacity duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
               collapsed() ? "opacity-100" : "opacity-0",
             ].join(" ")}
           />
@@ -145,6 +146,7 @@ function useSettingsWiring() {
   const daemon = useDaemon();
   const settings = useSettings();
   const chrome = useShellChrome();
+  const theme = useTheme();
 
   useHotkeys([
     {
@@ -169,8 +171,50 @@ function useSettingsWiring() {
   onCleanup(unsub);
 
   usePaletteCommands(() => {
-    if (!bp.isWide()) return [];
-    const list = [
+    const themeCmds = [
+      {
+        id: "action:theme-system",
+        group: "Appearance",
+        title: "Theme: System",
+        subtitle: "Follow macOS / iOS appearance",
+        badge: theme.preference() === "system" ? "active" : undefined,
+        badgeVariant: "info" as const,
+        keywords: "theme appearance system auto light dark sable black-and-tan",
+        run: () => theme.setPreference("system"),
+      },
+      {
+        id: "action:theme-light",
+        group: "Appearance",
+        title: "Theme: Light (Sable)",
+        subtitle: "Warm parchment light theme",
+        badge: theme.preference() === "light" ? "active" : undefined,
+        badgeVariant: "info" as const,
+        keywords: "theme appearance light sable parchment",
+        run: () => theme.setPreference("light"),
+      },
+      {
+        id: "action:theme-dark",
+        group: "Appearance",
+        title: "Theme: Dark (Black-and-Tan)",
+        subtitle: "Obsidian dark theme",
+        badge: theme.preference() === "dark" ? "active" : undefined,
+        badgeVariant: "info" as const,
+        keywords: "theme appearance dark black-and-tan obsidian",
+        run: () => theme.setPreference("dark"),
+      },
+    ];
+    if (!bp.isWide()) return themeCmds;
+    const list: Array<{
+      id: string;
+      group: string;
+      title: string;
+      subtitle: string;
+      badge?: string;
+      badgeVariant?: "destructive" | "info";
+      keywords: string;
+      run: () => void;
+    }> = [
+      ...themeCmds,
       {
         id: "view:settings",
         group: "Views",

@@ -1,5 +1,6 @@
 export * from "./BottomSheet";
 export * from "./DirectoryPicker";
+export * from "./icons";
 export * from "./links";
 export * from "./Overlay";
 export * from "./panes";

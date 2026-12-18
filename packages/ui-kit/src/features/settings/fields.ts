@@ -70,7 +70,7 @@ export interface SettingsTabDef {
 }
 
 export const SETTINGS_TABS: SettingsTabDef[] = [
-  { id: "general", label: "General", icon: "sliders-horizontal", description: "Polling cadence and evaluator defaults." },
+  { id: "general", label: "General", icon: "sliders-horizontal", description: "Appearance, polling cadence and evaluator defaults." },
   { id: "sessions", label: "Sessions & Presets", icon: "sparkle", description: "Default agent and saved one-click New Session presets." },
   { id: "agents", label: "Agents", icon: "robot", description: "Per-agent CLI commands, ACP adapters, defaults and diagnostics." },
   { id: "runtime", label: "Runtime & Mux", icon: "terminal-window", description: "Runtime mode, concurrency limits and external multiplexers." },

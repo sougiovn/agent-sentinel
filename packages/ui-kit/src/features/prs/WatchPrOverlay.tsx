@@ -190,7 +190,7 @@ export function WatchPrOverlay(props: {
           </div>
           <Show when={myPrsError()}>
             {(err) => (
-              <div class="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-300">
+              <div class="rounded-md border border-status-error/35 bg-status-error/10 px-3 py-2 text-status-error">
                 Couldn't load your open PRs: {err()}
               </div>
             )}
@@ -214,7 +214,7 @@ export function WatchPrOverlay(props: {
                     />
                     <div class="min-w-0 flex-1">
                       <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="font-mono text-[11px] text-sky-300">
+                        <span class="font-mono text-[11px] text-action">
                           {item().owner}/{item().repo}#{item().number}
                         </span>
                         <Show when={item().is_draft}>

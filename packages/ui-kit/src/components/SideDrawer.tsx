@@ -207,7 +207,7 @@ export function SideDrawer(props: {
             : undefined
         }
         class={[
-          "fixed inset-0 z-40 bg-black/75 backdrop-blur-xs",
+          "fixed inset-0 z-40 bg-black/45 dark:bg-black/75 backdrop-blur-xs",
           liveProgress() === null && !enteredByDrag() ? "animate-backdrop-fade-in" : "",
           previewOnly() ? "pointer-events-none" : "",
         ].join(" ")}

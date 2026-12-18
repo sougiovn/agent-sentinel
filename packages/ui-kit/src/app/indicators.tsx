@@ -17,23 +17,23 @@ export function ConnectionBadge(props: { compact?: boolean }) {
   const tone = () => {
     if (stream() === "open") {
       return {
-        pill: "border-emerald-500/30 bg-emerald-500/15 text-emerald-400",
-        dot: "bg-emerald-400",
+        pill: "border-status-running/30 bg-status-running/15 text-status-running",
+        dot: "bg-status-running",
         text: `pid ${pid()}`,
         tooltip: `Connected · pid ${pid()}`,
       };
     }
     if (stream() === "offline") {
       return {
-        pill: "border-red-500/30 bg-red-500/15 text-red-400",
-        dot: "bg-red-400",
+        pill: "border-status-error/30 bg-status-error/15 text-status-error",
+        dot: "bg-status-error",
         text: isDown() ? "daemon down" : "offline",
         tooltip: isDown() ? "Daemon down" : "Offline · reconnecting",
       };
     }
     return {
       pill: "border-border bg-secondary text-muted-foreground",
-      dot: "animate-pulse bg-zinc-400",
+      dot: "animate-pulse bg-status-idle",
       text: "connecting",
       tooltip: "Connecting to the daemon",
     };
@@ -82,8 +82,8 @@ export function ProtocolBanner(props: { floating?: boolean }) {
           data-banner="protocol"
           class={
             props.floating
-              ? "pointer-events-auto rounded-xl border border-amber-500/40 bg-amber-950/95 px-3.5 py-2.5 text-xs text-amber-100 shadow-xl backdrop-blur-sm"
-              : "flex shrink-0 flex-wrap items-center gap-x-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300"
+              ? "pointer-events-auto rounded-xl border border-status-waiting/45 bg-popover/95 px-3.5 py-2.5 text-xs text-foreground shadow-xl backdrop-blur-sm"
+              : "flex shrink-0 flex-wrap items-center gap-x-2 border-b border-status-waiting/35 bg-status-waiting/12 px-3 py-1.5 text-xs text-status-waiting"
           }
         >
           <span class="font-semibold">Protocol mismatch</span>
@@ -91,7 +91,7 @@ export function ProtocolBanner(props: { floating?: boolean }) {
             {" "}
             daemon {i().daemon ?? "unknown"} · app {i().ui}
           </span>
-          <span class={props.floating ? "block break-words text-amber-200/90" : ""}>{i().hint}</span>
+          <span class={props.floating ? "block break-words text-muted-foreground" : ""}>{i().hint}</span>
         </div>
       )}
     </Show>
@@ -134,9 +134,9 @@ export function OfflineBanner() {
         role="status"
         data-banner="offline"
         data-state={down() ? "daemon_down" : "reconnecting"}
-        class="pointer-events-auto mx-auto flex items-center gap-2 rounded-full border border-red-500/40 bg-red-950/95 py-1 pr-1 pl-3 text-[11px] font-medium text-red-100 shadow-lg backdrop-blur-sm"
+        class="pointer-events-auto mx-auto flex items-center gap-2 rounded-full border border-status-error/45 bg-popover/95 py-1 pr-1 pl-3 text-[11px] font-medium text-status-error shadow-lg backdrop-blur-sm"
       >
-        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400" />
+        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-error" />
         <span class="py-1 pr-2">{down() ? "Daemon not running · retrying" : "Reconnecting…"}</span>
         <Show when={down()}>
           <StartDaemonButton class="rounded-full" />
@@ -165,12 +165,12 @@ export function HostSwitcherButton(props: { onClick: () => void; class?: string;
           "inline-flex h-8 max-w-full cursor-pointer touch-manipulation items-center overflow-hidden rounded-md border px-0 text-[11px] font-medium transition-colors",
           isLocal()
             ? "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
-            : "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
+            : "border-accent-gold/50 bg-accent-gold-soft/70 text-action hover:bg-accent-gold-soft",
           props.class ?? "",
         ].join(" ")}
       >
         <span class="flex w-[38px] shrink-0 items-center justify-center gap-1">
-          <span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? "bg-sky-400" : "bg-amber-400"].join(" ")} />
+          <span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? "bg-status-running" : "bg-status-waiting"].join(" ")} />
           <PhosphorIcon name="hard-drives" class="h-3.5 w-3.5 opacity-85" />
         </span>
         <span

@@ -703,7 +703,7 @@ export function NewSessionOverlay() {
                 type="checkbox"
                 checked={isolateWorktree()}
                 onChange={(e) => setIsolateWorktree(e.currentTarget.checked)}
-                class="h-5 w-5 shrink-0 rounded border-input accent-emerald-500"
+                class="h-5 w-5 shrink-0 rounded border-input accent-action"
               />
             </label>
             <Show when={isolateWorktree()}>

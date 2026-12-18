@@ -1,4 +1,5 @@
 import { createContext, useContext } from "solid-js";
+import type { ResolvedTheme, ThemePreference } from "./app/theme";
 import type { DaemonTarget } from "./daemon/client";
 import type { PushSubscribeRequest } from "./daemon/generated/protocol";
 
@@ -41,6 +42,12 @@ export interface Platform {
   /** Opens `url` in the system browser; rejects when the platform refuses (shown as a toast). */
   openExternal(url: string): Promise<void>;
   copyText(text: string): Promise<void>;
+
+  /**
+   * Notifies the native shell when the resolved theme changes (e.g. desktop updates the native
+   * window appearance and Dock/app icon to match Sable or Black-and-Tan).
+   */
+  setTheme?(resolved: ResolvedTheme, preference: ThemePreference): void | Promise<void>;
 
   /**
    * Present when the platform can receive pushes with the window closed (PWA Web Push). It only

@@ -7,6 +7,37 @@ use serde::Serialize;
 use tauri::Manager;
 use tauri_plugin_deep_link::DeepLinkExt;
 
+#[cfg(target_os = "macos")]
+const SABLE_ICON_PNG: &[u8] = include_bytes!("../icons/sable.png");
+#[cfg(target_os = "macos")]
+const BLACK_AND_TAN_ICON_PNG: &[u8] = include_bytes!("../icons/black-and-tan.png");
+
+#[cfg(target_os = "macos")]
+fn set_macos_dock_icon(dark: bool) {
+    use objc2::{AnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let bytes = if dark {
+        BLACK_AND_TAN_ICON_PNG
+    } else {
+        SABLE_ICON_PNG
+    };
+    let data = NSData::with_bytes(bytes);
+    if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+        let ns_app = NSApplication::sharedApplication(mtm);
+        unsafe {
+            ns_app.setApplicationIconImage(Some(&image));
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_macos_dock_icon(_dark: bool) {}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DaemonConnectionInfo {
     pub url: String,
@@ -240,6 +271,28 @@ async fn start_daemon(app: tauri::AppHandle) -> DaemonConnectionInfo {
         .unwrap_or_else(|err| failed(&home, err.to_string()))
 }
 
+/// Syncs the native window chrome and macOS Dock icon with the UI's active theme.
+#[tauri::command]
+fn set_app_theme(app: tauri::AppHandle, resolved: String, preference: String) {
+    let dark = resolved == "black-and-tan";
+    let native_theme = match preference.as_str() {
+        "system" => None,
+        "dark" => Some(tauri::Theme::Dark),
+        "light" => Some(tauri::Theme::Light),
+        _ => Some(if dark {
+            tauri::Theme::Dark
+        } else {
+            tauri::Theme::Light
+        }),
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_theme(native_theme);
+    }
+    let _ = app.run_on_main_thread(move || {
+        set_macos_dock_icon(dark);
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let home = default_sentinel_home();
@@ -251,10 +304,16 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(DesktopState { home })
-        .invoke_handler(tauri::generate_handler![daemon_connection, start_daemon])
+        .invoke_handler(tauri::generate_handler![
+            daemon_connection,
+            start_daemon,
+            set_app_theme
+        ])
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title("Agent Sentinel");
+                let _ = window.set_title("Leash");
+                let dark = matches!(window.theme(), Ok(tauri::Theme::Dark));
+                set_macos_dock_icon(dark);
             }
             // A `sentinel://` link (a clicked notification) brings the window up; the webview
             // navigates to it (`apps/desktop-ui/src/platform.ts`). macOS hands links to the

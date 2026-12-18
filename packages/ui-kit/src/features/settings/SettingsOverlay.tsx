@@ -31,7 +31,7 @@ export function SettingsOverlay() {
           if (!next) close();
         }}
       >
-        <DialogBackdrop class="fixed inset-0 z-40 bg-black/70 backdrop-blur-xs" />
+        <DialogBackdrop class="fixed inset-0 z-40 bg-black/45 dark:bg-black/70 backdrop-blur-xs" />
         <DialogContent
           data-overlay="settings"
           class="fixed left-1/2 top-1/2 z-50 flex h-[min(88vh,820px)] w-[min(92vw,1080px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"

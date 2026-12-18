@@ -273,7 +273,7 @@ function DirectoryBrowser(props: {
               type="checkbox"
               checked={showHidden()}
               onChange={(e) => setShowHidden(e.currentTarget.checked)}
-              class="h-3.5 w-3.5 rounded border-input accent-emerald-500"
+              class="h-3.5 w-3.5 rounded border-input accent-action"
             />
             Show hidden{hiddenCount() > 0 ? ` (${hiddenCount()})` : ""}
           </label>
@@ -322,7 +322,7 @@ function DirectoryBrowser(props: {
 
         <Show when={error()} keyed>
           {(text) => (
-            <div class="rounded-lg border border-red-500/40 bg-red-950/30 px-3 py-2 text-xs text-red-300">{text}</div>
+            <div class="rounded-lg border border-status-error/35 bg-status-error/10 px-3 py-2 text-xs text-status-error">{text}</div>
           )}
         </Show>
 
@@ -380,7 +380,7 @@ function DirRow(props: { entry: DirEntryInfo; onOpen: () => void }) {
       <PhosphorIcon name="folders" class="h-4 w-4 shrink-0 text-muted-foreground" />
       <span class="min-w-0 flex-1 truncate text-sm text-foreground">{props.entry.name}</span>
       <Show when={props.entry.git}>
-        <span title="Git repository" class="shrink-0 text-emerald-400">
+        <span title="Git repository" class="shrink-0 text-status-running">
           <PhosphorIcon name="git-branch" class="h-3.5 w-3.5" />
         </span>
       </Show>
