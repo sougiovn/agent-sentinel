@@ -1,6 +1,7 @@
 import { createContext, createSignal, useContext, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { RuntimeKind, SessionSummary, TerminalSummary } from "../daemon/generated/protocol";
+import type { SettingsTabId } from "./settings/fields";
 
 /**
  * Pieces the features render through a seam rather than directly. `SentinelFeatures` fills them
@@ -38,9 +39,41 @@ export function createNewSessionController(): NewSessionController {
   };
 }
 
+export interface SettingsController {
+  isOpen: Accessor<boolean>;
+  initialGroup: Accessor<SettingsTabId | null>;
+  open(group?: SettingsTabId): void;
+  close(): void;
+  toggle(group?: SettingsTabId): void;
+}
+
+export function createSettingsController(): SettingsController {
+  const [isOpen, setIsOpen] = createSignal(false);
+  const [initialGroup, setInitialGroup] = createSignal<SettingsTabId | null>(null);
+  return {
+    isOpen,
+    initialGroup,
+    open(group) {
+      if (group) setInitialGroup(group);
+      setIsOpen(true);
+    },
+    close() {
+      setIsOpen(false);
+    },
+    toggle(group) {
+      if (isOpen()) setIsOpen(false);
+      else {
+        if (group) setInitialGroup(group);
+        setIsOpen(true);
+      }
+    },
+  };
+}
+
 export interface FeatureContextValue {
   slots: FeatureSlots;
   newSession: NewSessionController;
+  settings: SettingsController;
 }
 
 export const FeatureContext = createContext<FeatureContextValue>();
@@ -52,4 +85,9 @@ export function useFeatures(): FeatureContextValue {
 /** Opens the new-session overlay, optionally for a folder or runtime. */
 export function useNewSession(): NewSessionController {
   return useFeatures().newSession;
+}
+
+/** Opens or toggles the wide-screen settings overlay. */
+export function useSettings(): SettingsController {
+  return useFeatures().settings;
 }

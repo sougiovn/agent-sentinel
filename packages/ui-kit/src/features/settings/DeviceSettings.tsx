@@ -29,10 +29,10 @@ export function hasDeviceSettings(platform: Platform): boolean {
 
 export function SettingsCard(props: { title: string; description?: string; right?: JSX.Element; children?: JSX.Element; id?: string }) {
   return (
-    <section data-settings-card={props.id} class="space-y-3 rounded-xl border border-border bg-card p-4 text-xs">
+    <section data-settings-card={props.id} class="space-y-3 py-6 text-xs first:pt-0 last:pb-0">
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
-          <h3 class="text-sm font-semibold text-foreground pointer-fine:text-xs pointer-fine:uppercase pointer-fine:tracking-wider pointer-fine:text-muted-foreground">
+          <h3 class="text-sm font-semibold tracking-tight text-foreground">
             {props.title}
           </h3>
           <Show when={props.description}>{(d) => <p class="mt-0.5 text-xs text-muted-foreground">{d()}</p>}</Show>
@@ -86,7 +86,7 @@ export function PushSettings() {
   return (
     <Show when={push}>
       {(p) => (
-        <div class="space-y-4">
+        <div class="space-y-4 py-6 first:pt-0 last:pb-0">
           <Show when={ios && !standalone}>
             <div data-ios-install-tip="" class="space-y-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 p-3.5 text-xs">
               <div class="text-sm font-semibold text-sky-300">Install on the Home Screen</div>

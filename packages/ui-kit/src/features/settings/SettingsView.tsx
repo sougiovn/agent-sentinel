@@ -1,249 +1,570 @@
-import { For, Show, createMemo, createSignal, createStore, onSettled, snapshot } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, createStore, onCleanup, onSettled, snapshot, untrack } from "solid-js";
+import { AgentIcon } from "../../components/AgentIcon";
+import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { SentinelConfig } from "../../daemon/generated/protocol";
+import type { SentinelConfig, SessionPreset } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
-import { usePlatform } from "../../platform";
-import { AgentsMuxStatus } from "./AgentsMuxStatus";
+import { RemotesPanel } from "../remotes/RemotesManager";
+import { AgentSettingsBlock, MuxPowerupsSection, useAgentDiagnostics } from "./AgentsMuxStatus";
 import { ConfigFieldInput } from "./ConfigField";
-import { DaemonInfo, PushSettings, TokenSettings, hasDeviceSettings } from "./DeviceSettings";
+import { DaemonInfo, PushSettings, TokenSettings } from "./DeviceSettings";
 import {
   CONFIG_GROUPS,
+  SETTINGS_TABS,
   fieldForError,
   getConfigValue,
   groupOfField,
   setConfigValue,
-  type ConfigGroupId,
+  validateConfig,
+  type ConfigSection,
+  type SettingsTabDef,
+  type SettingsTabId,
 } from "./fields";
+import { RawJsonEditor } from "./RawJsonEditor";
+import { SessionPresetsEditor } from "./SessionPresetsEditor";
+import { ShortcutsSettings } from "./ShortcutsSettings";
 
-type GroupId = ConfigGroupId | "device";
+type SaveState = "idle" | "saving" | "saved" | "error";
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/**
- * The daemon's configuration, grouped General / Agents & Mux / Pull requests / Tickets / Routines /
- * Notifications, plus "This device" where the platform has push or a stored token. Groups are
- * a sidebar on wide screens and a chip strip on narrow ones. A rejected save shows the daemon's
- * message next to the field it names. The Agents & Mux group also carries the runtime diagnostics
- * and multiplexer power-ups.
- */
-export function SettingsView() {
+function AgentsTabContent(props: {
+  sections: ConfigSection[];
+  cfg: SentinelConfig;
+  fieldErrors: Record<string, string>;
+  resetTick: number;
+  onChange: (path: string, value: unknown) => void;
+  onCommit: () => void;
+  onFieldError: (path: string, err: string | null) => void;
+}) {
   const daemon = useDaemon();
-  const platform = usePlatform();
+  const { diagnostics, loading, refresh, byAgent } = useAgentDiagnostics();
+  const readyCount = () => diagnostics().filter((d) => d.cli_found).length;
+
+  return (
+    <div data-settings-panel="agents" class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 pb-3">
+        <p class="text-xs text-muted-foreground">
+          <Show
+            when={diagnostics().length > 0}
+            fallback={loading() ? "Probing local agent CLIs and ACP adapters…" : "CLI commands, ACP adapters and session defaults."}
+          >
+            {readyCount()} of {diagnostics().length} agents installed locally. Uninstalled agents are collapsed below.
+          </Show>
+        </p>
+        <UiButton variant="outline" size="sm" disabled={loading()} onClick={() => void refresh()}>
+          <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
+          {loading() ? "Checking…" : "Refresh status"}
+        </UiButton>
+      </div>
+
+      <div class="divide-y divide-border/80">
+        <For each={props.sections}>
+          {(section) => (
+            <AgentSettingsBlock
+              sectionId={section.id}
+              agent={section.agent!}
+              title={section.title}
+              diag={byAgent(section.agent!)}
+              loading={loading()}
+              onInstalled={async () => {
+                await refresh();
+                void daemon.refreshStatus();
+              }}
+            >
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <For each={section.fields}>
+                  {(field) => (
+                    <ConfigFieldInput
+                      field={field}
+                      value={getConfigValue(props.cfg, field.path)}
+                      error={props.fieldErrors[field.path] ?? null}
+                      resetTick={props.resetTick}
+                      onChange={(v) => props.onChange(field.path, v)}
+                      onCommit={props.onCommit}
+                      onFieldError={(err) => props.onFieldError(field.path, err)}
+                      valueOf={(path) => getConfigValue(props.cfg, path)}
+                      onChangePath={props.onChange}
+                    />
+                  )}
+                </For>
+              </div>
+            </AgentSettingsBlock>
+          )}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Full configuration editor for Sentinel. Renders as a two-pane modal body (left tab rail +
+ * broad scrollable right pane) on wide screens and a full-screen page with a chip strip on
+ * narrow ones. Edits autosave on field blur (or immediately on discrete controls); invalid
+ * values are blocked from saving and highlighted inline.
+ */
+export function SettingsView(props: {
+  mode?: "page" | "modal";
+  initialGroup?: SettingsTabId | null;
+  onClose?: () => void;
+}) {
+  const daemon = useDaemon();
   const bp = useBreakpoint();
   const [state, setState] = createStore<{ cfg: SentinelConfig | null }>({ cfg: null });
-  const [group, setGroup] = createSignal<GroupId>("general");
+  const [group, setGroup] = createSignal<SettingsTabId>(untrack(() => props.initialGroup ?? "general"));
   const [loading, setLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal<string | null>(null);
-  const [saving, setSaving] = createSignal(false);
+  const [saveState, setSaveState] = createSignal<SaveState>("idle");
   const [reloading, setReloading] = createSignal(false);
-  const [dirty, setDirty] = createSignal(false);
   const [notice, setNotice] = createSignal<{ kind: "success" | "error"; text: string } | null>(null);
-  const [fieldError, setFieldError] = createSignal<{ path: string; text: string } | null>(null);
+  const [fieldErrors, setFieldErrors] = createSignal<Record<string, string>>({});
+  const [jsonInvalid, setJsonInvalid] = createSignal(false);
+  const [resetTick, setResetTick] = createSignal(0);
 
-  const groups = createMemo(() => {
-    const list: Array<{ id: GroupId; label: string }> = CONFIG_GROUPS.map((g) => ({ id: g.id, label: g.label }));
-    if (hasDeviceSettings(platform)) list.push({ id: "device", label: "This device" });
-    return list;
+  let saveScheduled = false;
+  let saveInFlight = false;
+  let saveQueued = false;
+  let savedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onCleanup(() => {
+    if (savedTimer) clearTimeout(savedTimer);
   });
+
+  createEffect(
+    () => props.initialGroup,
+    (next) => {
+      if (next) setGroup(next);
+    },
+  );
+
+  const isModal = () => props.mode === "modal";
+  const activeTab = createMemo(() => SETTINGS_TABS.find((t) => t.id === group()) ?? SETTINGS_TABS[0]!);
   const activeGroup = createMemo(() => CONFIG_GROUPS.find((g) => g.id === group()) ?? null);
   const configError = () => daemon.state.status?.config_error ?? null;
+  const hasValidationErrors = createMemo(() => Object.keys(fieldErrors()).length > 0 || jsonInvalid());
 
-  async function load() {
-    setLoading(true);
-    setLoadError(null);
+  function tabHasError(id: SettingsTabId): boolean {
+    if (id === "json") return jsonInvalid();
+    for (const path of Object.keys(fieldErrors())) {
+      if (groupOfField(path) === id) return true;
+    }
+    return false;
+  }
+
+  function clearSavedTimer() {
+    if (savedTimer) {
+      clearTimeout(savedTimer);
+      savedTimer = undefined;
+    }
+  }
+
+  function markSaved() {
+    clearSavedTimer();
+    setSaveState("saved");
+    savedTimer = setTimeout(() => {
+      if (saveState() === "saved") setSaveState("idle");
+    }, 2400);
+  }
+
+  async function load(silent = false) {
+    if (!silent) {
+      setLoading(true);
+      setLoadError(null);
+    }
     try {
       const cfg = await daemon.api.getConfig();
       setState((s) => {
         s.cfg = cfg;
       });
-      setDirty(false);
+      if (!silent) {
+        setFieldErrors({});
+        setJsonInvalid(false);
+        setResetTick((t) => t + 1);
+      }
     } catch (err) {
-      setLoadError(message(err));
+      if (!silent) setLoadError(message(err));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
   onSettled(() => void load());
+
+  function setFieldError(path: string, err: string | null) {
+    setFieldErrors((prev) => {
+      if (!err) {
+        if (!(path in prev)) return prev;
+        const next = { ...prev };
+        delete next[path];
+        return next;
+      }
+      if (prev[path] === err) return prev;
+      return { ...prev, [path]: err };
+    });
+    if (err) {
+      clearSavedTimer();
+      setSaveState("error");
+    } else if (Object.keys(fieldErrors()).length === 0 && !jsonInvalid() && saveState() === "error") {
+      setSaveState("idle");
+    }
+  }
 
   function change(path: string, value: unknown) {
     setState((s) => {
       if (s.cfg) setConfigValue(s.cfg, path, value);
     });
-    setDirty(true);
-    setNotice(null);
-    if (fieldError()?.path === path) setFieldError(null);
+    if (notice()?.kind === "error") setNotice(null);
   }
 
-  async function save() {
-    const plain = snapshot(state).cfg;
-    if (!plain) return;
-    setSaving(true);
+  async function persistConfig(candidate: SentinelConfig, options: { mergeRemotes: boolean }): Promise<boolean> {
+    const invalid = validateConfig(candidate);
+    if (invalid) {
+      setFieldError(invalid.path, invalid.message);
+      setSaveState("error");
+      return false;
+    }
+    saveInFlight = true;
+    clearSavedTimer();
+    setSaveState("saving");
     setNotice(null);
-    setFieldError(null);
     try {
-      // Remote hosts and New Session presets are edited elsewhere while this form is open;
-      // keep the daemon's copies.
-      const latest = await daemon.api.getConfig().catch(() => null);
-      await daemon.api.putConfig({
-        ...plain,
-        remotes: latest?.remotes ?? plain.remotes,
-        sessionPresets: latest?.sessionPresets ?? plain.sessionPresets,
-      });
-      setDirty(false);
-      setNotice({ kind: "success", text: "Configuration saved and applied." });
+      let body = candidate;
+      if (options.mergeRemotes) {
+        // Remote hosts may have changed in the host switcher or Remote Hosts tab; keep the daemon's copy.
+        const latest = await daemon.api.getConfig().catch(() => null);
+        if (latest) {
+          body = { ...candidate, remotes: latest.remotes };
+        }
+      }
+      await daemon.api.putConfig(body);
+      if (!options.mergeRemotes) {
+        setState((s) => {
+          s.cfg = body;
+        });
+        setFieldErrors({});
+        setResetTick((t) => t + 1);
+      } else {
+        setState((s) => {
+          if (s.cfg) s.cfg.remotes = body.remotes;
+        });
+      }
+      markSaved();
       void Promise.all([daemon.refreshStatus(), daemon.refreshRepos(), daemon.refreshRoutines()]);
+      return true;
     } catch (err) {
       const text = message(err);
       const field = fieldForError(text);
       if (field) {
-        setFieldError({ path: field.path, text });
+        setFieldError(field.path, text);
         const owner = groupOfField(field.path);
         if (owner) setGroup(owner);
       }
       setNotice({ kind: "error", text });
+      setSaveState("error");
+      return false;
     } finally {
-      setSaving(false);
+      saveInFlight = false;
+      if (saveQueued) {
+        saveQueued = false;
+        void flushFormSave();
+      }
     }
+  }
+
+  async function flushFormSave() {
+    if (Object.keys(fieldErrors()).length > 0) {
+      setSaveState("error");
+      return;
+    }
+    const plain = snapshot(state).cfg;
+    if (!plain) return;
+    if (saveInFlight) {
+      saveQueued = true;
+      return;
+    }
+    await persistConfig(plain, { mergeRemotes: true });
+  }
+
+  /** Coalesces paired field mutations in the same tick (e.g. model + effort reset) into one PUT. */
+  function scheduleSave() {
+    if (saveScheduled) return;
+    saveScheduled = true;
+    queueMicrotask(() => {
+      saveScheduled = false;
+      void flushFormSave();
+    });
+  }
+
+  function changePresets(next: SessionPreset[]) {
+    setState((s) => {
+      if (s.cfg) s.cfg.sessionPresets = next;
+    });
+    setFieldError("sessionPresets", null);
+    scheduleSave();
   }
 
   async function reload() {
     setReloading(true);
     setNotice(null);
-    setFieldError(null);
+    setFieldErrors({});
+    setJsonInvalid(false);
     try {
       const res = await daemon.api.reloadConfig();
       if (!res.ok) {
         setNotice({ kind: "error", text: res.error ?? "Reload failed" });
+        setSaveState("error");
         return;
       }
       await load();
       void daemon.refreshStatus();
+      setSaveState("idle");
       setNotice({ kind: "success", text: "Reloaded the configuration from disk." });
     } catch (err) {
       setNotice({ kind: "error", text: message(err) });
+      setSaveState("error");
     } finally {
       setReloading(false);
     }
   }
 
-  const groupButton = (g: { id: GroupId; label: string }, vertical: boolean) => (
-    <button
-      type="button"
-      data-settings-group={g.id}
-      aria-current={group() === g.id ? "page" : undefined}
-      onClick={() => setGroup(g.id)}
-      class={[
-        "shrink-0 cursor-pointer touch-manipulation font-medium transition-colors",
-        vertical ? "w-full rounded-md px-2.5 py-1.5 text-left text-xs" : "rounded-full border px-3 py-1.5 text-xs",
-        group() === g.id
-          ? vertical
-            ? "bg-accent text-foreground"
-            : "border-primary bg-accent text-foreground"
-          : vertical
-            ? "text-muted-foreground hover:bg-muted hover:text-foreground"
-            : "border-border bg-background text-muted-foreground",
-      ].join(" ")}
+  function selectTab(id: SettingsTabId) {
+    setGroup(id);
+    // Switching into the raw JSON tab refreshes remotes edited through /api/remotes.
+    if (id === "json" && !hasValidationErrors() && !saveInFlight) {
+      void load(true);
+    }
+  }
+
+  const statusIndicator = () => {
+    const s = saveState();
+    if (s === "saving") {
+      return (
+        <span data-settings-status="saving" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+          Saving…
+        </span>
+      );
+    }
+    if (s === "saved" && !hasValidationErrors()) {
+      return (
+        <span data-settings-status="saved" class="inline-flex items-center gap-1 text-xs text-emerald-400">
+          <PhosphorIcon name="check" class="h-3.5 w-3.5" />
+          Saved
+        </span>
+      );
+    }
+    if (hasValidationErrors() || s === "error") {
+      return (
+        <span data-settings-status="error">
+          <Badge variant="destructive">{hasValidationErrors() ? "Invalid value" : "Save failed"}</Badge>
+        </span>
+      );
+    }
+    return null;
+  };
+
+  const tabButton = (t: SettingsTabDef, vertical: boolean) => {
+    const active = () => group() === t.id;
+    const err = () => tabHasError(t.id);
+    return (
+      <button
+        type="button"
+        data-settings-group={t.id}
+        aria-current={active() ? "page" : undefined}
+        onClick={() => selectTab(t.id)}
+        class={[
+          "shrink-0 cursor-pointer touch-manipulation font-medium transition-colors",
+          vertical
+            ? "flex w-full items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-xs"
+            : "inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs",
+          active()
+            ? vertical
+              ? "bg-accent text-foreground"
+              : "border-primary bg-accent text-foreground"
+            : vertical
+              ? "text-muted-foreground hover:bg-muted/80 hover:text-foreground"
+              : "border-border bg-background text-muted-foreground",
+        ].join(" ")}
+      >
+        <PhosphorIcon name={t.icon} class="h-4 w-4 shrink-0 opacity-80" />
+        <span class="min-w-0 flex-1 truncate">{t.label}</span>
+        <Show when={err()}>
+          <span
+            data-tab-error={t.id}
+            aria-label="Has invalid field"
+            class="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400"
+          />
+        </Show>
+      </button>
+    );
+  };
+
+  const configFallback = () => (
+    <div class="p-3 text-xs text-muted-foreground">
+      <Show when={loadError()} fallback={loading() ? "Loading the daemon's configuration…" : null}>
+        {(err) => (
+          <div class="space-y-2">
+            <div class="text-red-300">Could not load the configuration: {err()}</div>
+            <UiButton variant="secondary" size="sm" onClick={() => void load()}>
+              Retry
+            </UiButton>
+          </div>
+        )}
+      </Show>
+    </div>
+  );
+
+  const panelBody = () => (
+    <div
+      class={
+        group() === "json"
+          ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+          : "scroll-touch min-h-0 flex-1 overflow-y-auto"
+      }
     >
-      {g.label}
-    </button>
-  );
-
-  const saveButtons = () => (
-    <>
-      <UiButton variant="outline" size="sm" disabled={reloading() || saving()} onClick={() => void reload()}>
-        {reloading() ? "Reloading…" : "Reload"}
-      </UiButton>
-      <UiButton size="sm" disabled={saving() || !state.cfg || !dirty()} onClick={() => void save()}>
-        {saving() ? "Saving…" : "Save"}
-      </UiButton>
-    </>
-  );
-
-  const content = () => (
-    <div class="min-h-0 flex-1 overflow-y-auto">
-      <div class="mx-auto max-w-5xl space-y-4 p-3.5 lg:p-4">
-        <Show
-          when={group() !== "device"}
-          fallback={
-            <div data-settings-panel="device" class="space-y-4">
+      <div
+        class={[
+          "mx-auto w-full",
+          group() === "json" ? "flex min-h-0 flex-1 flex-col" : "",
+          isModal() ? "max-w-4xl px-6 py-5" : "max-w-5xl p-4 lg:p-6",
+        ].join(" ")}
+      >
+        <Switch>
+          <Match when={group() === "device"}>
+            <div data-settings-panel="device" class="divide-y divide-border/80">
               <PushSettings />
               <TokenSettings />
               <DaemonInfo />
             </div>
-          }
-        >
-          <Show
-            when={state.cfg && activeGroup()}
-            fallback={
-              <div class="p-3 text-xs text-muted-foreground">
-                <Show when={loadError()} fallback={loading() ? "Loading the daemon's configuration…" : null}>
-                  {(err) => (
-                    <div class="space-y-2">
-                      <div class="text-red-300">Could not load the configuration: {err()}</div>
-                      <UiButton variant="secondary" size="sm" onClick={() => void load()}>
-                        Retry
-                      </UiButton>
-                    </div>
-                  )}
-                </Show>
-              </div>
-            }
-          >
-            <div data-settings-panel={group()} class="space-y-4">
-              <For each={activeGroup()!.sections}>
-                {(section) => (
-                  <section data-settings-section={section.id} class="space-y-3 rounded-xl border border-border bg-card p-4">
-                    <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">{section.title}</h3>
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                      <For each={section.fields}>
-                        {(field) => (
-                          <ConfigFieldInput
-                            field={field}
-                            value={state.cfg ? getConfigValue(state.cfg, field.path) : undefined}
-                            error={fieldError()?.path === field.path ? fieldError()!.text : null}
-                            onChange={(v) => change(field.path, v)}
-                            valueOf={(path) => (state.cfg ? getConfigValue(state.cfg, path) : undefined)}
-                            onChangePath={change}
-                          />
-                        )}
-                      </For>
-                    </div>
-                  </section>
-                )}
-              </For>
-              <Show when={group() === "agents"}>
-                <AgentsMuxStatus />
-              </Show>
+          </Match>
+
+          <Match when={group() === "remotes"}>
+            <div data-settings-panel="remotes">
+              <RemotesPanel />
             </div>
-          </Show>
-        </Show>
+          </Match>
+
+          <Match when={group() === "shortcuts"}>
+            <ShortcutsSettings />
+          </Match>
+
+          <Match when={group() === "json"}>
+            <Show when={state.cfg} fallback={configFallback()}>
+              {(cfg) => (
+                <div data-settings-panel="json" class="flex min-h-0 flex-1 flex-col">
+                  <RawJsonEditor
+                    cfg={cfg()}
+                    saving={saveState() === "saving"}
+                    resetTick={resetTick()}
+                    externalError={notice()?.kind === "error" ? notice()!.text : null}
+                    onValidStateChange={(inv) => {
+                      setJsonInvalid(inv);
+                      if (inv) {
+                        clearSavedTimer();
+                        setSaveState("error");
+                      } else if (Object.keys(fieldErrors()).length === 0 && saveState() === "error") {
+                        setSaveState("idle");
+                      }
+                    }}
+                    onSaveConfig={(next) => persistConfig(next, { mergeRemotes: false })}
+                  />
+                </div>
+              )}
+            </Show>
+          </Match>
+
+          <Match when={group() === "agents" && activeGroup()}>
+            {(grp) => (
+              <Show when={state.cfg} fallback={configFallback()}>
+                {(cfg) => (
+                  <AgentsTabContent
+                    sections={grp().sections}
+                    cfg={cfg()}
+                    fieldErrors={fieldErrors()}
+                    resetTick={resetTick()}
+                    onChange={change}
+                    onCommit={scheduleSave}
+                    onFieldError={setFieldError}
+                  />
+                )}
+              </Show>
+            )}
+          </Match>
+
+          <Match when={activeGroup()}>
+            {(grp) => (
+              <Show when={state.cfg} fallback={configFallback()}>
+                {(cfg) => (
+                  <div data-settings-panel={grp().id} class="divide-y divide-border/80">
+                    <For each={grp().sections}>
+                      {(section) => (
+                        <section data-settings-section={section.id} class="space-y-4 py-6 first:pt-0 last:pb-0">
+                          <div>
+                            <div class="flex items-center gap-2">
+                              <Show when={section.agent}>
+                                {(agent) => <AgentIcon agent={agent()} class="h-4 w-4" />}
+                              </Show>
+                              <h3 class="text-sm font-semibold tracking-tight text-foreground">
+                                {section.title}
+                              </h3>
+                            </div>
+                            <Show when={section.description}>
+                              {(desc) => <p class="mt-0.5 text-xs text-muted-foreground">{desc()}</p>}
+                            </Show>
+                          </div>
+                          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            <For each={section.fields}>
+                              {(field) => (
+                                <ConfigFieldInput
+                                  field={field}
+                                  value={getConfigValue(cfg(), field.path)}
+                                  error={fieldErrors()[field.path] ?? null}
+                                  resetTick={resetTick()}
+                                  onChange={(v) => change(field.path, v)}
+                                  onCommit={scheduleSave}
+                                  onFieldError={(err) => setFieldError(field.path, err)}
+                                  valueOf={(path) => getConfigValue(cfg(), path)}
+                                  onChangePath={change}
+                                />
+                              )}
+                            </For>
+                          </div>
+                        </section>
+                      )}
+                    </For>
+
+                    <Show when={grp().id === "sessions"}>
+                      <SessionPresetsEditor
+                        presets={cfg().sessionPresets ?? []}
+                        defaultAgent={cfg().defaultAgent}
+                        disabled={saveState() === "saving"}
+                        error={fieldErrors().sessionPresets ?? null}
+                        onChange={changePresets}
+                      />
+                    </Show>
+
+                    <Show when={grp().id === "runtime"}>
+                      <MuxPowerupsSection />
+                    </Show>
+                  </div>
+                )}
+              </Show>
+            )}
+          </Match>
+        </Switch>
       </div>
     </div>
   );
 
-  return (
-    <div data-settings-view="" data-layout={bp.isWide() ? "wide" : "narrow"} class="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      <header class="safe-top flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/40 px-4 py-2">
-        <div class="flex items-center gap-2">
-          <h2 class="text-sm font-semibold">Settings</h2>
-          <Show when={dirty()}>
-            <Badge variant="warning">unsaved</Badge>
-          </Show>
-          <Show when={configError()}>
-            <Badge variant="destructive">config error</Badge>
-          </Show>
-        </div>
-        <Show when={bp.isWide() && group() !== "device"}>
-          <div class="flex items-center gap-2">{saveButtons()}</div>
-        </Show>
-      </header>
-
+  const banners = () => (
+    <>
       <Show when={configError()}>
         {(err) => (
-          <div class="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-300">The daemon's config file has an error: {err()}</div>
+          <div class="shrink-0 border-b border-red-500/30 bg-red-500/10 px-4 py-1.5 text-xs text-red-300">
+            The daemon's config file has an error: {err()}
+          </div>
         )}
       </Show>
       <Show when={notice()}>
@@ -253,7 +574,9 @@ export function SettingsView() {
             role={n().kind === "error" ? "alert" : "status"}
             class={[
               "flex shrink-0 items-center justify-between gap-2 border-b px-4 py-1.5 text-xs",
-              n().kind === "success" ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : "border-red-500/30 bg-red-500/10 text-red-300",
+              n().kind === "success"
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+                : "border-red-500/30 bg-red-500/10 text-red-300",
             ].join(" ")}
           >
             <span>{n().text}</span>
@@ -263,29 +586,95 @@ export function SettingsView() {
           </div>
         )}
       </Show>
+    </>
+  );
 
+  const reloadButton = () => (
+    <UiButton
+      variant="outline"
+      size="sm"
+      disabled={reloading() || saveState() === "saving"}
+      onClick={() => void reload()}
+    >
+      <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
+      {reloading() ? "Reloading…" : "Reload"}
+    </UiButton>
+  );
+
+  return (
+    <div
+      data-settings-view=""
+      data-settings-mode={isModal() ? "modal" : "page"}
+      data-layout={bp.isWide() ? "wide" : "narrow"}
+      class="flex h-full min-h-0 flex-col overflow-hidden bg-background"
+    >
       <Show
         when={bp.isWide()}
         fallback={
-          <div class="flex min-h-0 flex-1 flex-col">
+          <>
+            <header class="safe-top flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/40 px-4 py-2">
+              <div class="flex items-center gap-2">
+                <h2 class="text-sm font-semibold">Settings</h2>
+                <Show when={configError()}>
+                  <Badge variant="destructive">config error</Badge>
+                </Show>
+                {statusIndicator()}
+              </div>
+              <div class="flex items-center gap-2">{reloadButton()}</div>
+            </header>
+            {banners()}
             <nav data-settings-nav="chips" class="no-scrollbar flex shrink-0 gap-1.5 overflow-x-auto border-b border-border px-3 py-2">
-              <For each={groups()}>{(g) => groupButton(g, false)}</For>
+              <For each={SETTINGS_TABS}>{(t) => tabButton(t, false)}</For>
             </nav>
-            {content()}
-            <Show when={group() !== "device" && state.cfg}>
-              <div class="safe-bottom flex shrink-0 justify-end gap-2 border-t border-border bg-card px-3 py-2">{saveButtons()}</div>
-            </Show>
-          </div>
+            {panelBody()}
+          </>
         }
       >
         <div class="flex min-h-0 flex-1">
-          <nav data-settings-nav="sidebar" class="flex w-44 shrink-0 flex-col gap-0.5 border-r border-border p-2">
-            <For each={groups()}>{(g) => groupButton(g, true)}</For>
-          </nav>
-          {content()}
+          <aside class="flex w-56 shrink-0 flex-col border-r border-border bg-card/70">
+            <div class="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+              <div class="flex items-center gap-2">
+                <PhosphorIcon name="gear-six" class="h-4 w-4 text-muted-foreground" />
+                <h2 class="text-sm font-semibold text-foreground">Settings</h2>
+              </div>
+              <Show when={configError()}>
+                <Badge variant="destructive">error</Badge>
+              </Show>
+            </div>
+            <nav data-settings-nav="sidebar" class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2.5">
+              <For each={SETTINGS_TABS}>{(t) => tabButton(t, true)}</For>
+            </nav>
+          </aside>
+
+          <div class="flex min-w-0 flex-1 flex-col">
+            <header class="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-border bg-card/30 px-6">
+              <div class="min-w-0">
+                <h3 class="truncate text-sm font-semibold text-foreground">{activeTab().label}</h3>
+                <p class="truncate text-[11px] text-muted-foreground">{activeTab().description}</p>
+              </div>
+              <div class="flex shrink-0 items-center gap-2.5">
+                {statusIndicator()}
+                {reloadButton()}
+                <Show when={props.onClose}>
+                  {(close) => (
+                    <button
+                      type="button"
+                      data-settings-close=""
+                      onClick={() => close()()}
+                      aria-label="Close settings"
+                      class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <PhosphorIcon name="x" class="h-4 w-4" />
+                    </button>
+                  )}
+                </Show>
+              </div>
+            </header>
+            {banners()}
+            {panelBody()}
+          </div>
         </div>
       </Show>
     </div>
   );
 }
-

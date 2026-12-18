@@ -194,3 +194,23 @@ html[data-keyboard-open="true"] .safe-bottom-composer {
 .animate-backdrop-fade-in {
   animation: backdrop-fade-in 150ms ease-out both;
 }
+
+/* highlight.js syntax palette for the raw JSON config editor */
+.sentinel-hljs {
+  color: #e4e4e7;
+}
+.sentinel-hljs .hljs-attr {
+  color: #7dd3fc;
+}
+.sentinel-hljs .hljs-string {
+  color: #86efac;
+}
+.sentinel-hljs .hljs-number {
+  color: #fcd34d;
+}
+.sentinel-hljs .hljs-literal {
+  color: #c4b5fd;
+}
+.sentinel-hljs .hljs-punctuation {
+  color: #a1a1aa;
+}

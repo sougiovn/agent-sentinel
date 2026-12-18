@@ -3,10 +3,11 @@ import { useDaemon } from "../daemon/context";
 import { upsertTerminal } from "../daemon/state";
 import { BotsManagerProvider } from "./bots/BotsManager";
 import { createBotsManagerController, type BotsManagerController } from "./bots/controller";
-import { FeatureContext, createNewSessionController, type FeatureSlots } from "./context";
+import { FeatureContext, createNewSessionController, createSettingsController, type FeatureSlots } from "./context";
 import { renderDiffSlot } from "./diff/slot";
 import { NewSessionOverlay } from "./new-session/NewSessionOverlay";
 import { roomsSlot } from "./rooms/RoomDetailPane";
+import { SettingsOverlay } from "./settings/SettingsOverlay";
 import { TerminalDrawerProvider, useTerminalDrawer } from "./terminal/controller";
 import { renderTerminalSlot } from "./terminal/TerminalDrawer";
 
@@ -28,10 +29,12 @@ function useDefaultSlots(bots: BotsManagerController): FeatureSlots {
 function FeatureRoot(props: { slots?: FeatureSlots; bots: BotsManagerController; children?: JSX.Element }) {
   const slots = props.slots ?? useDefaultSlots(props.bots);
   const newSession = createNewSessionController();
+  const settings = createSettingsController();
   return (
-    <FeatureContext value={{ slots, newSession }}>
+    <FeatureContext value={{ slots, newSession, settings }}>
       {props.children}
       <NewSessionOverlay />
+      <SettingsOverlay />
     </FeatureContext>
   );
 }

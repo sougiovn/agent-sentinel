@@ -1,9 +1,12 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { useToasts } from "../../app/toasts";
+import { AgentIcon } from "../../components/AgentIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { AgentDiagnostic, InstallAdapterResult, MultiplexerInfo } from "../../daemon/generated/protocol";
+import type { AgentDiagnostic, AgentKind, InstallAdapterResult, MultiplexerInfo } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
+import { sortAgents } from "../../lib/format";
 import { useFeatures } from "../context";
 
 function message(err: unknown): string {
@@ -18,6 +21,213 @@ function Row(props: { label: string; value: string; accent?: boolean }) {
         {props.value}
       </span>
     </div>
+  );
+}
+
+/** Shared hook to probe and refresh agent CLI/ACP diagnostics. */
+export function useAgentDiagnostics() {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const [diagnostics, setDiagnostics] = createSignal<AgentDiagnostic[]>([]);
+  const [loading, setLoading] = createSignal(true);
+
+  async function refresh() {
+    setLoading(true);
+    try {
+      const list = await daemon.api.agentDiagnostics();
+      setDiagnostics(sortAgents(list, (d) => d.agent));
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+  onSettled(() => void refresh());
+
+  const byAgent = (agent: AgentKind) => diagnostics().find((d) => d.agent === agent) ?? null;
+
+  return { diagnostics, loading, refresh, byAgent };
+}
+
+/**
+ * Inline agent section for Settings › Agents: merges the agent's CLI/ACP diagnostics with its
+ * config fields inside one flat section. When diagnostics report the agent is not installed
+ * locally (`cli_found === false`), the section is truncated to a compact summary with an
+ * optional Configure toggle for overriding paths.
+ */
+export function AgentSettingsBlock(props: {
+  sectionId: string;
+  agent: AgentKind;
+  title: string;
+  diag: AgentDiagnostic | null;
+  loading?: boolean;
+  onInstalled: () => Promise<void>;
+  children: JSX.Element;
+}) {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const [installing, setInstalling] = createSignal(false);
+  const [install, setInstall] = createSignal<InstallAdapterResult | null>(null);
+  const [expanded, setExpanded] = createSignal(false);
+
+  const notInstalled = () => props.diag !== null && !props.diag.cli_found;
+  const truncated = () => notInstalled() && !expanded();
+
+  async function installAdapter() {
+    setInstalling(true);
+    try {
+      setInstall(await daemon.api.installAgentAdapter(props.agent));
+      await props.onInstalled();
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setInstalling(false);
+    }
+  }
+
+  return (
+    <section
+      data-settings-section={props.sectionId}
+      data-agent={props.agent}
+      data-agent-truncated={truncated() ? "true" : undefined}
+      class="space-y-4 py-6 first:pt-0 last:pb-0"
+    >
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <AgentIcon agent={props.agent} class="h-4 w-4" />
+            <h3 class="text-sm font-semibold tracking-tight text-foreground">{props.title}</h3>
+            <span class="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              {props.agent}
+            </span>
+            <Show when={props.diag}>
+              {(d) => (
+                <>
+                  <Badge variant={d().cli_found ? "success" : "secondary"}>
+                    {d().cli_found ? "CLI ready" : "Not installed"}
+                  </Badge>
+                  <Show when={d().cli_found}>
+                    <Badge variant={d().acp_ready ? "success" : "warning"}>
+                      {d().acp_ready ? "ACP ready" : "ACP missing"}
+                    </Badge>
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={!props.diag && props.loading}>
+              <span class="text-[11px] text-muted-foreground">Checking…</span>
+            </Show>
+          </div>
+          <Show
+            when={props.diag}
+            fallback={
+              <p class="mt-1 text-xs text-muted-foreground">
+                Command, ACP adapter and default model/effort for {props.title}.
+              </p>
+            }
+          >
+            {(d) => (
+              <p class="mt-1 text-xs text-muted-foreground">
+                <Show
+                  when={d().cli_found}
+                  fallback="Not found on PATH. Install the CLI locally or expand to set a custom command path."
+                >
+                  <span class="font-mono text-foreground/80">{d().cli_path}</span>
+                  <Show when={d().cli_version}>{(v) => <span> · {v()}</span>}</Show>
+                </Show>
+              </p>
+            )}
+          </Show>
+        </div>
+
+        <Show when={notInstalled()}>
+          <UiButton
+            variant="ghost"
+            size="sm"
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {expanded() ? "Hide settings" : "Configure"}
+          </UiButton>
+        </Show>
+      </div>
+
+      <Show when={props.diag && (props.diag.cli_found || expanded()) ? props.diag : null}>
+        {(d) => (
+          <div class="space-y-2">
+            <div class="grid grid-cols-1 gap-x-6 gap-y-1.5 rounded-lg border border-border/60 bg-muted/20 px-3 py-2.5 text-[11px] sm:grid-cols-2">
+              <Row label="CLI path" value={d().cli_path ?? "not found on PATH"} />
+              <Row label="Version" value={d().cli_version ?? "—"} />
+              <Row label="ACP command" value={d().acp_command.join(" ") || "—"} accent />
+              <Show when={d().adapter_bin}>
+                {(bin) => (
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="shrink-0 text-muted-foreground">ACP adapter</span>
+                    <div class="flex min-w-0 items-center gap-1.5">
+                      <span class="truncate font-mono text-foreground">{bin()}</span>
+                      <Badge variant={d().adapter_installed ? "success" : "warning"}>
+                        {d().adapter_installed ? "installed" : "missing"}
+                      </Badge>
+                    </div>
+                  </div>
+                )}
+              </Show>
+            </div>
+
+            <Show when={d().install_hint && !d().acp_ready}>
+              <div class="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+                <span class="font-medium">Hint: </span>
+                <span class="break-all font-mono">{d().install_hint}</span>
+              </div>
+            </Show>
+
+            <Show when={d().can_auto_install && !d().adapter_installed}>
+              <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/40 px-3 py-2">
+                <span class="text-[11px] text-muted-foreground">The adapter can be installed with npm/bun.</span>
+                <UiButton size="sm" disabled={installing()} onClick={() => void installAdapter()}>
+                  {installing() ? "Installing…" : "Install adapter"}
+                </UiButton>
+              </div>
+            </Show>
+
+            <Show when={install()}>
+              {(res) => (
+                <div
+                  data-install-result={res().ok ? "ok" : "failed"}
+                  class={[
+                    "space-y-1.5 rounded-md border p-2.5 text-[11px]",
+                    res().ok
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                      : "border-red-500/30 bg-red-500/10 text-red-200",
+                  ].join(" ")}
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-medium">{res().ok ? "Adapter installed" : "Install failed"}</span>
+                    <span class="truncate font-mono text-[10px] opacity-80">{res().command}</span>
+                  </div>
+                  <Show when={res().error}>{(err) => <div class="text-red-300">{err()}</div>}</Show>
+                  <Show when={res().output.trim().length > 0}>
+                    <pre class="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-background/80 p-2 font-mono text-[10px] text-muted-foreground">
+                      {res().output}
+                    </pre>
+                  </Show>
+                </div>
+              )}
+            </Show>
+          </div>
+        )}
+      </Show>
+
+      <Show when={truncated() && props.diag?.install_hint}>
+        {(hint) => (
+          <div class="rounded-md border border-border/60 bg-muted/20 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+            <span class="font-medium text-foreground/80">Install: </span>
+            <span class="break-all font-mono">{hint()}</span>
+          </div>
+        )}
+      </Show>
+
+      <Show when={!truncated()}>{props.children}</Show>
+    </section>
   );
 }
 
@@ -44,6 +254,7 @@ function AgentCard(props: { diag: AgentDiagnostic; onInstalled: () => Promise<vo
     <div data-agent={agent()} class="flex flex-col gap-3 rounded-lg border border-border/80 bg-background/60 p-3 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex min-w-0 items-center gap-2">
+          <AgentIcon agent={agent()} class="h-4 w-4" />
           <span class="text-sm font-semibold text-foreground">{props.diag.display_name}</span>
           <span class="rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">{agent()}</span>
         </div>
@@ -131,7 +342,7 @@ function MuxCard(props: { mux: MultiplexerInfo }) {
   }
 
   return (
-    <div data-mux={props.mux.name} class="flex flex-col gap-3 rounded-lg border border-border/80 bg-background/60 p-3 text-xs">
+    <div data-mux={props.mux.name} class="flex flex-col gap-3 rounded-lg border border-border/80 bg-muted/20 p-3 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <span class="font-mono text-sm font-semibold text-foreground">{props.mux.name}</span>
@@ -181,40 +392,16 @@ function MuxCard(props: { mux: MultiplexerInfo }) {
   );
 }
 
-/**
- * Agent CLI/ACP diagnostics with adapter install, and the external multiplexers whose sessions
- * can be attached as embedded terminals (they go to `slots.onTerminalCreated`). This is the
- * non-config half of Settings › Agents & Mux.
- */
-export function AgentsMuxStatus() {
+/** Standalone diagnostics section (used by `AgentsMuxStatus`). */
+export function AgentDiagnosticsSection() {
   const daemon = useDaemon();
-  const toasts = useToasts();
-  const [diagnostics, setDiagnostics] = createSignal<AgentDiagnostic[]>([]);
-  const [muxes, setMuxes] = createSignal<MultiplexerInfo[]>([]);
-  const [loading, setLoading] = createSignal(true);
-
-  async function refresh() {
-    setLoading(true);
-    try {
-      const [nextDiagnostics, nextMuxes] = await Promise.all([
-        daemon.api.agentDiagnostics(),
-        daemon.api.listMultiplexers(),
-      ]);
-      setDiagnostics(nextDiagnostics);
-      setMuxes(nextMuxes);
-    } catch (err) {
-      toasts.error(message(err));
-    } finally {
-      setLoading(false);
-    }
-  }
-  onSettled(() => void refresh());
+  const { diagnostics, loading, refresh } = useAgentDiagnostics();
 
   return (
-    <section data-settings-section="agent-status" class="space-y-4 rounded-xl border border-border bg-card p-4">
+    <section data-settings-section="agent-status" class="space-y-4 py-6 first:pt-0 last:pb-0">
       <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Agent status</h3>
+          <h3 class="text-sm font-semibold tracking-tight text-foreground">Agent status</h3>
           <p class="mt-0.5 text-xs text-muted-foreground">CLI binaries, versions and ACP adapter readiness.</p>
         </div>
         <UiButton variant="outline" size="sm" disabled={loading()} onClick={() => void refresh()}>
@@ -223,7 +410,7 @@ export function AgentsMuxStatus() {
       </div>
       <Show
         when={!loading() || diagnostics().length > 0}
-        fallback={<div class="rounded-lg border border-border bg-background/60 p-4 text-xs text-muted-foreground">Probing agent CLIs and ACP adapters…</div>}
+        fallback={<div class="rounded-lg border border-border bg-muted/20 p-4 text-xs text-muted-foreground">Probing agent CLIs and ACP adapters…</div>}
       >
         <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
           <For each={diagnostics()} keyed={(d) => d.agent}>
@@ -239,23 +426,63 @@ export function AgentsMuxStatus() {
           </For>
         </div>
       </Show>
+    </section>
+  );
+}
 
-      <div class="space-y-3 border-t border-border pt-4">
+/** External multiplexers whose sessions can be attached as embedded terminals, for Settings › Runtime & Mux. */
+export function MuxPowerupsSection() {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const [muxes, setMuxes] = createSignal<MultiplexerInfo[]>([]);
+  const [loading, setLoading] = createSignal(true);
+
+  async function refresh() {
+    setLoading(true);
+    try {
+      setMuxes(await daemon.api.listMultiplexers());
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+  onSettled(() => void refresh());
+
+  return (
+    <section data-settings-section="mux-powerups" class="space-y-4 py-6 first:pt-0 last:pb-0">
+      <div class="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 class="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Multiplexer power-ups</h3>
+          <h3 class="text-sm font-semibold tracking-tight text-foreground">Multiplexer power-ups</h3>
           <p class="mt-0.5 text-xs text-muted-foreground">Rex, Herdr, hc and tmux sessions, attached as embedded terminals.</p>
         </div>
-        <Show
-          when={!loading() || muxes().length > 0}
-          fallback={<div class="rounded-lg border border-border bg-background/60 p-4 text-xs text-muted-foreground">Scanning multiplexers…</div>}
-        >
-          <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
-            <For each={muxes()} keyed={(m) => m.name}>
-              {(mux) => <MuxCard mux={mux()} />}
-            </For>
-          </div>
-        </Show>
+        <UiButton variant="outline" size="sm" disabled={loading()} onClick={() => void refresh()}>
+          {loading() ? "Refreshing…" : "Refresh"}
+        </UiButton>
       </div>
+      <Show
+        when={!loading() || muxes().length > 0}
+        fallback={<div class="rounded-lg border border-border bg-muted/20 p-4 text-xs text-muted-foreground">Scanning multiplexers…</div>}
+      >
+        <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <For each={muxes()} keyed={(m) => m.name}>
+            {(mux) => <MuxCard mux={mux()} />}
+          </For>
+        </div>
+      </Show>
     </section>
+  );
+}
+
+/**
+ * Combined agent diagnostics and multiplexer power-ups panel. Kept exported for callers and tests
+ * that render both together.
+ */
+export function AgentsMuxStatus() {
+  return (
+    <div class="divide-y divide-border/80">
+      <AgentDiagnosticsSection />
+      <MuxPowerupsSection />
+    </div>
   );
 }

@@ -1,4 +1,6 @@
-import type { AgentKind, SentinelConfig } from "../../daemon/generated/protocol";
+import type { PhosphorIconName } from "../../components/PhosphorIcon";
+import type { AgentKind, SentinelConfig, SessionPreset } from "../../daemon/generated/protocol";
+import { AGENT_ORDER } from "../../lib/format";
 
 export type ConfigFieldKind =
   | "text"
@@ -7,6 +9,7 @@ export type ConfigFieldKind =
   | "optionalList"
   | "bool"
   | "select"
+  | "agentSelect"
   | "textarea"
   | "events"
   | "modelEffort";
@@ -20,6 +23,10 @@ export interface ConfigField {
   min?: number;
   max?: number;
   step?: number;
+  /** Number must be a whole number (u64/usize in config.rs). */
+  integer?: boolean;
+  /** Text value cannot be blank. */
+  nonEmpty?: boolean;
   placeholder?: string;
   hint?: string;
   mono?: boolean;
@@ -27,30 +34,114 @@ export interface ConfigField {
   wide?: boolean;
   /** `modelEffort`: the agent whose catalog the pickers offer, and the path of the paired effort. */
   agent?: AgentKind;
+  /** `modelEffort`: reads the agent dynamically from another config path (e.g. `evaluator.agent`). */
+  agentPath?: string;
   effortPath?: string;
   /** `modelEffort`: the path of the paired permission mode, when the setting has one. */
   modePath?: string;
+  /** `agentSelect`: paths reset to `"default"` whenever the selected agent changes. */
+  resetPaths?: string[];
 }
 
 export interface ConfigSection {
   id: string;
   title: string;
+  description?: string;
+  agent?: AgentKind;
   fields: ConfigField[];
 }
 
-export type ConfigGroupId = "general" | "agents" | "prs" | "routines" | "notifications";
+export type ConfigGroupId =
+  | "general"
+  | "sessions"
+  | "agents"
+  | "runtime"
+  | "prs"
+  | "routines"
+  | "notifications";
+
+export type SettingsTabId = ConfigGroupId | "remotes" | "device" | "shortcuts" | "json";
+
+export interface SettingsTabDef {
+  id: SettingsTabId;
+  label: string;
+  icon: PhosphorIconName;
+  description: string;
+}
+
+export const SETTINGS_TABS: SettingsTabDef[] = [
+  { id: "general", label: "General", icon: "sliders-horizontal", description: "Polling cadence and evaluator defaults." },
+  { id: "sessions", label: "Sessions & Presets", icon: "sparkle", description: "Default agent and saved one-click New Session presets." },
+  { id: "agents", label: "Agents", icon: "robot", description: "Per-agent CLI commands, ACP adapters, defaults and diagnostics." },
+  { id: "runtime", label: "Runtime & Mux", icon: "terminal-window", description: "Runtime mode, concurrency limits and external multiplexers." },
+  { id: "prs", label: "Pull Requests", icon: "git-pull-request", description: "Watcher rules, new watch defaults and prompt templates." },
+  { id: "routines", label: "Routines", icon: "clock-countdown", description: "Scheduled, polling and event-driven routine defaults." },
+  { id: "notifications", label: "Notifications", icon: "bell", description: "OS notifications and per-event toggles." },
+  { id: "remotes", label: "Remote Hosts", icon: "hard-drives", description: "Switch hosts and configure SSH tunnel or HTTP(S) remotes." },
+  { id: "device", label: "Daemon & Device", icon: "desktop", description: "Daemon diagnostics, token and Web Push settings for this device." },
+  { id: "shortcuts", label: "Shortcuts", icon: "keyboard", description: "Keyboard shortcuts available across Agent Sentinel." },
+  { id: "json", label: "JSON", icon: "code", description: "View and edit the full config.json directly." },
+];
 
 export interface ConfigGroup {
   id: ConfigGroupId;
   label: string;
+  description?: string;
   sections: ConfigSection[];
 }
 
-const AGENTS: AgentKind[] = ["claude", "codex", "agy", "opencode"];
+export interface NotificationEventDef {
+  key: string;
+  label: string;
+  group: "live" | "automation";
+}
+
+/**
+ * Every notification event the daemon emits today plus every default key in
+ * `NotificationsConfig::default()`. Unlisted keys default to enabled on the daemon.
+ */
+export const KNOWN_NOTIFICATION_EVENTS: NotificationEventDef[] = [
+  { key: "approvalNeeded", label: "Tool approval requested", group: "live" },
+  { key: "elicitationNeeded", label: "Agent input requested", group: "live" },
+  { key: "turnFinished", label: "Agent turn finished", group: "live" },
+  { key: "todosCompleted", label: "Agent task list completed", group: "live" },
+  { key: "room_human_mention", label: "Mentioned in a bot room", group: "live" },
+  { key: "room_handoff_paused", label: "Room handoff paused", group: "live" },
+  { key: "prWatched", label: "PR added to watch list", group: "automation" },
+  { key: "mergeConflict", label: "PR merge conflict", group: "automation" },
+  { key: "fixNeeded", label: "PR fix needed", group: "automation" },
+  { key: "humanComments", label: "New human PR comments", group: "automation" },
+  { key: "routineStarted", label: "Routine started", group: "automation" },
+  { key: "routineSkipped", label: "Routine skipped", group: "automation" },
+  { key: "routineFailed", label: "Routine failed", group: "automation" },
+  { key: "routineInvalid", label: "Routine invalid", group: "automation" },
+  { key: "routineNotification", label: "Scripted routine notification", group: "automation" },
+];
+
+export const MAX_SESSION_PRESETS = 24;
+export const MAX_SESSION_PRESET_NAME = 60;
+export const MAX_SESSION_PRESET_OPT = 120;
+
+export const AGENT_OPTIONS: Array<{ value: AgentKind; label: string }> = [
+  { value: "agy", label: "Antigravity" },
+  { value: "claude", label: "Claude Code" },
+  { value: "codex", label: "Codex" },
+  { value: "opencode", label: "OpenCode" },
+];
+
+const AGENT_LABELS: Record<AgentKind, string> = {
+  agy: "Antigravity",
+  claude: "Claude Code",
+  codex: "Codex",
+  opencode: "OpenCode",
+};
+
+const AGENTS: AgentKind[] = [...AGENT_ORDER];
 
 const agentSection = (agent: AgentKind): ConfigSection => ({
   id: `agent-${agent}`,
-  title: `Agent · ${agent}`,
+  title: AGENT_LABELS[agent],
+  agent,
   fields: [
     { path: `agents.${agent}.command`, label: "Command", kind: "text", mono: true },
     { path: `agents.${agent}.args`, label: "Extra args (comma-separated)", kind: "list", mono: true },
@@ -73,56 +164,106 @@ const agentSection = (agent: AgentKind): ConfigSection => ({
   ],
 });
 
-/** Every `SentinelConfig` field except `remotes` and `sessionPresets`, which their own managers own. */
+/** Every structured `SentinelConfig` field group; `sessionPresets` and `remotes` have dedicated editors in their tabs. */
 export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     id: "general",
     label: "General",
+    description: "Polling cadence and evaluator defaults.",
     sections: [
       {
         id: "polling",
         title: "Polling",
+        description: "How often Sentinel checks watched GitHub PRs for new activity.",
         fields: [
-          { path: "pollIntervalSec", label: "PR poll interval (sec, ≥ 30)", kind: "number", min: 30 },
+          {
+            path: "pollIntervalSec",
+            label: "PR poll interval (sec, ≥ 30)",
+            kind: "number",
+            min: 30,
+            integer: true,
+          },
         ],
       },
       {
         id: "evaluator",
         title: "Evaluator",
+        description: "Agent, model, effort and limits used to judge whether new PR activity needs a fix.",
         fields: [
-          { path: "evaluator.model", label: "Model", kind: "text", mono: true },
-          { path: "evaluator.maxBudgetUsd", label: "Max budget USD (0 = unlimited)", kind: "number", min: 0, step: 0.05 },
-          { path: "evaluator.failedLogLines", label: "Failed CI log lines", kind: "number", min: 10 },
+          {
+            path: "evaluator.agent",
+            label: "Evaluator agent",
+            kind: "agentSelect",
+            options: AGENT_OPTIONS,
+            resetPaths: ["evaluator.model", "evaluator.effort"],
+            hint: "Runs PR triage in a throwaway ACP session without tool permissions.",
+            wide: true,
+          },
+          {
+            path: "evaluator.model",
+            label: "Evaluator model and effort",
+            kind: "modelEffort",
+            agentPath: "evaluator.agent",
+            effortPath: "evaluator.effort",
+            hint: "Picked from the selected agent's catalog; Default keeps the agent's own choice.",
+            wide: true,
+          },
+          {
+            path: "evaluator.maxBudgetUsd",
+            label: "Max budget USD (0 = unlimited)",
+            kind: "number",
+            min: 0,
+            step: 0.05,
+            hint: "Sentinel cancels the evaluation if the agent reports USD cost above this cap.",
+          },
+          {
+            path: "evaluator.failedLogLines",
+            label: "Failed CI log lines (0 = disabled)",
+            kind: "number",
+            min: 0,
+            integer: true,
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: "sessions",
+    label: "Sessions & Presets",
+    description: "Default agent and saved one-click New Session presets.",
+    sections: [
+      {
+        id: "new-session",
+        title: "New sessions",
+        description: "Default agent preselected when opening the New Session dialog.",
+        fields: [
+          {
+            path: "defaultAgent",
+            label: "Default agent",
+            kind: "agentSelect",
+            options: AGENT_OPTIONS,
+            hint: "The New Session form starts with this agent. If it isn't ready, the first ready agent is used.",
+            wide: true,
+          },
         ],
       },
     ],
   },
   {
     id: "agents",
-    label: "Agents & Mux",
+    label: "Agents",
+    description: "Per-agent CLI commands, ACP adapters, defaults and diagnostics.",
+    sections: AGENTS.map(agentSection),
+  },
+  {
+    id: "runtime",
+    label: "Runtime & Mux",
+    description: "Execution runtime, concurrency limits and external multiplexer power-ups.",
     sections: [
-      {
-        id: "new-session",
-        title: "New sessions",
-        fields: [
-          {
-            path: "defaultAgent",
-            label: "Default agent",
-            kind: "select",
-            options: [
-              { value: "claude", label: "Claude Code" },
-              { value: "codex", label: "Codex" },
-              { value: "agy", label: "Antigravity" },
-              { value: "opencode", label: "OpenCode" },
-            ],
-            hint: "The New Session form starts with this agent. If it isn't ready, the first ready agent is used.",
-          },
-        ],
-      },
-      ...AGENTS.map(agentSection),
       {
         id: "runtime",
         title: "Runtime",
+        description: "Execution mode for agent sessions and legacy multiplexer fallback.",
         fields: [
           {
             path: "runtime",
@@ -144,12 +285,13 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
       {
         id: "spawn",
         title: "Spawn & concurrency",
+        description: "Concurrency caps, timeouts and legacy multiplexer layout options.",
         fields: [
-          { path: "spawn.maxConcurrent", label: "Max concurrent (0 = ∞)", kind: "number", min: 0 },
-          { path: "spawn.busyTimeoutMin", label: "Busy timeout (min)", kind: "number", min: 1 },
-          { path: "spawn.startTimeoutSec", label: "Start timeout (sec)", kind: "number", min: 10 },
+          { path: "spawn.maxConcurrent", label: "Max concurrent (0 = ∞)", kind: "number", min: 0, integer: true },
+          { path: "spawn.busyTimeoutMin", label: "Busy timeout (min)", kind: "number", min: 1, integer: true },
+          { path: "spawn.startTimeoutSec", label: "Start timeout (sec)", kind: "number", min: 10, integer: true },
           { path: "spawn.layout", label: "Multiplexer layout", kind: "text", mono: true },
-          { path: "spawn.maxPanesPerTab", label: "Max panes per tab", kind: "number", min: 1 },
+          { path: "spawn.maxPanesPerTab", label: "Max panes per tab", kind: "number", min: 1, integer: true },
           { path: "spawn.sessionName", label: "Multiplexer session name", kind: "text", mono: true },
         ],
       },
@@ -157,11 +299,13 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
   },
   {
     id: "prs",
-    label: "Pull requests",
+    label: "Pull Requests",
+    description: "PR watcher rules, new watch defaults and prompt templates.",
     sections: [
       {
         id: "watcher",
         title: "Watcher rules",
+        description: "Filter which authors and CI check conclusions trigger fixes.",
         fields: [
           { path: "ignoredAuthors", label: "Ignored authors (comma-separated)", kind: "list", mono: true },
           { path: "failingConclusions", label: "Failing CI conclusions (comma-separated)", kind: "list", mono: true },
@@ -170,6 +314,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
       {
         id: "new-watch",
         title: "New watch defaults",
+        description: "Preselected options when adding a pull request to Sentinel.",
         fields: [
           { path: "newWatch.repoRoots", label: "Repo roots (comma-separated paths)", kind: "list", mono: true, wide: true },
           {
@@ -189,6 +334,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
       {
         id: "templates",
         title: "Prompt templates",
+        description: "Templates sent to agents when introducing a PR or delivering fixes.",
         fields: [
           { path: "fixPromptTemplate", label: "Fix prompt template", kind: "textarea", wide: true },
           { path: "introPromptTemplate", label: "Intro prompt template", kind: "textarea", wide: true },
@@ -199,14 +345,29 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     id: "routines",
     label: "Routines",
+    description: "Scheduled, polling and event-driven routine defaults.",
     sections: [
       {
         id: "routines",
         title: "Routines scheduler",
+        description: "Tick interval, Bun runtime, session policy and default prompt template.",
         fields: [
           { path: "routines.enabled", label: "Run routines", kind: "bool", wide: true },
-          { path: "routines.tickSec", label: "Tick interval (sec, 10–300)", kind: "number", min: 10, max: 300 },
-          { path: "routines.bunCommand", label: "Bun command (for scripted routines)", kind: "text", mono: true },
+          {
+            path: "routines.tickSec",
+            label: "Tick interval (sec, 10–300)",
+            kind: "number",
+            min: 10,
+            max: 300,
+            integer: true,
+          },
+          {
+            path: "routines.bunCommand",
+            label: "Bun command (for scripted routines)",
+            kind: "text",
+            mono: true,
+            nonEmpty: true,
+          },
           {
             path: "routines.session",
             label: "Session policy",
@@ -239,10 +400,12 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     id: "notifications",
     label: "Notifications",
+    description: "OS notifications and per-event toggles.",
     sections: [
       {
         id: "notifications",
         title: "OS notifications",
+        description: "Native OS alerts and per-event toggles (skipped while a window is focused).",
         fields: [
           { path: "notifications.enabled", label: "Send notifications", kind: "bool" },
           {
@@ -286,19 +449,105 @@ export function setConfigValue(cfg: SentinelConfig, path: string, value: unknown
   cur[last] = value;
 }
 
+/** Client-side validation matching `crates/core/src/config.rs` and field constraints. */
+export function validateConfigField(field: ConfigField, value: unknown): string | null {
+  if (field.kind === "number") {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      return `${field.path} must be a valid number`;
+    }
+    if (field.integer && !Number.isInteger(value)) {
+      return `${field.path} must be a whole number`;
+    }
+    if (field.min !== undefined && field.max !== undefined && (value < field.min || value > field.max)) {
+      return `${field.path} must be between ${field.min} and ${field.max}`;
+    }
+    if (field.min !== undefined && value < field.min) {
+      return `${field.path} must be >= ${field.min}`;
+    }
+    if (field.max !== undefined && value > field.max) {
+      return `${field.path} must be <= ${field.max}`;
+    }
+  }
+  if (field.kind === "text" && field.nonEmpty) {
+    if (typeof value !== "string" || value.trim().length === 0) {
+      return `${field.path} cannot be empty`;
+    }
+  }
+  if ((field.kind === "select" || field.kind === "agentSelect") && field.options) {
+    if (field.path === "routines.session" && value !== "new" && value !== "reuse") {
+      return "routines.session must be new or reuse";
+    }
+    if (field.path === "routines.overlap" && value !== "skip" && value !== "queue") {
+      return "routines.overlap must be skip or queue";
+    }
+    if (field.path === "defaultAgent" && !AGENTS.includes(value as AgentKind)) {
+      return "defaultAgent must be agy, claude, codex or opencode";
+    }
+    if (field.path === "evaluator.agent" && !AGENTS.includes(value as AgentKind)) {
+      return "evaluator.agent must be agy, claude, codex or opencode";
+    }
+  }
+  return null;
+}
+
+export function validateSessionPresets(presets: SessionPreset[]): string | null {
+  if (!Array.isArray(presets)) return "sessionPresets must be an array";
+  if (presets.length > MAX_SESSION_PRESETS) {
+    return `sessionPresets allows at most ${MAX_SESSION_PRESETS} presets`;
+  }
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  for (const preset of presets) {
+    const id = (preset.id ?? "").trim();
+    if (!id || ids.has(id)) return "sessionPresets ids must be non-empty and unique";
+    ids.add(id);
+    const name = (preset.name ?? "").trim();
+    if (!name) return "sessionPresets names cannot be empty";
+    if ([...name].length > MAX_SESSION_PRESET_NAME) {
+      return `sessionPresets names are at most ${MAX_SESSION_PRESET_NAME} characters`;
+    }
+    const lower = name.toLowerCase();
+    if (names.has(lower)) return "sessionPresets names must be unique";
+    names.add(lower);
+    if (!AGENTS.includes(preset.agent)) {
+      return "sessionPresets agent must be claude, codex, agy or opencode";
+    }
+    for (const opt of [preset.model ?? "", preset.effort ?? "", preset.mode ?? ""]) {
+      if ([...opt].length > MAX_SESSION_PRESET_OPT) {
+        return `sessionPresets model, effort and mode are at most ${MAX_SESSION_PRESET_OPT} characters`;
+      }
+    }
+  }
+  return null;
+}
+
+export function validateConfig(cfg: SentinelConfig): { path: string; message: string } | null {
+  for (const field of CONFIG_FIELDS) {
+    const err = validateConfigField(field, getConfigValue(cfg, field.path));
+    if (err) return { path: field.path, message: err };
+  }
+  const presetErr = validateSessionPresets(cfg.sessionPresets ?? []);
+  if (presetErr) return { path: "sessionPresets", message: presetErr };
+  return null;
+}
+
 /**
  * The field a daemon validation error is about. config.rs words them as
- * "`<path>` must …" (e.g. "jira.statuses must not be empty").
+ * "`<path>` must …" or "`<path>` cannot …" (e.g. "routines.bunCommand cannot be empty").
  */
 export function fieldForError(error: string): ConfigField | null {
-  const path = /^\s*([A-Za-z][\w.]*)\s+must\b/.exec(error)?.[1];
+  const path = /^\s*([A-Za-z][\w.]*)\s+(?:must|cannot|is|allows)\b/.exec(error)?.[1];
   if (!path) return null;
   return CONFIG_FIELDS.find((f) => f.path === path || f.effortPath === path || f.modePath === path) ?? null;
 }
 
-export function groupOfField(path: string): ConfigGroupId | null {
+export function groupOfField(path: string): SettingsTabId | null {
+  if (path === "sessionPresets" || path.startsWith("sessionPresets.")) return "sessions";
+  if (path === "remotes" || path.startsWith("remotes.")) return "remotes";
   for (const g of CONFIG_GROUPS) {
-    if (g.sections.some((s) => s.fields.some((f) => f.path === path || f.effortPath === path || f.modePath === path))) return g.id;
+    if (g.sections.some((s) => s.fields.some((f) => f.path === path || f.effortPath === path || f.modePath === path))) {
+      return g.id;
+    }
   }
   return null;
 }
