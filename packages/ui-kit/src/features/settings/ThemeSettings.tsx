@@ -1,7 +1,7 @@
 import { For } from "solid-js";
 import { THEME_LABELS, useTheme, type ThemePreference } from "../../app/theme";
 import { PhosphorIcon, type PhosphorIconName } from "../../components/PhosphorIcon";
-import { SentinelIcon } from "../../components/SentinelIcon";
+import { LeashIcon } from "../../components/LeashIcon";
 
 interface ThemeOption {
   value: ThemePreference;
@@ -69,7 +69,7 @@ export function ThemeSettingsSection() {
                 ].join(" ")}
               >
                 {opt.previewTheme ? (
-                  <SentinelIcon theme={opt.previewTheme} size={48} class="h-7 w-7 border border-border/50" />
+                  <LeashIcon theme={opt.previewTheme} size={48} class="h-7 w-7 border border-border/50" />
                 ) : (
                   <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-[22.5%] border border-border bg-card text-foreground">
                     <PhosphorIcon name={opt.icon} class="h-4 w-4" />

@@ -1,5 +1,5 @@
 // Generated from crates/protocol and crates/core/src/config.rs. Do not edit.
-// Regenerate: UPDATE_BINDINGS=1 cargo test -p sentinel-core --test bindings
+// Regenerate: UPDATE_BINDINGS=1 cargo test -p leash-core --test bindings
 export type * from "./ActivityItem";
 export type * from "./AddRoomMemberRequest";
 export type * from "./AgentAvailability";
@@ -33,6 +33,7 @@ export type * from "./FileDiffDetail";
 export type * from "./HumanCommentRow";
 export type * from "./InstallAdapterResult";
 export type * from "./ItemKind";
+export type * from "./LeashConfig";
 export type * from "./MultiplexerInfo";
 export type * from "./MultiplexerSessionInfo";
 export type * from "./MyPr";
@@ -83,7 +84,6 @@ export type * from "./RuntimeKind";
 export type * from "./SendPromptResult";
 export type * from "./SendRoomMessageRequest";
 export type * from "./SendRoomMessageResult";
-export type * from "./SentinelConfig";
 export type * from "./SessionConfigChoice";
 export type * from "./SessionConfigOptionInfo";
 export type * from "./SessionDetail";
@@ -114,4 +114,4 @@ export type * from "./WorktreeEntry";
 export type * from "./serde_json/JsonValue";
 
 /** The protocol version these types describe; compare with DaemonStatus.protocol_version. */
-export const PROTOCOL_VERSION = 4;
+export const PROTOCOL_VERSION = 5;

@@ -99,7 +99,7 @@ export function DeleteSessionOverlay(props: { session: SessionSummary | null; on
             </div>
             <p class="text-xs leading-relaxed text-muted-foreground">
               This stops the agent process (if running) and permanently deletes this session and its chat history from
-              Sentinel.
+              Leash.
             </p>
             <Show when={sess().worktree_path}>
               <label class="flex cursor-pointer items-start gap-2.5 rounded-xl border border-border bg-background p-3">

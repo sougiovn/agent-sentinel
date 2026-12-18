@@ -156,7 +156,7 @@ export function WatchPrOverlay(props: {
       open={props.open}
       onOpenChange={props.onOpenChange}
       title="Watch pull requests"
-      description="Sentinel resumes the agent session when reviewers comment or checks fail."
+      description="Leash resumes the agent session when reviewers comment or checks fail."
       size="lg"
       tall
       footer={

@@ -239,7 +239,7 @@ function NotificationEventsEditor(props: {
   );
 }
 
-/** One `SentinelConfig` field, edited in the form its kind calls for, with blur/change autosave. */
+/** One `LeashConfig` field, edited in the form its kind calls for, with blur/change autosave. */
 export function ConfigFieldInput(props: {
   field: ConfigField;
   value: unknown;

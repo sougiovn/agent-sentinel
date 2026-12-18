@@ -41,10 +41,10 @@ function FeatureRoot(props: { slots?: FeatureSlots; bots: BotsManagerController;
 
 /**
  * The shared features' context: slots, the new-session overlay, the terminal drawer and the bots
- * manager. Goes inside `SentinelProviders`, around the app's shell. `slots` replaces the defaults
+ * manager. Goes inside `LeashProviders`, around the app's shell. `slots` replaces the defaults
  * wholesale (tests use it to render stand-ins and to leave rooms out).
  */
-export function SentinelFeatures(props: { slots?: FeatureSlots; children?: JSX.Element }) {
+export function LeashFeatures(props: { slots?: FeatureSlots; children?: JSX.Element }) {
   const bots = createBotsManagerController();
   return (
     <TerminalDrawerProvider>

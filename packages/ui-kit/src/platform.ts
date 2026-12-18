@@ -11,7 +11,7 @@ export interface Platform {
   kind: "desktop" | "pwa";
 
   /**
-   * The daemon on this machine (desktop: the one running for SENTINEL_HOME; PWA: the daemon
+   * The daemon on this machine (desktop: the one running for LEASH_HOME; PWA: the daemon
    * that serves the page). It also manages remote hosts. Called again after every connection
    * loss, since a restarted daemon has a new address and token; it throws while none runs.
    */
@@ -27,7 +27,7 @@ export interface Platform {
   setToken?(token: string | null): void;
   /**
    * Navigation requests from outside the page: a tapped push notification while the PWA is open,
-   * a `sentinel://` link (clicked OS notification) opening the desktop app. `url` uses the
+   * a `leash://` link (clicked OS notification) opening the desktop app. `url` uses the
    * deep-link format of `#/session/{id}`, `#/{view}`.
    */
   onNavigate?(handler: (url: string, sessionId: string | null) => void): () => void;

@@ -149,7 +149,7 @@ function BotCard(props: { bot: BotProfile; busy: boolean; onEdit: () => void; on
 }
 
 /**
- * Bot personas: list, create, edit, delete, and import `~/.config/sentinel/bots/*.md` (plus the
+ * Bot personas: list, create, edit, delete, and import `~/.config/leash/bots/*.md` (plus the
  * open session's or room's folder). A dialog on wide screens, a sheet on narrow ones.
  */
 export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: boolean) => void; cwd?: string }) {
@@ -281,7 +281,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                   size="md"
                   disabled={busy()}
                   onClick={() => void syncFiles()}
-                  title="Import Markdown bot specs from ~/.config/sentinel/bots/*.md and the open folder"
+                  title="Import Markdown bot specs from ~/.config/leash/bots/*.md and the open folder"
                 >
                   Import .md
                 </UiButton>

@@ -10,7 +10,7 @@ function normalizeBasePath(raw?: string): string {
 }
 
 const basePath = normalizeBasePath(process.env.VITE_BASE_PATH);
-const daemonTarget = process.env.SENTINEL_DAEMON_URL ?? "http://127.0.0.1:47821";
+const daemonTarget = process.env.LEASH_DAEMON_URL ?? "http://127.0.0.1:47821";
 
 function buildManifestJson(base: string): string {
   const manifest = {
@@ -45,7 +45,7 @@ function buildManifestJson(base: string): string {
 function pwaManifestPlugin(base: string): Plugin {
   const manifestPath = `${base}manifest.webmanifest`;
   return {
-    name: "sentinel-pwa-manifest",
+    name: "leash-pwa-manifest",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const reqPath = (req.url ?? "").split("?")[0];

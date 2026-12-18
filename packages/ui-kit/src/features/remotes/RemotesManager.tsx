@@ -1,8 +1,8 @@
 import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import type { ShellView } from "../../app/SentinelApp";
+import type { ShellView } from "../../app/LeashApp";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
-import { HostSwitcherButton } from "../../app/indicators";
+import { ConnectionBadge, HostSwitcherButton } from "../../app/indicators";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import type { RemoteHostConfig, RemoteHostStatus } from "../../daemon/generated/protocol";
@@ -200,7 +200,7 @@ export function RemoteHostForm(props: {
             name="remote-token-env"
             value={draft().tokenEnv}
             onInput={(e) => patch({ tokenEnv: e.currentTarget.value })}
-            placeholder="SENTINEL_REMOTE_TOKEN"
+            placeholder="LEASH_REMOTE_TOKEN"
             autocapitalize="off"
             spellcheck={false}
             class={`${INPUT_CLS} font-mono`}
@@ -376,10 +376,11 @@ export function RemotesPanel(props: { hosts?: RemoteHosts; onSwitched?: () => vo
               ].join(" ")}
             >
               <div class="min-w-0 space-y-1">
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center gap-2">
                   <span class="h-2 w-2 rounded-full bg-status-running" />
                   <span class="text-sm font-semibold text-foreground">Local daemon</span>
                   <Show when={localActive()}>
+                    <ConnectionBadge />
                     <Badge variant="success">active</Badge>
                   </Show>
                 </div>
@@ -437,7 +438,7 @@ export function RemotesOverlay(props: { open: boolean; onOpenChange: (open: bool
       open={props.open}
       onOpenChange={props.onOpenChange}
       title="Hosts"
-      description="Switch between the local daemon and remote Sentinel daemons."
+      description="Switch between the local daemon and remote Leash daemons."
       size="lg"
       tall
     >

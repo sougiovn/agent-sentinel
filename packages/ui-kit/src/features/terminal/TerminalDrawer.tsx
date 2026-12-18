@@ -24,9 +24,9 @@ const MIN_SIZE = 15;
 const MAX_SIZE = 80;
 const SNAP = "200ms cubic-bezier(0.22, 1, 0.36, 1)";
 
-function historyState(): { sentinelNav?: string } | null {
+function historyState(): { leashNav?: string } | null {
   try {
-    return window.history.state as { sentinelNav?: string } | null;
+    return window.history.state as { leashNav?: string } | null;
   } catch {
     return null;
   }
@@ -65,9 +65,9 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
   // The full-screen terminal gets a history entry so the system back gesture closes it.
   createEffect(narrowOpen, (on) => {
     if (on) {
-      if (historyState()?.sentinelNav !== HISTORY_STATE) {
+      if (historyState()?.leashNav !== HISTORY_STATE) {
         try {
-          window.history.pushState({ sentinelNav: HISTORY_STATE }, "");
+          window.history.pushState({ leashNav: HISTORY_STATE }, "");
           pushedEntry = true;
         } catch {
           // history can be unavailable in restricted contexts
@@ -75,7 +75,7 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
       }
       return chrome?.hold();
     }
-    if (pushedEntry && historyState()?.sentinelNav === HISTORY_STATE) {
+    if (pushedEntry && historyState()?.leashNav === HISTORY_STATE) {
       ignoreNextPop = true;
       window.history.back();
     }
@@ -88,7 +88,7 @@ export function TerminalDrawer(props: TerminalDrawerProps) {
         ignoreNextPop = false;
         return;
       }
-      if (pushedEntry && historyState()?.sentinelNav !== HISTORY_STATE) {
+      if (pushedEntry && historyState()?.leashNav !== HISTORY_STATE) {
         pushedEntry = false;
         drawer.hide();
       }

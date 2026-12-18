@@ -2,14 +2,14 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { PromptFileChip } from "../../components/PromptFileChips";
-import { SentinelIcon } from "../../components/SentinelIcon";
+import { LeashIcon } from "../../components/LeashIcon";
 import { useDaemon } from "../../daemon/context";
 import type { QueuedPrompt, SessionSummary } from "../../daemon/generated/protocol";
 import { useComposerAttachments } from "../../hooks/useComposerAttachments";
 import { useHotkeys } from "../../hooks/useHotkeys";
 import { ATTACH_ACCEPT, MAX_PENDING_FILES, MAX_PENDING_IMAGES } from "../../lib/attachments";
 import { promptImageDataUrl } from "../../lib/image";
-import { sentinelPromptLabel } from "../../lib/timeline";
+import { leashPromptLabel } from "../../lib/timeline";
 import { ComposerControls } from "./ComposerControls";
 import type { sessionModel } from "./SessionInfo";
 import type { SessionControls } from "./useSessionControls";
@@ -223,11 +223,11 @@ export function Composer(props: {
                       >
                         <span class="shrink-0 font-mono text-[10px] font-semibold text-action">#{idx() + 1}</span>
                         <div class="min-w-0 flex-1">
-                          <Show when={sentinelPromptLabel(item().source)}>
+                          <Show when={leashPromptLabel(item().source)}>
                             {(label) => (
                               <div data-queued-source={item().source} class="mb-0.5 flex items-center gap-1 text-[10px]">
-                                <SentinelIcon class="h-3.5 w-3.5" />
-                                <span class="font-semibold text-status-running">Sentinel</span>
+                                <LeashIcon class="h-3.5 w-3.5" />
+                                <span class="font-semibold text-status-running">Leash</span>
                                 <span class="truncate text-muted-foreground">· {label()}</span>
                               </div>
                             )}

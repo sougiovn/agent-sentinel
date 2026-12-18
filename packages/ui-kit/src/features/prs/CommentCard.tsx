@@ -8,7 +8,7 @@ import type { HumanCommentRow } from "../../daemon/generated/protocol";
 import { errorMessage, formatRelativeTime } from "../../lib/format";
 import { isCommentResolved } from "./grouping";
 /**
- * A human review comment with its draft. Agents leave drafts via `sentinel draft`; the user edits
+ * A human review comment with its draft. Agents leave drafts via `leash draft`; the user edits
  * them here, copies the reply to post it on GitHub, and marks the comment resolved.
  */
 export function CommentCard(props: { prId: string; comment: HumanCommentRow; onUpdated: () => void }) {

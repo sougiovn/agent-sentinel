@@ -35,7 +35,7 @@ export interface RouteSelection {
 export function createRouteSelection(viewId: string): RouteSelection {
   const nav = useNavigation();
   const hasWindow = typeof window !== "undefined";
-  const mark = `sentinel-${viewId}`;
+  const mark = `leash-${viewId}`;
   // Writes commit on the next flush, so reads in the same tick go through this copy.
   let current = (hasWindow ? itemIdFromLink(parseDeepLink(window.location.hash), viewId) : null) ?? null;
   const [selected, setSelected] = createSignal<string | null>(current);
@@ -49,7 +49,7 @@ export function createRouteSelection(viewId: string): RouteSelection {
     if (!hasWindow) return;
     try {
       const hash = itemHash(viewId, id);
-      if (push) window.history.pushState({ sentinelNav: mark }, "", hash);
+      if (push) window.history.pushState({ leashNav: mark }, "", hash);
       else window.history.replaceState(window.history.state, "", hash);
     } catch {
       // history can be unavailable in restricted contexts
@@ -87,13 +87,13 @@ export function createRouteSelection(viewId: string): RouteSelection {
       write(id, Boolean(id && !prev && !options.replace));
     },
     back() {
-      let state: { sentinelNav?: string } | null = null;
+      let state: { leashNav?: string } | null = null;
       try {
-        state = window.history.state as { sentinelNav?: string } | null;
+        state = window.history.state as { leashNav?: string } | null;
       } catch {
         // see write()
       }
-      if (current && state?.sentinelNav === mark) {
+      if (current && state?.leashNav === mark) {
         window.history.back();
         return;
       }

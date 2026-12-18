@@ -26,7 +26,7 @@ function shouldYieldToTarget(
         tag === "TEXTAREA" ||
         tag === "SELECT" ||
         cur.isContentEditable ||
-        cur.classList.contains("sentinel-term-host") ||
+        cur.classList.contains("leash-term-host") ||
         cur.dataset.swipeIgnore === "true"
       ) {
         return true;

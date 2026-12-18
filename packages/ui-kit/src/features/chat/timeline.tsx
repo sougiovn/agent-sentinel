@@ -5,14 +5,14 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { CopyIconButton } from "../../components/links";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
-import { SentinelIcon } from "../../components/SentinelIcon";
+import { LeashIcon } from "../../components/LeashIcon";
 import type { PromptImage, TimelineItem } from "../../daemon/generated/protocol";
 import { formatTimeShort, sessionStatusVariant, stringifyCompact } from "../../lib/format";
 import { elicitationAnswers, elicitationHeadline } from "../../lib/elicitations";
 import { promptImageDataUrl } from "../../lib/image";
 import {
   formatActivityGroupSummary,
-  sentinelPromptLabel,
+  leashPromptLabel,
   type ActivityGroupEntry,
   type ActivityStepItem,
   type DisplayTimelineEntry,
@@ -386,23 +386,23 @@ function UserMessage(props: { item: Item<"user_message">; onOpenImage: (url: str
 }
 
 /**
- * A prompt Sentinel wrote itself (PR fix, ticket, routine, room). They run long, so they sit on
+ * A prompt Leash wrote itself (PR fix, ticket, routine, room). They run long, so they sit on
  * the agent's side, styled apart from the user's own messages, collapsed to two lines until tapped.
  */
-function SentinelPrompt(props: { item: Item<"user_message">; label: string; onOpenImage: (url: string) => void }) {
+function LeashPrompt(props: { item: Item<"user_message">; label: string; onOpenImage: (url: string) => void }) {
   const [open, setOpen] = createSignal(false);
   return (
-    <div data-timeline="sentinel_prompt" data-prompt-source={props.item.source} class="flex justify-start">
+    <div data-timeline="leash_prompt" data-prompt-source={props.item.source} class="flex justify-start">
       <div class="min-w-0 max-w-[88%] overflow-hidden rounded-2xl rounded-tl-sm border border-status-running/30 bg-status-running/8 pointer-fine:max-w-3xl">
         <button
           type="button"
           aria-expanded={open() ? "true" : "false"}
-          aria-label={open() ? "Collapse Sentinel prompt" : "Expand Sentinel prompt"}
+          aria-label={open() ? "Collapse Leash prompt" : "Expand Leash prompt"}
           onClick={() => setOpen((v) => !v)}
           class="flex w-full cursor-pointer touch-manipulation items-center gap-2 px-3 pt-2 pb-1 text-left text-xs hover:bg-status-running/12 active:bg-status-running/18"
         >
-          <SentinelIcon class="h-5 w-5" />
-          <span class="font-semibold text-status-running">Sentinel</span>
+          <LeashIcon class="h-5 w-5" />
+          <span class="font-semibold text-status-running">Leash</span>
           <span class="truncate text-muted-foreground">· {props.label}</span>
           <span class="ml-auto shrink-0 text-[10px] text-muted-foreground opacity-75">
             {formatTimeShort(props.item.ts_ms)}
@@ -413,7 +413,7 @@ function SentinelPrompt(props: { item: Item<"user_message">; label: string; onOp
           <Show when={props.item.text.trim().length > 0}>
             {/* Collapsed, the text expands on tap; expanded, it stays selectable and the header collapses it. */}
             <div
-              data-sentinel-prompt-text=""
+              data-leash-prompt-text=""
               onClick={() => !open() && setOpen(true)}
               class={[
                 "whitespace-pre-wrap break-words text-[13px] leading-relaxed text-foreground/85 pointer-fine:text-[12px]",
@@ -467,10 +467,10 @@ function TimelineEntry(props: {
       <Match when={of("user_message")}>
         {(msg) => (
           <Show
-            when={sentinelPromptLabel(msg().source)}
+            when={leashPromptLabel(msg().source)}
             fallback={<UserMessage item={msg()} onOpenImage={props.onOpenImage} />}
           >
-            {(label) => <SentinelPrompt item={msg()} label={label()} onOpenImage={props.onOpenImage} />}
+            {(label) => <LeashPrompt item={msg()} label={label()} onOpenImage={props.onOpenImage} />}
           </Show>
         )}
       </Match>

@@ -1,6 +1,6 @@
 @import "tailwindcss";
 @import "@wterm/dom/css";
-@import "@sentinel/ui-kit/theme.css";
+@import "@leash/ui-kit/theme.css";
 @source "../../../packages/ui-kit/src";
 
 /* The PWA pins the page and sizes #root to the visual viewport (the shell's useVisualViewport

@@ -2,7 +2,7 @@ import { Dialog, DialogBackdrop, DialogContent, DialogDescription, DialogTitle }
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useNavigation } from "../../app/navigation";
-import type { ShellView } from "../../app/SentinelApp";
+import type { ShellView } from "../../app/LeashApp";
 import { BottomSheet } from "../../components/BottomSheet";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge } from "../../components/primitives";
@@ -234,7 +234,7 @@ function useBuiltinCommands(views: () => ShellView[], openApprovals: () => void)
  * and `<PaletteButton>` opens it from a header (the way in on touch screens).
  */
 export function CommandPaletteProvider(props: {
-  /** The shell's views, for "Go to …" (pass the same list as to `SentinelShell`). */
+  /** The shell's views, for "Go to …" (pass the same list as to `LeashShell`). */
   views?: ShellView[];
   controller?: CommandPaletteController;
   children?: JSX.Element;

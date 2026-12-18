@@ -1,8 +1,8 @@
 import { createContext, createSignal, useContext } from "solid-js";
 
-export const SIDEBAR_STORAGE_KEY = "sentinel_sidebar_collapsed";
-export const LIST_RAIL_STORAGE_KEY = "sentinel_list_rail_collapsed";
-export const LIST_RAIL_WIDTH_STORAGE_KEY = "sentinel_list_rail_width";
+export const SIDEBAR_STORAGE_KEY = "leash_sidebar_collapsed";
+export const LIST_RAIL_STORAGE_KEY = "leash_list_rail_collapsed";
+export const LIST_RAIL_WIDTH_STORAGE_KEY = "leash_list_rail_width";
 export const LIST_RAIL_MIN_WIDTH = 220;
 export const LIST_RAIL_MAX_RATIO = 0.5;
 

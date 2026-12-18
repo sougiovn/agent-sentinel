@@ -1,4 +1,5 @@
 import { For, Show } from "solid-js";
+import { Kbd, KbdGroup } from "../../components/Kbd";
 import { isApplePlatform } from "../../lib/device";
 
 export interface ShortcutChord {
@@ -156,15 +157,7 @@ function formatKeyToken(token: string, apple: boolean): string {
   }
 }
 
-function KeyCap(props: { label: string }) {
-  return (
-    <kbd class="inline-flex min-w-5.5 items-center justify-center rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-foreground shadow-[0_1px_0_0_var(--color-border)]">
-      {props.label}
-    </kbd>
-  );
-}
-
-/** Reference list of every keyboard shortcut in Agent Sentinel, styled with the flat Settings sections. */
+/** Reference list of every keyboard shortcut in Leash, styled with the flat Settings sections. */
 export function ShortcutsSettings() {
   const apple = isApplePlatform();
 
@@ -193,20 +186,20 @@ export function ShortcutsSettings() {
                         {(chord, chordIdx) => (
                           <>
                             <Show when={chordIdx() > 0}>
-                              <span class="text-[11px] text-muted-foreground/70">/</span>
+                              <span class="text-xs text-muted-foreground/70">/</span>
                             </Show>
-                            <span class="inline-flex items-center gap-1">
+                            <KbdGroup>
                               <For each={chord.keys}>
                                 {(key, keyIdx) => (
                                   <>
                                     <Show when={keyIdx() > 0 && !apple}>
-                                      <span class="text-[10px] text-muted-foreground/70">+</span>
+                                      <span class="text-xs text-muted-foreground/70">+</span>
                                     </Show>
-                                    <KeyCap label={formatKeyToken(key, apple)} />
+                                    <Kbd>{formatKeyToken(key, apple)}</Kbd>
                                   </>
                                 )}
                               </For>
-                            </span>
+                            </KbdGroup>
                           </>
                         )}
                       </For>

@@ -2,7 +2,7 @@ import { Match, Show, Switch, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useDaemon } from "../daemon/context";
 import { usePlatform } from "../platform";
-import { SentinelIcon } from "../components/SentinelIcon";
+import { LeashIcon } from "../components/LeashIcon";
 import { INPUT_CLS, UiButton } from "../components/primitives";
 import { StartDaemonButton } from "./indicators";
 
@@ -18,7 +18,7 @@ function Brand(props: { subtitle: string }) {
   return (
     <div class="space-y-1">
       <div class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-border bg-background">
-        <SentinelIcon class="h-7 w-7" />
+        <LeashIcon class="h-7 w-7" />
       </div>
       <h1 class="pt-1 text-lg font-bold text-foreground">Leash</h1>
       <p class="text-xs text-muted-foreground">{props.subtitle}</p>
@@ -85,7 +85,7 @@ export function AuthScreen() {
         when={platform.setToken}
         fallback={
           <CenteredCard>
-            <Brand subtitle="The daemon rejected this app's token. Run `sentinel restart`, then retry." />
+            <Brand subtitle="The daemon rejected this app's token. Run `leash restart`, then retry." />
             <UiButton size="lg" class="w-full" onClick={() => daemon.setAuthRequired(false)}>
               Retry
             </UiButton>

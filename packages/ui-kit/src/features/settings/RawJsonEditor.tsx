@@ -2,12 +2,12 @@ import hljs from "highlight.js/lib/core";
 import jsonLang from "highlight.js/lib/languages/json";
 import { Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { UiButton } from "../../components/primitives";
-import type { SentinelConfig } from "../../daemon/generated/protocol";
+import type { LeashConfig } from "../../daemon/generated/protocol";
 import { validateConfig } from "./fields";
 
 hljs.registerLanguage("json", jsonLang);
 
-function pretty(cfg: SentinelConfig): string {
+function pretty(cfg: LeashConfig): string {
   return JSON.stringify(cfg, null, 2);
 }
 
@@ -27,11 +27,11 @@ const LAYER_CLS =
  * Apply) when valid. Invalid JSON prevents saving and stays visible with an inline error.
  */
 export function RawJsonEditor(props: {
-  cfg: SentinelConfig;
+  cfg: LeashConfig;
   saving: boolean;
   resetTick: number;
   externalError?: string | null;
-  onSaveConfig: (next: SentinelConfig) => Promise<boolean>;
+  onSaveConfig: (next: LeashConfig) => Promise<boolean>;
   onValidStateChange?: (invalid: boolean) => void;
 }) {
   const initial = untrack(() => pretty(props.cfg));
@@ -71,7 +71,7 @@ export function RawJsonEditor(props: {
     },
   );
 
-  function parseAndValidate(raw: string): { ok: true; cfg: SentinelConfig } | { ok: false; error: string } {
+  function parseAndValidate(raw: string): { ok: true; cfg: LeashConfig } | { ok: false; error: string } {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -81,7 +81,7 @@ export function RawJsonEditor(props: {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return { ok: false, error: "Config must be a JSON object." };
     }
-    const candidate = { ...props.cfg, ...(parsed as Partial<SentinelConfig>) };
+    const candidate = { ...props.cfg, ...(parsed as Partial<LeashConfig>) };
     const invalid = validateConfig(candidate);
     if (invalid) {
       return { ok: false, error: invalid.message };
@@ -218,7 +218,7 @@ export function RawJsonEditor(props: {
           ref={preEl}
           aria-hidden="true"
           data-json-highlight=""
-          class={`sentinel-hljs pointer-events-none absolute inset-0 overflow-hidden select-none ${LAYER_CLS}`}
+          class={`leash-hljs pointer-events-none absolute inset-0 overflow-hidden select-none ${LAYER_CLS}`}
         >
           <code class="language-json block font-mono" innerHTML={highlighted()} />
         </pre>

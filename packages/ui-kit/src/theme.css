@@ -4,7 +4,7 @@
  *
  *   @import "tailwindcss";
  *   @import "@wterm/dom/css";
- *   @import "@sentinel/ui-kit/theme.css";
+ *   @import "@leash/ui-kit/theme.css";
  *   @source "../../../packages/ui-kit/src";
  */
 
@@ -256,7 +256,7 @@ html[data-keyboard-open="true"] .safe-bottom-composer {
 }
 
 /* Terminal surface for @wterm/dom + @wterm/ghostty */
-.sentinel-term-host {
+.leash-term-host {
   width: 100%;
   height: 100%;
   background: var(--surface-terminal);
@@ -295,38 +295,38 @@ html[data-keyboard-open="true"] .safe-bottom-composer {
 }
 
 /* highlight.js syntax palette for the raw JSON config editor */
-.sentinel-hljs {
+.leash-hljs {
   color: var(--ink-primary);
 }
-.sentinel-hljs .hljs-attr {
+.leash-hljs .hljs-attr {
   color: #9a5b25;
 }
-.sentinel-hljs .hljs-string {
+.leash-hljs .hljs-string {
   color: #2d7a4d;
 }
-.sentinel-hljs .hljs-number {
+.leash-hljs .hljs-number {
   color: #a66c00;
 }
-.sentinel-hljs .hljs-literal {
+.leash-hljs .hljs-literal {
   color: #7c3aed;
 }
-.sentinel-hljs .hljs-punctuation {
+.leash-hljs .hljs-punctuation {
   color: var(--ink-muted);
 }
 
-.dark .sentinel-hljs .hljs-attr,
-[data-theme="black-and-tan"] .sentinel-hljs .hljs-attr {
+.dark .leash-hljs .hljs-attr,
+[data-theme="black-and-tan"] .leash-hljs .hljs-attr {
   color: #d99b52;
 }
-.dark .sentinel-hljs .hljs-string,
-[data-theme="black-and-tan"] .sentinel-hljs .hljs-string {
+.dark .leash-hljs .hljs-string,
+[data-theme="black-and-tan"] .leash-hljs .hljs-string {
   color: #4cc38a;
 }
-.dark .sentinel-hljs .hljs-number,
-[data-theme="black-and-tan"] .sentinel-hljs .hljs-number {
+.dark .leash-hljs .hljs-number,
+[data-theme="black-and-tan"] .leash-hljs .hljs-number {
   color: #e6b84c;
 }
-.dark .sentinel-hljs .hljs-literal,
-[data-theme="black-and-tan"] .sentinel-hljs .hljs-literal {
+.dark .leash-hljs .hljs-literal,
+[data-theme="black-and-tan"] .leash-hljs .hljs-literal {
   color: #c4b5fd;
 }

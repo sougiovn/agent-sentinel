@@ -4,7 +4,7 @@ import { APP_ICONS } from "../components/icons";
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "sable" | "black-and-tan";
 
-export const THEME_STORAGE_KEY = "sentinel_theme";
+export const THEME_STORAGE_KEY = "leash_theme";
 
 export const THEME_META_COLORS: Record<ResolvedTheme, string> = {
   sable: "#FBF8F3",

@@ -1,6 +1,6 @@
 import { Show, createMemo, onCleanup } from "solid-js";
 import { useNavigation } from "../app/navigation";
-import { SentinelProviders, SentinelShell, type ShellView } from "../app/SentinelApp";
+import { LeashProviders, LeashShell, type ShellView } from "../app/LeashApp";
 import { useTheme } from "../app/theme";
 import { useShellChrome } from "../components/chrome";
 import { PhosphorIcon } from "../components/PhosphorIcon";
@@ -20,7 +20,7 @@ import { prsShellView } from "./prs/view";
 import { RemotesHostSwitcher, remotesShellView } from "./remotes/RemotesManager";
 import { reposShellView } from "./repos/view";
 import { routinesShellView } from "./routines/view";
-import { SentinelFeatures } from "./SentinelFeatures";
+import { LeashFeatures } from "./LeashFeatures";
 import { sessionsShellView } from "./sessions/SessionsView";
 import { SETTINGS_TABS, type SettingsTabId } from "./settings/fields";
 import { settingsShellView } from "./settings/view";
@@ -28,7 +28,7 @@ import { useTerminalPaletteCommands } from "./terminal/commands";
 import { useTerminalDrawer } from "./terminal/controller";
 import { TerminalDrawer } from "./terminal/TerminalDrawer";
 
-export interface SentinelUiProps {
+export interface LeashUiProps {
   platform: Platform;
   /** Built from the platform when omitted. */
   connection?: DaemonConnection;
@@ -40,7 +40,7 @@ export interface SentinelUiProps {
  * Every view, in one order for both apps. Wide screens drop "Settings" (opened as an overlay
  * dialog from the sidebar footer / Cmd+,) and "Hosts" (switched from the sidebar host switcher).
  */
-export function sentinelShellViews(): ShellView[] {
+export function leashShellViews(): ShellView[] {
   return [
     sessionsShellView(),
     approvalsShellView(),
@@ -262,9 +262,9 @@ function FeatureCommands() {
   return null;
 }
 
-function SentinelUiShell(props: { maxTabs?: number }) {
+function LeashUiShell(props: { maxTabs?: number }) {
   const bp = useBreakpoint();
-  const all = sentinelShellViews();
+  const all = leashShellViews();
   const views = createMemo(() =>
     bp.isWide() ? all.filter((v) => v.id !== "remotes" && v.id !== "settings") : all,
   );
@@ -275,7 +275,7 @@ function SentinelUiShell(props: { maxTabs?: number }) {
   return (
     <CommandPaletteProvider views={views()} controller={palette}>
       <FeatureCommands />
-      <SentinelShell
+      <LeashShell
         views={views()}
         maxTabs={props.maxTabs}
         moreActions={[
@@ -304,12 +304,12 @@ function SentinelUiShell(props: { maxTabs?: number }) {
 }
 
 /** The whole app: providers, features and the shell with every view. Each app passes its platform. */
-export function SentinelUi(props: SentinelUiProps) {
+export function LeashUi(props: LeashUiProps) {
   return (
-    <SentinelProviders platform={props.platform} connection={props.connection}>
-      <SentinelFeatures>
-        <SentinelUiShell maxTabs={props.maxTabs} />
-      </SentinelFeatures>
-    </SentinelProviders>
+    <LeashProviders platform={props.platform} connection={props.connection}>
+      <LeashFeatures>
+        <LeashUiShell maxTabs={props.maxTabs} />
+      </LeashFeatures>
+    </LeashProviders>
   );
 }

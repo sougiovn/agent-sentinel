@@ -713,7 +713,7 @@ export function NewSessionOverlay() {
                   type="text"
                   value={worktreeBranch()}
                   onInput={(e) => setWorktreeBranch(e.currentTarget.value)}
-                  placeholder="sentinel/<auto>"
+                  placeholder="leash/<auto>"
                   autocapitalize="off"
                   autocorrect="off"
                   spellcheck={false}

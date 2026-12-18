@@ -1,4 +1,4 @@
-import type { Platform } from "@sentinel/ui-kit/platform";
+import type { Platform } from "@leash/ui-kit/platform";
 import { webPush } from "./lib/push";
 
 function normalizeBase(raw: string | undefined): string {
@@ -8,10 +8,10 @@ function normalizeBase(raw: string | undefined): string {
   return withLeading.endsWith("/") ? withLeading : `${withLeading}/`;
 }
 
-/** Where the daemon serves the PWA (`/` or e.g. `/apps/sentinel/`); its API is relative to it. */
+/** Where the daemon serves the PWA (`/` or e.g. `/apps/leash/`); its API is relative to it. */
 export const APP_BASE = normalizeBase(import.meta.env.BASE_URL);
 
-const TOKEN_STORAGE_KEY = "sentinel_pwa_token";
+const TOKEN_STORAGE_KEY = "leash_pwa_token";
 
 // A pairing link carries ?token=; keep it and strip it from the URL bar.
 function captureTokenFromQuery(): void {
@@ -62,7 +62,7 @@ export const platform: Platform = {
     if (!sw) return () => {};
     const onMessage = (ev: MessageEvent) => {
       const data = ev.data as { type?: string; url?: string; session_id?: string | null } | null;
-      if (data?.type === "sentinel:navigate") handler(data.url ?? "", data.session_id ?? null);
+      if (data?.type === "leash:navigate") handler(data.url ?? "", data.session_id ?? null);
     };
     sw.addEventListener("message", onMessage);
     return () => sw.removeEventListener("message", onMessage);

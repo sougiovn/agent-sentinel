@@ -1,5 +1,5 @@
 {
-  "name": "agent-sentinel",
+  "name": "leash",
   "private": true,
   "type": "module",
   "workspaces": ["apps/*", "packages/*"],

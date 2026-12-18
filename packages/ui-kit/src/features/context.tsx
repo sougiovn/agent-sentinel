@@ -4,7 +4,7 @@ import type { RuntimeKind, SessionSummary, TerminalSummary } from "../daemon/gen
 import type { SettingsTabId } from "./settings/fields";
 
 /**
- * Pieces the features render through a seam rather than directly. `SentinelFeatures` fills them
+ * Pieces the features render through a seam rather than directly. `LeashFeatures` fills them
  * with the real diff viewer, terminal and rooms; tests swap in lighter stand-ins.
  */
 export interface FeatureSlots {

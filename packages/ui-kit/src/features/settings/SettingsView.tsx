@@ -3,7 +3,7 @@ import { AgentIcon } from "../../components/AgentIcon";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { SentinelConfig, SessionPreset } from "../../daemon/generated/protocol";
+import type { LeashConfig, SessionPreset } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { RemotesPanel } from "../remotes/RemotesManager";
 import { AgentSettingsBlock, MuxPowerupsSection, useAgentDiagnostics } from "./AgentsMuxStatus";
@@ -34,7 +34,7 @@ function message(err: unknown): string {
 
 function AgentsTabContent(props: {
   sections: ConfigSection[];
-  cfg: SentinelConfig;
+  cfg: LeashConfig;
   fieldErrors: Record<string, string>;
   resetTick: number;
   onChange: (path: string, value: unknown) => void;
@@ -102,7 +102,7 @@ function AgentsTabContent(props: {
 }
 
 /**
- * Full configuration editor for Sentinel. Renders as a two-pane modal body (left tab rail +
+ * Full configuration editor for Leash. Renders as a two-pane modal body (left tab rail +
  * broad scrollable right pane) on wide screens and a full-screen page with a chip strip on
  * narrow ones. Edits autosave on field blur (or immediately on discrete controls); invalid
  * values are blocked from saving and highlighted inline.
@@ -114,7 +114,7 @@ export function SettingsView(props: {
 }) {
   const daemon = useDaemon();
   const bp = useBreakpoint();
-  const [state, setState] = createStore<{ cfg: SentinelConfig | null }>({ cfg: null });
+  const [state, setState] = createStore<{ cfg: LeashConfig | null }>({ cfg: null });
   const [group, setGroup] = createSignal<SettingsTabId>(untrack(() => props.initialGroup ?? "general"));
   const [loading, setLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal<string | null>(null);
@@ -219,7 +219,7 @@ export function SettingsView(props: {
     if (notice()?.kind === "error") setNotice(null);
   }
 
-  async function persistConfig(candidate: SentinelConfig, options: { mergeRemotes: boolean }): Promise<boolean> {
+  async function persistConfig(candidate: LeashConfig, options: { mergeRemotes: boolean }): Promise<boolean> {
     const invalid = validateConfig(candidate);
     if (invalid) {
       setFieldError(invalid.path, invalid.message);

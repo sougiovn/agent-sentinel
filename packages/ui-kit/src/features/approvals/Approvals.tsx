@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 import { useNavigation } from "../../app/navigation";
-import type { ShellView } from "../../app/SentinelApp";
+import type { ShellView } from "../../app/LeashApp";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Overlay } from "../../components/Overlay";
 import { Badge, UiButton } from "../../components/primitives";

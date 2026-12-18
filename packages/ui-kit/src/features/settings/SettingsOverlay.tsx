@@ -37,7 +37,7 @@ export function SettingsOverlay() {
           class="fixed left-1/2 top-1/2 z-50 flex h-[min(88vh,820px)] w-[min(92vw,1080px)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl"
         >
           <DialogTitle class="sr-only">Settings</DialogTitle>
-          <DialogDescription class="sr-only">Configure Agent Sentinel daemon settings, presets, agents, remotes and JSON</DialogDescription>
+          <DialogDescription class="sr-only">Configure Leash daemon settings, presets, agents, remotes and JSON</DialogDescription>
           <Show when={open()}>
             <SettingsView mode="modal" initialGroup={settings.initialGroup()} onClose={close} />
           </Show>

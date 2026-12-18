@@ -6,7 +6,7 @@ import type { DaemonNotification } from "../daemon/store";
 import { BottomSheet } from "../components/BottomSheet";
 import { PhosphorIcon } from "../components/PhosphorIcon";
 import { RailTooltip } from "../components/RailTooltip";
-import { SentinelIcon } from "../components/SentinelIcon";
+import { LeashIcon } from "../components/LeashIcon";
 import { ShellChromeContext, createShellChrome, useShellChrome } from "../components/chrome";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { useHotkeys } from "../hooks/useHotkeys";
@@ -14,7 +14,7 @@ import { useVisualViewport } from "../hooks/useVisualViewport";
 import { PlatformProvider, type Platform } from "../platform";
 import { visibleChatSession } from "./chat-focus";
 import { notificationTarget } from "./deep-link";
-import { ConnectionBadge, OfflineBanner, ProtocolBanner } from "./indicators";
+import { OfflineBanner, ProtocolBanner } from "./indicators";
 import { NavigationContext, createNavigation, useNavigation, type Navigation } from "./navigation";
 import { AuthScreen, DaemonGate } from "./screens";
 import { ThemeContext, createThemeController } from "./theme";
@@ -36,7 +36,7 @@ export interface ShellView {
   onReselect?: () => void;
 }
 
-export interface SentinelProvidersProps {
+export interface LeashProvidersProps {
   platform: Platform;
   /** The app's module-level connection; built from the platform when omitted. */
   connection?: DaemonConnection;
@@ -70,7 +70,7 @@ function notificationIsOnScreen(n: DaemonNotification, navigation: Navigation): 
  * Platform, toasts, navigation and the daemon store. Children render once the local daemon's
  * address is known; anything under here can use the hooks.
  */
-export function SentinelProviders(props: SentinelProvidersProps) {
+export function LeashProviders(props: LeashProvidersProps) {
   const toasts = createToasts();
   const navigation = createNavigation(props.platform);
   const chrome = createShellChrome();
@@ -113,7 +113,7 @@ export interface MoreAction {
   run: () => void;
 }
 
-export interface SentinelShellProps {
+export interface LeashShellProps {
   views: ShellView[];
   /** Header buttons (top bar on wide screens, compact header on narrow ones). */
   actions?: JSX.Element;
@@ -246,7 +246,7 @@ function TabItem(props: {
  * Sidebar + main area on wide screens; bottom tabs (overflowing into "More") on narrow ones.
  * Also owns the protocol banner, connection indicator, toasts and the auth screen.
  */
-export function SentinelShell(props: SentinelShellProps) {
+export function LeashShell(props: LeashShellProps) {
   useVisualViewport();
   const bp = useBreakpoint();
   const nav = useNavigation();
@@ -310,7 +310,7 @@ export function SentinelShell(props: SentinelShellProps) {
         >
           <div class="flex shrink-0 items-center px-2 pt-3 pb-2">
             <div class="flex w-10 shrink-0 items-center justify-center">
-              <SentinelIcon class="h-7 w-7" />
+              <LeashIcon class="h-7 w-7" />
             </div>
             <span
               aria-hidden={collapsed() ? "true" : undefined}
@@ -322,9 +322,6 @@ export function SentinelShell(props: SentinelShellProps) {
             >
               Leash
             </span>
-          </div>
-          <div class="flex h-7 shrink-0 items-center px-2">
-            <ConnectionBadge compact={collapsed()} />
           </div>
           <div
             data-sidebar-divider="top"
@@ -552,13 +549,13 @@ export function SentinelShell(props: SentinelShellProps) {
   );
 }
 
-export type SentinelAppProps = SentinelProvidersProps & SentinelShellProps;
+export type LeashAppProps = LeashProvidersProps & LeashShellProps;
 
 /** The providers and the shell in one, for an app whose views need nothing above the shell. */
-export function SentinelApp(props: SentinelAppProps) {
+export function LeashApp(props: LeashAppProps) {
   return (
-    <SentinelProviders platform={props.platform} connection={props.connection}>
-      <SentinelShell
+    <LeashProviders platform={props.platform} connection={props.connection}>
+      <LeashShell
         views={props.views}
         actions={props.actions}
         sidebarFooter={props.sidebarFooter}
@@ -569,7 +566,7 @@ export function SentinelApp(props: SentinelAppProps) {
         maxTabs={props.maxTabs}
       >
         {props.children}
-      </SentinelShell>
-    </SentinelProviders>
+      </LeashShell>
+    </LeashProviders>
   );
 }

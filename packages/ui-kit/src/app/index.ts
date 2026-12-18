@@ -4,7 +4,7 @@ export * from "./indicators";
 export * from "./navigation";
 export * from "./route-selection";
 export * from "./screens";
-export * from "./SentinelApp";
+export * from "./LeashApp";
 export * from "./theme";
 export * from "./ToastList";
 export * from "./toasts";

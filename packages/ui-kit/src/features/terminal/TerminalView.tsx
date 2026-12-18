@@ -175,7 +175,7 @@ export function TerminalView(props: TerminalViewProps) {
       <Show when={error()}>
         {(msg) => <div class="shrink-0 border-b border-status-error/35 bg-status-error/10 px-3 py-1 text-xs text-status-error">{msg()}</div>}
       </Show>
-      <div ref={hostEl} data-terminal-host="" onClick={() => term?.focus()} class="sentinel-term-host min-h-0 flex-1 p-1.5" />
+      <div ref={hostEl} data-terminal-host="" onClick={() => term?.focus()} class="leash-term-host min-h-0 flex-1 p-1.5" />
       <Show when={showExtraKeys()}>
         <div data-terminal-keys="" class="safe-bottom-composer flex shrink-0 items-center gap-1.5 border-t border-border bg-card px-2 pt-1.5">
           <For each={TERMINAL_EXTRA_KEYS}>

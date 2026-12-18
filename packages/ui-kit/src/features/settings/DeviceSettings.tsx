@@ -92,7 +92,7 @@ export function PushSettings() {
               <div class="text-sm font-semibold text-action">Install on the Home Screen</div>
               <p class="leading-relaxed text-foreground/90">
                 iOS only delivers Web Push to web apps on the Home Screen. In Safari tap <strong>Share</strong>, then{" "}
-                <strong>Add to Home Screen</strong>, and open Sentinel from there.
+                <strong>Add to Home Screen</strong>, and open Leash from there.
               </p>
             </div>
           </Show>
@@ -272,7 +272,7 @@ export function DaemonInfo() {
         <InfoRow label="Version" value={status()?.version} />
         <InfoRow label="PID" value={status()?.pid} />
         <InfoRow label="Protocol" value={`daemon ${status()?.protocol_version ?? "?"} · app ${PROTOCOL_VERSION}`} />
-        <InfoRow label="Sentinel home" value={status()?.sentinel_home} />
+        <InfoRow label="Leash home" value={status()?.leash_home} />
         <Show when={platform.kind === "pwa"}>
           <InfoRow label="Base path" value={platform.basePath || "/"} />
           <InfoRow label="Display mode" value={isStandalone() ? "standalone app" : "browser tab"} />

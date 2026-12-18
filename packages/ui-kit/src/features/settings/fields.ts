@@ -1,5 +1,5 @@
 import type { PhosphorIconName } from "../../components/PhosphorIcon";
-import type { AgentKind, SentinelConfig, SessionPreset } from "../../daemon/generated/protocol";
+import type { AgentKind, LeashConfig, SessionPreset } from "../../daemon/generated/protocol";
 import { AGENT_ORDER } from "../../lib/format";
 
 export type ConfigFieldKind =
@@ -15,7 +15,7 @@ export type ConfigFieldKind =
   | "modelEffort";
 
 export interface ConfigField {
-  /** Dotted path into `SentinelConfig`, as config.rs names it (camelCase). */
+  /** Dotted path into `LeashConfig`, as config.rs names it (camelCase). */
   path: string;
   label: string;
   kind: ConfigFieldKind;
@@ -79,7 +79,7 @@ export const SETTINGS_TABS: SettingsTabDef[] = [
   { id: "notifications", label: "Notifications", icon: "bell", description: "OS notifications and per-event toggles." },
   { id: "remotes", label: "Remote Hosts", icon: "hard-drives", description: "Switch hosts and configure SSH tunnel or HTTP(S) remotes." },
   { id: "device", label: "Daemon & Device", icon: "desktop", description: "Daemon diagnostics, token and Web Push settings for this device." },
-  { id: "shortcuts", label: "Shortcuts", icon: "keyboard", description: "Keyboard shortcuts available across Agent Sentinel." },
+  { id: "shortcuts", label: "Shortcuts", icon: "keyboard", description: "Keyboard shortcuts available across Leash." },
   { id: "json", label: "JSON", icon: "code", description: "View and edit the full config.json directly." },
 ];
 
@@ -164,7 +164,7 @@ const agentSection = (agent: AgentKind): ConfigSection => ({
   ],
 });
 
-/** Every structured `SentinelConfig` field group; `sessionPresets` and `remotes` have dedicated editors in their tabs. */
+/** Every structured `LeashConfig` field group; `sessionPresets` and `remotes` have dedicated editors in their tabs. */
 export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     id: "general",
@@ -174,7 +174,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
       {
         id: "polling",
         title: "Polling",
-        description: "How often Sentinel checks watched GitHub PRs for new activity.",
+        description: "How often Leash checks watched GitHub PRs for new activity.",
         fields: [
           {
             path: "pollIntervalSec",
@@ -214,7 +214,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
             kind: "number",
             min: 0,
             step: 0.05,
-            hint: "Sentinel cancels the evaluation if the agent reports USD cost above this cap.",
+            hint: "Leash cancels the evaluation if the agent reports USD cost above this cap.",
           },
           {
             path: "evaluator.failedLogLines",
@@ -314,7 +314,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
       {
         id: "new-watch",
         title: "New watch defaults",
-        description: "Preselected options when adding a pull request to Sentinel.",
+        description: "Preselected options when adding a pull request to Leash.",
         fields: [
           { path: "newWatch.repoRoots", label: "Repo roots (comma-separated paths)", kind: "list", mono: true, wide: true },
           {
@@ -413,10 +413,10 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
             label: "Method (macOS)",
             kind: "select",
             options: [
-              { value: "auto", label: "auto (as Agent Sentinel, else osascript)" },
+              { value: "auto", label: "auto (as Leash, else osascript)" },
               { value: "osascript", label: "osascript (Script Editor)" },
             ],
-            hint: "Not sent while a Sentinel window is focused; the app shows a toast instead.",
+            hint: "Not sent while a Leash window is focused; the app shows a toast instead.",
           },
           { path: "notifications.events", label: "Events", kind: "events", wide: true },
         ],
@@ -427,7 +427,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
 
 export const CONFIG_FIELDS: ConfigField[] = CONFIG_GROUPS.flatMap((g) => g.sections.flatMap((s) => s.fields));
 
-export function getConfigValue(cfg: SentinelConfig, path: string): unknown {
+export function getConfigValue(cfg: LeashConfig, path: string): unknown {
   let cur: unknown = cfg;
   for (const key of path.split(".")) {
     if (cur === null || typeof cur !== "object") return undefined;
@@ -437,7 +437,7 @@ export function getConfigValue(cfg: SentinelConfig, path: string): unknown {
 }
 
 /** Writes in place, so it works on a store draft. */
-export function setConfigValue(cfg: SentinelConfig, path: string, value: unknown): void {
+export function setConfigValue(cfg: LeashConfig, path: string, value: unknown): void {
   const keys = path.split(".");
   const last = keys.pop()!;
   let cur = cfg as unknown as Record<string, unknown>;
@@ -521,7 +521,7 @@ export function validateSessionPresets(presets: SessionPreset[]): string | null 
   return null;
 }
 
-export function validateConfig(cfg: SentinelConfig): { path: string; message: string } | null {
+export function validateConfig(cfg: LeashConfig): { path: string; message: string } | null {
   for (const field of CONFIG_FIELDS) {
     const err = validateConfigField(field, getConfigValue(cfg, field.path));
     if (err) return { path: field.path, message: err };
