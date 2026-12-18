@@ -325,6 +325,8 @@ pub enum PromptSource {
     Routine,
     /// A room message forwarded to a bot's session.
     Room,
+    /// A one-shot reminder to reconcile an unfinished agent-owned todo list.
+    TodoReminder,
 }
 
 impl PromptSource {

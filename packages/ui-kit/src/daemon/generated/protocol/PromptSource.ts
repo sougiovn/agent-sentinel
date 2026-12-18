@@ -6,4 +6,4 @@
  * Who wrote a prompt: the user, or Leash itself and why. Prompts stored before this field
  * existed read as `user`.
  */
-export type PromptSource = "user" | "pr_handoff" | "pr_fix" | "routine" | "room";
+export type PromptSource = "user" | "pr_handoff" | "pr_fix" | "routine" | "room" | "todo_reminder";

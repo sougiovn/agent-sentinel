@@ -14,6 +14,7 @@ describe("leash prompt label", () => {
     expect(leashPromptLabel("pr_handoff")).toBe("PR handoff");
     expect(leashPromptLabel("routine")).toBe("Routine");
     expect(leashPromptLabel("room")).toBe("Room");
+    expect(leashPromptLabel("todo_reminder")).toBe("Todo reminder");
   });
 });
 

@@ -284,6 +284,7 @@ Antigravity's `update_focus` tool supplies the finer-grained “Now: …” line
 - It stays visible while any item is pending or in progress. When the list reaches a terminal state it stays for five seconds so the completion is visible, then hides.
 - Reaching a terminal state sends a `todosCompleted` notification and Web Push, opening the session. Toasts follow the usual rule: the session already open in the Sessions view does not toast, except on the Diff or Terminal segment where the strip is not visible.
 - The strip is read-only. The list is normalized around the session, not the timeline; a daemon restart rebuilds it from the persisted ACP calls.
+- When a prompt you sent creates a new todo list and the turn ends with items still pending or in progress, Leash queues one visible **Todo reminder** prompt. It lists the open items and asks the agent to reconcile the list and stop, without continuing the work. The reminder is skipped for cancelled or failed turns, while an approval or question is pending, when another prompt is already queued, and for room bots. It never repeats for the same list, so it cannot loop; the extra turn does not send an OS notification.
 - OpenCode's tool is experimental and off by default. An OpenCode session without `experimental.todo` simply has no list.
 
 ### Model, effort and other options

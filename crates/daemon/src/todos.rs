@@ -124,6 +124,8 @@ fn parser_for(agent: AgentKind) -> &'static dyn TodoParser {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TodoChange {
     pub changed: bool,
+    /// The list went from empty to non-empty, so this turn created it.
+    pub created: bool,
     pub newly_finished: bool,
 }
 
@@ -205,6 +207,7 @@ impl TodoState {
         let is_finished = after.as_ref().is_some_and(|todos| todos.finished);
         TodoChange {
             changed: before != after,
+            created: before.is_none() && after.is_some(),
             newly_finished: is_finished && !was_finished,
         }
     }
@@ -319,6 +322,50 @@ mod tests {
         assert_eq!(todos.completed, 0);
         assert_eq!(todos.current.as_deref(), Some("Inspect the code"));
         assert!(!todos.finished);
+    }
+
+    #[test]
+    fn reports_when_the_agent_creates_a_new_list() {
+        let mut state = TodoState::default();
+        let first = observe_tool(
+            &mut state,
+            AgentKind::Opencode,
+            "todowrite",
+            Some(&opencode_input()),
+            10,
+        );
+        assert!(first.created);
+        assert!(first.changed);
+
+        let update = observe_tool(
+            &mut state,
+            AgentKind::Opencode,
+            "todowrite",
+            Some(&serde_json::json!({
+                "todos": [
+                    { "content": "Inspect the code", "status": "completed" },
+                    { "content": "Make the change", "status": "in_progress" }
+                ]
+            })),
+            20,
+        );
+        assert!(!update.created);
+
+        observe_tool(
+            &mut state,
+            AgentKind::Opencode,
+            "todowrite",
+            Some(&serde_json::json!({ "todos": [] })),
+            30,
+        );
+        let recreated = observe_tool(
+            &mut state,
+            AgentKind::Opencode,
+            "todowrite",
+            Some(&opencode_input()),
+            40,
+        );
+        assert!(recreated.created);
     }
 
     #[test]

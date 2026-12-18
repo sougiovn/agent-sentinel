@@ -5,6 +5,7 @@ const LEASH_PROMPT_LABELS: Record<Exclude<PromptSource, "user">, string> = {
   pr_fix: "PR fix",
   routine: "Routine",
   room: "Room",
+  todo_reminder: "Todo reminder",
 };
 
 /** Why Leash wrote a prompt, or `null` when the user did (prompts from before sources were recorded included). */

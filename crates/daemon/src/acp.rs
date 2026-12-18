@@ -30,7 +30,7 @@ use leash_protocol::{
     ElicitationAction, PendingApproval, PendingElicitation, PermissionOptionDto, PromptFile,
     PromptImage, PromptSource, QueuedPrompt, RuntimeKind, SendPromptResult, SessionConfigChoice,
     SessionConfigOptionInfo, SessionDetail, SessionStatus, SessionSummary, SessionTodos,
-    SessionUsage, TimelineItem, TitleSource,
+    SessionUsage, TimelineItem, TitleSource, TodoStatus,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -162,6 +162,10 @@ struct SessionState {
     active_message_id: Option<String>,
     active_thought_id: Option<String>,
     todos: TodoState,
+    /// A user prompt armed the one-shot reminder for a list created during that turn.
+    todo_nudge_allowed: bool,
+    /// The agent created a todo list during the current turn.
+    todo_created_this_turn: bool,
 }
 
 struct ManagedSession {
@@ -478,6 +482,8 @@ impl AcpRuntimeManager {
             active_message_id: None,
             active_thought_id: None,
             todos,
+            todo_nudge_allowed: false,
+            todo_created_this_turn: false,
         }));
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
@@ -1787,6 +1793,11 @@ async fn run_acp_session(
             return;
         }
     };
+    let room_member = store
+        .get_room_member_by_session(&session_id)
+        .ok()
+        .flatten()
+        .is_some();
 
     let cx = pooled.cx.clone();
     let supports_images = pooled.supports_images;
@@ -2067,6 +2078,7 @@ async fn run_acp_session(
                     let Some((queued_item, remaining_queue)) = next_prompt else {
                         break;
                     };
+                    let turn_is_todo_reminder = queued_item.source == PromptSource::TodoReminder;
 
                     let _ = conn_events.send(DaemonEvent::QueueUpdated {
                         session_id: conn_sid.clone(),
@@ -2098,6 +2110,10 @@ async fn run_acp_session(
                         st.active_message_id = None;
                         st.active_thought_id = None;
                         st.timeline.push(user_item.clone());
+                        if queued_item.source.is_user() {
+                            st.todo_nudge_allowed = true;
+                        }
+                        st.todo_created_this_turn = false;
                         st.summary.status = SessionStatus::Running;
                         st.summary.last_error = None;
                         st.summary.updated_at_ms = ts;
@@ -2257,6 +2273,30 @@ async fn run_acp_session(
                                         let _ =
                                             conn_store.update_session_usage(&conn_sid, usage, ts);
                                     }
+                                    let todos = st.todos.snapshot();
+                                    let finished =
+                                        todos.as_ref().is_none_or(|todos| todos.finished);
+                                    let should_nudge = should_send_todo_nudge(
+                                        was_cancelled,
+                                        st.todo_nudge_allowed,
+                                        st.todo_created_this_turn,
+                                        !st.prompt_queue.is_empty(),
+                                        !st.approvals.is_empty() || !st.elicitations.is_empty(),
+                                        room_member,
+                                        finished,
+                                    );
+                                    st.todo_nudge_allowed = false;
+                                    st.todo_created_this_turn = false;
+                                    if should_nudge && let Some(todos) = todos {
+                                        st.prompt_queue.push_back(QueuedPrompt {
+                                            id: Uuid::new_v4().to_string(),
+                                            text: todo_nudge_prompt(&todos),
+                                            images: Vec::new(),
+                                            files: Vec::new(),
+                                            source: PromptSource::TodoReminder,
+                                            created_at_ms: ts,
+                                        });
+                                    }
                                     let has_more = !st.prompt_queue.is_empty();
                                     st.summary.status = if !was_cancelled && has_more {
                                         SessionStatus::Running
@@ -2333,7 +2373,7 @@ async fn run_acp_session(
                                 let _ = conn_events.send(DaemonEvent::SessionUpdated {
                                     session: updated.clone(),
                                 });
-                                if !was_cancelled {
+                                if !was_cancelled && !turn_is_todo_reminder {
                                     emit_notification(
                                         &conn_events,
                                         "turnFinished",
@@ -2342,7 +2382,7 @@ async fn run_acp_session(
                                         Some(conn_sid.clone()),
                                         Some(session_route(&conn_sid)),
                                     );
-                                } else {
+                                } else if was_cancelled {
                                     // Drop any stale DrainQueue wakeups queued prior to cancel
                                     while let Ok(pending) = cmd_rx.try_recv() {
                                         if matches!(pending, SessionCommand::Stop) {
@@ -2363,6 +2403,8 @@ async fn run_acp_session(
                                     st.turn_active = false;
                                     st.active_message_id = None;
                                     st.active_thought_id = None;
+                                    st.todo_nudge_allowed = false;
+                                    st.todo_created_this_turn = false;
                                     st.timeline.push(err_item.clone());
                                     st.summary.status = SessionStatus::Error;
                                     st.summary.last_error = Some(err_msg.clone());
@@ -2753,6 +2795,9 @@ async fn handle_session_update(
                 st.timeline.push(item.clone());
                 let agent = st.summary.agent;
                 let change = todos::observe_item(&mut st.todos, agent, &item, ts);
+                if change.created {
+                    st.todo_created_this_turn = true;
+                }
                 let snapshot = if change.changed {
                     st.todos.snapshot()
                 } else {
@@ -2872,6 +2917,9 @@ async fn handle_session_update(
                 let mut st = state.lock().await;
                 let agent = st.summary.agent;
                 let change = todos::observe_item(&mut st.todos, agent, &updated_item, ts);
+                if change.created {
+                    st.todo_created_this_turn = true;
+                }
                 let snapshot = if change.changed {
                     st.todos.snapshot()
                 } else {
@@ -2966,6 +3014,54 @@ async fn handle_session_update(
         }
         _ => {}
     }
+}
+
+fn todo_status_label(status: TodoStatus) -> &'static str {
+    match status {
+        TodoStatus::Pending => "pending",
+        TodoStatus::InProgress => "in_progress",
+        TodoStatus::Completed => "completed",
+        TodoStatus::Skipped => "skipped",
+        TodoStatus::Failed => "failed",
+        TodoStatus::Cancelled => "cancelled",
+    }
+}
+
+/// A single reminder after a user turn creates a todo list that is still open when the turn ends.
+#[allow(clippy::too_many_arguments)]
+fn should_send_todo_nudge(
+    was_cancelled: bool,
+    allowed: bool,
+    created_this_turn: bool,
+    has_queued_prompts: bool,
+    has_pending_asks: bool,
+    room_member: bool,
+    finished: bool,
+) -> bool {
+    !was_cancelled
+        && allowed
+        && created_this_turn
+        && !has_queued_prompts
+        && !has_pending_asks
+        && !room_member
+        && !finished
+}
+
+fn todo_nudge_prompt(todos: &SessionTodos) -> String {
+    let mut items = String::new();
+    for item in todos.items.iter().take(20) {
+        items.push_str(&format!(
+            "- [{}] {}\n",
+            todo_status_label(item.status),
+            item.title
+        ));
+    }
+    if todos.items.len() > 20 {
+        items.push_str(&format!("- … and {} more\n", todos.items.len() - 20));
+    }
+    format!(
+        "Leash todo reminder: you created a todo list this turn, but it is still open.\n\n{items}\nUpdate the todo list now to match reality: mark completed, skipped, failed or cancelled items, and leave at most one item in progress. Do not continue working on the task; update the list and stop."
+    )
 }
 
 fn emit_todos_completed(
@@ -3510,6 +3606,8 @@ mod tests {
                 active_message_id: None,
                 active_thought_id: None,
                 todos: Default::default(),
+                todo_nudge_allowed: false,
+                todo_created_this_turn: false,
             }))
         };
         let titled = |title: &str| {
@@ -3575,6 +3673,8 @@ mod tests {
             active_message_id: None,
             active_thought_id: None,
             todos: Default::default(),
+            todo_nudge_allowed: false,
+            todo_created_this_turn: false,
         }));
         let (events, mut rx) = broadcast::channel(8);
 
@@ -3719,6 +3819,55 @@ mod tests {
         assert_eq!(summary.model.as_deref(), Some("Gemini 4 Neon"));
         assert_eq!(summary.effort.as_deref(), Some("High"));
         assert_eq!(summary.config_options.len(), 2);
+    }
+
+    #[test]
+    fn nudges_only_new_unfinished_lists_from_armed_user_turns() {
+        let nudge = |cancelled, allowed, created, queued, asks, room_member, finished| {
+            should_send_todo_nudge(
+                cancelled,
+                allowed,
+                created,
+                queued,
+                asks,
+                room_member,
+                finished,
+            )
+        };
+        assert!(nudge(false, true, true, false, false, false, false));
+        assert!(!nudge(true, true, true, false, false, false, false));
+        assert!(!nudge(false, false, true, false, false, false, false));
+        assert!(!nudge(false, true, false, false, false, false, false));
+        assert!(!nudge(false, true, true, true, false, false, false));
+        assert!(!nudge(false, true, true, false, true, false, false));
+        assert!(!nudge(false, true, true, false, false, true, false));
+        assert!(!nudge(false, true, true, false, false, false, true));
+    }
+
+    #[test]
+    fn formats_a_todo_nudge_with_the_open_items() {
+        use leash_protocol::{SessionTodo, TodoStatus};
+
+        let text = todo_nudge_prompt(&SessionTodos {
+            items: vec![
+                SessionTodo {
+                    title: "Inspect the code".into(),
+                    status: TodoStatus::InProgress,
+                },
+                SessionTodo {
+                    title: "Run the tests".into(),
+                    status: TodoStatus::Pending,
+                },
+            ],
+            total: 2,
+            completed: 0,
+            current: Some("Inspect the code".into()),
+            finished: false,
+            completed_at_ms: None,
+        });
+        assert!(text.contains("[in_progress] Inspect the code"));
+        assert!(text.contains("[pending] Run the tests"));
+        assert!(text.contains("Do not continue working"));
     }
 
     #[tokio::test]
@@ -3914,6 +4063,8 @@ mod tests {
             active_message_id: None,
             active_thought_id: None,
             todos: Default::default(),
+            todo_nudge_allowed: false,
+            todo_created_this_turn: false,
         }));
         let (events, mut rx) = broadcast::channel(8);
 
