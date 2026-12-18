@@ -20,9 +20,9 @@ use tracing::{info, warn};
 use crate::acp::detect_available_agents;
 
 pub const ALL_AGENTS: [AgentKind; 4] = [
+    AgentKind::Agy,
     AgentKind::Claude,
     AgentKind::Codex,
-    AgentKind::Agy,
     AgentKind::Opencode,
 ];
 

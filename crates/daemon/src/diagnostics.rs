@@ -41,9 +41,9 @@ pub async fn run_agent_diagnostics(cfg: &SentinelConfig) -> Vec<AgentDiagnostic>
     let mut out = Vec::with_capacity(4);
     for agent in [
         AgentKind::Agy,
-        AgentKind::Opencode,
-        AgentKind::Codex,
         AgentKind::Claude,
+        AgentKind::Codex,
+        AgentKind::Opencode,
     ] {
         let cli_command = match agent {
             AgentKind::Agy => {

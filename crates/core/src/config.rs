@@ -146,7 +146,12 @@ impl Default for SentinelConfig {
 #[serde(rename_all = "camelCase", default)]
 #[ts(optional_fields = nullable)]
 pub struct EvaluatorConfig {
+    /// Agent used to evaluate new PR activity over ACP.
+    pub agent: AgentKind,
+    /// Model for the evaluator agent; `"default"` keeps the agent's own.
     pub model: String,
+    /// Thinking level for the evaluator agent; `"default"` keeps the agent's own.
+    pub effort: String,
     pub max_budget_usd: f64,
     pub failed_log_lines: usize,
 }
@@ -154,7 +159,9 @@ pub struct EvaluatorConfig {
 impl Default for EvaluatorConfig {
     fn default() -> Self {
         Self {
+            agent: AgentKind::Claude,
             model: "sonnet".into(),
+            effort: AGENT_DEFAULT.into(),
             max_budget_usd: 0.0,
             failed_log_lines: 150,
         }
@@ -453,7 +460,19 @@ mod tests {
         assert_eq!(cfg.agents.claude.model, AGENT_DEFAULT);
         assert_eq!(cfg.agents.claude.effort, AGENT_DEFAULT);
         assert_eq!(cfg.default_agent, AgentKind::Claude);
+        assert_eq!(cfg.evaluator.agent, AgentKind::Claude);
+        assert_eq!(cfg.evaluator.model, "sonnet");
+        assert_eq!(cfg.evaluator.effort, AGENT_DEFAULT);
         assert_eq!(cfg.notifications.events.get("todosCompleted"), Some(&true));
+
+        let eval_cfg = parse_config(
+            r#"{"evaluator":{"agent":"codex","model":"gpt-5","effort":"low","maxBudgetUsd":0.25}}"#,
+        )
+        .unwrap();
+        assert_eq!(eval_cfg.evaluator.agent, AgentKind::Codex);
+        assert_eq!(eval_cfg.evaluator.model, "gpt-5");
+        assert_eq!(eval_cfg.evaluator.effort, "low");
+        assert_eq!(eval_cfg.evaluator.max_budget_usd, 0.25);
 
         let partial = parse_config(r#"{"agents":{"claude":{"command":"cc"}}}"#).unwrap();
         assert_eq!(partial.agents.claude.command, "cc");

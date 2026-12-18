@@ -9,7 +9,7 @@ use chrono::{Local, TimeZone};
 use sentinel_core::config::{SentinelConfig, agent_pref, load_or_create_config, save_config};
 use sentinel_core::db::Store;
 use sentinel_core::evaluator::{
-    ClaudeEvaluator, EvalInput, EvaluatorProvider, FixGroup, render_fix_prompt,
+    EvalInput, FixGroup, build_eval_prompt, parse_eval_verdict_text, render_fix_prompt,
 };
 use sentinel_core::github::{
     FilterOptions, GhCli, human_items, new_items, normalize_activity, resolved_inline_ids,
@@ -33,7 +33,7 @@ use crate::notify::emit_notification;
 use crate::scripting::{
     EmittedRoutineEvent, ScriptCreateSession, ScriptHost, ScriptInvocation, execute_script_routine,
 };
-use crate::traits::AgentRuntime;
+use crate::traits::{AgentRuntime, EvalPromptRequest};
 
 const MAX_EVENT_DEPTH: usize = 8;
 
@@ -625,27 +625,44 @@ impl SentinelEngine {
 
         if !to_eval.is_empty() {
             let cfg = self.config.read().await.clone();
-            let evaluator = ClaudeEvaluator {
-                command: cfg.agents.claude.command.clone(),
-                model: cfg.evaluator.model.clone(),
-                max_budget_usd: cfg.evaluator.max_budget_usd,
-                eval_cwd: self.sentinel_home.join("eval"),
-            };
             let eval_input = EvalInput {
                 pr_url: pr.url.clone(),
                 title: activity.view.title.clone(),
                 body: activity.view.body.clone(),
                 items: to_eval.clone(),
             };
-            match evaluator.evaluate(&eval_input).await {
-                Ok(verdict) => {
-                    if let Some(cost) = verdict.cost_usd {
+            let eval_req = EvalPromptRequest {
+                agent: cfg.evaluator.agent,
+                model: agent_pref(&cfg.evaluator.model),
+                effort: agent_pref(&cfg.evaluator.effort),
+                max_budget_usd: cfg.evaluator.max_budget_usd,
+                eval_cwd: self.sentinel_home.join("eval"),
+                prompt: build_eval_prompt(&eval_input),
+            };
+            let eval_res = match self.agents.run_eval_prompt(eval_req).await {
+                Ok(resp) => {
+                    if let Some(cost) = resp.cost_usd {
                         let _ = self.store.add_eval_cost(pr_id, &pr.session_id, cost);
                     }
+                    if resp.budget_exceeded {
+                        Err(anyhow::anyhow!(
+                            "evaluator exceeded maxBudgetUsd (${:.4} > ${:.4})",
+                            resp.cost_usd.unwrap_or(0.0),
+                            cfg.evaluator.max_budget_usd
+                        ))
+                    } else {
+                        parse_eval_verdict_text(&resp.text, resp.cost_usd)
+                    }
+                }
+                Err(err) => Err(err),
+            };
+            match eval_res {
+                Ok(verdict) => {
                     let _ = self.store.add_pr_event(
                         pr_id,
                         "evaluated",
                         Some(serde_json::json!({
+                            "agent": cfg.evaluator.agent,
                             "shouldFix": verdict.should_fix,
                             "reason": verdict.reason,
                             "costUsd": verdict.cost_usd,

@@ -37,7 +37,7 @@ use uuid::Uuid;
 use crate::catalog::{CatalogProber, ProbeResult};
 use crate::notify::{emit_notification, session_route};
 use crate::todos::{self, TodoState};
-use crate::traits::AgentRuntime;
+use crate::traits::{AgentRuntime, EvalPromptRequest, EvalPromptResponse};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -95,9 +95,9 @@ pub fn resolve_agent_command(agent: AgentKind, cfg: &SentinelConfig) -> Vec<Stri
 pub fn detect_available_agents(cfg: &SentinelConfig) -> Vec<AgentAvailability> {
     [
         AgentKind::Agy,
-        AgentKind::Opencode,
-        AgentKind::Codex,
         AgentKind::Claude,
+        AgentKind::Codex,
+        AgentKind::Opencode,
     ]
     .into_iter()
     .map(|agent| {
@@ -178,6 +178,8 @@ struct PooledAcpAgent {
     supports_load_session: bool,
     supports_list_sessions: bool,
     routes: Arc<RwLock<HashMap<String, RoutedSession>>>,
+    /// Ephemeral notification sinks for throwaway ACP evaluation sessions.
+    eval_routes: Arc<RwLock<HashMap<String, mpsc::UnboundedSender<SessionUpdate>>>>,
 }
 
 /// Multiplexes multiple ACP sessions (including multi-bot Room members) over one shared
@@ -214,7 +216,10 @@ impl AcpProcessPool {
 
         let routes: Arc<RwLock<HashMap<String, RoutedSession>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let eval_routes: Arc<RwLock<HashMap<String, mpsc::UnboundedSender<SessionUpdate>>>> =
+            Arc::new(RwLock::new(HashMap::new()));
         let notif_routes = Arc::clone(&routes);
+        let notif_eval_routes = Arc::clone(&eval_routes);
         let notif_store = store.clone();
         let notif_events = events.clone();
 
@@ -227,6 +232,7 @@ impl AcpProcessPool {
         let elicit_events = events.clone();
 
         let init_routes = Arc::clone(&routes);
+        let init_eval_routes = Arc::clone(&eval_routes);
         let (ready_tx, ready_rx) = oneshot::channel::<Result<Arc<PooledAcpAgent>>>();
         let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
         let ready_tx_err = Arc::clone(&ready_tx);
@@ -248,6 +254,10 @@ impl AcpProcessPool {
                                 &notif_events,
                             )
                             .await;
+                        } else if let Some(eval_tx) =
+                            notif_eval_routes.read().await.get(native_id).cloned()
+                        {
+                            let _ = eval_tx.send(notification.update);
                         }
                         Ok(())
                     },
@@ -347,6 +357,7 @@ impl AcpProcessPool {
                         supports_load_session,
                         supports_list_sessions,
                         routes: init_routes,
+                        eval_routes: init_eval_routes,
                     });
                     if let Some(tx) = ready_tx.lock().await.take() {
                         let _ = tx.send(Ok(pooled));
@@ -1137,6 +1148,164 @@ impl AgentRuntime for AcpRuntimeManager {
             session_id: id.to_string(),
         });
         Ok(removed.is_some() || db_removed)
+    }
+
+    async fn run_eval_prompt(&self, req: EvalPromptRequest) -> Result<EvalPromptResponse> {
+        const EVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+        std::fs::create_dir_all(&req.eval_cwd)?;
+        let cfg = self.config.read().await.clone();
+        let cmd_args = resolve_agent_command(req.agent, &cfg);
+        let pooled = self
+            .pool
+            .get_or_spawn(
+                req.agent,
+                cmd_args,
+                self.store.clone(),
+                self.daemon_events.clone(),
+            )
+            .await?;
+        let cx = pooled.cx.clone();
+        let new_sess = tokio::time::timeout(
+            EVAL_TIMEOUT,
+            cx.send_request(NewSessionRequest::new(req.eval_cwd))
+                .block_task(),
+        )
+        .await
+        .map_err(|_| anyhow!("evaluator session/new timed out"))?
+        .map_err(|err| anyhow!("evaluator ACP session/new failed: {err}"))?;
+
+        let native_sid = new_sess.session_id;
+        let native_str = native_sid.0.to_string();
+        let mut opts = convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
+
+        if let Some(ref req_model) = req.model
+            && let Some((cfg_id, target_val)) = find_matching_config_value(&opts, "model", req_model)
+            && let Ok(resp) = cx
+                .send_request(AcpSetConfigOptionRequest::new(
+                    native_sid.clone(),
+                    cfg_id,
+                    target_val.as_str(),
+                ))
+                .block_task()
+                .await
+        {
+            opts = convert_acp_config_options(&resp.config_options);
+        }
+        if let Some(ref req_effort) = req.effort
+            && let Some((cfg_id, target_val)) =
+                find_matching_config_value(&opts, "thought_level", req_effort)
+            && let Ok(resp) = cx
+                .send_request(AcpSetConfigOptionRequest::new(
+                    native_sid.clone(),
+                    cfg_id,
+                    target_val.as_str(),
+                ))
+                .block_task()
+                .await
+        {
+            let _ = convert_acp_config_options(&resp.config_options);
+        }
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<SessionUpdate>();
+        pooled.eval_routes.write().await.insert(native_str.clone(), tx);
+
+        let cancel_cx = cx.clone();
+        let cancel_sid = native_sid.clone();
+        let max_budget_usd = req.max_budget_usd;
+        let collector = tokio::spawn(async move {
+            let mut acc = EvalTurnAccumulator::new(max_budget_usd);
+            let mut cancelled = false;
+            while let Some(upd) = rx.recv().await {
+                if acc.apply(upd) && !cancelled {
+                    cancelled = true;
+                    let _ = cancel_cx.send_notification(CancelNotification::new(cancel_sid.clone()));
+                }
+            }
+            acc
+        });
+
+        let prompt_res = tokio::time::timeout(
+            EVAL_TIMEOUT,
+            cx.send_request(PromptRequest::new(
+                native_sid.clone(),
+                vec![ContentBlock::Text(TextContent::new(req.prompt))],
+            ))
+            .block_task(),
+        )
+        .await;
+
+        // Always unregister the throwaway route so the collector terminates and nothing leaks.
+        pooled.eval_routes.write().await.remove(&native_str);
+
+        if prompt_res.is_err() {
+            let _ = cx.send_notification(CancelNotification::new(native_sid));
+        }
+
+        let acc = collector
+            .await
+            .map_err(|err| anyhow!("evaluator update collector failed: {err}"))?;
+
+        if acc.budget_exceeded {
+            return Ok(EvalPromptResponse {
+                text: acc.text,
+                cost_usd: acc.cost_usd,
+                budget_exceeded: true,
+            });
+        }
+
+        match prompt_res {
+            Err(_) => anyhow::bail!("evaluator timed out after {}s", EVAL_TIMEOUT.as_secs()),
+            Ok(Err(err)) => anyhow::bail!("evaluator ACP prompt failed: {err}"),
+            Ok(Ok(_resp)) => Ok(EvalPromptResponse {
+                text: acc.text,
+                cost_usd: acc.cost_usd,
+                budget_exceeded: acc.budget_exceeded,
+            }),
+        }
+    }
+}
+
+/// Accumulates text chunks and enforces `max_budget_usd` for a throwaway ACP evaluation turn.
+#[derive(Debug, Default)]
+struct EvalTurnAccumulator {
+    text: String,
+    cost_usd: Option<f64>,
+    max_budget_usd: f64,
+    budget_exceeded: bool,
+}
+
+impl EvalTurnAccumulator {
+    fn new(max_budget_usd: f64) -> Self {
+        Self {
+            text: String::new(),
+            cost_usd: None,
+            max_budget_usd,
+            budget_exceeded: false,
+        }
+    }
+
+    /// Processes one ACP `SessionUpdate`. Returns `true` when `max_budget_usd` is exceeded.
+    fn apply(&mut self, update: SessionUpdate) -> bool {
+        match update {
+            SessionUpdate::AgentMessageChunk(chunk) => {
+                if let Some(delta) = extract_text(&chunk.content) {
+                    self.text.push_str(&delta);
+                }
+            }
+            SessionUpdate::UsageUpdate(upd) => {
+                if let Some(cost) = upd.cost
+                    && cost.currency.eq_ignore_ascii_case("USD")
+                {
+                    self.cost_usd = Some(cost.amount);
+                    if self.max_budget_usd > 0.0 && cost.amount > self.max_budget_usd {
+                        self.budget_exceeded = true;
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
     }
 }
 
@@ -3069,6 +3238,38 @@ mod tests {
         let upd2 = UsageUpdate::new(62_000, 200_000);
         merge_usage_update(&mut slot, &upd2);
         assert_eq!(slot.as_ref().unwrap().context_used, Some(62_000));
+    }
+
+    #[test]
+    fn eval_accumulator_collects_text_and_enforces_usd_budget() {
+        use agent_client_protocol::v1::schema::{ContentChunk, Cost};
+
+        let mut acc = EvalTurnAccumulator::new(0.05);
+        assert!(!acc.apply(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::Text(TextContent::new(r#"{"shouldFix":true,"#)),
+        ))));
+        assert!(!acc.apply(SessionUpdate::UsageUpdate(
+            UsageUpdate::new(1000, 200_000).cost(Cost::new(0.02, "USD")),
+        )));
+        assert_eq!(acc.cost_usd, Some(0.02));
+        assert!(!acc.budget_exceeded);
+
+        assert!(!acc.apply(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::Text(TextContent::new(r#""reason":"ok","items":[]}"#)),
+        ))));
+        assert!(acc.apply(SessionUpdate::UsageUpdate(
+            UsageUpdate::new(4000, 200_000).cost(Cost::new(0.08, "USD")),
+        )));
+        assert!(acc.budget_exceeded);
+        assert_eq!(acc.cost_usd, Some(0.08));
+        assert_eq!(acc.text, r#"{"shouldFix":true,"reason":"ok","items":[]}"#);
+
+        // Zero budget disables the cap.
+        let mut unlimited = EvalTurnAccumulator::new(0.0);
+        assert!(!unlimited.apply(SessionUpdate::UsageUpdate(
+            UsageUpdate::new(4000, 200_000).cost(Cost::new(9.99, "USD")),
+        )));
+        assert!(!unlimited.budget_exceeded);
     }
 
     #[test]
