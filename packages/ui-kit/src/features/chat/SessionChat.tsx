@@ -159,6 +159,9 @@ function LoadedSessionChat(props: {
   const controls = useSessionControls(session);
   const contextPercent = createMemo(() => contextUsagePercent(session().usage ?? null));
   const entries = createMemo(() => groupTimelineItems(props.detail.timeline()));
+  const commandNames = createMemo(
+    () => session().available_commands?.map((command) => command.name) ?? [],
+  );
   const openGroup = createMemo<ActivityGroupEntry | null>(() => {
     const id = openGroupId();
     if (!id) return null;
@@ -487,6 +490,7 @@ function LoadedSessionChat(props: {
                   <TimelineEntries
                     entries={entries()}
                     running={session().status === "running"}
+                    commands={commandNames()}
                     onOpenGroup={setOpenGroupId}
                     onOpenImage={setLightboxUrl}
                   />

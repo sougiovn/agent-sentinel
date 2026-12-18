@@ -3,6 +3,7 @@ import { parseMarkdown, type InlineToken } from "../../lib/markdown";
 import { useOpenExternal } from "../../components/links";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { usePlatform } from "../../platform";
+import { CommandMentions } from "./CommandMentions";
 
 function plainTextFromTokens(tokens: InlineToken[]): string {
   let out = "";
@@ -64,7 +65,7 @@ function FileLinkChip(props: {
   );
 }
 
-function InlineRuns(props: { tokens: InlineToken[] }) {
+function InlineRuns(props: { tokens: InlineToken[]; commands?: string[] }) {
   const openExternal = useOpenExternal();
   return (
     <For each={props.tokens}>
@@ -77,17 +78,17 @@ function InlineRuns(props: { tokens: InlineToken[] }) {
           </Match>
           <Match when={tok.type === "bold"}>
             <strong class="font-semibold text-foreground">
-              <InlineRuns tokens={tok.type === "bold" ? tok.children : []} />
+              <InlineRuns tokens={tok.type === "bold" ? tok.children : []} commands={props.commands} />
             </strong>
           </Match>
           <Match when={tok.type === "italic"}>
             <em class="italic">
-              <InlineRuns tokens={tok.type === "italic" ? tok.children : []} />
+              <InlineRuns tokens={tok.type === "italic" ? tok.children : []} commands={props.commands} />
             </em>
           </Match>
           <Match when={tok.type === "strike"}>
             <del class="line-through text-muted-foreground">
-              <InlineRuns tokens={tok.type === "strike" ? tok.children : []} />
+              <InlineRuns tokens={tok.type === "strike" ? tok.children : []} commands={props.commands} />
             </del>
           </Match>
           <Match when={tok.type === "link"}>
@@ -119,7 +120,7 @@ function InlineRuns(props: { tokens: InlineToken[] }) {
             />
           </Match>
           <Match when={tok.type === "text"}>
-            <span>{tok.type === "text" ? tok.text : ""}</span>
+            <CommandMentions text={tok.type === "text" ? tok.text : ""} commands={props.commands ?? []} />
           </Match>
         </Switch>
       )}
@@ -162,7 +163,7 @@ function CodeBlock(props: { lang: string; code: string }) {
   );
 }
 
-export function MarkdownText(props: { text: string; class?: string }) {
+export function MarkdownText(props: { text: string; class?: string; commands?: string[] }) {
   const blocks = createMemo(() => parseMarkdown(props.text));
 
   return (
@@ -187,12 +188,12 @@ export function MarkdownText(props: { text: string; class?: string }) {
                       : "text-sm pt-0.5",
                 ].join(" ")}
               >
-                <InlineRuns tokens={block.type === "heading" ? block.tokens : []} />
+                <InlineRuns tokens={block.type === "heading" ? block.tokens : []} commands={props.commands} />
               </div>
             </Match>
             <Match when={block.type === "blockquote"}>
               <blockquote class="border-l-2 border-border-strong pl-3 text-muted-foreground whitespace-pre-wrap">
-                <InlineRuns tokens={block.type === "blockquote" ? block.tokens : []} />
+                <InlineRuns tokens={block.type === "blockquote" ? block.tokens : []} commands={props.commands} />
               </blockquote>
             </Match>
             <Match when={block.type === "table"}>
@@ -203,7 +204,7 @@ export function MarkdownText(props: { text: string; class?: string }) {
                       <For each={block.type === "table" ? block.headers : []}>
                         {(cell) => (
                           <th class="border-b border-border px-2.5 py-1.5 font-semibold">
-                            <InlineRuns tokens={cell} />
+                            <InlineRuns tokens={cell} commands={props.commands} />
                           </th>
                         )}
                       </For>
@@ -216,7 +217,7 @@ export function MarkdownText(props: { text: string; class?: string }) {
                           <For each={row}>
                             {(cell) => (
                               <td class="px-2.5 py-1.5 align-top">
-                                <InlineRuns tokens={cell} />
+                                <InlineRuns tokens={cell} commands={props.commands} />
                               </td>
                             )}
                           </For>
@@ -236,7 +237,7 @@ export function MarkdownText(props: { text: string; class?: string }) {
                   <For each={block.items}>
                     {(item) => (
                       <li>
-                        <InlineRuns tokens={item} />
+                        <InlineRuns tokens={item} commands={props.commands} />
                       </li>
                     )}
                   </For>
@@ -246,7 +247,7 @@ export function MarkdownText(props: { text: string; class?: string }) {
                   <For each={block.type === "list" ? block.items : []}>
                     {(item) => (
                       <li>
-                        <InlineRuns tokens={item} />
+                        <InlineRuns tokens={item} commands={props.commands} />
                       </li>
                     )}
                   </For>
@@ -255,7 +256,7 @@ export function MarkdownText(props: { text: string; class?: string }) {
             </Match>
             <Match when={block.type === "paragraph"}>
               <p class="whitespace-pre-wrap">
-                <InlineRuns tokens={block.type === "paragraph" ? block.tokens : []} />
+                <InlineRuns tokens={block.type === "paragraph" ? block.tokens : []} commands={props.commands} />
               </p>
             </Match>
           </Switch>

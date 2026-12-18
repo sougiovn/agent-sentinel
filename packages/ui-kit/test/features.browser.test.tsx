@@ -629,6 +629,39 @@ describe("chat", () => {
     expect(sent("POST", "/api/sessions/s2/prompt")).toHaveLength(0);
   });
 
+  test("known commands and skills render as inline code in message bubbles", async () => {
+    const commands: AgentCommandInfo[] = [
+      { name: "grilling", description: "Grill a plan", kind: "skill" },
+      { name: "feature-sliced-design", description: "Apply FSD", kind: "skill" },
+      { name: "review", description: "Review changes" },
+    ];
+    history.replaceState(null, "", "#/session/s2");
+    mount({
+      sessions: SESSIONS.map((s) => (s.id === "s2" ? { ...s, available_commands: commands } : s)),
+      timeline: [
+        {
+          type: "user_message",
+          id: "u1",
+          text: "Test /grilling and /feature-sliced-design, not /tmp/x.",
+          ts_ms: 1,
+        },
+        { type: "agent_message", id: "m1", text: "Ran `/grilling`; next /review.", ts_ms: 2 },
+      ],
+    });
+    const chat = await chatFor("s2");
+    await vi.waitFor(() => expect($('[data-timeline="agent_message"]', chat)).not.toBeNull());
+
+    expect($$("[data-command-mention]", chat).map((el) => el.getAttribute("data-command-mention"))).toEqual([
+      "/grilling",
+      "/feature-sliced-design",
+      "/review",
+    ]);
+    expect($('[data-command-mention="/tmp/x"]', chat)).toBeNull();
+    expect($('[data-timeline="user_message"] [data-command-mention="/grilling"]', chat)).not.toBeNull();
+    expect($('[data-timeline="agent_message"] [data-command-mention="/review"]', chat)).not.toBeNull();
+    expect($('[data-timeline="agent_message"] code', chat)?.textContent).toBe("/grilling");
+  });
+
   test("typing / starts a restored session to load its commands", async () => {
     const commands = [{ name: "review", description: "Review changes" }];
     history.replaceState(null, "", "#/session/s2");

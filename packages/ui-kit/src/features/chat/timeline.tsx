@@ -19,6 +19,7 @@ import {
   type ToolImageEntry,
 } from "../../lib/timeline";
 import { MarkdownText } from "./MarkdownText";
+import { CommandMentions } from "./CommandMentions";
 
 type Item<T extends TimelineItem["type"]> = Extract<TimelineItem, { type: T }>;
 
@@ -371,14 +372,16 @@ function ToolImageMessage(props: { entry: ToolImageEntry; onOpenImage: (url: str
   );
 }
 
-function UserMessage(props: { item: Item<"user_message">; onOpenImage: (url: string) => void }) {
+function UserMessage(props: { item: Item<"user_message">; commands: string[]; onOpenImage: (url: string) => void }) {
   return (
     <div data-timeline="user_message" class="flex justify-end">
       <div class="max-w-[88%] space-y-2 rounded-2xl rounded-br-sm border border-border bg-accent px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground pointer-fine:max-w-3xl pointer-fine:text-[13px]">
         <PromptImages item={props.item} onOpenImage={props.onOpenImage} />
         <PromptFiles item={props.item} />
         <Show when={props.item.text.trim().length > 0}>
-          <div class="whitespace-pre-wrap break-words">{props.item.text}</div>
+          <div class="whitespace-pre-wrap break-words">
+            <CommandMentions text={props.item.text} commands={props.commands} />
+          </div>
         </Show>
       </div>
     </div>
@@ -389,7 +392,12 @@ function UserMessage(props: { item: Item<"user_message">; onOpenImage: (url: str
  * A prompt Leash wrote itself (PR fix, ticket, routine, room). They run long, so they sit on
  * the agent's side, styled apart from the user's own messages, collapsed to two lines until tapped.
  */
-function LeashPrompt(props: { item: Item<"user_message">; label: string; onOpenImage: (url: string) => void }) {
+function LeashPrompt(props: {
+  item: Item<"user_message">;
+  label: string;
+  commands: string[];
+  onOpenImage: (url: string) => void;
+}) {
   const [open, setOpen] = createSignal(false);
   return (
     <div data-timeline="leash_prompt" data-prompt-source={props.item.source} class="flex justify-start">
@@ -425,7 +433,7 @@ function LeashPrompt(props: { item: Item<"user_message">; label: string; onOpenI
                   : { display: "-webkit-box", "-webkit-line-clamp": "2", "-webkit-box-orient": "vertical", overflow: "hidden" }
               }
             >
-              {props.item.text}
+              <CommandMentions text={props.item.text} commands={props.commands} />
             </div>
           </Show>
           <Show when={open()}>
@@ -442,6 +450,7 @@ function TimelineEntry(props: {
   entry: DisplayTimelineEntry;
   isLast: boolean;
   running: boolean;
+  commands: string[];
   onOpenGroup: (id: string) => void;
   onOpenImage: (url: string) => void;
 }) {
@@ -468,9 +477,16 @@ function TimelineEntry(props: {
         {(msg) => (
           <Show
             when={leashPromptLabel(msg().source)}
-            fallback={<UserMessage item={msg()} onOpenImage={props.onOpenImage} />}
+            fallback={<UserMessage item={msg()} commands={props.commands} onOpenImage={props.onOpenImage} />}
           >
-            {(label) => <LeashPrompt item={msg()} label={label()} onOpenImage={props.onOpenImage} />}
+            {(label) => (
+              <LeashPrompt
+                item={msg()}
+                label={label()}
+                commands={props.commands}
+                onOpenImage={props.onOpenImage}
+              />
+            )}
           </Show>
         )}
       </Match>
@@ -478,7 +494,7 @@ function TimelineEntry(props: {
         {(msg) => (
           <div data-timeline="agent_message" class="flex flex-col items-start">
             <div class="min-w-0 max-w-[88%] rounded-2xl rounded-bl-sm border border-border/80 bg-card px-3.5 py-3 pointer-fine:max-w-3xl">
-              <MarkdownText text={msg().text} />
+              <MarkdownText text={msg().text} commands={props.commands} />
             </div>
             <Show when={msg().text.trim().length > 0}>
               <CopyIconButton text={msg().text} label="Copy message" class="mt-0.5 ml-1" />
@@ -513,6 +529,7 @@ function TimelineEntry(props: {
 export function TimelineEntries(props: {
   entries: DisplayTimelineEntry[];
   running: boolean;
+  commands: string[];
   onOpenGroup: (id: string) => void;
   onOpenImage: (url: string) => void;
 }) {
@@ -523,6 +540,7 @@ export function TimelineEntries(props: {
           entry={entry()}
           isLast={idx() === props.entries.length - 1}
           running={props.running}
+          commands={props.commands}
           onOpenGroup={props.onOpenGroup}
           onOpenImage={props.onOpenImage}
         />
