@@ -823,7 +823,7 @@ Changes autosave: text, number, list, textarea and JSON fields save when they lo
 
 | Tab | Contents |
 | --- | --- |
-| General | Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
+| General | Appearance (client-local theme switcher: **System** default, **Light (Sable)**, **Dark (Black-and-Tan)**, syncing in-app icons, favicons, and the macOS Dock icon); Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
 | Sessions & Presets | Default agent for New Session (`defaultAgent`); full CRUD manager for `sessionPresets` (name, agent, model, effort and permission mode) |
 | Agents | One section per agent combining its CLI/ACP status (with **Install adapter**) and config (command, extra args, ACP adapter override, new-session model and effort); uninstalled agents are truncated by default with a **Configure** toggle |
 | Runtime & Mux | Runtime mode and legacy multiplexer; Spawn & concurrency; **Multiplexer power-ups** (Rex, Herdr, hc, tmux) with **Attach** |
@@ -857,6 +857,7 @@ Cmd+K on macOS, Ctrl+K elsewhere, opens it from anywhere (also while typing), an
 | Group | Items |
 | --- | --- |
 | Actions | New session, Open approvals (with the pending count), Refresh PRs and tickets, New shell, Show or Hide terminals |
+| Appearance | Switch theme between **System**, **Light (Sable)** and **Dark (Black-and-Tan)** |
 | Views | Go to each view |
 | Sessions | Every session, with agent, directory, branch and status or approval count |
 | Rooms | Every room, with its bots and directory |
