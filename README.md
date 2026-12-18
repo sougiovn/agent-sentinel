@@ -42,6 +42,14 @@ If you run Claude Code with its sandbox on, add `~/.config/leash/leash.sock` to 
 Install the Tauri CLI once with `cargo install tauri-cli --version "^2" --locked`. Then:
 
 ```sh
+mise run dev           # development: builds the daemon, starts the UI dev server and opens the app
+mise run build         # release: builds CLI, daemon, PWA and target/release/bundle/macos/Leash.app
+mise run install       # builds and installs CLI/daemon symlinks, /Applications/Leash.app, skills and restarts daemon
+```
+
+Or run Tauri directly from `crates/desktop`:
+
+```sh
 cd crates/desktop
 cargo tauri dev        # development: builds the daemon, starts the UI dev server and opens the app
 cargo tauri build      # → target/release/bundle/macos/Leash.app and a .dmg
