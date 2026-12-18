@@ -96,6 +96,10 @@ pub trait AgentRuntime: Send + Sync {
     async fn drain_prompt_queue(&self, session_id: &str) -> Result<bool>;
     async fn cancel_turn(&self, id: &str) -> Result<()>;
     async fn set_paused(&self, id: &str, paused: bool) -> Result<()>;
+    /// Clears the stored worktree metadata on a session after cleanup.
+    async fn clear_worktree(&self, _id: &str) -> Result<Option<SessionSummary>> {
+        Ok(None)
+    }
     /// The user's title; `None` when the session doesn't exist.
     async fn rename_session(&self, id: &str, title: String) -> Result<Option<SessionSummary>>;
     async fn set_config_option(

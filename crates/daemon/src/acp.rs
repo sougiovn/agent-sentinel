@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -25,6 +25,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use leash_core::config::{LeashConfig, agent_pref};
 use leash_core::db::Store;
+use leash_core::worktrees::{Worktree, detect_added_worktree, list_worktrees};
 use leash_protocol::{
     AgentAvailability, AgentCommandInfo, AgentCommandKind, AgentKind, DaemonEvent, DeltaKind,
     ElicitationAction, PendingApproval, PendingElicitation, PermissionOptionDto, PromptFile,
@@ -1033,6 +1034,26 @@ impl AgentRuntime for AcpRuntimeManager {
         Ok(Some(summary))
     }
 
+    async fn clear_worktree(&self, id: &str) -> Result<Option<SessionSummary>> {
+        self.store.clear_session_worktree(id)?;
+        let summary = if let Some(managed) = self.sessions.read().await.get(id) {
+            let mut st = managed.state.lock().await;
+            st.summary.worktree_path = None;
+            st.summary.worktree_branch = None;
+            st.summary.updated_at_ms = now_ms();
+            Some(st.summary.clone())
+        } else {
+            self.store.get_session(id)?
+        };
+        let summary = summary.map(with_skills);
+        if let Some(ref s) = summary {
+            let _ = self
+                .daemon_events
+                .send(DaemonEvent::SessionUpdated { session: s.clone() });
+        }
+        Ok(summary)
+    }
+
     async fn set_paused(&self, id: &str, paused: bool) -> Result<()> {
         self.store.set_session_paused(id, paused)?;
         if let Some(managed) = self.sessions.read().await.get(id) {
@@ -1193,10 +1214,10 @@ impl AgentRuntime for AcpRuntimeManager {
             let mut map = self.sessions.write().await;
             map.remove(id)
         };
+        let db_removed = self.store.delete_session(id)?;
         if let Some(ref session) = removed {
             let _ = session.cmd_tx.send(SessionCommand::Stop);
         }
-        let db_removed = self.store.delete_session(id)?;
         let _ = self.daemon_events.send(DaemonEvent::SessionRemoved {
             session_id: id.to_string(),
         });
@@ -2026,11 +2047,15 @@ async fn run_acp_session(
     }
 
     let mut terminated_by_transport = false;
+    let mut stopped_by_delete = false;
     'cmd_loop: loop {
         let cmd = tokio::select! {
             maybe = cmd_rx.recv() => match maybe {
                 Some(c) => c,
-                None => break 'cmd_loop,
+                None => {
+                    stopped_by_delete = true;
+                    break 'cmd_loop;
+                }
             },
             _ = cx.terminated() => {
                 terminated_by_transport = true;
@@ -2038,7 +2063,10 @@ async fn run_acp_session(
             }
         };
         match cmd {
-            SessionCommand::Stop => break,
+            SessionCommand::Stop => {
+                stopped_by_delete = true;
+                break;
+            }
             SessionCommand::Cancel => {
                 cancel_pending_elicitations(&conn_state, &conn_store, &conn_events).await;
                 let _ = cx.send_notification(CancelNotification::new(native_sid.clone()));
@@ -2159,6 +2187,7 @@ async fn run_acp_session(
                         // Pause queue drain after error so user can review remaining items
                         while let Ok(pending) = cmd_rx.try_recv() {
                             if matches!(pending, SessionCommand::Stop) {
+                                stopped_by_delete = true;
                                 break 'cmd_loop;
                             }
                         }
@@ -2184,6 +2213,15 @@ async fn run_acp_session(
                             img.mime_type,
                         )));
                     }
+
+                    let pre_turn_wt_start = {
+                        let st = conn_state.lock().await;
+                        st.summary.worktree_path.is_none().then_some(st.timeline.len())
+                    };
+                    let pre_turn_worktrees = match pre_turn_wt_start {
+                        Some(start) => Some((start, list_worktrees(&conn_cwd).await)),
+                        None => None,
+                    };
 
                     let prompt_fut = cx
                         .send_request(PromptRequest::new(native_sid.clone(), blocks))
@@ -2244,6 +2282,7 @@ async fn run_acp_session(
 
                     if should_stop {
                         conn_state.lock().await.turn_active = false;
+                        stopped_by_delete = true;
                         break 'cmd_loop;
                     }
 
@@ -2309,6 +2348,19 @@ async fn run_acp_session(
                                         conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
                                     (st.summary.clone(), has_more)
                                 };
+
+                                if let Some(fresh) = detect_and_record_adhoc_worktree(
+                                    pre_turn_worktrees,
+                                    &conn_sid,
+                                    &conn_cwd,
+                                    &conn_state,
+                                    &conn_store,
+                                    ts,
+                                )
+                                .await
+                                {
+                                    updated = fresh;
+                                }
 
                                 if !was_cancelled
                                     && agent == AgentKind::Opencode
@@ -2386,6 +2438,7 @@ async fn run_acp_session(
                                     // Drop any stale DrainQueue wakeups queued prior to cancel
                                     while let Ok(pending) = cmd_rx.try_recv() {
                                         if matches!(pending, SessionCommand::Stop) {
+                                            stopped_by_delete = true;
                                             break 'cmd_loop;
                                         }
                                     }
@@ -2398,7 +2451,7 @@ async fn run_acp_session(
                                     message: err_msg.clone(),
                                     ts_ms: ts,
                                 };
-                                let updated = {
+                                let mut updated = {
                                     let mut st = conn_state.lock().await;
                                     st.turn_active = false;
                                     st.active_message_id = None;
@@ -2414,6 +2467,18 @@ async fn run_acp_session(
                                         conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
                                     st.summary.clone()
                                 };
+                                if let Some(fresh) = detect_and_record_adhoc_worktree(
+                                    pre_turn_worktrees,
+                                    &conn_sid,
+                                    &conn_cwd,
+                                    &conn_state,
+                                    &conn_store,
+                                    ts,
+                                )
+                                .await
+                                {
+                                    updated = fresh;
+                                }
                                 let _ = conn_store.update_session_runtime_state(
                                     &conn_sid,
                                     "error",
@@ -2431,6 +2496,7 @@ async fn run_acp_session(
                                 // Keep remaining queued prompts paused until user resumes
                                 while let Ok(pending) = cmd_rx.try_recv() {
                                     if matches!(pending, SessionCommand::Stop) {
+                                        stopped_by_delete = true;
                                         break 'cmd_loop;
                                     }
                                 }
@@ -2446,29 +2512,122 @@ async fn run_acp_session(
     pooled.routes.write().await.remove(&native_str);
     sessions_map.write().await.remove(&conn_sid);
 
+    finalize_worker_exit(
+        &conn_sid,
+        terminated_by_transport,
+        stopped_by_delete,
+        &conn_state,
+        &conn_store,
+        &conn_events,
+    )
+    .await;
+}
+
+async fn finalize_worker_exit(
+    session_id: &str,
+    terminated_by_transport: bool,
+    stopped_by_delete: bool,
+    state: &Arc<Mutex<SessionState>>,
+    store: &Store,
+    events: &broadcast::Sender<DaemonEvent>,
+) {
+    // Never emit a trailing SessionUpdated after the session was deleted; doing so would
+    // resurrect it in connected UIs as an "exited" ghost row.
+    if stopped_by_delete || store.get_session(session_id).ok().flatten().is_none() {
+        return;
+    }
+
+    let ts = now_ms();
     if terminated_by_transport {
         // Shared ACP process exited unexpectedly; return session to idle so next prompt respawns cleanly.
-        let ts = now_ms();
         let updated = {
-            let mut st = conn_state.lock().await;
+            let mut st = state.lock().await;
             st.turn_active = false;
             st.summary.status = SessionStatus::Idle;
             st.summary.updated_at_ms = ts;
             st.summary.clone()
         };
-        let _ = conn_store.update_session_runtime_state(&conn_sid, "idle", false, None, None, ts);
-        let _ = conn_events.send(DaemonEvent::SessionUpdated { session: updated });
+        let _ = store.update_session_runtime_state(session_id, "idle", false, None, None, ts);
+        let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
     } else {
-        let ts = now_ms();
         let updated = {
-            let mut st = conn_state.lock().await;
+            let mut st = state.lock().await;
             st.summary.status = SessionStatus::Exited;
             st.summary.updated_at_ms = ts;
             st.summary.clone()
         };
-        let _ = conn_store.update_session_runtime_state(&conn_sid, "exited", false, None, None, ts);
-        let _ = conn_events.send(DaemonEvent::SessionUpdated { session: updated });
+        let _ = store.update_session_runtime_state(session_id, "exited", false, None, None, ts);
+        let _ = events.send(DaemonEvent::SessionUpdated { session: updated });
     }
+}
+
+async fn detect_and_record_adhoc_worktree(
+    pre_turn: Option<(usize, Vec<Worktree>)>,
+    session_id: &str,
+    cwd: &str,
+    state: &Arc<Mutex<SessionState>>,
+    store: &Store,
+    ts: i64,
+) -> Option<SessionSummary> {
+    let (timeline_start, before) = pre_turn?;
+    {
+        let st = state.lock().await;
+        if st.summary.worktree_path.is_some() {
+            return None;
+        }
+    }
+    let after = list_worktrees(cwd).await;
+    let claimed: HashSet<PathBuf> = store
+        .list_sessions()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.id != session_id)
+        .filter_map(|s| s.worktree_path.map(PathBuf::from))
+        .collect();
+    let turn_text: Vec<String> = {
+        let st = state.lock().await;
+        let slice = st.timeline.get(timeline_start..).unwrap_or(&[]);
+        collect_turn_text(slice)
+    };
+    let detected = detect_added_worktree(&before, &after, cwd, &claimed, &turn_text)?;
+    let _ = store.set_session_worktree(session_id, &detected.path, detected.branch.as_deref(), ts);
+    let mut st = state.lock().await;
+    if st.summary.worktree_path.is_some() {
+        return None;
+    }
+    st.summary.worktree_path = Some(detected.path);
+    st.summary.worktree_branch = detected.branch;
+    st.summary.updated_at_ms = ts;
+    Some(st.summary.clone())
+}
+
+fn collect_turn_text(items: &[TimelineItem]) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            TimelineItem::ToolCall {
+                title,
+                raw_input,
+                raw_output,
+                ..
+            } => {
+                if !title.is_empty() {
+                    out.push(title.clone());
+                }
+                if let Some(v) = raw_input {
+                    out.push(v.to_string());
+                }
+                if let Some(v) = raw_output {
+                    out.push(v.to_string());
+                }
+            }
+            TimelineItem::AgentMessage { text, .. } if !text.is_empty() => {
+                out.push(text.clone());
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 async fn mark_error(
@@ -4104,5 +4263,188 @@ mod tests {
         // A question that was answered meanwhile is not touched again.
         withdraw_elicitation(&state, &store, &events, "q1").await;
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn records_adhoc_worktree_detected_after_turn() {
+        let tmp = std::env::temp_dir().join(format!("leash-acp-wt-test-{}", Uuid::new_v4()));
+        let repo = tmp.join("repo");
+        let adhoc = tmp.join("agent-wt");
+        std::fs::create_dir_all(&repo).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@leash.dev"]);
+        run_git(&["config", "user.name", "Leash Test"]);
+        std::fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "init"]);
+
+        let repo_str = repo.display().to_string();
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_session_titled(
+                "s-wt",
+                AgentKind::Claude,
+                RuntimeKind::Acp,
+                &repo_str,
+                Some("Claude Code · repo"),
+                TitleSource::Default,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                1,
+            )
+            .unwrap();
+        let summary = store.get_session("s-wt").unwrap().unwrap();
+
+        let before = list_worktrees(&repo_str).await;
+        let state = Arc::new(Mutex::new(SessionState {
+            summary,
+            timeline: vec![TimelineItem::ToolCall {
+                tool_call_id: "tc1".into(),
+                title: "git worktree add".into(),
+                kind: "execute".into(),
+                status: "completed".into(),
+                raw_input: Some(serde_json::json!({ "command": "git worktree add -b feat/agent-wt ../agent-wt" })),
+                raw_output: None,
+                images: Vec::new(),
+                ts_ms: 2,
+            }],
+            approvals: HashMap::new(),
+            elicitations: HashMap::new(),
+            prompt_queue: VecDeque::new(),
+            turn_active: false,
+            replaying_load: false,
+            active_message_id: None,
+            active_thought_id: None,
+            todos: Default::default(),
+            todo_nudge_allowed: false,
+            todo_created_this_turn: false,
+        }));
+
+        run_git(&["worktree", "add", "-b", "feat/agent-wt", &adhoc.display().to_string()]);
+
+        let updated = detect_and_record_adhoc_worktree(
+            Some((0, before)),
+            "s-wt",
+            &repo_str,
+            &state,
+            &store,
+            10,
+        )
+        .await
+        .expect("should record ad-hoc worktree");
+
+        assert!(updated.worktree_path.is_some());
+        assert_eq!(updated.worktree_branch.as_deref(), Some("feat/agent-wt"));
+
+        let stored = store.get_session("s-wt").unwrap().unwrap();
+        assert_eq!(stored.worktree_path, updated.worktree_path);
+        assert_eq!(stored.worktree_branch.as_deref(), Some("feat/agent-wt"));
+
+        leash_core::worktrees::remove_isolated_worktree(updated.worktree_path.as_deref().unwrap())
+            .await
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn finalize_worker_exit_does_not_resurrect_deleted_session() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_session_titled(
+                "s-del",
+                AgentKind::Opencode,
+                RuntimeKind::Acp,
+                "/tmp",
+                Some("Test session"),
+                TitleSource::Default,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                1,
+            )
+            .unwrap();
+        let summary = store.get_session("s-del").unwrap().unwrap();
+        let state = Arc::new(Mutex::new(SessionState {
+            summary,
+            timeline: Vec::new(),
+            approvals: HashMap::new(),
+            elicitations: HashMap::new(),
+            prompt_queue: VecDeque::new(),
+            turn_active: false,
+            replaying_load: false,
+            active_message_id: None,
+            active_thought_id: None,
+            todos: Default::default(),
+            todo_nudge_allowed: false,
+            todo_created_this_turn: false,
+        }));
+        let (events, mut rx) = broadcast::channel(8);
+
+        // Deleted from store -> finalize must not emit a trailing SessionUpdated("exited")
+        assert!(store.delete_session("s-del").unwrap());
+        finalize_worker_exit("s-del", false, true, &state, &store, &events).await;
+        assert!(rx.try_recv().is_err());
+
+        // Even if stopped_by_delete were false (e.g. transport drop racing delete), missing DB row suppresses it
+        finalize_worker_exit("s-del", true, false, &state, &store, &events).await;
+        assert!(rx.try_recv().is_err());
+
+        // Non-deleted session with transport exit still transitions to idle and emits SessionUpdated
+        store
+            .upsert_session_titled(
+                "s-live",
+                AgentKind::Opencode,
+                RuntimeKind::Acp,
+                "/tmp",
+                Some("Live session"),
+                TitleSource::Default,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                2,
+            )
+            .unwrap();
+        let live_summary = store.get_session("s-live").unwrap().unwrap();
+        let live_state = Arc::new(Mutex::new(SessionState {
+            summary: live_summary,
+            timeline: Vec::new(),
+            approvals: HashMap::new(),
+            elicitations: HashMap::new(),
+            prompt_queue: VecDeque::new(),
+            turn_active: true,
+            replaying_load: false,
+            active_message_id: None,
+            active_thought_id: None,
+            todos: Default::default(),
+            todo_nudge_allowed: false,
+            todo_created_this_turn: false,
+        }));
+        finalize_worker_exit("s-live", true, false, &live_state, &store, &events).await;
+        match rx.try_recv().unwrap() {
+            DaemonEvent::SessionUpdated { session } => {
+                assert_eq!(session.id, "s-live");
+                assert_eq!(session.status, SessionStatus::Idle);
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
     }
 }

@@ -790,12 +790,14 @@ async fn cleanup_session_worktree(
         )
             .into_response();
     }
-    let _ = state.engine.store.clear_session_worktree(&id);
-    if let Ok(Some(mut updated)) = state.engine.store.get_session(&id) {
-        crate::agent_skills::apply_skill_metadata(&mut updated);
-        let _ = state
-            .events
-            .send(DaemonEvent::SessionUpdated { session: updated });
+    if state.agents.clear_worktree(&id).await.ok().flatten().is_none() {
+        let _ = state.engine.store.clear_session_worktree(&id);
+        if let Ok(Some(mut updated)) = state.engine.store.get_session(&id) {
+            crate::agent_skills::apply_skill_metadata(&mut updated);
+            let _ = state
+                .events
+                .send(DaemonEvent::SessionUpdated { session: updated });
+        }
     }
     Json(serde_json::json!({ "ok": true, "removed_path": wt_path })).into_response()
 }
@@ -1617,7 +1619,7 @@ async fn cancel_turn(
     }
 }
 
-const MAX_SESSION_TITLE_CHARS: usize = 200;
+const MAX_SESSION_TITLE_CHARS: usize = 250;
 
 async fn rename_session(
     State(state): State<AppState>,

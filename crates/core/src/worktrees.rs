@@ -387,6 +387,81 @@ pub async fn create_isolated_worktree(
     })
 }
 
+/// Lists all non-bare git worktrees for the repository containing `dir`.
+/// Returns an empty list if `dir` is not inside a git repository or git fails.
+pub async fn list_worktrees(dir: &str) -> Vec<Worktree> {
+    if dir.is_empty() || !Path::new(dir).exists() {
+        return Vec::new();
+    }
+    let Ok(out) = Command::new("git")
+        .args(["-C", dir, "worktree", "list", "--porcelain"])
+        .output()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    parse_worktree_list(&String::from_utf8_lossy(&out.stdout))
+        .into_iter()
+        .filter(|w| !w.bare)
+        .collect()
+}
+
+/// Detects a newly created ad-hoc git worktree added between `before` and `after`.
+///
+/// Ignores bare worktrees, `cwd` itself, worktrees already present in `before`, and paths already
+/// claimed by another session. When multiple new worktrees appear (e.g. concurrent activity),
+/// prefers one referenced by path, directory name, or branch name in `turn_text`.
+pub fn detect_added_worktree(
+    before: &[Worktree],
+    after: &[Worktree],
+    cwd: &str,
+    claimed_paths: &HashSet<PathBuf>,
+    turn_text: &[String],
+) -> Option<Worktree> {
+    let cwd_real = real_path(cwd);
+    let before_paths: HashSet<PathBuf> = before.iter().map(|w| real_path(&w.path)).collect();
+    let claimed_real: HashSet<PathBuf> = claimed_paths
+        .iter()
+        .map(|p| fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+        .collect();
+
+    let candidates: Vec<&Worktree> = after
+        .iter()
+        .filter(|w| !w.bare)
+        .filter(|w| {
+            let rp = real_path(&w.path);
+            rp != cwd_real && !before_paths.contains(&rp) && !claimed_real.contains(&rp)
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let mentions = |w: &Worktree| -> bool {
+        let base = Path::new(&w.path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        turn_text.iter().any(|t| {
+            t.contains(&w.path)
+                || (!base.is_empty() && t.contains(base))
+                || w.branch.as_deref().is_some_and(|b| !b.is_empty() && t.contains(b))
+        })
+    };
+
+    if let Some(matched) = candidates.iter().copied().find(|w| mentions(w)) {
+        return Some(matched.clone());
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].clone());
+    }
+    None
+}
+
 /// Cleanly removes an isolated git worktree created by Leash.
 pub async fn remove_isolated_worktree(worktree_path: &str) -> anyhow::Result<()> {
     let wt = Path::new(worktree_path);
@@ -471,6 +546,67 @@ mod tests {
         remove_isolated_worktree(&created.worktree_path).await.unwrap();
         assert!(!Path::new(&created.worktree_path).exists());
 
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn detects_adhoc_worktree_created_during_session() {
+        let tmp = std::env::temp_dir().join(format!("leash-adhoc-wt-test-{}", uuid::Uuid::new_v4()));
+        let repo = tmp.join("repo");
+        let adhoc = tmp.join("adhoc-feature");
+        let other = tmp.join("other-session");
+        fs::create_dir_all(&repo).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init"]);
+        run_git(&["config", "user.email", "test@leash.dev"]);
+        run_git(&["config", "user.name", "Leash Test"]);
+        fs::write(repo.join("README.md"), "hello\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "init"]);
+
+        let repo_str = repo.display().to_string();
+        let before = list_worktrees(&repo_str).await;
+        assert_eq!(before.len(), 1);
+
+        // Agent creates an ad-hoc worktree via git CLI
+        run_git(&["worktree", "add", "-b", "feat/adhoc", &adhoc.display().to_string()]);
+        let after = list_worktrees(&repo_str).await;
+        assert_eq!(after.len(), 2);
+
+        let detected = detect_added_worktree(&before, &after, &repo_str, &HashSet::new(), &[]);
+        let wt = detected.expect("should detect ad-hoc worktree");
+        assert_eq!(real_path(&wt.path), real_path(&adhoc.display().to_string()));
+        assert_eq!(wt.branch.as_deref(), Some("feat/adhoc"));
+
+        // Claimed by another session -> ignored
+        let mut claimed = HashSet::new();
+        claimed.insert(adhoc.clone());
+        assert!(detect_added_worktree(&before, &after, &repo_str, &claimed, &[]).is_none());
+
+        // Multiple new worktrees -> disambiguated via turn text
+        run_git(&["worktree", "add", "-b", "feat/other", &other.display().to_string()]);
+        let after_two = list_worktrees(&repo_str).await;
+        assert!(detect_added_worktree(&before, &after_two, &repo_str, &HashSet::new(), &[]).is_none());
+        let matched = detect_added_worktree(
+            &before,
+            &after_two,
+            &repo_str,
+            &HashSet::new(),
+            &["git worktree add -b feat/other ../other-session".to_string()],
+        )
+        .expect("should disambiguate via turn text");
+        assert_eq!(matched.branch.as_deref(), Some("feat/other"));
+
+        remove_isolated_worktree(&wt.path).await.unwrap();
+        remove_isolated_worktree(&matched.path).await.unwrap();
         let _ = fs::remove_dir_all(&tmp);
     }
 }

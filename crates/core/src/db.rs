@@ -606,6 +606,21 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_session_worktree(
+        &self,
+        session_id: &str,
+        worktree_path: &str,
+        worktree_branch: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE sessions SET worktree_path = ?2, worktree_branch = ?3, updated_at = ?4 WHERE session_id = ?1",
+            params![session_id, worktree_path, worktree_branch, now_ms],
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn clear_session_worktree(&self, session_id: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -2761,6 +2776,19 @@ mod tests {
         );
         assert_eq!(get("auto").title, "Login fixes");
         assert!(!store.rename_session("missing", "x", 5).unwrap());
+
+        assert!(
+            store
+                .set_session_worktree("auto", "/tmp/wt-adhoc", Some("feat/adhoc"), 6)
+                .unwrap()
+        );
+        let updated = get("auto");
+        assert_eq!(updated.worktree_path.as_deref(), Some("/tmp/wt-adhoc"));
+        assert_eq!(updated.worktree_branch.as_deref(), Some("feat/adhoc"));
+        store.clear_session_worktree("auto").unwrap();
+        let cleared = get("auto");
+        assert_eq!(cleared.worktree_path, None);
+        assert_eq!(cleared.worktree_branch, None);
     }
 
     #[test]
