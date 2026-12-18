@@ -1,4 +1,4 @@
-import type { AgentKind, SessionStatus, SessionUsage } from "../daemon/generated/protocol";
+import type { AgentAvailability, AgentKind, SessionStatus, SessionUsage } from "../daemon/generated/protocol";
 
 export type BadgeVariant = "default" | "secondary" | "success" | "warning" | "destructive" | "info";
 
@@ -167,6 +167,26 @@ export function repoGroupFromPrId(prId: string): { repo: string; number: string 
     return { repo: cleaned || left, number };
   }
   return { repo: prId, number: "" };
+}
+
+/** Canonical alphabetical order for all agents (matches both slug and display name). */
+export const AGENT_ORDER: readonly AgentKind[] = ["agy", "claude", "codex", "opencode"];
+
+export function compareAgents(a: AgentKind | string, b: AgentKind | string): number {
+  return agentDisplayName(a).localeCompare(agentDisplayName(b));
+}
+
+export function sortAgents<T>(items: readonly T[], agentOf: (item: T) => AgentKind | string): T[] {
+  return [...items].sort((a, b) => compareAgents(agentOf(a), agentOf(b)));
+}
+
+/** Agents reported by daemon status as unavailable or lacking ACP support. Empty before status loads. */
+export function disabledAgentsFromStatus(
+  available: readonly AgentAvailability[] | null | undefined,
+): Set<AgentKind> {
+  if (!available || available.length === 0) return new Set();
+  const ready = new Set(available.filter((a) => a.available && a.acp_supported).map((a) => a.agent));
+  return new Set(AGENT_ORDER.filter((agent) => !ready.has(agent)));
 }
 
 export function agentDisplayName(agent: AgentKind | string): string {

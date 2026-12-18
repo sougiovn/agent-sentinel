@@ -9,13 +9,13 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentKind, BotProfile } from "../../daemon/generated/protocol";
-import { agentShortName } from "../../lib/format";
+import { AGENT_ORDER, agentShortName } from "../../lib/format";
 import { botColorStyle } from "../../lib/mentions";
 import { BotsManagerContext, createBotsManagerController, type BotsManagerController } from "./controller";
 
 const AVATARS = ["🤖", "🏗️", "🦀", "🎨", "🔍", "⚡", "🛡️", "🧪", "📝", "🧠", "🚀", "🔧"];
 const COLORS = ["emerald", "sky", "amber", "violet", "rose", "cyan"];
-const AGENTS: AgentKind[] = ["agy", "opencode", "codex", "claude"];
+const AGENTS: AgentKind[] = [...AGENT_ORDER];
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);

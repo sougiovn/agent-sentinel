@@ -7,11 +7,11 @@ import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentKind, MyPr, NewWatchConfig, WatchPrResult } from "../../daemon/generated/protocol";
-import { agentDisplayName, errorMessage, folderName } from "../../lib/format";
+import { AGENT_ORDER, agentDisplayName, errorMessage, folderName, sortAgents } from "../../lib/format";
 import { filterMyPrs, watchRefs } from "./grouping";
 import { prHash } from "../../app/route-selection";
 
-const FALLBACK_AGENTS: AgentKind[] = ["claude", "codex", "opencode", "agy"];
+const FALLBACK_AGENTS: AgentKind[] = [...AGENT_ORDER];
 const NEW_SESSION = "";
 
 type Field = "model" | "effort" | "mode" | "startNow" | "includeExisting";
@@ -55,7 +55,7 @@ export function WatchPrOverlay(props: {
 
   const agents = createMemo<AgentKind[]>(() => {
     const list = (s.status?.available_agents ?? []).filter((a) => a.acp_supported).map((a) => a.agent);
-    return list.length > 0 ? list : FALLBACK_AGENTS;
+    return list.length > 0 ? sortAgents(list, (a) => a) : FALLBACK_AGENTS;
   });
   const sessions = createMemo(() =>
     s.sessions.filter((x) => x.runtime_kind !== "pty_tui" && x.status !== "exited"),
