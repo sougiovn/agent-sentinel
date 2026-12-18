@@ -1667,6 +1667,124 @@ describe("new session", () => {
     });
   });
 
+  test("preselects a saved preset matching the last used combination instead of repeating Last used", async () => {
+    const previous = session("s8", {
+      title: "Previous manual",
+      cwd: "/work/previous",
+      agent: "codex",
+      runtime_kind: "acp",
+      manual: true,
+      model: "gpt-5",
+      effort: "high",
+      mode: "auto",
+      created_at_ms: 200,
+    });
+    const created = session("s9", {
+      title: "Fresh",
+      cwd: "/work/new",
+      agent: "codex",
+      runtime_kind: "acp",
+      manual: true,
+      model: "gpt-5",
+      effort: "high",
+      mode: "auto",
+    });
+    mount({
+      sessions: [...SESSIONS, previous],
+      catalogs: [
+        agentCatalog("codex", { "gpt-5": ["minimal", "high"] }, { modes: [{ value: "auto", name: "Auto" }], default_mode: "auto" }),
+      ],
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/config") {
+          return {
+            sessionPresets: [
+              { id: "p1", name: "Codex High", agent: "codex", model: "gpt-5", effort: "high", mode: "auto" },
+              { id: "p2", name: "Codex Plan", agent: "codex", model: "gpt-5", effort: "high", mode: "plan" },
+            ],
+          };
+        }
+        if (req.method === "POST" && req.path === "/api/sessions") return created;
+        if (req.method === "GET" && req.path === `/api/sessions/${created.id}`) {
+          return { session: created, timeline: [], approvals: [], elicitations: [], queued_prompts: [] };
+        }
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const pill = await vi.waitFor(() => {
+      const el = $('[data-preset="p1"]', form);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect(pill.getAttribute("aria-pressed")).toBe("true"));
+    expect($('[data-preset="last"]', form)).toBeNull();
+    expect($('[data-preset="p2"]', form)!.getAttribute("aria-pressed")).toBe("false");
+    expect($("#new-session-model", form)).toBeNull();
+
+    typeInto($("#new-session-cwd", form) as HTMLInputElement, "/work/new");
+    button("Start ACP session").click();
+    await vi.waitFor(() => expect(sent("POST", "/api/sessions")).toHaveLength(1));
+    expect(sent("POST", "/api/sessions")[0]!.body).toMatchObject({
+      agent: "codex",
+      cwd: "/work/new",
+      model: "gpt-5",
+      effort: "high",
+      mode: "auto",
+      runtime_kind: "acp",
+    });
+  });
+
+  test("matches a preset's blank default fields against the last used session", async () => {
+    const previous = session("s8", {
+      title: "Previous manual",
+      cwd: "/work/previous",
+      agent: "codex",
+      runtime_kind: "acp",
+      manual: true,
+      model: "gpt-5",
+      effort: "high",
+      mode: "auto",
+      created_at_ms: 200,
+    });
+    mount({
+      sessions: [...SESSIONS, previous],
+      catalogs: [
+        agentCatalog("codex", { "gpt-5": ["minimal", "high"] }, { modes: [{ value: "auto", name: "Auto" }], default_mode: "auto" }),
+      ],
+      handle: (req) =>
+        req.method === "GET" && req.path === "/api/config"
+          ? {
+              sessionPresets: [
+                { id: "p1", name: "Codex", agent: "codex", model: "gpt-5", effort: "high", mode: "" },
+              ],
+            }
+          : undefined,
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s1"]')).not.toBeNull());
+    button("New", $("[data-session-list]")!).click();
+    const form = await vi.waitFor(() => {
+      const el = $("[data-new-session]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    const pill = await vi.waitFor(() => {
+      const el = $('[data-preset="p1"]', form);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect(pill.getAttribute("aria-pressed")).toBe("true"));
+    expect($('[data-preset="last"]', form)).toBeNull();
+    expect($("#new-session-model", form)).toBeNull();
+  });
+
   test("a saved preset starts its agent, model, effort and mode", async () => {
     const cfg = {
       sessionPresets: [

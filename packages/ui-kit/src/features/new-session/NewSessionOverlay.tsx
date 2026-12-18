@@ -9,7 +9,13 @@ import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import { isTerminalSummary } from "../../daemon/endpoints";
-import type { AgentAvailability, AgentKind, SessionPreset, SessionSummary } from "../../daemon/generated/protocol";
+import type {
+  AgentAvailability,
+  AgentKind,
+  SessionConfigChoice,
+  SessionPreset,
+  SessionSummary,
+} from "../../daemon/generated/protocol";
 import { upsertSession, upsertTerminal } from "../../daemon/state";
 import { catalogFor, effortChoices, findChoice } from "../../lib/agent-catalog";
 import { agentDisplayName, folderName, sortAgents } from "../../lib/format";
@@ -160,11 +166,17 @@ export function NewSessionOverlay() {
       : null;
   });
   const savedPresets = createMemo(() => presets().filter((p) => readyAgents().has(p.agent)));
+  /** The saved preset that describes the last-used combination, if any; it replaces Last used. */
+  const lastUsedPreset = createMemo(() => {
+    const last = lastUsed();
+    return last ? (savedPresets().find((p) => presetMatches(p, last)) ?? null) : null;
+  });
+  const lastUsedCard = createMemo(() => (lastUsedPreset() ? null : lastUsed()));
   const activePreset = createMemo(() => {
     const choice = startChoice();
     return choice.kind === "preset" ? (savedPresets().find((p) => p.id === choice.id) ?? null) : null;
   });
-  const selectedLast = createMemo(() => startChoice().kind === "last" && lastUsed() !== null);
+  const selectedLast = createMemo(() => startChoice().kind === "last" && lastUsedCard() !== null);
   const selectedPresetId = createMemo(() => activePreset()?.id ?? null);
   // The full agent/model/effort/mode form shows for Custom and whenever the chosen quick start is gone.
   const editingCustom = createMemo(() => {
@@ -175,7 +187,7 @@ export function NewSessionOverlay() {
     return true;
   });
   const showStartPills = createMemo(
-    () => mode() === "acp" && (lastUsed() !== null || savedPresets().length > 0),
+    () => mode() === "acp" && (lastUsedCard() !== null || savedPresets().length > 0),
   );
 
   function presetModelName(values: PresetValues): string {
@@ -203,6 +215,30 @@ export function NewSessionOverlay() {
       .join(" · ")
       .slice(0, MAX_PRESET_NAME);
   }
+  function valuesOfPreset(preset: SessionPreset): PresetValues {
+    return { agent: preset.agent, model: preset.model, effort: preset.effort, mode: preset.mode };
+  }
+  /** Whether `preset` starts the same combination as a session recorded in `values`. A blank
+   * preset field means the agent's configured or probed default, which the session records resolved. */
+  function presetMatches(preset: SessionPreset, values: PresetValues): boolean {
+    if (preset.agent !== values.agent) return false;
+    const catalog = catalogFor(s.agentCatalogs, preset.agent);
+    const defaults = agentDefaults()[preset.agent];
+    const canonical = (choices: SessionConfigChoice[], value: string) => {
+      if (!value) return "";
+      return (findChoice(choices, value)?.value ?? value).trim().toLowerCase();
+    };
+    const presetModel = agentPref(preset.model) ?? agentPref(defaults?.model ?? "") ?? catalog.default_model ?? "";
+    const sessionModel = agentPref(values.model) ?? "";
+    if (canonical(catalog.models, presetModel) !== canonical(catalog.models, sessionModel)) return false;
+    const effort = effortChoices(catalog, sessionModel || presetModel);
+    const presetEffort = agentPref(preset.effort) ?? agentPref(defaults?.effort ?? "") ?? catalog.default_effort ?? "";
+    const sessionEffort = agentPref(values.effort) ?? "";
+    if (canonical(effort, presetEffort) !== canonical(effort, sessionEffort)) return false;
+    const presetMode = agentPref(preset.mode) ?? catalog.default_mode ?? "";
+    const sessionMode = agentPref(values.mode) ?? "";
+    return canonical(catalog.modes, presetMode) === canonical(catalog.modes, sessionMode);
+  }
 
   /** Applying a preset must survive the config fetch that fills the form's defaults. */
   function applyValues(values: PresetValues) {
@@ -223,7 +259,7 @@ export function NewSessionOverlay() {
     setPresetName(null);
   }
   function choosePreset(preset: SessionPreset) {
-    applyValues({ agent: preset.agent, model: preset.model, effort: preset.effort, mode: preset.mode });
+    applyValues(valuesOfPreset(preset));
     setStartChoice({ kind: "preset", id: preset.id });
     setPresetName(null);
   }
@@ -305,7 +341,11 @@ export function NewSessionOverlay() {
     setPresetName(null);
     applyAgentDefaults(start);
     const last = lastUsed();
-    if (req.runtime !== "pty_tui" && last) {
+    const matched = lastUsedPreset();
+    if (req.runtime !== "pty_tui" && matched) {
+      applyValues(valuesOfPreset(matched));
+      setStartChoice({ kind: "preset", id: matched.id });
+    } else if (req.runtime !== "pty_tui" && last) {
       applyValues(last);
       setStartChoice({ kind: "last" });
     } else {
@@ -314,11 +354,20 @@ export function NewSessionOverlay() {
     void loadDefaults();
   });
 
-  // The session and room lists can land after the dialog opens; keep the last-used values in
-  // sync so the card always starts what it shows.
-  createEffect(lastUsed, (values) => {
-    if (startChoice().kind !== "last" || !values) return;
-    applyValues(values);
+  // The session, room and config lists can land after the dialog opens; keep the last-used
+  // selection in sync, switching to the saved preset when one matches so Last used isn't repeated.
+  const lastUsedStart = createMemo(() => {
+    const values = lastUsed();
+    return values ? { values, preset: lastUsedPreset() } : null;
+  });
+  createEffect(lastUsedStart, (src) => {
+    if (!src || startChoice().kind !== "last") return;
+    if (src.preset) {
+      applyValues(valuesOfPreset(src.preset));
+      setStartChoice({ kind: "preset", id: src.preset.id });
+    } else {
+      applyValues(src.values);
+    }
   });
 
   function reset() {
@@ -496,7 +545,7 @@ export function NewSessionOverlay() {
           <div>
             <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Start from</label>
             <div data-start-presets="" class="flex flex-col gap-1.5">
-              <Show when={lastUsed()} keyed>
+              <Show when={lastUsedCard()} keyed>
                 {(values) => (
                   <button
                     type="button"
