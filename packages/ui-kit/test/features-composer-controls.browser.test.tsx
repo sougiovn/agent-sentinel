@@ -8,6 +8,7 @@ import type { FeatureSlots } from "../src/features/context";
 import { LeashFeatures } from "../src/features/LeashFeatures";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
 import { nextMode } from "../src/lib/agent-modes";
+import { COMPOSER_DRAFTS_STORAGE_KEY, clearAllInMemoryDraftAttachments } from "../src/lib/composer-drafts";
 import { FakeWebSocket, fakeConnection, fakePlatform, type FakeRequest } from "./fake-daemon";
 import { session } from "./fixtures";
 
@@ -159,6 +160,8 @@ async function pick(kind: string, value: string, query?: string) {
 }
 
 beforeEach(() => {
+  localStorage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+  clearAllInMemoryDraftAttachments();
   FakeWebSocket.instances = [];
   vi.stubGlobal("WebSocket", FakeWebSocket);
   container = document.createElement("div");
@@ -171,6 +174,8 @@ afterEach(() => {
   dispose = undefined;
   container.remove();
   vi.unstubAllGlobals();
+  localStorage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+  clearAllInMemoryDraftAttachments();
   history.replaceState(null, "", location.pathname + location.search);
 });
 
@@ -186,9 +191,13 @@ test("the agent's modes cycle in order and never into bypassPermissions", () => 
 });
 
 describe("composer controls", () => {
-  test("the expanded composer shows mode, model and effort; the header no longer does", async () => {
+  test("the composer shows mode, model and effort without context info; desktop shows them even when empty", async () => {
     mount();
-    await openControls();
+    if (wide) {
+      await promptBox();
+    } else {
+      await openControls();
+    }
     await vi.waitFor(() => expect(control("mode")).not.toBeNull());
     expect(controlValue("mode")).toBe("default");
     expect(controlValue("model")).toBe("opus");
@@ -208,11 +217,7 @@ describe("composer controls", () => {
     }
     expect($("[data-header-model]")).toBeNull();
     expect($('header [role="group"][aria-label="Permission mode"]')).toBeNull();
-    if (wide) {
-      expect($("[data-composer-context]")?.textContent).toBe("42% ctx");
-    } else {
-      expect($("[data-composer-context]")).toBeNull();
-    }
+    expect($("[data-composer-context]")).toBeNull();
   });
 
   test("clicking the mode chip and Shift+Tab in the prompt box cycle the agent's modes", async () => {
@@ -278,11 +283,24 @@ describe("composer controls", () => {
     }
   });
 
-  test("the empty composer is one row with the attach button beside the placeholder", async () => {
+  test("on narrow screens the empty composer is one row; on desktop it stays expanded", async () => {
     mount();
     const box = await promptBox();
     box.focus();
     flush();
+    if (wide) {
+      expect($("[data-composer-controls]")).not.toBeNull();
+      const surface = $("[data-composer-surface]")!;
+      const plus = $('[aria-label="Attach image or text file"]')!;
+      const action = $('[aria-label="Queue prompt"], [aria-label="Send prompt"], [aria-label="Stop current turn"]')!;
+      expect(getComputedStyle(surface).borderTopLeftRadius).toBe("10px");
+      expect(parseFloat(getComputedStyle(plus).borderTopLeftRadius)).toBeGreaterThan(100);
+      expect(parseFloat(getComputedStyle(action).borderTopLeftRadius)).toBeGreaterThan(100);
+      box.blur();
+      flush();
+      expect($("[data-composer-controls]")).not.toBeNull();
+      return;
+    }
     expect($("[data-composer-controls]")).toBeNull();
     const surface = $("[data-composer-surface]")!;
     const plus = $('[aria-label="Attach image or text file"]')!;
@@ -345,7 +363,6 @@ describe("composer controls", () => {
     const panel = $('[data-segment-panel="chat"]', content)!;
     const scroll = panel.querySelector(".scroll-touch") as HTMLElement;
     const fade = $("[data-header-fade]", content)!;
-    const pill = $("[data-session-title-trigger]", chat)!;
 
     const headerHeight = await vi.waitFor(() => {
       const h = parseFloat(getComputedStyle(content).getPropertyValue("--chat-header-height"));
@@ -355,7 +372,6 @@ describe("composer controls", () => {
 
     const chatRect = chat.getBoundingClientRect();
     const headerRect = header.getBoundingClientRect();
-    const pillRect = pill.getBoundingClientRect();
     const scrollRect = scroll.getBoundingClientRect();
 
     // No solid bar: a transparent overlay with round, floating controls.
@@ -363,10 +379,7 @@ describe("composer controls", () => {
     expect(getComputedStyle(header).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(header).borderBottomWidth).toBe("0px");
     expect(Math.abs(headerRect.height - headerHeight)).toBeLessThan(1);
-    expect(parseFloat(getComputedStyle(pill).borderTopLeftRadius)).toBeGreaterThan(pillRect.height / 2 - 1);
 
-    // The title pill is centred, and the timeline starts below it while filling the panel.
-    expect(Math.abs((pillRect.left + pillRect.right) / 2 - (chatRect.left + chatRect.right) / 2)).toBeLessThan(2);
     expect(scrollRect.top).toBeCloseTo(chatRect.top, 0);
     expect(parseFloat(getComputedStyle(scroll).paddingTop)).toBeGreaterThan(headerHeight);
 
@@ -378,18 +391,34 @@ describe("composer controls", () => {
     expect(getComputedStyle(header).zIndex).toBe("20");
     expect(getComputedStyle($("[data-header-fade]", content)!).pointerEvents).toBe("none");
 
-    // The floating controls stay tappable even though the header passes scrolls through,
-    // and the side buttons take the pill's height.
+    // The floating actions trigger stays tappable on both viewports.
     const drawer = $("[data-session-drawer-trigger='true']", chat)!;
     const d = drawer.getBoundingClientRect();
-    expect(Math.abs(d.height - pillRect.height)).toBeLessThan(1);
     expect(Math.abs(d.width - d.height)).toBeLessThan(1);
     expect(drawer.contains(document.elementFromPoint((d.left + d.right) / 2, (d.top + d.bottom) / 2))).toBe(true);
-    const back = $('[aria-label="Back to sessions"]', chat);
-    if (back) {
-      const b = back.getBoundingClientRect();
-      expect(Math.abs(b.height - pillRect.height)).toBeLessThan(1);
-      expect(Math.abs(b.width - b.height)).toBeLessThan(1);
+
+    if (wide) {
+      // Desktop removes both the floating center title pill and the floating Chat/Diff/Term pill.
+      expect($("[data-session-title-trigger]", chat)).toBeNull();
+      expect($("[data-segment-tab]", chat)).toBeNull();
+      // Opening the right rail exposes both Workspace navigation and session metadata.
+      drawer.click();
+      flush();
+      await vi.waitFor(() => expect($("[data-session-actions-drawer='true']")).not.toBeNull());
+      expect($('[data-drawer-action="diff"]')).not.toBeNull();
+      expect($("[data-session-metadata-sheet='true']")).not.toBeNull();
+    } else {
+      const pill = $("[data-session-title-trigger]", chat)!;
+      const pillRect = pill.getBoundingClientRect();
+      expect(parseFloat(getComputedStyle(pill).borderTopLeftRadius)).toBeGreaterThan(pillRect.height / 2 - 1);
+      expect(Math.abs((pillRect.left + pillRect.right) / 2 - (chatRect.left + chatRect.right) / 2)).toBeLessThan(2);
+      expect(Math.abs(d.height - pillRect.height)).toBeLessThan(1);
+      const back = $('[aria-label="Back to sessions"]', chat);
+      if (back) {
+        const b = back.getBoundingClientRect();
+        expect(Math.abs(b.height - pillRect.height)).toBeLessThan(1);
+        expect(Math.abs(b.width - b.height)).toBeLessThan(1);
+      }
     }
   });
 
@@ -450,7 +479,8 @@ describe("composer controls", () => {
     expect(control("effort")).toBeNull();
   });
 
-  test("the controls appear only once there is a draft", async () => {
+  test("on narrow screens the controls appear only once there is a draft", async () => {
+    if (wide) return;
     mount();
     const box = await promptBox();
     box.focus();

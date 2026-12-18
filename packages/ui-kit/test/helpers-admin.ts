@@ -6,6 +6,7 @@ import type { FeatureSlots } from "../src/features/context";
 import { LeashFeatures } from "../src/features/LeashFeatures";
 import type { Platform } from "../src/platform";
 import { createDaemonConnection } from "../src/daemon/connection";
+import { COMPOSER_DRAFTS_STORAGE_KEY, clearAllInMemoryDraftAttachments } from "../src/lib/composer-drafts";
 import { FakeWebSocket, fakeDaemonFetch, fakePlatform, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
 
 // Each suite runs once per viewport instance in vitest.config.ts.
@@ -95,6 +96,8 @@ export function mountAdmin(ui: () => JSX.Element, options: AdminMountOptions = {
 /** Installs the fake WebSocket and a container per test, and cleans both up. */
 export function useAdminTestEnv(): void {
   beforeEach(() => {
+    localStorage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+    clearAllInMemoryDraftAttachments();
     FakeWebSocket.instances = [];
     vi.stubGlobal("WebSocket", FakeWebSocket);
     container = document.createElement("div");
@@ -107,6 +110,8 @@ export function useAdminTestEnv(): void {
     container?.remove();
     container = undefined;
     vi.unstubAllGlobals();
+    localStorage.removeItem(COMPOSER_DRAFTS_STORAGE_KEY);
+    clearAllInMemoryDraftAttachments();
     history.replaceState(null, "", location.pathname + location.search);
   });
 }

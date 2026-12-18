@@ -16,6 +16,7 @@ import type {
 import { approvalsShellView } from "../src/features/approvals/Approvals";
 import type { FeatureSlots } from "../src/features/context";
 import { LeashFeatures } from "../src/features/LeashFeatures";
+import { HeaderBreadcrumb } from "../src/features/HeaderBreadcrumb";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
 import { isApplePlatform } from "../src/lib/device";
 import type { Platform } from "../src/platform";
@@ -33,7 +34,7 @@ const slots: FeatureSlots = {
 
 function TestShell() {
   const views = [sessionsShellView(), approvalsShellView()];
-  return <LeashShell views={views} />;
+  return <LeashShell views={views} headerLeft={wide ? <HeaderBreadcrumb views={views} /> : undefined} />;
 }
 
 let container: HTMLDivElement;
@@ -136,6 +137,7 @@ function dirListing(path: string, names: Array<[string, boolean?]>, extra: Parti
 }
 
 beforeEach(() => {
+  localStorage.clear();
   FakeWebSocket.instances = [];
   vi.stubGlobal("WebSocket", FakeWebSocket);
   container = document.createElement("div");
@@ -147,6 +149,7 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   container.remove();
+  localStorage.clear();
   vi.unstubAllGlobals();
   history.replaceState(null, "", location.pathname + location.search);
 });
@@ -235,7 +238,10 @@ describe("sessions", () => {
     const ws = await openStream();
     await chatFor("s3");
     // The chat re-renders on updates, so look it up each time.
-    const header = () => $('[data-session-chat="s3"] h1')?.textContent;
+    const header = () =>
+      wide
+        ? $("[data-breadcrumb-session-name]")?.textContent
+        : $('[data-session-chat="s3"] h1')?.textContent;
     // The agent names its session after the first prompt (ACP session_info_update). Sent until it
     // lands, since the chat's own load can still overwrite it with the stored title.
     const named = session("s3", { title: "Fix flaky login test", title_source: "agent", cwd: "/work/beta", agent: "claude" });
@@ -244,17 +250,31 @@ describe("sessions", () => {
       expect(header()).toBe("Fix flaky login test");
     });
 
-    tap($('[data-session-chat="s3"] [data-session-title-trigger]')!);
-    const sheet = await vi.waitFor(() => {
-      const el = $("[data-session-metadata-sheet]");
-      expect(el).not.toBeNull();
-      return el!;
-    });
-    const input = $("#session-title-s3", sheet) as HTMLInputElement;
-    expect(input.value).toBe("Fix flaky login test");
-    expect(buttons("Rename", sheet)).toHaveLength(0);
-    typeInto(input, "  Beta fixes ");
-    button("Rename", sheet).click();
+    if (wide) {
+      $("[data-breadcrumb-session-name]")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      flush();
+      const input = (await vi.waitFor(() => {
+        const el = $("[data-breadcrumb-title-input]") as HTMLInputElement | null;
+        expect(el).not.toBeNull();
+        return el!;
+      })) as HTMLInputElement;
+      expect(input.value).toBe("Fix flaky login test");
+      typeInto(input, "  Beta fixes ");
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      flush();
+    } else {
+      tap($('[data-session-chat="s3"] [data-session-title-trigger]')!);
+      const sheet = await vi.waitFor(() => {
+        const el = $("[data-session-metadata-sheet]");
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      const input = $("#session-title-s3", sheet) as HTMLInputElement;
+      expect(input.value).toBe("Fix flaky login test");
+      expect(buttons("Rename", sheet)).toHaveLength(0);
+      typeInto(input, "  Beta fixes ");
+      button("Rename", sheet).click();
+    }
     await vi.waitFor(() => expect(sent("PATCH", "/api/sessions/s3")).toHaveLength(1));
     expect(sent("PATCH", "/api/sessions/s3")[0]!.body).toEqual({ title: "Beta fixes" });
     await vi.waitFor(() => expect(header()).toBe("Beta fixes"));
@@ -380,7 +400,7 @@ describe("chat", () => {
           : undefined,
     });
     const chat = await chatFor("s1");
-    expect($("[data-composer-surface]", chat)?.className).toContain("rounded-[28px]");
+    expect($("[data-composer-surface]", chat)?.className).toContain(wide ? "rounded-[10px]" : "rounded-[28px]");
     expect($('button[aria-label="Attach image or text file"] [data-phosphor-icon="plus"]', chat)).not.toBeNull();
 
     const input = $('input[type="file"][data-attach-input]', chat) as HTMLInputElement;
@@ -1357,7 +1377,13 @@ describe("todo strip", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect($("[data-toast]")).toBeNull();
 
-    tap($('[data-segment-tab="diff"]', chat)!);
+    tap($('[data-session-drawer-trigger="true"]', chat)!);
+    const diffBtn = await vi.waitFor(() => {
+      const el = $('[data-drawer-action="diff"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    tap(diffBtn);
     notify();
     await vi.waitFor(() => expect($("[data-toast]")?.textContent).toContain("Tasks done"));
   });
