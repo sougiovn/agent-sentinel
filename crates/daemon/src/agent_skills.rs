@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sentinel_protocol::{AgentCommandInfo, AgentCommandKind, AgentKind, SessionSummary};
+use leash_protocol::{AgentCommandInfo, AgentCommandKind, AgentKind, SessionSummary};
 use serde::Deserialize;
 
 /// OpenCode scans skill sources this deep (directories below the source root).
@@ -66,7 +66,7 @@ pub fn apply_skill_metadata(summary: &mut SessionSummary) {
 /// Skills OpenCode loads globally, in its precedence order (later sources win).
 ///
 /// OpenCode's ACP adapter does not list these as commands yet. They are ordinary commands to
-/// OpenCode, so Sentinel adds them to the advertised list for OpenCode sessions only.
+/// OpenCode, so Leash adds them to the advertised list for OpenCode sessions only.
 pub fn global_skill_catalog() -> SkillCatalog {
     let mut opencode_roots = Vec::new();
     let mut known_roots = Vec::new();
@@ -267,7 +267,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
-            "sentinel-agent-skills-{name}-{}",
+            "leash-agent-skills-{name}-{}",
             uuid::Uuid::new_v4()
         ));
         fs::create_dir_all(&dir).unwrap();

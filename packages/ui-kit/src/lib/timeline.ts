@@ -1,16 +1,16 @@
 import type { PromptImage, PromptSource, TimelineItem } from "../daemon/generated/protocol";
 
-const SENTINEL_PROMPT_LABELS: Record<Exclude<PromptSource, "user">, string> = {
+const LEASH_PROMPT_LABELS: Record<Exclude<PromptSource, "user">, string> = {
   pr_handoff: "PR handoff",
   pr_fix: "PR fix",
   routine: "Routine",
   room: "Room",
 };
 
-/** Why Sentinel wrote a prompt, or `null` when the user did (prompts from before sources were recorded included). */
-export function sentinelPromptLabel(source: PromptSource | null | undefined): string | null {
+/** Why Leash wrote a prompt, or `null` when the user did (prompts from before sources were recorded included). */
+export function leashPromptLabel(source: PromptSource | null | undefined): string | null {
   if (!source || source === "user") return null;
-  return SENTINEL_PROMPT_LABELS[source] ?? "Sentinel";
+  return LEASH_PROMPT_LABELS[source] ?? "Leash";
 }
 
 export type ActivityStepItem = Extract<

@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use ghostty_vt::fmt::{Format, Formatter, FormatterOptions};
 use ghostty_vt::terminal::{Event as VtEvent, Options as VtOptions, Terminal as VtTerminal};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use sentinel_protocol::{CreateTerminalRequest, DaemonEvent, TerminalSummary};
+use leash_protocol::{CreateTerminalRequest, DaemonEvent, TerminalSummary};
 use tokio::sync::{RwLock, broadcast, mpsc, oneshot};
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -89,9 +89,9 @@ impl TerminalBackend for EmbeddedGhosttyBackend {
         cmd.cwd(&req.cwd);
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        cmd.env("SENTINEL_TERMINAL_ID", &id);
+        cmd.env("LEASH_TERMINAL_ID", &id);
         if let Some(ref sid) = req.session_id {
-            cmd.env("SENTINEL_SESSION_ID", sid);
+            cmd.env("LEASH_SESSION_ID", sid);
         }
 
         let mut child = pair

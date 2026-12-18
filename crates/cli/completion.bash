@@ -1,15 +1,15 @@
-# bash completion for sentinel
+# bash completion for leash
 # Install with:
-#   sentinel completion bash > ~/.local/share/bash-completion/completions/sentinel
+#   leash completion bash > ~/.local/share/bash-completion/completions/leash
 # or load it in the current shell with:
-#   source <(sentinel completion bash)
-_sentinel_complete() {
+#   source <(leash completion bash)
+_leash_complete() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
     local cmd="${COMP_WORDS[1]}"
     COMPREPLY=()
 
     if ((COMP_CWORD == 1)); then
-        COMPREPLY=($(compgen -W "start stop restart status reload watch unwatch list check comments draft routines repos agents mux remotes diff skill completion hook --host --token --sentinel-home" -- "$cur"))
+        COMPREPLY=($(compgen -W "start stop restart status reload watch unwatch list check comments draft routines repos agents mux remotes diff skill completion hook --host --token --leash-home" -- "$cur"))
         return
     fi
 
@@ -25,4 +25,4 @@ _sentinel_complete() {
     esac
 }
 
-complete -F _sentinel_complete sentinel
+complete -F _leash_complete leash

@@ -153,12 +153,12 @@ export function TerminalView(props: TerminalViewProps) {
   );
 
   return (
-    <div data-terminal-view={props.terminalId} data-conn={conn()} class="relative flex h-full min-h-0 w-full flex-col bg-[#0c0d10]">
+    <div data-terminal-view={props.terminalId} data-conn={conn()} class="relative flex h-full min-h-0 w-full flex-col bg-[var(--surface-terminal)]">
       <Show when={props.statusBar !== false}>
         <div class="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 bg-card/85 px-3 py-1 text-[11px] text-muted-foreground">
           <span class="truncate font-mono">pty · {props.terminalId.slice(0, 8)}</span>
           <div class="flex shrink-0 items-center gap-2">
-            <span class={conn() === "live" ? "text-emerald-400" : conn() === "connecting" ? "text-amber-400" : "text-red-400"}>{conn()}</span>
+            <span class={conn() === "live" ? "text-status-running" : conn() === "connecting" ? "text-status-waiting" : "text-status-error"}>{conn()}</span>
             <Show when={conn() === "closed"}>
               <button
                 type="button"
@@ -173,9 +173,9 @@ export function TerminalView(props: TerminalViewProps) {
         </div>
       </Show>
       <Show when={error()}>
-        {(msg) => <div class="shrink-0 border-b border-red-500/30 bg-red-500/10 px-3 py-1 text-xs text-red-300">{msg()}</div>}
+        {(msg) => <div class="shrink-0 border-b border-status-error/35 bg-status-error/10 px-3 py-1 text-xs text-status-error">{msg()}</div>}
       </Show>
-      <div ref={hostEl} data-terminal-host="" onClick={() => term?.focus()} class="sentinel-term-host min-h-0 flex-1 p-1.5" />
+      <div ref={hostEl} data-terminal-host="" onClick={() => term?.focus()} class="leash-term-host min-h-0 flex-1 p-1.5" />
       <Show when={showExtraKeys()}>
         <div data-terminal-keys="" class="safe-bottom-composer flex shrink-0 items-center gap-1.5 border-t border-border bg-card px-2 pt-1.5">
           <For each={TERMINAL_EXTRA_KEYS}>

@@ -102,7 +102,7 @@ export function createTerminalDrawerController(): TerminalDrawerController {
 
 export const TerminalDrawerContext = createContext<TerminalDrawerController>();
 
-/** Goes inside `SentinelProviders`, above the shell, so header actions and the drawer share it. */
+/** Goes inside `LeashProviders`, above the shell, so header actions and the drawer share it. */
 export function TerminalDrawerProvider(props: { children?: JSX.Element }) {
   const controller = createTerminalDrawerController();
   return <TerminalDrawerContext value={controller}>{props.children}</TerminalDrawerContext>;

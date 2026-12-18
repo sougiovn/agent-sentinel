@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { createComponent, render, type JSX } from "@solidjs/web";
 import { flush } from "solid-js";
-import { SentinelProviders } from "../src/app/SentinelApp";
+import { LeashProviders } from "../src/app/LeashApp";
 import type { FeatureSlots } from "../src/features/context";
-import { SentinelFeatures } from "../src/features/SentinelFeatures";
+import { LeashFeatures } from "../src/features/LeashFeatures";
 import type { Platform } from "../src/platform";
 import { createDaemonConnection } from "../src/daemon/connection";
 import { FakeWebSocket, fakeDaemonFetch, fakePlatform, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
@@ -75,11 +75,11 @@ export function mountAdmin(ui: () => JSX.Element, options: AdminMountOptions = {
   const slots: FeatureSlots = { ...baseSlots, ...options.slots };
   dispose = render(
     () =>
-      createComponent(SentinelProviders, {
+      createComponent(LeashProviders, {
         platform,
         connection,
         get children() {
-          return createComponent(SentinelFeatures, {
+          return createComponent(LeashFeatures, {
             slots,
             get children() {
               return ui();

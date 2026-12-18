@@ -93,13 +93,13 @@ describe("markdown inline link parsing", () => {
 
   test("parses file:// links and relative file links cleanly without raw markdown", () => {
     const tokens = parseInline(
-      "Edited [SessionChatView.tsx](file:///home/user/repos/agent-sentinel/apps/pwa-ui/src/components/SessionChatView.tsx#L10-L25) and [`README.md`](./README.md).",
+      "Edited [SessionChatView.tsx](file:///home/user/repos/leash/apps/pwa-ui/src/components/SessionChatView.tsx#L10-L25) and [`README.md`](./README.md).",
     );
     const fileLinks = findTokens(tokens, (t) => t.type === "file_link");
     expect(fileLinks).toHaveLength(2);
     expect(fileLinks[0]).toMatchObject({
       type: "file_link",
-      path: "/home/user/repos/agent-sentinel/apps/pwa-ui/src/components/SessionChatView.tsx",
+      path: "/home/user/repos/leash/apps/pwa-ui/src/components/SessionChatView.tsx",
       lineRef: "10-25",
       children: [{ type: "text", text: "SessionChatView.tsx" }],
     });

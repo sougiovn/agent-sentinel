@@ -1,9 +1,9 @@
 # Routines Guide
 
-Sentinel automates recurring work and external stimuli with **routines** under `$SENTINEL_HOME/routines/<id>/` (default `~/.config/sentinel/routines/`). Each routine can be:
+Leash automates recurring work and external stimuli with **routines** under `$LEASH_HOME/routines/<id>/` (default `~/.config/leash/routines/`). Each routine can be:
 
 - **Markdown (`ROUTINE.md`)**: YAML frontmatter with a cron `schedule` plus instructions for an agent session.
-- **Scripted Bun app (`routine.toml` + `routine.ts` or `routine.js`)**: a full [Bun](https://bun.sh) TypeScript/JavaScript app with optional `package.json`, npm/Git packages, and local helper modules — running on a cron schedule, a polling interval, or in reaction to Sentinel and custom routine events.
+- **Scripted Bun app (`routine.toml` + `routine.ts` or `routine.js`)**: a full [Bun](https://bun.sh) TypeScript/JavaScript app with optional `package.json`, npm/Git packages, and local helper modules — running on a cron schedule, a polling interval, or in reaction to Leash and custom routine events.
 
 ---
 
@@ -15,20 +15,20 @@ Scripted routines run in **Bun** (`routines.bunCommand` in `config.json`, defaul
 - Use standard ESM exports (`export async function onRun(ctx)`, `export async function onEvent(event, ctx)`) and full Bun/Node/Web APIs (`fetch`, `Bun.spawn`, `Bun.$`, `process.env`, `node:fs`, etc.).
 - **npm & shared team packages:** each routine directory can have its own `package.json`. Install dependencies from npm, a Git repo, or a local path just like any Bun app:
   ```sh
-  cd ~/.config/sentinel/routines/oncall-incident-io
-  bun add zod github:my-org/sentinel-incident-io-helper
-  # or install dependencies for one or all routines via Sentinel:
-  sentinel routines install oncall-incident-io
-  sentinel routines install
+  cd ~/.config/leash/routines/oncall-incident-io
+  bun add zod github:my-org/leash-incident-io-helper
+  # or install dependencies for one or all routines via Leash:
+  leash routines install oncall-incident-io
+  leash routines install
   ```
-  If a routine has a `package.json` without `node_modules`, Sentinel also runs `bun install` automatically before executing or checking it.
-- **Editor types:** the daemon materializes ambient TypeScript definitions at `$SENTINEL_HOME/.runtime/sentinel.d.ts` (covering `ctx` and `sentinel`).
+  If a routine has a `package.json` without `node_modules`, Leash also runs `bun install` automatically before executing or checking it.
+- **Editor types:** the daemon materializes ambient TypeScript definitions at `$LEASH_HOME/.runtime/leash.d.ts` (covering `ctx` and `leash`).
 
 ---
 
 ## Routine formats
 
-Each routine lives in a lower kebab-case directory under `$SENTINEL_HOME/routines/<id>/`. Hidden directories are ignored, and the directory is rescanned automatically on every tick and list request.
+Each routine lives in a lower kebab-case directory under `$LEASH_HOME/routines/<id>/`. Hidden directories are ignored, and the directory is rescanned automatically on every tick and list request.
 
 ### 1. Markdown routine (`ROUTINE.md`)
 
@@ -49,7 +49,7 @@ List the PRs where my review is requested and summarise each one.
 
 ### 2. Scripted routine (`routine.toml` + `routine.ts` or `routine.js`)
 
-Best when you want to poll an API or CLI, use npm packages, deduplicate state, decide whether to open an agent session, track items in Sentinel's UI, or react to Sentinel / routine events.
+Best when you want to poll an API or CLI, use npm packages, deduplicate state, decide whether to open an agent session, track items in Leash's UI, or react to Leash / routine events.
 
 #### `routine.toml` reference
 
@@ -61,12 +61,12 @@ enabled = true
 # Triggers (set one or more, or omit all for a manual-only routine)
 interval_sec = 60                     # polling interval in seconds (minimum 10)
 # schedule = "*/5 * * * *"            # 5-field local-time cron (or @hourly, @daily, ...)
-events = ["pr.merged"]                # Sentinel or custom routine events that invoke onEvent()
+events = ["pr.merged"]                # Leash or custom routine events that invoke onEvent()
 
 timeout_sec = 60                      # hard execution timeout in seconds (default: 60, minimum: 1)
 cwd = "~/work"                        # default working directory for created sessions
 
-# Events this routine is allowed to emit via sentinel.emit(name, payload)
+# Events this routine is allowed to emit via leash.emit(name, payload)
 [emits]
 "incident.detected" = { description = "Emitted when a new incident is found" }
 "incident.resolved" = "Emitted when an active incident closes"
@@ -81,7 +81,7 @@ minSeverity = "minor"
 
 #### `routine.ts` / `routine.js` hooks
 
-- Export `export async function onRun(ctx)` for scheduled (`schedule`), polling (`interval_sec`), and manual (`sentinel routines run <id>`) runs.
+- Export `export async function onRun(ctx)` for scheduled (`schedule`), polling (`interval_sec`), and manual (`leash routines run <id>`) runs.
 - Export `export async function onEvent(event, ctx)` for events listed in `events = [...]`.
 - `console.log`, `console.warn`, and `console.error` output is captured per run and shown in the UI and CLI.
 
@@ -95,16 +95,16 @@ This self-contained example polls labelled Jira tickets via the Atlassian CLI (`
    ```sh
    acli jira auth login
    ```
-2. Create `~/.config/sentinel/routines/jira-tickets/` with the three files below (`routine.toml`, `jira.ts`, and `routine.ts`). If you want to share `jira.ts` across routines or with your team, put it in a Git repo and add it to `package.json` with `bun add github:<org>/<repo>`.
+2. Create `~/.config/leash/routines/jira-tickets/` with the three files below (`routine.toml`, `jira.ts`, and `routine.ts`). If you want to share `jira.ts` across routines or with your team, put it in a Git repo and add it to `package.json` with `bun add github:<org>/<repo>`.
 3. Validate and test it:
    ```sh
-   sentinel routines check
-   sentinel routines run jira-tickets
+   leash routines check
+   leash routines run jira-tickets
    ```
 
-> **Upgrading from an older Sentinel version:** database migration 19 copies any legacy rows from the old `tickets` table into `routine_items` under the routine ID `jira-tickets`, so naming your routine `jira-tickets` preserves previously tracked tickets and avoids re-picking them.
+> **Upgrading from an older Leash version:** database migration 19 copies any legacy rows from the old `tickets` table into `routine_items` under the routine ID `jira-tickets`, so naming your routine `jira-tickets` preserves previously tracked tickets and avoids re-picking them.
 
-### `$SENTINEL_HOME/routines/jira-tickets/routine.toml`
+### `$LEASH_HOME/routines/jira-tickets/routine.toml`
 
 ```toml
 name = "Jira Tickets"
@@ -121,7 +121,7 @@ events = ["pr.watched", "pr.merged", "pr.closed"]
 
 [config]
 command = "acli"
-label = "sentinel"
+label = "leash"
 statuses = ["To Do", "In Progress"]
 agent = "claude"
 model = "default"
@@ -133,7 +133,7 @@ reviewStatus = "In Review"
 mergedStatus = "Done"
 closedStatus = "In Progress"
 finalStatuses = ["Done", "CANCELED"]
-promptTemplate = """Sentinel started this session to work on the Jira ticket {{key}}: {{summary}}
+promptTemplate = """Leash started this session to work on the Jira ticket {{key}}: {{summary}}
 {{url}}
 
 Ticket description:
@@ -150,7 +150,7 @@ Rules:
 - Never reply to, react to, or resolve comments written by humans."""
 ```
 
-### `$SENTINEL_HOME/routines/jira-tickets/jira.ts`
+### `$LEASH_HOME/routines/jira-tickets/jira.ts`
 
 ```ts
 export interface JiraTicket {
@@ -302,7 +302,7 @@ export async function transition(key: string, status: string, opts?: JiraOpts) {
 }
 ```
 
-### `$SENTINEL_HOME/routines/jira-tickets/routine.ts`
+### `$LEASH_HOME/routines/jira-tickets/routine.ts`
 
 ```ts
 import * as jira from "./jira.ts";
@@ -324,7 +324,7 @@ function renderPrompt(cfg: Record<string, any>, ticket: jira.JiraTicket, cwd: st
   } else {
     modeInstructions =
       `- Implement the ticket on a new branch, commit, push, and open a pull request that links the ticket.\n` +
-      `- Then hand the PR to Sentinel from this session: \`sentinel watch <pr-url> --session ${sessionId}\`. Sentinel moves the ticket to review and will resume this session with review comments and failing checks. Don't change the ticket's status yourself.`;
+      `- Then hand the PR to Leash from this session: \`leash watch <pr-url> --session ${sessionId}\`. Leash moves the ticket to review and will resume this session with review comments and failing checks. Don't change the ticket's status yourself.`;
   }
 
   const desc =
@@ -354,7 +354,7 @@ function pref(val: unknown): string | null {
 export async function onRun(ctx: any) {
   const cfg = ctx.config || {};
   const jiraOpts = cfg.command ? { command: cfg.command } : undefined;
-  const label = cfg.label || "sentinel";
+  const label = cfg.label || "leash";
   const statuses =
     Array.isArray(cfg.statuses) && cfg.statuses.length > 0 ? cfg.statuses : ["To Do", "In Progress"];
   const cwd = ctx.routine.cwd || cfg.cwd || "~/work";
@@ -372,7 +372,7 @@ export async function onRun(ctx: any) {
     if (existing) continue;
 
     try {
-      const session = await sentinel.sessions.create({
+      const session = await leash.sessions.create({
         agent: cfg.agent || "claude",
         cwd,
         title: `${ticket.key}: ${ticket.summary}`,
@@ -391,7 +391,7 @@ export async function onRun(ctx: any) {
       });
 
       const prompt = renderPrompt(cfg, ticket, session.cwd, session.id);
-      await sentinel.sessions.sendPrompt(session.id, prompt);
+      await leash.sessions.sendPrompt(session.id, prompt);
 
       const transitionTo = cfg.transitionTo || "";
       if (transitionTo && ticket.status.toLowerCase() !== transitionTo.toLowerCase()) {
@@ -405,7 +405,7 @@ export async function onRun(ctx: any) {
         await ctx.items.setStatus(ticket.key, "started", null);
       }
 
-      await sentinel.notify({
+      await leash.notify({
         event: "routineNotification",
         title: `Jira: ${ticket.key}`,
         body: ticket.summary || ticket.key,
@@ -413,7 +413,7 @@ export async function onRun(ctx: any) {
         link: `session/${encodeURIComponent(session.id)}`,
       });
 
-      await sentinel.emit("ticket.picked", {
+      await leash.emit("ticket.picked", {
         key: ticket.key,
         summary: ticket.summary,
         url: ticket.url,
@@ -453,9 +453,9 @@ export async function onRun(ctx: any) {
           await ctx.items.setStatus(ticket.key, "done", `Jira status: ${ticket.status}`);
           const row = tracked.find((r: any) => r.item_key === ticket.key);
           if (row && row.pr_id) {
-            await sentinel.prs.unwatch(row.pr_id);
+            await leash.prs.unwatch(row.pr_id);
           }
-          await sentinel.emit("ticket.done", {
+          await leash.emit("ticket.done", {
             key: ticket.key,
             status: ticket.status,
             session_id: row ? row.session_id : null,
@@ -516,7 +516,7 @@ export async function onEvent(event: any, ctx: any) {
       merged ? `PR merged: ${payload.pr_id}` : `PR closed: ${payload.pr_id}`,
     );
     if (merged) {
-      await sentinel.emit("ticket.done", {
+      await leash.emit("ticket.done", {
         key: item.item_key,
         status: target || "done",
         session_id: item.session_id,
@@ -530,7 +530,7 @@ export async function onEvent(event: any, ctx: any) {
 
 ## Complete example: On-call incident.io routine + event chaining
 
-### Routine 1: `$SENTINEL_HOME/routines/oncall-incident-io/`
+### Routine 1: `$LEASH_HOME/routines/oncall-incident-io/`
 
 `routine.toml`:
 
@@ -572,7 +572,7 @@ export async function onRun(ctx: any) {
     const existing = await ctx.items.get(inc.reference);
     if (existing) continue;
 
-    const session = await sentinel.sessions.create({
+    const session = await leash.sessions.create({
       agent: (ctx.config && ctx.config.agent) || "claude",
       cwd: ctx.routine.cwd,
       title: `${inc.reference}: ${inc.name}`,
@@ -588,19 +588,19 @@ export async function onRun(ctx: any) {
       cwd: session.cwd,
     });
 
-    await sentinel.sessions.sendPrompt(
+    await leash.sessions.sendPrompt(
       session.id,
       `Investigate incident ${inc.reference}: ${inc.name}\n${inc.permalink || ""}\n\nSummary:\n${inc.summary || "(none)"}`,
     );
 
-    await sentinel.notify({
+    await leash.notify({
       title: `On-call: ${inc.reference}`,
       body: inc.name,
       session_id: session.id,
       link: `session/${encodeURIComponent(session.id)}`,
     });
 
-    await sentinel.emit("incident.detected", {
+    await leash.emit("incident.detected", {
       reference: inc.reference,
       name: inc.name,
       severity: inc.severity ? inc.severity.name : null,
@@ -632,7 +632,7 @@ export async function onEvent(event: any, ctx: any) {
 ## Timeouts and event safety
 
 - **Routine timeout (`timeout_sec` in `routine.toml`, default `60`):** every scripted routine runs in a dedicated Bun subprocess that is terminated if it exceeds `timeout_sec`, recording a failed run with the timeout error.
-- **Event safety:** `sentinel.emit(name, payload)` fails if `name` is not declared in the routine's `[emits]` table. Routine-to-routine event dispatch enforces a maximum chain depth of 8 and never bounces an event back into the emitting routine.
+- **Event safety:** `leash.emit(name, payload)` fails if `name` is not declared in the routine's `[emits]` table. Routine-to-routine event dispatch enforces a maximum chain depth of 8 and never bounces an event back into the emitting routine.
 
 ---
 
@@ -649,7 +649,7 @@ export async function onEvent(event: any, ctx: any) {
 
 ## Host API reference
 
-All `ctx.*` and `sentinel.*` methods are asynchronous (`await`). Ambient TypeScript definitions live at `$SENTINEL_HOME/.runtime/sentinel.d.ts`.
+All `ctx.*` and `leash.*` methods are asynchronous (`await`). Ambient TypeScript definitions live at `$LEASH_HOME/.runtime/leash.d.ts`.
 
 - **`ctx.routine`**: `{ id, name, dir, cwd, slot?, manual?, trigger, eventSource? }`
 - **`ctx.config`**: parsed `[config]` table from `routine.toml`
@@ -665,14 +665,14 @@ All `ctx.*` and `sentinel.*` methods are asynchronous (`await`). Ambient TypeScr
   - `await ctx.items.linkPr(key, prId)` → `boolean`
   - `await ctx.items.findBySession(sessionId)` → `RoutineItemRow | null`
   - `await ctx.items.dismiss(key)` → `boolean`
-- **`sentinel.sessions`**:
-  - `await sentinel.sessions.create({ agent?, cwd?, title?, mode?, model?, effort? })` → `SessionSummary`
-  - `await sentinel.sessions.sendPrompt(sessionId, text)` → `true`
-  - `await sentinel.sessions.get(sessionId)` → `SessionSummary | null`
-  - `await sentinel.sessions.list()` → `SessionSummary[]`
-- **`sentinel.prs`**:
-  - `await sentinel.prs.watch({ prs, agent, session_id?, cwd, ... })` → `WatchPrResult`
-  - `await sentinel.prs.unwatch(prId)` → `boolean`
-  - `await sentinel.prs.list()` → `PrListEntry[]`
-- **`await sentinel.notify({ event?, title, body, session_id?, url?, link? })`**: sends an in-app toast, Web Push, and OS notification (following the normal focus rule).
-- **`await sentinel.emit(name, payload?)`**: emits an event declared in `[emits]` to any enabled routine subscribed to `name` or `<routine-id>:<name>`.
+- **`leash.sessions`**:
+  - `await leash.sessions.create({ agent?, cwd?, title?, mode?, model?, effort? })` → `SessionSummary`
+  - `await leash.sessions.sendPrompt(sessionId, text)` → `true`
+  - `await leash.sessions.get(sessionId)` → `SessionSummary | null`
+  - `await leash.sessions.list()` → `SessionSummary[]`
+- **`leash.prs`**:
+  - `await leash.prs.watch({ prs, agent, session_id?, cwd, ... })` → `WatchPrResult`
+  - `await leash.prs.unwatch(prId)` → `boolean`
+  - `await leash.prs.list()` → `PrListEntry[]`
+- **`await leash.notify({ event?, title, body, session_id?, url?, link? })`**: sends an in-app toast, Web Push, and OS notification (following the normal focus rule).
+- **`await leash.emit(name, payload?)`**: emits an event declared in `[emits]` to any enabled routine subscribed to `name` or `<routine-id>:<name>`.

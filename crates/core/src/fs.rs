@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
-use sentinel_protocol::{DirEntryInfo, DirListing};
+use leash_protocol::{DirEntryInfo, DirListing};
 
 use crate::worktrees::expand_home;
 
@@ -103,7 +103,7 @@ mod tests {
     use std::path::Path;
 
     fn temp_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sentinel-fs-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("leash-fs-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }

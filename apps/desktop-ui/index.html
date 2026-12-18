@@ -1,9 +1,29 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Agent Sentinel</title>
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#FBF8F3" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#111114" media="(prefers-color-scheme: dark)" />
+    <title>Leash</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/sable/favicon-32x32.png" media="(prefers-color-scheme: light)" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/black-and-tan/favicon-32x32.png" media="(prefers-color-scheme: dark)" />
+    <script>
+      (() => {
+        try {
+          const pref = localStorage.getItem("leash_theme") || "system";
+          const dark =
+            pref === "dark" ||
+            (pref !== "light" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          const resolved = dark ? "black-and-tan" : "sable";
+          const root = document.documentElement;
+          root.dataset.theme = resolved;
+          root.classList.toggle("dark", dark);
+          root.style.colorScheme = dark ? "dark" : "light";
+        } catch {}
+      })();
+    </script>
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-primary/20">
     <div id="root"></div>

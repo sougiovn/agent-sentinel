@@ -7,11 +7,11 @@ import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentKind, MyPr, NewWatchConfig, WatchPrResult } from "../../daemon/generated/protocol";
-import { agentDisplayName, errorMessage, folderName } from "../../lib/format";
+import { AGENT_ORDER, agentDisplayName, errorMessage, folderName, sortAgents } from "../../lib/format";
 import { filterMyPrs, watchRefs } from "./grouping";
 import { prHash } from "../../app/route-selection";
 
-const FALLBACK_AGENTS: AgentKind[] = ["claude", "codex", "opencode", "agy"];
+const FALLBACK_AGENTS: AgentKind[] = [...AGENT_ORDER];
 const NEW_SESSION = "";
 
 type Field = "model" | "effort" | "mode" | "startNow" | "includeExisting";
@@ -55,7 +55,7 @@ export function WatchPrOverlay(props: {
 
   const agents = createMemo<AgentKind[]>(() => {
     const list = (s.status?.available_agents ?? []).filter((a) => a.acp_supported).map((a) => a.agent);
-    return list.length > 0 ? list : FALLBACK_AGENTS;
+    return list.length > 0 ? sortAgents(list, (a) => a) : FALLBACK_AGENTS;
   });
   const sessions = createMemo(() =>
     s.sessions.filter((x) => x.runtime_kind !== "pty_tui" && x.status !== "exited"),
@@ -156,7 +156,7 @@ export function WatchPrOverlay(props: {
       open={props.open}
       onOpenChange={props.onOpenChange}
       title="Watch pull requests"
-      description="Sentinel resumes the agent session when reviewers comment or checks fail."
+      description="Leash resumes the agent session when reviewers comment or checks fail."
       size="lg"
       tall
       footer={
@@ -190,7 +190,7 @@ export function WatchPrOverlay(props: {
           </div>
           <Show when={myPrsError()}>
             {(err) => (
-              <div class="rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-red-300">
+              <div class="rounded-md border border-status-error/35 bg-status-error/10 px-3 py-2 text-status-error">
                 Couldn't load your open PRs: {err()}
               </div>
             )}
@@ -214,7 +214,7 @@ export function WatchPrOverlay(props: {
                     />
                     <div class="min-w-0 flex-1">
                       <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="font-mono text-[11px] text-sky-300">
+                        <span class="font-mono text-[11px] text-action">
                           {item().owner}/{item().repo}#{item().number}
                         </span>
                         <Show when={item().is_draft}>

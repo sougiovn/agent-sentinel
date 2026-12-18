@@ -1,11 +1,11 @@
 [package]
-name = "sentinel-daemon"
+name = "leash-daemon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "sentinel-daemon"
+name = "leash-daemon"
 path = "src/main.rs"
 
 [dependencies]
@@ -22,8 +22,8 @@ portable-pty.workspace = true
 p256.workspace = true
 rand_core.workspace = true
 sad-web-push.workspace = true
-sentinel-core.workspace = true
-sentinel-protocol.workspace = true
+leash-core.workspace = true
+leash-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yml.workspace = true

@@ -58,17 +58,17 @@ function RoutineListRow(props: { routine: RoutineListEntry; selected: boolean; o
         </div>
       </div>
       <Show when={!props.routine.valid && props.routine.error}>
-        {(err) => <div class="line-clamp-2 font-mono text-[11px] text-red-400">{err()}</div>}
+        {(err) => <div class="line-clamp-2 font-mono text-[11px] text-status-error">{err()}</div>}
       </Show>
-      <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground">
-        <span class="font-mono">{formatRoutineTrigger(props.routine)}</span>
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground">
+        <span class="min-w-0 max-w-full truncate font-mono">{formatRoutineTrigger(props.routine)}</span>
         <Show when={!props.routine.enabled}>
           <span>disabled</span>
         </Show>
         <Show when={activeItems() > 0}>
-          <span class="text-sky-300">{activeItems()} item(s)</span>
+          <span class="text-action">{activeItems()} item(s)</span>
         </Show>
-        <span class="ml-auto">last {formatRelativeTime(props.routine.last_run_at)}</span>
+        <span class="ml-auto shrink-0">last {formatRelativeTime(props.routine.last_run_at)}</span>
       </div>
     </button>
   );
@@ -91,7 +91,7 @@ export function RoutineList(props: { selection: RouteSelection }) {
   }
 
   return (
-    <div data-routine-list="" class="flex min-h-0 flex-1 flex-col">
+    <div data-routine-list="" class="flex min-h-0 min-w-0 flex-1 flex-col">
       <ListHeader
         title="Routines"
         count={routines().length}
@@ -121,16 +121,16 @@ export function RoutineList(props: { selection: RouteSelection }) {
       >
         <Show when={info()}>
           {(rs) => (
-            <div class="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
-              <span class="truncate font-mono">{rs().dir}</span>
+            <div class="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+              <span class="min-w-0 max-w-full truncate font-mono">{rs().dir}</span>
               <Show when={rs().next_run_at}>
-                <span>next run {formatRelativeTime(rs().next_run_at)}</span>
+                <span class="shrink-0">next run {formatRelativeTime(rs().next_run_at)}</span>
               </Show>
             </div>
           )}
         </Show>
       </ListHeader>
-      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 py-3">
         <For
           each={sorted()}
           keyed={(r) => r.id}
@@ -177,14 +177,14 @@ function RoutineItemCard(props: {
       class="space-y-1.5 rounded-xl border border-border bg-card px-3 py-2.5 text-xs"
     >
       <div class="flex flex-wrap items-center gap-1.5">
-        <span class="font-mono font-semibold text-sky-300">{props.item.item_key}</span>
+        <span class="font-mono font-semibold text-action">{props.item.item_key}</span>
         <Badge variant={sessionStatusVariant(props.item.status)}>{props.item.status}</Badge>
         <div class="ml-auto flex items-center gap-1.5">
           <Show when={props.item.url}>
             {(url) => (
               <ExternalLink
                 href={url()}
-                class="inline-flex h-6 items-center rounded border border-border px-2 text-[11px] font-medium text-sky-400 hover:bg-accent"
+                class="inline-flex h-6 items-center rounded border border-border px-2 text-[11px] font-medium text-action hover:bg-accent"
               >
                 Open <PhosphorIcon name="arrow-square-out" class="ml-1 inline h-3 w-3" />
               </ExternalLink>
@@ -340,7 +340,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                 {(err) => (
                   <div
                     data-routine-error=""
-                    class="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 font-mono text-[11px] whitespace-pre-wrap break-words text-red-300"
+                    class="rounded-xl border border-status-error/35 bg-status-error/10 px-3 py-2 font-mono text-[11px] whitespace-pre-wrap break-words text-status-error"
                   >
                     {err()}
                   </div>
@@ -368,7 +368,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                     <For each={r().emits}>
                       {(ev) => (
                         <div>
-                          <span class="font-mono text-sky-300">{ev.name}</span>
+                          <span class="font-mono text-action">{ev.name}</span>
                           <Show when={ev.description}>
                             <span class="text-muted-foreground"> — {ev.description}</span>
                           </Show>
@@ -446,6 +446,7 @@ export function RoutinesView(props: { selection: RouteSelection }) {
   return (
     <div data-view-root="routines" class="flex h-full min-h-0 flex-col">
       <SplitView
+        railId="routines"
         list={<RoutineList selection={sel} />}
         hasDetail={sel.selected() !== null}
         onBack={() => sel.back()}

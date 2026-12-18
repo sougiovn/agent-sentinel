@@ -11,12 +11,12 @@ use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use futures::{SinkExt, StreamExt};
-use sentinel_core::config::SentinelConfig;
-use sentinel_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_file};
-use sentinel_core::fs::{create_directory, list_directories};
-use sentinel_core::pr_ref::parse_pr_ref;
-use sentinel_core::worktrees::{create_isolated_worktree, expand_home, remove_isolated_worktree};
-use sentinel_protocol::{
+use leash_core::config::LeashConfig;
+use leash_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_file};
+use leash_core::fs::{create_directory, list_directories};
+use leash_core::pr_ref::parse_pr_ref;
+use leash_core::worktrees::{create_isolated_worktree, expand_home, remove_isolated_worktree};
+use leash_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
     CreateDirectoryRequest, CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest,
     DaemonEvent, DaemonStatus, DiffScope, DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest,
@@ -34,7 +34,7 @@ use tower_http::services::{ServeDir, ServeFile};
 use crate::acp::detect_available_agents;
 use crate::catalog::AgentCatalogs;
 use crate::diagnostics::{install_acp_adapter, run_agent_diagnostics};
-use crate::engine::SentinelEngine;
+use crate::engine::LeashEngine;
 use crate::mux::MultiplexerRegistry;
 use crate::notify::FocusTracker;
 use crate::push::WebPushService;
@@ -47,7 +47,7 @@ pub struct AppState {
     pub version: String,
     pub pid: u32,
     pub started_at_ms: i64,
-    pub sentinel_home: String,
+    pub leash_home: String,
     pub auth_token: Option<String>,
     pub static_dir: Option<PathBuf>,
     pub agents: Arc<dyn AgentRuntime>,
@@ -57,7 +57,7 @@ pub struct AppState {
     pub multiplexers: Arc<MultiplexerRegistry>,
     pub remotes: Arc<RemoteHostManager>,
     pub push: WebPushService,
-    pub engine: Arc<SentinelEngine>,
+    pub engine: Arc<LeashEngine>,
     pub events: broadcast::Sender<DaemonEvent>,
     /// UI windows that report being focused on `/ws`; OS notifications wait while any is.
     pub focus: Arc<FocusTracker>,
@@ -441,9 +441,9 @@ async fn push_test(
     let res = state
         .push
         .send_to_all(
-            "Agent Sentinel",
-            "Test push notification from your Sentinel daemon.",
-            "sentinel:test",
+            "Leash",
+            "Test push notification from your Leash daemon.",
+            "leash:test",
             Some("#/settings"),
             None,
         )
@@ -472,10 +472,10 @@ async fn status(
 
     Json(DaemonStatus {
         version: state.version.clone(),
-        protocol_version: sentinel_protocol::PROTOCOL_VERSION,
+        protocol_version: leash_protocol::PROTOCOL_VERSION,
         pid: state.pid,
         started_at_ms: state.started_at_ms,
-        sentinel_home: state.sentinel_home.clone(),
+        leash_home: state.leash_home.clone(),
         runtime: cfg.runtime.clone(),
         poll_interval_sec: cfg.poll_interval_sec,
         next_poll_at,
@@ -506,7 +506,7 @@ async fn put_config(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
-    Json(cfg): Json<SentinelConfig>,
+    Json(cfg): Json<LeashConfig>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
@@ -636,7 +636,7 @@ async fn create_session(
     req.cwd = expand_home(&req.cwd);
 
     let (effective_cwd, wt_path, wt_branch) = if req.isolate_worktree {
-        let wt_root = state.engine.sentinel_home.join("worktrees");
+        let wt_root = state.engine.leash_home.join("worktrees");
         match create_isolated_worktree(&req.cwd, &wt_root, req.worktree_branch.as_deref()).await {
             Ok(created) => (
                 created.worktree_path.clone(),
@@ -2164,7 +2164,7 @@ async fn handle_ws_events(mut socket: WebSocket, state: AppState) {
         version: state.version.clone(),
         pid: state.pid,
         started_at_ms: state.started_at_ms,
-        sentinel_home: state.sentinel_home.clone(),
+        leash_home: state.leash_home.clone(),
     };
     if let Ok(json) = serde_json::to_string(&hello)
         && socket.send(Message::Text(json.into())).await.is_err()

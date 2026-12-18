@@ -1,6 +1,8 @@
+use std::path::PathBuf;
+
 use anyhow::Result;
 use async_trait::async_trait;
-use sentinel_protocol::{
+use leash_protocol::{
     AgentKind, CreateTerminalRequest, ElicitationAction, MultiplexerSessionInfo, PendingApproval,
     PendingElicitation, PromptFile, PromptImage, PromptSource, SendPromptResult, SessionDetail,
     SessionSummary, TerminalSummary,
@@ -36,6 +38,25 @@ pub trait TerminalBackend: Send + Sync {
     async fn write_input(&self, id: &str, data: Vec<u8>) -> Result<()>;
     async fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<()>;
     async fn kill(&self, id: &str) -> Result<bool>;
+}
+
+/// One-shot evaluation prompt sent over a throwaway ACP session.
+#[derive(Debug, Clone)]
+pub struct EvalPromptRequest {
+    pub agent: AgentKind,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub max_budget_usd: f64,
+    pub eval_cwd: PathBuf,
+    pub prompt: String,
+}
+
+/// Output of a throwaway ACP evaluation turn.
+#[derive(Debug, Clone)]
+pub struct EvalPromptResponse {
+    pub text: String,
+    pub cost_usd: Option<f64>,
+    pub budget_exceeded: bool,
 }
 
 /// 2-way door trait for managing coding agent sessions.
@@ -97,6 +118,10 @@ pub trait AgentRuntime: Send + Sync {
         content: Option<serde_json::Value>,
     ) -> Result<()>;
     async fn stop_session(&self, id: &str) -> Result<bool>;
+    /// Runs a single throwaway evaluation turn over ACP without creating a persisted session.
+    async fn run_eval_prompt(&self, _req: EvalPromptRequest) -> Result<EvalPromptResponse> {
+        anyhow::bail!("ACP evaluation is not supported by this runtime")
+    }
 }
 
 /// Extensibility trait for optional external multiplexer power-ups (Rex, Herdr, `hc`, tmux).

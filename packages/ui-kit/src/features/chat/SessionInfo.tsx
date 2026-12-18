@@ -65,7 +65,7 @@ export function DrawerTriggerButton(props: { percent: number | null; onClick: ()
       aria-label={label()}
       title={label()}
       data-session-drawer-trigger="true"
-      class="relative flex h-full w-full shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-zinc-800/90 text-foreground shadow-2xl backdrop-blur-sm transition-colors hover:bg-zinc-700 active:bg-zinc-700"
+      class="relative flex h-full w-full shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full border border-border bg-popover/90 text-foreground shadow-lg backdrop-blur-sm transition-colors hover:bg-accent active:bg-accent"
     >
       <svg viewBox="0 0 36 36" class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
         <circle cx="18" cy="18" r={radius} fill="none" stroke="rgba(255, 255, 255, 0.16)" stroke-width="1.8" />
@@ -319,7 +319,7 @@ export function SessionInfoOverlay(props: {
                         onClick={() => (selected() ? setPickerOpen(false) : void selectConfig(opt().id, choice().value, true))}
                         class={[
                           "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-foreground transition-colors disabled:opacity-50",
-                          selected() ? "border-emerald-500/50 bg-emerald-500/10" : "border-border/70 bg-card/60 hover:bg-accent active:bg-accent",
+                          selected() ? "border-action/50 bg-action/10" : "border-border/70 bg-card/60 hover:bg-accent active:bg-accent",
                         ].join(" ")}
                       >
                         <div class="min-w-0">
@@ -332,7 +332,7 @@ export function SessionInfoOverlay(props: {
                           </Show>
                         </div>
                         <Show when={selected()}>
-                          <PhosphorIcon name="check" class="h-4 w-4 shrink-0 text-emerald-400" />
+                          <PhosphorIcon name="check" class="h-4 w-4 shrink-0 text-status-running" />
                         </Show>
                       </button>
                     );
@@ -348,7 +348,7 @@ export function SessionInfoOverlay(props: {
                 <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <span class="font-medium">{opt().name || "Thinking level"}</span>
                   <Show when={configBusyId() === opt().id}>
-                    <span class="font-mono text-[10px] text-sky-400">Updating…</span>
+                    <span class="font-mono text-[10px] text-action">Updating…</span>
                   </Show>
                 </div>
                 <div class="flex flex-wrap gap-1.5">
@@ -395,7 +395,7 @@ export function SessionInfoOverlay(props: {
                 <span
                   class={[
                     "font-mono font-semibold",
-                    { red: "text-red-400", amber: "text-amber-400", plain: "text-foreground" }[meterClass(p)],
+                    { red: "text-status-error", amber: "text-status-waiting", plain: "text-foreground" }[meterClass(p)],
                   ].join(" ")}
                 >
                   {p >= 10 ? `${Math.round(p)}%` : `${p.toFixed(1)}%`}
@@ -403,11 +403,11 @@ export function SessionInfoOverlay(props: {
               )}
             </Show>
           </div>
-          <div class="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+          <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
             <div
               class={[
                 "h-full rounded-full transition-[width,background-color] duration-300 ease-out",
-                { red: "bg-red-500", amber: "bg-amber-500", plain: "bg-zinc-100" }[meterClass(percent() ?? 0)],
+                { red: "bg-status-error", amber: "bg-status-waiting", plain: "bg-action" }[meterClass(percent() ?? 0)],
               ].join(" ")}
               style={{ width: `${percent() ?? 0}%` }}
             />
@@ -422,7 +422,7 @@ export function SessionInfoOverlay(props: {
               </span>
             </Show>
             <Show when={usage()?.cost_amount != null || props.session.eval_cost_usd > 0}>
-              <span class="font-mono text-emerald-400" title={`${props.session.eval_count} evaluations`}>
+              <span class="font-mono text-status-running" title={`${props.session.eval_count} evaluations`}>
                 {usage()?.cost_amount != null
                   ? formatCost(usage()?.cost_amount, usage()?.cost_currency)
                   : formatCost(props.session.eval_cost_usd, "USD")}
@@ -434,9 +434,9 @@ export function SessionInfoOverlay(props: {
               <TokenCell label="Input" value={usage()?.input_tokens} />
               <TokenCell label="Output" value={usage()?.output_tokens} />
               <TokenCell label="Total" value={usage()?.total_tokens} />
-              <TokenCell label="Cache read" value={usage()?.cached_read_tokens} class="text-sky-300" />
-              <TokenCell label="Cache write" value={usage()?.cached_write_tokens} class="text-amber-300" />
-              <TokenCell label="Reasoning" value={usage()?.thought_tokens} class="text-zinc-300" />
+              <TokenCell label="Cache read" value={usage()?.cached_read_tokens} class="text-status-running" />
+              <TokenCell label="Cache write" value={usage()?.cached_write_tokens} class="text-status-waiting" />
+              <TokenCell label="Reasoning" value={usage()?.thought_tokens} class="text-foreground" />
             </div>
           </Show>
         </div>
@@ -459,7 +459,7 @@ export function SessionInfoOverlay(props: {
                 )}
               </button>
             </div>
-            <div class="mt-1 break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-zinc-200">
+            <div class="mt-1 break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-foreground">
               {props.session.cwd}
             </div>
           </div>
@@ -476,14 +476,14 @@ export function SessionInfoOverlay(props: {
               {(br) => (
                 <div class="flex justify-between gap-2">
                   <span class="text-muted-foreground">Worktree branch</span>
-                  <span class="truncate font-mono text-emerald-400">{br()}</span>
+                  <span class="truncate font-mono text-status-running">{br()}</span>
                 </div>
               )}
             </Show>
             <Show when={props.session.worktree_path && props.session.worktree_path !== props.session.cwd}>
               <div class="space-y-0.5">
                 <div class="text-muted-foreground">Worktree path</div>
-                <div class="break-all font-mono text-[11px] text-zinc-300">{props.session.worktree_path}</div>
+                <div class="break-all font-mono text-[11px] text-foreground/90">{props.session.worktree_path}</div>
               </div>
             </Show>
             <Show when={props.session.native_session_id}>
@@ -495,7 +495,7 @@ export function SessionInfoOverlay(props: {
               )}
             </Show>
             <Show when={props.session.last_error}>
-              {(err) => <div class="break-words pt-1 text-red-400">Error: {err()}</div>}
+              {(err) => <div class="break-words pt-1 text-status-error">Error: {err()}</div>}
             </Show>
           </div>
         </div>

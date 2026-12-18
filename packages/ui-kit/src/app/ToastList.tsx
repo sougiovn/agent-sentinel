@@ -16,7 +16,7 @@ function ToastCard(props: { toast: Toast }) {
       data-toast={t().tone}
       class={[
         "pointer-events-auto rounded-xl border p-3 shadow-xl backdrop-blur-sm",
-        error() ? "border-red-500/40 bg-red-950/95 text-red-100" : "border-border bg-card/95 text-foreground",
+        error() ? "border-status-error/45 bg-popover/95 text-status-error" : "border-border bg-popover/95 text-foreground",
       ].join(" ")}
     >
       <div class="flex items-start justify-between gap-2">
@@ -57,7 +57,7 @@ function ToastCard(props: { toast: Toast }) {
               }
             >
               {(url) => (
-                <ExternalLink href={url()} class="text-[11px] font-medium text-sky-400 underline hover:text-sky-300">
+                <ExternalLink href={url()} class="text-[11px] font-medium text-action underline hover:text-action-hover">
                   Open Link
                 </ExternalLink>
               )}

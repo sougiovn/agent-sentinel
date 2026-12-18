@@ -23,15 +23,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use sentinel_core::config::{SentinelConfig, load_or_create_config};
-use sentinel_core::db::Store;
-use sentinel_protocol::{DaemonEvent, SyncBotFilesRequest};
+use leash_core::config::{LeashConfig, load_or_create_config};
+use leash_core::db::Store;
+use leash_protocol::{DaemonEvent, SyncBotFilesRequest};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::{RwLock, broadcast, mpsc};
 use tracing::{info, warn};
 
 use crate::acp::AcpRuntimeManager;
-use crate::engine::SentinelEngine;
+use crate::engine::LeashEngine;
 use crate::mux::MultiplexerRegistry;
 use crate::notify::{FocusTracker, SystemNotifier};
 use crate::pty::EmbeddedGhosttyBackend;
@@ -41,36 +41,36 @@ use crate::rooms::RoomManager;
 use crate::server::{AppState, build_router};
 
 #[derive(Debug, Parser)]
-#[command(name = "sentinel-daemon", version, about = "Agent Sentinel daemon")]
+#[command(name = "leash-daemon", version, about = "Leash daemon")]
 struct Args {
-    /// Directory for Sentinel state (defaults to $SENTINEL_HOME or ~/.config/sentinel)
-    #[arg(long, env = "SENTINEL_HOME")]
-    sentinel_home: Option<PathBuf>,
+    /// Directory for Leash state (defaults to $LEASH_HOME or ~/.config/leash)
+    #[arg(long, env = "LEASH_HOME")]
+    leash_home: Option<PathBuf>,
 
-    /// Unix socket path (defaults to <sentinel_home>/sentinel.sock)
+    /// Unix socket path (defaults to <leash_home>/leash.sock)
     #[arg(long)]
     socket: Option<PathBuf>,
 
     /// Loopback HTTP/WS listen address for the desktop app, PWA and remote access
     /// (e.g. 127.0.0.1:47821; port 0 picks a free one). Its URL and token are written to
-    /// <sentinel_home>/daemon-connection.json.
+    /// <leash_home>/daemon-connection.json.
     #[arg(long)]
     listen: Option<SocketAddr>,
 
     /// Bearer token required for HTTP/WS requests. Generated when --listen is set without one.
-    #[arg(long, env = "SENTINEL_DAEMON_TOKEN")]
+    #[arg(long, env = "LEASH_DAEMON_TOKEN")]
     token: Option<String>,
 
     /// Serve HTTP/WS without a token. Only for a reverse proxy that authenticates on its own.
     #[arg(long, conflicts_with = "token")]
     no_auth: bool,
 
-    /// Log file used when stdout is not a terminal (defaults to <sentinel_home>/sentinel.log)
+    /// Log file used when stdout is not a terminal (defaults to <leash_home>/leash.log)
     #[arg(long)]
     log_file: Option<PathBuf>,
 
     /// Optional static directory (e.g. built `apps/pwa-ui/dist`) served as an SPA alongside `/api/*` and `/ws`
-    #[arg(long, env = "SENTINEL_STATIC_DIR")]
+    #[arg(long, env = "LEASH_STATIC_DIR")]
     static_dir: Option<PathBuf>,
 
     /// Disable background PR/Jira/Routines pollers (useful for isolated tests)
@@ -78,18 +78,18 @@ struct Args {
     no_pollers: bool,
 }
 
-fn default_sentinel_home() -> PathBuf {
+fn default_leash_home() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".config").join("sentinel")
+    home.join(".config").join("leash")
 }
 
 /// The CLI and the desktop app start the daemon with stdout on /dev/null, so without a
 /// file its logs would be lost.
 fn init_tracing(log_file: &Path) -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| "sentinel_daemon=info,tower_http=info".into());
+        .unwrap_or_else(|_| "leash_daemon=info,tower_http=info".into());
     if std::io::stdout().is_terminal() {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     } else {
@@ -140,7 +140,7 @@ fn main() -> Result<()> {
         let done = Arc::new(AtomicBool::new(false));
         let worker_done = Done(Arc::clone(&done));
         let worker = std::thread::Builder::new()
-            .name("sentinel-daemon".into())
+            .name("leash-daemon".into())
             .spawn(move || {
                 let _done = worker_done;
                 runtime.block_on(run(args))
@@ -155,30 +155,30 @@ fn main() -> Result<()> {
 
     // Started by the CLI or the desktop app, stderr is /dev/null; the log is the only trace.
     if let Err(ref err) = result {
-        tracing::error!(error = %format!("{err:#}"), "sentinel-daemon exited");
+        tracing::error!(error = %format!("{err:#}"), "leash-daemon exited");
     }
     result
 }
 
 async fn run(args: Args) -> Result<()> {
-    let sentinel_home = args.sentinel_home.unwrap_or_else(default_sentinel_home);
-    std::fs::create_dir_all(&sentinel_home)
-        .with_context(|| format!("failed to create {}", sentinel_home.display()))?;
+    let leash_home = args.leash_home.unwrap_or_else(default_leash_home);
+    std::fs::create_dir_all(&leash_home)
+        .with_context(|| format!("failed to create {}", leash_home.display()))?;
     init_tracing(
         &args
             .log_file
             .clone()
-            .unwrap_or_else(|| sentinel_home.join("sentinel.log")),
+            .unwrap_or_else(|| leash_home.join("leash.log")),
     )?;
 
     let socket_path = args
         .socket
         .clone()
-        .unwrap_or_else(|| sentinel_home.join("sentinel.sock"));
+        .unwrap_or_else(|| leash_home.join("leash.sock"));
     if socket_path.exists() {
         if std::os::unix::net::UnixStream::connect(&socket_path).is_ok() {
             anyhow::bail!(
-                "another Sentinel daemon is already running on {} (stop it with `sentinel stop`)",
+                "another Leash daemon is already running on {} (stop it with `leash stop`)",
                 socket_path.display()
             );
         }
@@ -191,28 +191,28 @@ async fn run(args: Args) -> Result<()> {
         _ => None,
     };
 
-    let db_path = sentinel_home.join("sentinel.db");
+    let db_path = leash_home.join("leash.db");
     let store = Store::open(&db_path)?;
     info!(
         db = %db_path.display(),
         schema_version = store.schema_version().unwrap_or(0),
-        "opened Sentinel SQLite database"
+        "opened Leash SQLite database"
     );
 
-    let cfg_path = sentinel_home.join("config.json");
+    let cfg_path = leash_home.join("config.json");
     let (initial_cfg, initial_cfg_err) = match load_or_create_config(&cfg_path) {
         Ok(c) => (c, None),
         Err(e) => {
             warn!(%e, "invalid config.json, starting with defaults");
-            (SentinelConfig::default(), Some(e.to_string()))
+            (LeashConfig::default(), Some(e.to_string()))
         }
     };
     let config = Arc::new(RwLock::new(initial_cfg));
     let config_error = Arc::new(RwLock::new(initial_cfg_err));
 
-    let pid_path = sentinel_home.join("sentinel.pid");
+    let pid_path = leash_home.join("leash.pid");
     let _ = std::fs::write(&pid_path, std::process::id().to_string());
-    if let Err(err) = sentinel_core::bun_runtime::ensure_runtime_files(&sentinel_home) {
+    if let Err(err) = leash_core::bun_runtime::ensure_runtime_files(&leash_home) {
         warn!(%err, "failed materializing Bun runtime files");
     }
 
@@ -243,7 +243,7 @@ async fn run(args: Args) -> Result<()> {
         tokio::spawn(async move { catalogs.refresh_stale().await });
     }
     let rooms = Arc::new(RoomManager::new(
-        sentinel_home.clone(),
+        leash_home.clone(),
         store.clone(),
         agents.clone(),
         events_tx.clone(),
@@ -256,7 +256,7 @@ async fn run(args: Args) -> Result<()> {
     let terminals = Arc::new(EmbeddedGhosttyBackend::new(events_tx.clone()));
     let multiplexers = Arc::new(MultiplexerRegistry::default_registry());
     let remotes = Arc::new(RemoteHostManager::new(Arc::clone(&config)));
-    let push = WebPushService::new(&sentinel_home, store.clone());
+    let push = WebPushService::new(&leash_home, store.clone());
     push.spawn_event_forwarder(&events_tx);
     let focus = Arc::new(FocusTracker::default());
     notify::spawn_os_forwarder(
@@ -265,8 +265,8 @@ async fn run(args: Args) -> Result<()> {
         Arc::clone(&focus),
         Arc::new(SystemNotifier),
     );
-    let engine = Arc::new(SentinelEngine::new(
-        sentinel_home.clone(),
+    let engine = Arc::new(LeashEngine::new(
+        leash_home.clone(),
         store,
         Arc::clone(&config),
         Arc::clone(&config_error),
@@ -286,7 +286,7 @@ async fn run(args: Args) -> Result<()> {
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
         started_at_ms,
-        sentinel_home: sentinel_home.display().to_string(),
+        leash_home: leash_home.display().to_string(),
         auth_token: auth_token.clone(),
         static_dir: args.static_dir,
         agents,
@@ -314,7 +314,7 @@ async fn run(args: Args) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
     }
-    info!(socket = %socket_path.display(), "sentinel-daemon listening on Unix socket");
+    info!(socket = %socket_path.display(), "leash-daemon listening on Unix socket");
 
     let uds_handle = tokio::spawn(async move {
         if let Err(err) = axum::serve(uds_listener, uds_router).await {
@@ -322,7 +322,7 @@ async fn run(args: Args) -> Result<()> {
         }
     });
 
-    let conn_path = sentinel_home.join("daemon-connection.json");
+    let conn_path = leash_home.join("daemon-connection.json");
     let _ = std::fs::remove_file(&conn_path);
     let tcp_handle = if let Some(addr) = args.listen {
         if !addr.ip().is_loopback() {
@@ -333,7 +333,7 @@ async fn run(args: Args) -> Result<()> {
             .await
             .with_context(|| format!("failed to bind TCP {addr}"))?;
         let bound = tcp_listener.local_addr().unwrap_or(addr);
-        info!(addr = %bound, "sentinel-daemon listening on loopback HTTP/WS");
+        info!(addr = %bound, "leash-daemon listening on loopback HTTP/WS");
         let conn = serde_json::json!({
             "url": format!("http://{bound}"),
             "token": auth_token,
@@ -355,7 +355,7 @@ async fn run(args: Args) -> Result<()> {
         () = shutdown_signal() => {},
         _ = shutdown_rx.recv() => {},
     }
-    info!("shutting down sentinel-daemon");
+    info!("shutting down leash-daemon");
 
     remotes.shutdown_all().await;
     uds_handle.abort();

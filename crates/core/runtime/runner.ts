@@ -1,5 +1,5 @@
-// Embedded Bun runner for Agent Sentinel scripted routines.
-// Communicates with sentinel-daemon / sentinel CLI via newline-delimited JSON over stdin/stdout.
+// Embedded Bun runner for Leash scripted routines.
+// Communicates with leash-daemon / leash CLI via newline-delimited JSON over stdin/stdout.
 import { pathToFileURL } from "node:url";
 
 const origStdoutWrite = process.stdout.write.bind(process.stdout);
@@ -128,7 +128,7 @@ async function pumpStdin(): Promise<void> {
     }
   } finally {
     for (const [, p] of pendingRpc) {
-      p.reject(new Error("Sentinel host connection closed"));
+      p.reject(new Error("Leash host connection closed"));
     }
     pendingRpc.clear();
   }
@@ -157,33 +157,33 @@ function buildGlobals(init: InitMessage) {
     },
   };
 
-  const sentinel = {
+  const leash = {
     sessions: {
-      create: (opts: Record<string, unknown>) => callRpc("sentinel.sessions.create", opts),
+      create: (opts: Record<string, unknown>) => callRpc("leash.sessions.create", opts),
       sendPrompt: (sessionId: string, text: string) =>
-        callRpc("sentinel.sessions.sendPrompt", { session_id: sessionId, text }),
-      get: (sessionId: string) => callRpc("sentinel.sessions.get", { session_id: sessionId }),
-      list: () => callRpc("sentinel.sessions.list", {}),
+        callRpc("leash.sessions.sendPrompt", { session_id: sessionId, text }),
+      get: (sessionId: string) => callRpc("leash.sessions.get", { session_id: sessionId }),
+      list: () => callRpc("leash.sessions.list", {}),
     },
     prs: {
-      watch: (opts: Record<string, unknown>) => callRpc("sentinel.prs.watch", opts),
-      unwatch: (prId: string) => callRpc("sentinel.prs.unwatch", { pr_id: prId }),
-      list: () => callRpc("sentinel.prs.list", {}),
+      watch: (opts: Record<string, unknown>) => callRpc("leash.prs.watch", opts),
+      unwatch: (prId: string) => callRpc("leash.prs.unwatch", { pr_id: prId }),
+      list: () => callRpc("leash.prs.list", {}),
     },
-    notify: (opts: Record<string, unknown>) => callRpc("sentinel.notify", opts),
+    notify: (opts: Record<string, unknown>) => callRpc("leash.notify", opts),
     emit: (name: string, payload?: unknown) =>
-      callRpc("sentinel.emit", { name, payload: payload ?? null }),
+      callRpc("leash.emit", { name, payload: payload ?? null }),
   };
 
-  return { ctx, sentinel };
+  return { ctx, leash };
 }
 
 async function main(): Promise<void> {
   void pumpStdin();
   const init = await initPromise;
-  const { ctx, sentinel } = buildGlobals(init);
+  const { ctx, leash } = buildGlobals(init);
   (globalThis as Record<string, unknown>).ctx = ctx;
-  (globalThis as Record<string, unknown>).sentinel = sentinel;
+  (globalThis as Record<string, unknown>).leash = leash;
 
   const mod = (await import(pathToFileURL(init.entry).href)) as Record<string, unknown>;
   const defObj =

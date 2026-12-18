@@ -43,9 +43,9 @@ function sameSelection(a: Selection | null, b: Selection | null): boolean {
   return a === b || (a !== null && b !== null && a.kind === b.kind && a.id === b.id);
 }
 
-function historyState(): { sentinelNav?: string } | null {
+function historyState(): { leashNav?: string } | null {
   try {
-    return window.history.state as { sentinelNav?: string } | null;
+    return window.history.state as { leashNav?: string } | null;
   } catch {
     return null;
   }
@@ -54,7 +54,7 @@ function historyState(): { sentinelNav?: string } | null {
 function writeHash(hash: string, push = false): void {
   try {
     // replaceState keeps history.state, which the other pushed screens (terminal, list details) use.
-    if (push) window.history.pushState({ sentinelNav: DETAIL_STATE }, "", hash);
+    if (push) window.history.pushState({ leashNav: DETAIL_STATE }, "", hash);
     else window.history.replaceState(window.history.state, "", hash);
   } catch {
     // history can be unavailable in restricted contexts
@@ -98,7 +98,7 @@ export function createNavigation(platform: Pick<Platform, "onNavigate">): Naviga
   };
 
   const back = () => {
-    if (hasWindow && current && historyState()?.sentinelNav === DETAIL_STATE) {
+    if (hasWindow && current && historyState()?.leashNav === DETAIL_STATE) {
       window.history.back();
       return;
     }

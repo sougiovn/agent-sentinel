@@ -6,11 +6,11 @@ use std::time::Duration;
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::Utc;
-use sentinel_core::bun_runtime::{ensure_bun_dependencies, ensure_runtime_files};
-use sentinel_core::db::Store;
-use sentinel_core::routines::RoutineDef;
-use sentinel_core::worktrees::expand_home;
-use sentinel_protocol::{AgentKind, PrListEntry, SessionSummary, WatchPrRequest, WatchPrResult};
+use leash_core::bun_runtime::{ensure_bun_dependencies, ensure_runtime_files};
+use leash_core::db::Store;
+use leash_core::routines::RoutineDef;
+use leash_core::worktrees::expand_home;
+use leash_protocol::{AgentKind, PrListEntry, SessionSummary, WatchPrRequest, WatchPrResult};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -233,8 +233,8 @@ async fn dispatch_rpc(
             Ok(json!(ok))
         }
 
-        // ---- sentinel.sessions ----
-        "sentinel.sessions.create" => {
+        // ---- leash.sessions ----
+        "leash.sessions.create" => {
             let agent = opt_string(params, "agent")
                 .map(|a| parse_agent_kind(&a))
                 .unwrap_or(AgentKind::Claude);
@@ -253,31 +253,31 @@ async fn dispatch_rpc(
             created_sessions.lock().unwrap().push(summary.id.clone());
             serde_json::to_value(summary).map_err(|e| e.to_string())
         }
-        "sentinel.sessions.sendPrompt" => {
+        "leash.sessions.sendPrompt" => {
             let sid = str_field(params, "session_id")
-                .ok_or("sentinel.sessions.sendPrompt requires session_id")?;
+                .ok_or("leash.sessions.sendPrompt requires session_id")?;
             let text = params
                 .get("text")
                 .and_then(|v| v.as_str())
-                .ok_or("sentinel.sessions.sendPrompt requires text")?;
+                .ok_or("leash.sessions.sendPrompt requires text")?;
             host.send_prompt(sid, text.to_string())
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(json!(true))
         }
-        "sentinel.sessions.get" => {
+        "leash.sessions.get" => {
             let sid =
-                str_field(params, "session_id").ok_or("sentinel.sessions.get requires session_id")?;
+                str_field(params, "session_id").ok_or("leash.sessions.get requires session_id")?;
             let summary = host.get_session(sid).await.map_err(|e| e.to_string())?;
             serde_json::to_value(summary).map_err(|e| e.to_string())
         }
-        "sentinel.sessions.list" => {
+        "leash.sessions.list" => {
             let list = host.list_sessions().await.map_err(|e| e.to_string())?;
             serde_json::to_value(list).map_err(|e| e.to_string())
         }
 
-        // ---- sentinel.prs ----
-        "sentinel.prs.watch" => {
+        // ---- leash.prs ----
+        "leash.prs.watch" => {
             let prs: Vec<String> = params
                 .get("prs")
                 .and_then(|v| v.as_array())
@@ -288,7 +288,7 @@ async fn dispatch_rpc(
                 })
                 .unwrap_or_default();
             if prs.is_empty() {
-                return Err("sentinel.prs.watch requires non-empty `prs` array".into());
+                return Err("leash.prs.watch requires non-empty `prs` array".into());
             }
             let agent = opt_string(params, "agent")
                 .map(|a| parse_agent_kind(&a))
@@ -316,19 +316,19 @@ async fn dispatch_rpc(
             let res = host.watch_pr(req).await.map_err(|e| e.to_string())?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
-        "sentinel.prs.unwatch" => {
+        "leash.prs.unwatch" => {
             let pr_id =
-                str_field(params, "pr_id").ok_or("sentinel.prs.unwatch requires pr_id")?;
+                str_field(params, "pr_id").ok_or("leash.prs.unwatch requires pr_id")?;
             let removed = host.unwatch_pr(pr_id).await.map_err(|e| e.to_string())?;
             Ok(json!(removed))
         }
-        "sentinel.prs.list" => {
+        "leash.prs.list" => {
             let list = host.list_prs().await.map_err(|e| e.to_string())?;
             serde_json::to_value(list).map_err(|e| e.to_string())
         }
 
-        // ---- sentinel.notify ----
-        "sentinel.notify" => {
+        // ---- leash.notify ----
+        "leash.notify" => {
             let event =
                 opt_string(params, "event").unwrap_or_else(|| "routineNotification".into());
             let title = opt_string(params, "title").unwrap_or_else(|| routine.name.clone());
@@ -340,9 +340,9 @@ async fn dispatch_rpc(
             Ok(json!(true))
         }
 
-        // ---- sentinel.emit ----
-        "sentinel.emit" => {
-            let name = str_field(params, "name").ok_or("sentinel.emit requires event name")?;
+        // ---- leash.emit ----
+        "leash.emit" => {
+            let name = str_field(params, "name").ok_or("leash.emit requires event name")?;
             let declared = routine.emits.iter().any(|e| e.name == name);
             if !declared {
                 return Err(format!(
@@ -359,14 +359,14 @@ async fn dispatch_rpc(
             Ok(json!(true))
         }
 
-        other => Err(format!("unknown Sentinel RPC method \"{other}\"")),
+        other => Err(format!("unknown Leash RPC method \"{other}\"")),
     }
 }
 
 /// Executes a scripted routine in a Bun subprocess with JSON-RPC over stdio.
 /// Enforces the routine's `timeout_sec` by terminating the Bun subprocess if exceeded.
 pub async fn execute_script_routine(
-    sentinel_home: &Path,
+    leash_home: &Path,
     bun_command: &str,
     routine: &RoutineDef,
     store: Store,
@@ -384,7 +384,7 @@ pub async fn execute_script_routine(
         };
     };
 
-    let rt_files = match ensure_runtime_files(sentinel_home) {
+    let rt_files = match ensure_runtime_files(leash_home) {
         Ok(f) => f,
         Err(e) => {
             return ScriptRunOutcome {
@@ -687,8 +687,8 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use sentinel_core::routines::{RoutineScan, scan_routines};
-    use sentinel_protocol::{RuntimeKind, SessionStatus, TitleSource};
+    use leash_core::routines::{RoutineScan, scan_routines};
+    use leash_protocol::{RuntimeKind, SessionStatus, TitleSource};
 
     struct FakeHost {
         sessions: Mutex<Vec<SessionSummary>>,
@@ -804,7 +804,7 @@ mod tests {
     async fn executes_ts_routine_with_local_module_and_events_end_to_end() {
         let store = Store::open_in_memory().unwrap();
         let tmp =
-            std::env::temp_dir().join(format!("sentinel-bun-jira-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("leash-bun-jira-test-{}", uuid::Uuid::new_v4()));
         let routine_dir = tmp.join("routines").join("jira-tickets");
         std::fs::create_dir_all(&routine_dir).unwrap();
 
@@ -887,7 +887,7 @@ export async function onRun(ctx: any) {
   console.log(`Found ${found.length} ticket(s)`);
   for (const ticket of found) {
     if (await ctx.items.get(ticket.key)) continue;
-    const session = await sentinel.sessions.create({
+    const session = await leash.sessions.create({
       agent: "claude",
       cwd: ctx.routine.cwd,
       title: `${ticket.key}: ${ticket.summary}`,
@@ -900,12 +900,12 @@ export async function onRun(ctx: any) {
       session_id: session.id,
       cwd: session.cwd,
     });
-    await sentinel.sessions.sendPrompt(session.id, `Work on ${ticket.key}: ${ticket.summary}`);
+    await leash.sessions.sendPrompt(session.id, `Work on ${ticket.key}: ${ticket.summary}`);
     if (cfg.transitionTo) {
       await transition(cfg.command, ticket.key, cfg.transitionTo);
     }
     await ctx.items.setStatus(ticket.key, "started", null);
-    await sentinel.emit("ticket.picked", { key: ticket.key, session_id: session.id });
+    await leash.emit("ticket.picked", { key: ticket.key, session_id: session.id });
   }
 }
 
@@ -975,7 +975,7 @@ export async function onEvent(event: any, ctx: any) {
             host.clone(),
             ScriptInvocation::Event {
                 event_type: "pr.watched".into(),
-                source: "sentinel".into(),
+                source: "leash".into(),
                 payload: json!({
                     "pr_id": "github.com/acme/web#5",
                     "session_id": "sess-1",
@@ -998,7 +998,7 @@ export async function onEvent(event: any, ctx: any) {
     async fn enforces_routine_timeout_and_emits() {
         let store = Store::open_in_memory().unwrap();
         let tmp =
-            std::env::temp_dir().join(format!("sentinel-bun-timeout-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("leash-bun-timeout-test-{}", uuid::Uuid::new_v4()));
 
         let r1_dir = tmp.join("routines").join("routine-timeout");
         std::fs::create_dir_all(&r1_dir).unwrap();
@@ -1022,7 +1022,7 @@ export async function onEvent(event: any, ctx: any) {
         .unwrap();
         std::fs::write(
             r2_dir.join("routine.ts"),
-            "export async function onRun() { await sentinel.emit(\"undeclared.event\", {}); }\n",
+            "export async function onRun() { await leash.emit(\"undeclared.event\", {}); }\n",
         )
         .unwrap();
 

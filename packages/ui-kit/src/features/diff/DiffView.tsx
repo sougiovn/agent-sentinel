@@ -111,7 +111,7 @@ function PrCommentCard(props: { comment: HumanCommentRow }) {
   const resolved = () => Boolean(props.comment.gh_resolved || props.comment.resolved_at);
   const drafted = () => Boolean(props.comment.draft_reply || props.comment.draft_summary || props.comment.draft_at);
   return (
-    <div data-diff-comment={props.comment.item_id} class="mx-3 my-1.5 rounded-md border border-sky-500/30 bg-card/95 px-3 py-2 font-sans text-xs shadow-sm">
+    <div data-diff-comment={props.comment.item_id} class="mx-3 my-1.5 rounded-md border border-accent-gold/40 bg-popover/95 px-3 py-2 font-sans text-xs shadow-sm">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-1.5">
           <span class="font-semibold text-foreground">@{props.comment.author ?? "reviewer"}</span>
@@ -124,7 +124,7 @@ function PrCommentCard(props: { comment: HumanCommentRow }) {
         </div>
         <Show when={props.comment.url}>
           {(u) => (
-            <ExternalLink href={u()} class="text-[10px] text-sky-400 underline hover:text-sky-300">
+            <ExternalLink href={u()} class="text-[10px] text-action underline hover:text-action-hover">
               GitHub ↗
             </ExternalLink>
           )}
@@ -132,8 +132,8 @@ function PrCommentCard(props: { comment: HumanCommentRow }) {
       </div>
       <div class="mt-1 whitespace-pre-wrap break-words text-[11px] leading-relaxed text-foreground/90">{props.comment.body}</div>
       <Show when={props.comment.draft_summary || props.comment.draft_reply}>
-        <div class="mt-2 space-y-1 rounded border border-emerald-500/25 bg-emerald-500/5 px-2.5 py-1.5">
-          <div class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
+        <div class="mt-2 space-y-1 rounded border border-status-running/25 bg-status-running/8 px-2.5 py-1.5">
+          <div class="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-status-running">
             <span>Draft Reply</span>
             <Show when={props.comment.draft_by}>
               {(by) => <span class="font-mono font-normal text-muted-foreground">· {by()}</span>}
@@ -141,7 +141,7 @@ function PrCommentCard(props: { comment: HumanCommentRow }) {
           </div>
           <Show when={props.comment.draft_summary}>{(sum) => <div class="text-[11px] text-muted-foreground">{sum()}</div>}</Show>
           <Show when={props.comment.draft_reply}>
-            {(reply) => <div class="whitespace-pre-wrap text-[11px] text-emerald-200">{reply()}</div>}
+            {(reply) => <div class="whitespace-pre-wrap text-[11px] text-foreground">{reply()}</div>}
           </Show>
         </div>
       </Show>
@@ -152,7 +152,7 @@ function PrCommentCard(props: { comment: HumanCommentRow }) {
 function LineComments(props: { comments: HumanCommentRow[] }) {
   return (
     <Show when={props.comments.length > 0}>
-      <div class="border-y border-sky-500/20 bg-sky-500/5 py-1">
+      <div class="border-y border-accent-gold/25 bg-accent-gold-soft/35 py-1">
         <For each={props.comments} keyed={(c) => c.item_id}>
           {(comment) => <PrCommentCard comment={comment()} />}
         </For>
@@ -182,16 +182,16 @@ function UnifiedHunk(props: { hunk: DiffHunk; comments: FileComments; compact: b
                 class={[
                   "flex items-stretch",
                   isAdd
-                    ? "bg-emerald-500/12 text-emerald-200"
+                    ? "bg-status-running/12 text-emerald-950 dark:text-emerald-200"
                     : isDel
-                      ? "bg-red-500/12 text-red-200"
+                      ? "bg-status-error/12 text-red-950 dark:text-red-200"
                       : isMeta
-                        ? "bg-muted/30 italic text-muted-foreground"
-                        : "text-foreground/85 hover:bg-muted/20",
+                        ? "bg-muted/40 italic text-muted-foreground"
+                        : "text-foreground/85 hover:bg-muted/30",
                 ].join(" ")}
               >
-                <span class={[gutter(), isDel ? "text-red-400/75" : "text-muted-foreground/60"].join(" ")}>{line.old_line ?? ""}</span>
-                <span class={[gutter(), isAdd ? "text-emerald-400/75" : "text-muted-foreground/60"].join(" ")}>{line.new_line ?? ""}</span>
+                <span class={[gutter(), isDel ? "text-status-error/80" : "text-muted-foreground/60"].join(" ")}>{line.old_line ?? ""}</span>
+                <span class={[gutter(), isAdd ? "text-status-running/80" : "text-muted-foreground/60"].join(" ")}>{line.new_line ?? ""}</span>
                 <span class="w-5 shrink-0 select-none text-center opacity-75">{isAdd ? "+" : isDel ? "-" : isMeta ? "\\" : " "}</span>
                 <span class="whitespace-pre pr-4">{line.content}</span>
               </div>
@@ -222,13 +222,13 @@ function SplitHunk(props: { hunk: DiffHunk; comments: FileComments }) {
           return (
             <>
               <div data-diff-split-row="" class="grid grid-cols-2 divide-x divide-border/60">
-                <div class={["flex min-w-0", row.left === null ? "bg-muted/25" : leftDel ? "bg-red-500/12 text-red-200" : "text-foreground/85"].join(" ")}>
-                  <span class={[side, leftDel ? "text-red-400/70" : "text-muted-foreground/60"].join(" ")}>{row.left?.old_line ?? ""}</span>
+                <div class={["flex min-w-0", row.left === null ? "bg-muted/35" : leftDel ? "bg-status-error/12 text-red-950 dark:text-red-200" : "text-foreground/85"].join(" ")}>
+                  <span class={[side, leftDel ? "text-status-error/80" : "text-muted-foreground/60"].join(" ")}>{row.left?.old_line ?? ""}</span>
                   <span class="w-5 shrink-0 select-none text-center opacity-70">{leftDel ? "-" : " "}</span>
                   <span class="min-w-0 flex-1 whitespace-pre-wrap break-all pr-2">{row.left?.content ?? ""}</span>
                 </div>
-                <div class={["flex min-w-0", row.right === null ? "bg-muted/25" : rightAdd ? "bg-emerald-500/12 text-emerald-200" : "text-foreground/85"].join(" ")}>
-                  <span class={[side, rightAdd ? "text-emerald-400/70" : "text-muted-foreground/60"].join(" ")}>{row.right?.new_line ?? ""}</span>
+                <div class={["flex min-w-0", row.right === null ? "bg-muted/35" : rightAdd ? "bg-status-running/12 text-emerald-950 dark:text-emerald-200" : "text-foreground/85"].join(" ")}>
+                  <span class={[side, rightAdd ? "text-status-running/80" : "text-muted-foreground/60"].join(" ")}>{row.right?.new_line ?? ""}</span>
                   <span class="w-5 shrink-0 select-none text-center opacity-70">{rightAdd ? "+" : " "}</span>
                   <span class="min-w-0 flex-1 whitespace-pre-wrap break-all pr-2">{row.right?.content ?? ""}</span>
                 </div>
@@ -479,7 +479,7 @@ export function DiffView(props: DiffViewProps) {
                   e.stopPropagation();
                   void toggleStage(p.file, "stage");
                 }}
-                class={rowCls("border-emerald-500/35 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/25 active:bg-emerald-500/25")}
+                class={rowCls("border-status-running/35 bg-status-running/10 text-status-running hover:bg-status-running/20 active:bg-status-running/20")}
               >
                 +
               </button>
@@ -505,7 +505,7 @@ export function DiffView(props: DiffViewProps) {
                   e.stopPropagation();
                   void toggleStage(p.file, "unstage");
                 }}
-                class={rowCls("border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/25 active:bg-amber-500/25")}
+                class={rowCls("border-status-waiting/35 bg-status-waiting/10 text-status-waiting hover:bg-status-waiting/20 active:bg-status-waiting/20")}
               >
                 −
               </button>
@@ -547,7 +547,7 @@ export function DiffView(props: DiffViewProps) {
             <Show when={count() > 0}>
               <span
                 title={`${count()} PR review comment(s)`}
-                class="inline-flex items-center gap-0.5 rounded bg-sky-500/20 px-1 font-mono text-[9px] text-sky-300"
+                class="inline-flex items-center gap-0.5 rounded bg-accent-gold-soft px-1 font-mono text-[9px] text-action"
               >
                 <PhosphorIcon name="chats-circle" class="h-2.5 w-2.5" />
                 {count()}
@@ -560,17 +560,17 @@ export function DiffView(props: DiffViewProps) {
           <div class="mt-0.5 flex items-center gap-1.5 font-mono text-[10px]">
             <Show when={!p.file.binary} fallback={<span class="text-muted-foreground">binary</span>}>
               <Show when={p.file.additions > 0}>
-                <span class="text-emerald-400">+{p.file.additions}</span>
+                <span class="text-status-running">+{p.file.additions}</span>
               </Show>
               <Show when={p.file.deletions > 0}>
-                <span class="text-red-400">-{p.file.deletions}</span>
+                <span class="text-status-error">-{p.file.deletions}</span>
               </Show>
             </Show>
             <Show when={p.file.staged}>
-              <span class="rounded bg-emerald-500/15 px-1 text-[9px] text-emerald-300">staged</span>
+              <span class="rounded bg-status-running/15 px-1 text-[9px] text-status-running">staged</span>
             </Show>
             <Show when={p.file.unstaged}>
-              <span class="rounded bg-amber-500/15 px-1 text-[9px] text-amber-300">unstaged</span>
+              <span class="rounded bg-status-waiting/15 px-1 text-[9px] text-status-waiting">unstaged</span>
             </Show>
           </div>
         </div>
@@ -684,8 +684,8 @@ export function DiffView(props: DiffViewProps) {
                 <Badge variant="warning">truncated</Badge>
               </Show>
               <Show when={!file().binary}>
-                <span class="shrink-0 font-mono text-[11px] text-emerald-400">+{file().additions}</span>
-                <span class="shrink-0 font-mono text-[11px] text-red-400">-{file().deletions}</span>
+                <span class="shrink-0 font-mono text-[11px] text-status-running">+{file().additions}</span>
+                <span class="shrink-0 font-mono text-[11px] text-status-error">-{file().deletions}</span>
               </Show>
             </div>
             <div class="flex shrink-0 items-center gap-1.5">
@@ -698,8 +698,8 @@ export function DiffView(props: DiffViewProps) {
 
       <div class="scroll-touch min-h-0 flex-1 overflow-auto pb-6">
         <Show when={fileComments().fileLevel.length > 0}>
-          <div class="border-b border-border bg-sky-500/5 py-1.5">
-            <div class="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-sky-400">File Review Comments</div>
+          <div class="border-b border-border bg-accent-gold-soft/35 py-1.5">
+            <div class="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-action">File Review Comments</div>
             <For each={fileComments().fileLevel} keyed={(c) => c.item_id}>
               {(comment) => <PrCommentCard comment={comment()} />}
             </For>
@@ -707,7 +707,7 @@ export function DiffView(props: DiffViewProps) {
         </Show>
         <Show when={fileError()}>
           {(err) => (
-            <div class="m-3 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">Failed to load diff: {err()}</div>
+            <div class="m-3 rounded-md border border-status-error/35 bg-status-error/10 px-3 py-2 text-xs text-status-error">Failed to load diff: {err()}</div>
           )}
         </Show>
         <Show
@@ -737,7 +737,7 @@ export function DiffView(props: DiffViewProps) {
                     <For each={d().hunks}>
                       {(hunk) => (
                         <div data-diff-hunk={hunk.header} class="border-b border-border/60">
-                          <div class="sticky top-0 z-10 overflow-x-auto whitespace-nowrap border-y border-border/60 bg-sky-500/10 px-3 py-1 text-[11px] text-sky-300/90 backdrop-blur-xs">
+                          <div class="sticky top-0 z-10 overflow-x-auto whitespace-nowrap border-y border-border/60 bg-accent-gold-soft/55 px-3 py-1 text-[11px] text-action backdrop-blur-xs">
                             {hunk.header}
                           </div>
                           <Show
@@ -788,8 +788,8 @@ export function DiffView(props: DiffViewProps) {
                   {sum().files.length} {sum().files.length === 1 ? "file" : "files"}
                 </Badge>
               </Show>
-              <span class="text-emerald-400">+{sum().total_additions}</span>
-              <span class="text-red-400">-{sum().total_deletions}</span>
+              <span class="text-status-running">+{sum().total_additions}</span>
+              <span class="text-status-error">-{sum().total_deletions}</span>
             </div>
           )}
         </Show>
@@ -826,9 +826,9 @@ export function DiffView(props: DiffViewProps) {
       {toolbar()}
       <Show when={error()}>
         {(err) => (
-          <div data-diff-error="" class="flex shrink-0 items-center justify-between gap-2 border-b border-red-500/30 bg-red-500/10 px-3 py-1.5 text-xs text-red-300">
+          <div data-diff-error="" class="flex shrink-0 items-center justify-between gap-2 border-b border-status-error/35 bg-status-error/10 px-3 py-1.5 text-xs text-status-error">
             <span class="min-w-0 break-words">{err()}</span>
-            <button type="button" class="cursor-pointer text-red-200 underline hover:text-white" onClick={() => setError(null)}>
+            <button type="button" class="cursor-pointer underline opacity-85 hover:opacity-100" onClick={() => setError(null)}>
               dismiss
             </button>
           </div>

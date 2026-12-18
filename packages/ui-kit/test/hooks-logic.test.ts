@@ -26,10 +26,17 @@ describe("hotkeys", () => {
     expect(matchesHotkey(key("k"), "mod+k", true)).toBe(false);
   });
 
-  test("symbols ignore Shift, aliases resolve", () => {
+  test("symbols ignore Shift, aliases resolve, and mod+/ stays distinct from mod+shift+/", () => {
     expect(matchesHotkey(key("?", { shiftKey: true }), "?", false)).toBe(true);
     expect(matchesHotkey(key("Escape"), "esc", false)).toBe(true);
     expect(parseHotkey("mod++")).toMatchObject({ key: "+", mod: true });
+
+    expect(matchesHotkey(key("/", { metaKey: true }), "mod+/", true)).toBe(true);
+    expect(matchesHotkey(key("/", { metaKey: true, shiftKey: true }), "mod+/", true)).toBe(false);
+    expect(matchesHotkey(key("?", { metaKey: true, shiftKey: true, code: "Slash" }), "mod+/", true)).toBe(false);
+    expect(matchesHotkey(key("?", { metaKey: true, shiftKey: true, code: "Slash" }), "mod+shift+/", true)).toBe(true);
+    expect(matchesHotkey(key("/", { ctrlKey: true, shiftKey: true, code: "Slash" }), "mod+shift+/", false)).toBe(true);
+    expect(matchesHotkey(key("/", { metaKey: true }), "mod+shift+/", true)).toBe(false);
   });
 });
 

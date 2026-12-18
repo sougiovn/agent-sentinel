@@ -8,7 +8,7 @@ import type { HumanCommentRow } from "../../daemon/generated/protocol";
 import { errorMessage, formatRelativeTime } from "../../lib/format";
 import { isCommentResolved } from "./grouping";
 /**
- * A human review comment with its draft. Agents leave drafts via `sentinel draft`; the user edits
+ * A human review comment with its draft. Agents leave drafts via `leash draft`; the user edits
  * them here, copies the reply to post it on GitHub, and marks the comment resolved.
  */
 export function CommentCard(props: { prId: string; comment: HumanCommentRow; onUpdated: () => void }) {
@@ -77,7 +77,7 @@ export function CommentCard(props: { prId: string; comment: HumanCommentRow; onU
           <Badge variant={resolved() ? "success" : "warning"}>{resolved() ? "resolved" : "open"}</Badge>
           <Show when={props.comment.path}>
             {(p) => (
-              <span class="truncate font-mono text-[11px] text-sky-300">
+              <span class="truncate font-mono text-[11px] text-action">
                 {p()}
                 <Show when={props.comment.line != null}>:{props.comment.line}</Show>
               </span>
@@ -88,7 +88,7 @@ export function CommentCard(props: { prId: string; comment: HumanCommentRow; onU
           <span class="text-[10px] text-muted-foreground">{formatRelativeTime(props.comment.first_seen_at)}</span>
           <Show when={props.comment.url}>
             {(u) => (
-              <ExternalLink href={u()} class="text-[11px] text-sky-400 hover:underline">
+              <ExternalLink href={u()} class="text-[11px] text-action hover:underline">
                 GitHub <PhosphorIcon name="arrow-square-out" class="ml-1 inline h-3 w-3" />
               </ExternalLink>
             )}

@@ -87,7 +87,7 @@ export function CopyIconButton(props: {
     >
       <PhosphorIcon
         name={copied() ? "check" : "copy"}
-        class={copied() ? "h-3.5 w-3.5 text-emerald-400" : "h-3.5 w-3.5"}
+        class={copied() ? "h-3.5 w-3.5 text-status-running" : "h-3.5 w-3.5"}
       />
     </button>
   );

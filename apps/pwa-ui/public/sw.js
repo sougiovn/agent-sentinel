@@ -1,4 +1,4 @@
-// Agent Sentinel Scoped PWA Service Worker
+// Leash Scoped PWA Service Worker
 // Registered with { scope: APP_BASE } so it works at `/` or any subpath.
 
 self.addEventListener("install", () => {
@@ -26,7 +26,7 @@ self.addEventListener("push", (event) => {
   const title =
     typeof payload.title === "string" && payload.title.trim().length > 0
       ? payload.title
-      : "Agent Sentinel";
+      : "Leash";
   const body =
     typeof payload.body === "string" && payload.body.trim().length > 0
       ? payload.body
@@ -34,7 +34,7 @@ self.addEventListener("push", (event) => {
   const tag =
     typeof payload.tag === "string" && payload.tag.trim().length > 0
       ? payload.tag
-      : "sentinel:event";
+      : "leash:event";
   const url = typeof payload.url === "string" ? payload.url : "";
   const session_id = typeof payload.session_id === "string" ? payload.session_id : null;
 
@@ -62,7 +62,7 @@ self.addEventListener("notificationclick", (event) => {
       for (const client of clientList) {
         if (client.url && client.url.startsWith(scope)) {
           client.postMessage({
-            type: "sentinel:navigate",
+            type: "leash:navigate",
             url,
             session_id,
           });

@@ -25,8 +25,8 @@ function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void
       class={[LIST_ROW_CLS, "space-y-1.5", listRowState(props.selected)].join(" ")}
     >
       <div class="flex items-start justify-between gap-2">
-        <div class="min-w-0">
-          <span class="mr-1.5 font-mono font-semibold text-sky-300">{repoGroupFromPrId(props.pr.id).number}</span>
+        <div class="min-w-0 flex-1">
+          <span class="mr-1.5 font-mono font-semibold text-action">{repoGroupFromPrId(props.pr.id).number}</span>
           <span class="font-medium break-words text-foreground">{props.pr.title || props.pr.id}</span>
         </div>
         <span class="shrink-0 text-[10px] text-muted-foreground">{formatRelativeTime(props.pr.last_checked_at)}</span>
@@ -44,7 +44,7 @@ function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void
         <Show when={props.pr.session_paused}>
           <Badge variant="secondary">paused</Badge>
         </Show>
-        <span class="ml-auto font-mono text-[10px] text-muted-foreground">
+        <span class="ml-auto max-w-full truncate font-mono text-[10px] text-muted-foreground">
           {props.pr.agent} · {formatUsd(props.pr.eval_cost_usd)}
         </span>
       </div>
@@ -82,7 +82,7 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
   }
 
   return (
-    <div data-pr-list="" class="flex min-h-0 flex-1 flex-col">
+    <div data-pr-list="" class="flex min-h-0 min-w-0 flex-1 flex-col">
       <ListHeader
         title="PRs"
         count={prs().length}
@@ -127,7 +127,7 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
           </Notice>
         )}
       </Show>
-      <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3">
+      <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-3">
         <Show
           when={prs().length > 0}
           fallback={
@@ -150,9 +150,9 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
           >
             {(group) => (
               <section data-pr-group={group().repo} class="space-y-1.5">
-                <div class="flex items-center justify-between px-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                <div class="flex min-w-0 items-center justify-between gap-2 px-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
                   <span class="truncate font-mono">{group().repo}</span>
-                  <span>{group().items.length}</span>
+                  <span class="shrink-0">{group().items.length}</span>
                 </div>
                 <For each={group().items} keyed={(p) => p.id}>
                   {(pr) => (
@@ -293,7 +293,7 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                 <>
                   <ExternalLink
                     href={p().url}
-                    class="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-xs font-medium text-sky-400 hover:bg-accent pointer-coarse:h-8"
+                    class="inline-flex h-7 items-center rounded-md border border-border px-2.5 text-xs font-medium text-action hover:bg-accent pointer-coarse:h-8"
                   >
                     Open on GitHub <PhosphorIcon name="arrow-square-out" class="ml-1 inline h-3 w-3" />
                   </ExternalLink>
@@ -406,6 +406,7 @@ export function PrsView(props: { selection: RouteSelection }) {
   return (
     <div data-view-root="prs" class="flex h-full min-h-0 flex-col">
       <SplitView
+        railId="prs"
         list={<PrList selection={sel} onWatch={() => setWatchOpen(true)} />}
         hasDetail={sel.selected() !== null}
         onBack={() => sel.back()}

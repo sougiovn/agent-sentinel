@@ -6,7 +6,7 @@ use ts_rs::TS;
 /// Bump on any change a client built against the previous version could break on: a removed or
 /// renamed field, endpoint or event, or a changed meaning. The UI compares it with the version it
 /// was generated from and warns when the daemon is out of sync.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +74,7 @@ impl RuntimeKind {
     }
 }
 
-/// The agent mode that replaces one of Sentinel's former permission modes (`ask`, `auto_edit`,
+/// The agent mode that replaces one of Leash's former permission modes (`ask`, `auto_edit`,
 /// `auto_all`), for bot files and rows written before agents' own modes were used.
 pub fn agent_mode_from_legacy_permission_mode(value: &str) -> Option<&'static str> {
     match value.trim() {
@@ -96,7 +96,7 @@ pub enum SessionStatus {
 }
 
 /// Who named the session. The agent's own title (ACP `session_info_update`) replaces only a
-/// `default` or an earlier `agent` title; an `explicit` one (Sentinel's `repo#123`, a ticket or
+/// `default` or an earlier `agent` title; an `explicit` one (Leash's `repo#123`, a ticket or
 /// routine title, a room member, or the user's rename) stays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -275,7 +275,7 @@ pub struct SessionSummary {
     pub title_source: TitleSource,
     pub status: SessionStatus,
     pub paused: bool,
-    /// Started by the user (New Session, or a room's bot) rather than by Sentinel for a PR,
+    /// Started by the user (New Session, or a room's bot) rather than by Leash for a PR,
     /// ticket or routine.
     #[serde(default)]
     pub manual: bool,
@@ -309,7 +309,7 @@ pub struct SessionSummary {
     pub available_commands: Vec<AgentCommandInfo>,
 }
 
-/// Who wrote a prompt: the user, or Sentinel itself and why. Prompts stored before this field
+/// Who wrote a prompt: the user, or Leash itself and why. Prompts stored before this field
 /// existed read as `user`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
@@ -644,7 +644,7 @@ pub struct TerminalSummary {
 }
 
 // ============================================================
-// Sentinel v1 Parity Domain Types (PRs, Tickets, Routines, Repos)
+// Leash v1 Parity Domain Types (PRs, Tickets, Routines, Repos)
 // ============================================================
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -1057,7 +1057,7 @@ pub struct DaemonStatus {
     pub protocol_version: u32,
     pub pid: u32,
     pub started_at_ms: i64,
-    pub sentinel_home: String,
+    pub leash_home: String,
     pub runtime: String,
     pub poll_interval_sec: u64,
     pub next_poll_at: Option<i64>,
@@ -1077,7 +1077,7 @@ pub enum DaemonEvent {
         version: String,
         pid: u32,
         started_at_ms: i64,
-        sentinel_home: String,
+        leash_home: String,
     },
     SessionUpdated {
         session: SessionSummary,
@@ -1143,7 +1143,7 @@ pub enum DaemonEvent {
         url: Option<String>,
         /// The in-app route the notification opens, without a leading `#/`: `session/{id}`,
         /// `room/{id}`, `prs/{id}`, `routines/{id}`, ids percent-encoded. The
-        /// OS notification opens it as `sentinel://{link}`, the UI as `#/{link}`.
+        /// OS notification opens it as `leash://{link}`, the UI as `#/{link}`.
         link: Option<String>,
     },
     BotsChanged,
@@ -1874,7 +1874,7 @@ mod tests {
     }
 
     #[test]
-    fn prompt_source_is_omitted_for_user_and_round_trips_for_sentinel() {
+    fn prompt_source_is_omitted_for_user_and_round_trips_for_leash() {
         let user = TimelineItem::UserMessage {
             id: "u1".into(),
             text: "hi".into(),
@@ -1885,7 +1885,7 @@ mod tests {
         };
         assert!(!serde_json::to_string(&user).unwrap().contains("source"));
 
-        let sentinel = TimelineItem::UserMessage {
+        let leash = TimelineItem::UserMessage {
             id: "u2".into(),
             text: "Fix the review comments".into(),
             images: vec![],
@@ -1893,7 +1893,7 @@ mod tests {
             source: PromptSource::PrFix,
             ts_ms: 2,
         };
-        let raw = serde_json::to_string(&sentinel).unwrap();
+        let raw = serde_json::to_string(&leash).unwrap();
         assert!(raw.contains(r#""source":"pr_fix""#));
         match serde_json::from_str::<TimelineItem>(&raw).unwrap() {
             TimelineItem::UserMessage { source, .. } => assert_eq!(source, PromptSource::PrFix),

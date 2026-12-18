@@ -1,5 +1,5 @@
 {
-  "name": "sentinel-desktop-ui",
+  "name": "leash-desktop-ui",
   "version": "0.2.0-alpha.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@sentinel/ui-kit": "workspace:*",
+    "@leash/ui-kit": "workspace:*",
     "@solidjs/web": "^2.0.4",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",

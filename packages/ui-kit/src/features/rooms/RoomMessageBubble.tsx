@@ -100,7 +100,7 @@ export function RoomMessageBubble(props: {
       >
         <Show when={dragX() > 8}>
           <div
-            class="pointer-events-none absolute left-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-500/15 text-xs text-emerald-300"
+            class="pointer-events-none absolute left-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-status-running/40 bg-status-running/15 text-xs text-status-running"
             style={{ opacity: Math.min(1, dragX() / REPLY_AT_PX) }}
           >
             <PhosphorIcon name="arrow-u-up-left" class="h-3.5 w-3.5" />
@@ -114,7 +114,7 @@ export function RoomMessageBubble(props: {
           class={[
             "max-w-[90%] space-y-1.5 rounded-2xl border px-3.5 py-2.5 shadow-xs lg:max-w-[75%]",
             human()
-              ? "rounded-br-sm border-zinc-700/70 bg-zinc-800/80 text-foreground"
+              ? "rounded-br-sm border-border bg-accent text-foreground"
               : `rounded-bl-sm bg-card/90 text-foreground ${style().border}`,
           ].join(" ")}
         >
@@ -123,9 +123,9 @@ export function RoomMessageBubble(props: {
               when={!human()}
               fallback={
                 <div class="flex min-w-0 items-center gap-1.5">
-                  <span class="font-semibold text-zinc-200">You</span>
+                  <span class="font-semibold text-foreground">You</span>
                   <Show when={props.multiBot && props.message.mentions.length === 0}>
-                    <span class="rounded bg-zinc-700/70 px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Untagged: no bot was woken">
+                    <span class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground" title="Untagged: no bot was woken">
                       note
                     </span>
                   </Show>
@@ -165,9 +165,9 @@ export function RoomMessageBubble(props: {
               <button
                 type="button"
                 onClick={() => props.onJumpTo(orig().id)}
-                class="block w-full cursor-pointer rounded-lg border-l-2 border-emerald-500/70 bg-background/70 px-2.5 py-1 text-left text-[11px] text-muted-foreground hover:bg-accent/50 active:bg-accent/50"
+                class="block w-full cursor-pointer rounded-lg border-l-2 border-action/70 bg-background/70 px-2.5 py-1 text-left text-[11px] text-muted-foreground hover:bg-accent/50 active:bg-accent/50"
               >
-                <span class="font-mono font-semibold text-zinc-300">{senderLabel(orig())}</span>
+                <span class="font-mono font-semibold text-foreground/90">{senderLabel(orig())}</span>
                 <span class="ml-1.5 line-clamp-1">{orig().text}</span>
               </button>
             )}
@@ -203,7 +203,7 @@ export function RoomMessageBubble(props: {
             <div class="flex flex-wrap items-center gap-1 pt-0.5">
               <For each={props.message.mentions}>
                 {(handle) => (
-                  <span class="rounded-md border border-sky-500/25 bg-sky-500/12 px-1.5 py-0.5 font-mono text-[10px] text-sky-300">
+                  <span class="rounded-md border border-accent-gold/40 bg-accent-gold-soft/70 px-1.5 py-0.5 font-mono text-[10px] text-action">
                     → @{handle}
                   </span>
                 )}
@@ -224,17 +224,17 @@ export function LiveStreamBubble(props: { stream: LiveRoomBotStream; member: Roo
       <div class={`max-w-[90%] space-y-1.5 rounded-2xl rounded-bl-sm border bg-card/90 px-3.5 py-2.5 lg:max-w-[75%] ${style().border}`}>
         <div class="flex items-center gap-1.5 text-[11px]">
           <span class="relative flex h-2 w-2 shrink-0">
-            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
-            <span class="relative inline-flex h-2 w-2 rounded-full bg-sky-400" />
+            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-75" />
+            <span class="relative inline-flex h-2 w-2 rounded-full bg-status-running" />
           </span>
           <span>{props.member?.avatar ?? "🤖"}</span>
           <span class="font-semibold text-foreground">{props.member?.name ?? props.stream.handle}</span>
           <span class={`font-mono font-semibold ${style().text}`}>@{props.stream.handle}</span>
-          <span class="text-sky-400">working…</span>
+          <span class="text-status-running">working…</span>
         </div>
         <Show when={props.stream.latestToolTitle}>
           {(tool) => (
-            <div class="truncate rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 font-mono text-[11px] text-sky-300">
+            <div class="truncate rounded-lg border border-border/70 bg-background/80 px-2.5 py-1 font-mono text-[11px] text-action">
               <PhosphorIcon name="wrench" class="mr-1 inline h-3 w-3" /> {tool()}
             </div>
           )}

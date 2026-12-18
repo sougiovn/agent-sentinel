@@ -12,7 +12,7 @@ import { isTerminalSummary } from "../../daemon/endpoints";
 import type { AgentAvailability, AgentKind, SessionPreset, SessionSummary } from "../../daemon/generated/protocol";
 import { upsertSession, upsertTerminal } from "../../daemon/state";
 import { catalogFor, effortChoices, findChoice } from "../../lib/agent-catalog";
-import { agentDisplayName, folderName } from "../../lib/format";
+import { agentDisplayName, folderName, sortAgents } from "../../lib/format";
 import { useFeatures } from "../context";
 import { BotPicker, useCreateRoom } from "../rooms/CreateRoomOverlay";
 import { ROOM_HOP_CHOICES } from "../rooms/RoomInfo";
@@ -26,9 +26,9 @@ const MAX_PRESETS = 24;
 
 const DEFAULT_AGENTS: AgentAvailability[] = [
   { agent: "agy", command: "agy acp", available: true, acp_supported: true },
-  { agent: "opencode", command: "opencode acp", available: true, acp_supported: true },
-  { agent: "codex", command: "codex", available: true, acp_supported: true },
   { agent: "claude", command: "claude", available: true, acp_supported: true },
+  { agent: "codex", command: "codex", available: true, acp_supported: true },
+  { agent: "opencode", command: "opencode acp", available: true, acp_supported: true },
 ];
 
 const MODES: Array<{ id: CreateMode; label: string; desc: string }> = [
@@ -116,7 +116,10 @@ export function NewSessionOverlay() {
     const list = s.status?.available_agents ?? [];
     // Only agents whose CLI and ACP adapter are ready; before the first status lands, fall back
     // to the built-in list so the form still works.
-    return (list.length > 0 ? list : DEFAULT_AGENTS).filter((a) => a.available && a.acp_supported);
+    return sortAgents(
+      (list.length > 0 ? list : DEFAULT_AGENTS).filter((a) => a.available && a.acp_supported),
+      (a) => a.agent,
+    );
   });
   const canSubmit = () => !submitting() && (mode() === "room" || agents().length > 0);
   const quickCwds = createMemo(() => {
@@ -700,7 +703,7 @@ export function NewSessionOverlay() {
                 type="checkbox"
                 checked={isolateWorktree()}
                 onChange={(e) => setIsolateWorktree(e.currentTarget.checked)}
-                class="h-5 w-5 shrink-0 rounded border-input accent-emerald-500"
+                class="h-5 w-5 shrink-0 rounded border-input accent-action"
               />
             </label>
             <Show when={isolateWorktree()}>
@@ -710,7 +713,7 @@ export function NewSessionOverlay() {
                   type="text"
                   value={worktreeBranch()}
                   onInput={(e) => setWorktreeBranch(e.currentTarget.value)}
-                  placeholder="sentinel/<auto>"
+                  placeholder="leash/<auto>"
                   autocapitalize="off"
                   autocorrect="off"
                   spellcheck={false}

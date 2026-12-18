@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use sentinel_protocol::{AgentKind, CreateBotRequest, agent_mode_from_legacy_permission_mode};
+use leash_protocol::{AgentKind, CreateBotRequest, agent_mode_from_legacy_permission_mode};
 use serde::Deserialize;
 
 const RESERVED_HANDLES: &[&str] = &["all", "everyone", "here", "human", "user", "system"];
@@ -55,7 +55,7 @@ struct BotFileFrontmatter {
     can_edit: Option<bool>,
 }
 
-/// Parses a Markdown bot persona file (`~/.config/sentinel/bots/<slug>.md` or `<cwd>/.sentinel/bots/<slug>.md`).
+/// Parses a Markdown bot persona file (`~/.config/leash/bots/<slug>.md` or `<cwd>/.leash/bots/<slug>.md`).
 ///
 /// Optional YAML frontmatter between `---` lines configures metadata; the remaining Markdown body
 /// becomes `instructions_md`.
@@ -108,15 +108,15 @@ pub fn parse_bot_spec_file(path: &Path) -> Result<CreateBotRequest> {
     })
 }
 
-/// Discovers Markdown bot specs in `<sentinel_home>/bots/*.md` and optionally `<cwd>/.sentinel/bots/*.md`.
+/// Discovers Markdown bot specs in `<leash_home>/bots/*.md` and optionally `<cwd>/.leash/bots/*.md`.
 /// Repo-local specs with the same slug override global ones.
 pub fn discover_bot_spec_files(
-    sentinel_home: &Path,
+    leash_home: &Path,
     cwd: Option<&Path>,
 ) -> Vec<(PathBuf, Result<CreateBotRequest>)> {
-    let mut dirs = vec![sentinel_home.join("bots")];
+    let mut dirs = vec![leash_home.join("bots")];
     if let Some(dir) = cwd {
-        dirs.push(dir.join(".sentinel").join("bots"));
+        dirs.push(dir.join(".leash").join("bots"));
     }
 
     let mut out = Vec::new();
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn parses_markdown_bot_spec_with_frontmatter() {
-        let dir = std::env::temp_dir().join(format!("sentinel-bot-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("leash-bot-test-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("architect.md");
         fs::write(

@@ -5,13 +5,17 @@ import arrowSquareOut from "@phosphor-icons/core/assets/regular/arrow-square-out
 import arrowUUpLeft from "@phosphor-icons/core/assets/regular/arrow-u-up-left.svg?raw";
 import arrowUp from "@phosphor-icons/core/assets/regular/arrow-up.svg?raw";
 import arrowsClockwise from "@phosphor-icons/core/assets/regular/arrows-clockwise.svg?raw";
+import bell from "@phosphor-icons/core/assets/regular/bell.svg?raw";
 import caretDown from "@phosphor-icons/core/assets/regular/caret-down.svg?raw";
+import caretLeft from "@phosphor-icons/core/assets/regular/caret-left.svg?raw";
 import caretRight from "@phosphor-icons/core/assets/regular/caret-right.svg?raw";
 import chatsCircle from "@phosphor-icons/core/assets/regular/chats-circle.svg?raw";
 import check from "@phosphor-icons/core/assets/regular/check.svg?raw";
 import clockCountdown from "@phosphor-icons/core/assets/regular/clock-countdown.svg?raw";
+import code from "@phosphor-icons/core/assets/regular/code.svg?raw";
 import command from "@phosphor-icons/core/assets/regular/command.svg?raw";
 import copy from "@phosphor-icons/core/assets/regular/copy.svg?raw";
+import desktop from "@phosphor-icons/core/assets/regular/desktop.svg?raw";
 import fastForward from "@phosphor-icons/core/assets/regular/fast-forward.svg?raw";
 import file from "@phosphor-icons/core/assets/regular/file.svg?raw";
 import folders from "@phosphor-icons/core/assets/regular/folders.svg?raw";
@@ -21,14 +25,20 @@ import gitDiff from "@phosphor-icons/core/assets/regular/git-diff.svg?raw";
 import gitPullRequest from "@phosphor-icons/core/assets/regular/git-pull-request.svg?raw";
 import hardDrives from "@phosphor-icons/core/assets/regular/hard-drives.svg?raw";
 import image from "@phosphor-icons/core/assets/regular/image.svg?raw";
+import keyboard from "@phosphor-icons/core/assets/regular/keyboard.svg?raw";
 import list from "@phosphor-icons/core/assets/regular/list.svg?raw";
 import magnifyingGlass from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
+import moon from "@phosphor-icons/core/assets/regular/moon.svg?raw";
 import play from "@phosphor-icons/core/assets/regular/play.svg?raw";
 import plus from "@phosphor-icons/core/assets/regular/plus.svg?raw";
 import puzzlePiece from "@phosphor-icons/core/assets/regular/puzzle-piece.svg?raw";
 import question from "@phosphor-icons/core/assets/regular/question.svg?raw";
 import robot from "@phosphor-icons/core/assets/regular/robot.svg?raw";
 import sealCheck from "@phosphor-icons/core/assets/regular/seal-check.svg?raw";
+import sidebarSimple from "@phosphor-icons/core/assets/regular/sidebar-simple.svg?raw";
+import slidersHorizontal from "@phosphor-icons/core/assets/regular/sliders-horizontal.svg?raw";
+import sparkle from "@phosphor-icons/core/assets/regular/sparkle.svg?raw";
+import sun from "@phosphor-icons/core/assets/regular/sun.svg?raw";
 import terminalWindow from "@phosphor-icons/core/assets/regular/terminal-window.svg?raw";
 import trash from "@phosphor-icons/core/assets/regular/trash.svg?raw";
 import wrench from "@phosphor-icons/core/assets/regular/wrench.svg?raw";
@@ -43,13 +53,17 @@ const ICONS = {
   "arrow-u-up-left": arrowUUpLeft,
   "arrow-up": arrowUp,
   "arrows-clockwise": arrowsClockwise,
+  bell,
   "caret-down": caretDown,
+  "caret-left": caretLeft,
   "caret-right": caretRight,
   "chats-circle": chatsCircle,
   check,
   "clock-countdown": clockCountdown,
+  code,
   command,
   copy,
+  desktop,
   "fast-forward": fastForward,
   file,
   folders,
@@ -59,14 +73,20 @@ const ICONS = {
   "git-pull-request": gitPullRequest,
   "hard-drives": hardDrives,
   image,
+  keyboard,
   list,
   "magnifying-glass": magnifyingGlass,
+  moon,
   play,
   plus,
   "puzzle-piece": puzzlePiece,
   question,
   robot,
   "seal-check": sealCheck,
+  "sidebar-simple": sidebarSimple,
+  "sliders-horizontal": slidersHorizontal,
+  sparkle,
+  sun,
   "terminal-window": terminalWindow,
   trash,
   wrench,

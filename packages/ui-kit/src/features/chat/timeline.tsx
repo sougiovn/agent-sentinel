@@ -5,14 +5,14 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { CopyIconButton } from "../../components/links";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
-import { SentinelIcon } from "../../components/SentinelIcon";
+import { LeashIcon } from "../../components/LeashIcon";
 import type { PromptImage, TimelineItem } from "../../daemon/generated/protocol";
 import { formatTimeShort, sessionStatusVariant, stringifyCompact } from "../../lib/format";
 import { elicitationAnswers, elicitationHeadline } from "../../lib/elicitations";
 import { promptImageDataUrl } from "../../lib/image";
 import {
   formatActivityGroupSummary,
-  sentinelPromptLabel,
+  leashPromptLabel,
   type ActivityGroupEntry,
   type ActivityStepItem,
   type DisplayTimelineEntry,
@@ -54,7 +54,7 @@ function ThoughtAccordion(props: { text: string; tsMs: number; expandAll?: Expan
         class="flex w-full cursor-pointer items-start justify-between gap-2 px-3 py-2 text-left text-xs text-muted-foreground hover:bg-accent/40 active:bg-accent/50"
       >
         <div class="min-w-0 flex-1">
-          <div class="flex items-center gap-1.5 font-medium text-zinc-300">
+          <div class="flex items-center gap-1.5 font-medium text-foreground/85">
             <PhosphorIcon name={open() ? "caret-down" : "caret-right"} class="h-3 w-3" />
             <span>Thought</span>
             <span class="font-mono text-[10px] text-muted-foreground opacity-80">({props.text.length} chars)</span>
@@ -66,7 +66,7 @@ function ThoughtAccordion(props: { text: string; tsMs: number; expandAll?: Expan
         <span class="shrink-0 text-[10px] opacity-70">{formatTimeShort(props.tsMs)}</span>
       </button>
       <Show when={open()}>
-        <div class="whitespace-pre-wrap break-words border-t border-border/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
+        <div class="whitespace-pre-wrap break-words border-t border-border/60 px-3 py-2 text-xs leading-relaxed text-foreground/85">
           {props.text}
         </div>
       </Show>
@@ -89,7 +89,7 @@ function ToolCallChip(props: { item: Item<"tool_call">; expandAll?: ExpandAll })
         class="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left hover:bg-accent/40 active:bg-accent/50"
       >
         <div class="flex min-w-0 items-center gap-2">
-          <PhosphorIcon name="wrench" class="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          <PhosphorIcon name="wrench" class="h-3.5 w-3.5 shrink-0 text-status-running" />
           <span class="truncate font-mono text-xs font-medium text-foreground">
             {props.item.title || props.item.kind || "tool_call"}
           </span>
@@ -103,11 +103,11 @@ function ToolCallChip(props: { item: Item<"tool_call">; expandAll?: ExpandAll })
         </div>
       </button>
       <Show when={open() && hasDetails()}>
-        <div class="space-y-2 border-t border-border/60 bg-[#0c0d10] px-3 py-2.5 text-[11px]">
+        <div class="space-y-2 border-t border-border/60 bg-code-surface px-3 py-2.5 text-[11px]">
           <Show when={inputStr().length > 0}>
             <div>
               <div class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Input</div>
-              <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border/60 bg-background p-2 font-mono text-[11px] text-zinc-200">
+              <pre class="max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border/60 bg-background p-2 font-mono text-[11px] text-foreground">
                 {inputStr()}
               </pre>
             </div>
@@ -115,7 +115,7 @@ function ToolCallChip(props: { item: Item<"tool_call">; expandAll?: ExpandAll })
           <Show when={outputStr().length > 0}>
             <div>
               <div class="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Output</div>
-              <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded border border-border/60 bg-background p-2 font-mono text-[11px] text-zinc-200">
+              <pre class="max-h-56 overflow-auto whitespace-pre-wrap break-all rounded border border-border/60 bg-background p-2 font-mono text-[11px] text-foreground">
                 {outputStr()}
               </pre>
             </div>
@@ -146,7 +146,7 @@ function ElicitationAnswers(props: { item: Item<"elicitation_request">; inline?:
   const answers = createMemo(() => elicitationAnswers(props.item));
   const pending = () => props.item.resolved_action === null;
   return (
-    <div class={props.inline ? "divide-y divide-sky-500/20" : "space-y-2"}>
+    <div class={props.inline ? "divide-y divide-accent-gold/25" : "space-y-2"}>
       <For each={answers()}>
         {(pair) => (
           <div class={props.inline ? "px-3 py-2" : "rounded-lg border border-border/70 bg-background/60 p-3"}>
@@ -201,7 +201,7 @@ function ElicitationRow(props: { item: Item<"elicitation_request">; class?: stri
     <>
       <div
         data-elicitation-card={props.item.request_id}
-        class={["overflow-hidden rounded-lg border border-sky-500/30 bg-sky-950/20", props.class ?? ""].join(" ")}
+        class={["overflow-hidden rounded-lg border border-accent-gold/40 bg-accent-gold-soft/45", props.class ?? ""].join(" ")}
       >
         <button
           type="button"
@@ -209,10 +209,10 @@ function ElicitationRow(props: { item: Item<"elicitation_request">; class?: stri
           data-elicitation-qa={props.item.request_id}
           aria-expanded={inline() ? (open() ? "true" : "false") : undefined}
           onClick={() => setOpen((v) => !v)}
-          class="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-sky-900/25 active:bg-sky-900/30"
+          class="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-left text-xs transition-colors hover:bg-accent-gold-soft/75 active:bg-accent-gold-soft"
         >
           <span class="flex min-w-0 items-center gap-1.5 text-muted-foreground">
-            <PhosphorIcon name="question" class="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            <PhosphorIcon name="question" class="h-3.5 w-3.5 shrink-0 text-action" />
             <span class="truncate">{headline()}</span>
           </span>
           <span class="flex shrink-0 items-center gap-1.5">
@@ -225,7 +225,7 @@ function ElicitationRow(props: { item: Item<"elicitation_request">; class?: stri
         </button>
 
         <Show when={inline() && open()}>
-          <div data-elicitation-qa-inline={props.item.request_id} class="border-t border-sky-500/25">
+          <div data-elicitation-qa-inline={props.item.request_id} class="border-t border-accent-gold/30">
             <Show when={description()}>
               {(text) => <div class="px-3 pt-2 text-xs text-muted-foreground">{text()}</div>}
             </Show>
@@ -271,7 +271,7 @@ function ActivityGroupPill(props: {
             <span
               class={[
                 "flex h-4 w-4 shrink-0 items-center justify-center rounded-full font-mono text-[10px]",
-                props.group.failedToolCount > 0 ? "bg-red-500/15 text-red-400" : "bg-secondary text-muted-foreground",
+                props.group.failedToolCount > 0 ? "bg-status-error/15 text-status-error" : "bg-secondary text-muted-foreground",
               ].join(" ")}
             >
               <PhosphorIcon name="wrench" class="h-3 w-3" />
@@ -279,19 +279,19 @@ function ActivityGroupPill(props: {
           }
         >
           <span class="relative flex h-2.5 w-2.5 shrink-0">
-            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-sky-400 opacity-75" />
-            <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-sky-400" />
+            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-75" />
+            <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-status-running" />
           </span>
         </Show>
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-1.5">
-            <span class="truncate text-xs font-medium text-zinc-300">{formatActivityGroupSummary(props.group)}</span>
+            <span class="truncate text-xs font-medium text-foreground/90">{formatActivityGroupSummary(props.group)}</span>
             <Show when={props.group.failedToolCount > 0}>
               <Badge variant="destructive">{props.group.failedToolCount} failed</Badge>
             </Show>
           </div>
           <Show when={isRunning() && props.group.latestActiveTitle}>
-            {(title) => <div class="truncate font-mono text-[11px] text-sky-400/90">{title()}</div>}
+            {(title) => <div class="truncate font-mono text-[11px] text-action">{title()}</div>}
           </Show>
         </div>
       </div>
@@ -320,7 +320,7 @@ function ImageAttachments(props: {
             type="button"
             data-image-attachment=""
             onClick={() => props.onOpenImage(promptImageDataUrl(img))}
-            class="cursor-pointer overflow-hidden rounded-lg border border-zinc-600/80 bg-background active:opacity-80"
+            class="cursor-pointer overflow-hidden rounded-lg border border-border-strong bg-background active:opacity-80"
             aria-label="View attached image"
           >
             <img
@@ -374,7 +374,7 @@ function ToolImageMessage(props: { entry: ToolImageEntry; onOpenImage: (url: str
 function UserMessage(props: { item: Item<"user_message">; onOpenImage: (url: string) => void }) {
   return (
     <div data-timeline="user_message" class="flex justify-end">
-      <div class="max-w-[88%] space-y-2 rounded-2xl rounded-br-sm border border-zinc-700/80 bg-zinc-800 px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground pointer-fine:max-w-3xl pointer-fine:text-[13px]">
+      <div class="max-w-[88%] space-y-2 rounded-2xl rounded-br-sm border border-border bg-accent px-3.5 py-2.5 text-[14px] leading-relaxed text-foreground pointer-fine:max-w-3xl pointer-fine:text-[13px]">
         <PromptImages item={props.item} onOpenImage={props.onOpenImage} />
         <PromptFiles item={props.item} />
         <Show when={props.item.text.trim().length > 0}>
@@ -386,23 +386,23 @@ function UserMessage(props: { item: Item<"user_message">; onOpenImage: (url: str
 }
 
 /**
- * A prompt Sentinel wrote itself (PR fix, ticket, routine, room). They run long, so they sit on
+ * A prompt Leash wrote itself (PR fix, ticket, routine, room). They run long, so they sit on
  * the agent's side, styled apart from the user's own messages, collapsed to two lines until tapped.
  */
-function SentinelPrompt(props: { item: Item<"user_message">; label: string; onOpenImage: (url: string) => void }) {
+function LeashPrompt(props: { item: Item<"user_message">; label: string; onOpenImage: (url: string) => void }) {
   const [open, setOpen] = createSignal(false);
   return (
-    <div data-timeline="sentinel_prompt" data-prompt-source={props.item.source} class="flex justify-start">
-      <div class="min-w-0 max-w-[88%] overflow-hidden rounded-2xl rounded-tl-sm border border-emerald-500/30 bg-emerald-950/20 pointer-fine:max-w-3xl">
+    <div data-timeline="leash_prompt" data-prompt-source={props.item.source} class="flex justify-start">
+      <div class="min-w-0 max-w-[88%] overflow-hidden rounded-2xl rounded-tl-sm border border-status-running/30 bg-status-running/8 pointer-fine:max-w-3xl">
         <button
           type="button"
           aria-expanded={open() ? "true" : "false"}
-          aria-label={open() ? "Collapse Sentinel prompt" : "Expand Sentinel prompt"}
+          aria-label={open() ? "Collapse Leash prompt" : "Expand Leash prompt"}
           onClick={() => setOpen((v) => !v)}
-          class="flex w-full cursor-pointer touch-manipulation items-center gap-2 px-3 pt-2 pb-1 text-left text-xs hover:bg-emerald-900/15 active:bg-emerald-900/25"
+          class="flex w-full cursor-pointer touch-manipulation items-center gap-2 px-3 pt-2 pb-1 text-left text-xs hover:bg-status-running/12 active:bg-status-running/18"
         >
-          <SentinelIcon class="h-5 w-5" />
-          <span class="font-semibold text-emerald-300">Sentinel</span>
+          <LeashIcon class="h-5 w-5" />
+          <span class="font-semibold text-status-running">Leash</span>
           <span class="truncate text-muted-foreground">· {props.label}</span>
           <span class="ml-auto shrink-0 text-[10px] text-muted-foreground opacity-75">
             {formatTimeShort(props.item.ts_ms)}
@@ -413,10 +413,10 @@ function SentinelPrompt(props: { item: Item<"user_message">; label: string; onOp
           <Show when={props.item.text.trim().length > 0}>
             {/* Collapsed, the text expands on tap; expanded, it stays selectable and the header collapses it. */}
             <div
-              data-sentinel-prompt-text=""
+              data-leash-prompt-text=""
               onClick={() => !open() && setOpen(true)}
               class={[
-                "whitespace-pre-wrap break-words text-[13px] leading-relaxed text-zinc-300 pointer-fine:text-[12px]",
+                "whitespace-pre-wrap break-words text-[13px] leading-relaxed text-foreground/85 pointer-fine:text-[12px]",
                 open() ? "" : "cursor-pointer",
               ].join(" ")}
               style={
@@ -467,10 +467,10 @@ function TimelineEntry(props: {
       <Match when={of("user_message")}>
         {(msg) => (
           <Show
-            when={sentinelPromptLabel(msg().source)}
+            when={leashPromptLabel(msg().source)}
             fallback={<UserMessage item={msg()} onOpenImage={props.onOpenImage} />}
           >
-            {(label) => <SentinelPrompt item={msg()} label={label()} onOpenImage={props.onOpenImage} />}
+            {(label) => <LeashPrompt item={msg()} label={label()} onOpenImage={props.onOpenImage} />}
           </Show>
         )}
       </Match>
@@ -501,7 +501,7 @@ function TimelineEntry(props: {
       </Match>
       <Match when={of("error")}>
         {(err) => (
-          <div class="whitespace-pre-wrap break-words rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+          <div class="whitespace-pre-wrap break-words rounded-xl border border-status-error/35 bg-status-error/10 px-3 py-2 text-xs text-status-error">
             {err().message}
           </div>
         )}
@@ -647,23 +647,23 @@ export function ChatTimelineSkeleton() {
     <div role="status" aria-label="Loading session messages" class="animate-pulse space-y-3 py-1">
       <span class="sr-only">Loading session messages…</span>
       <div class="flex justify-end">
-        <div class="w-[72%] max-w-xs space-y-2 rounded-2xl rounded-br-sm border border-zinc-700/50 bg-zinc-800/70 px-3.5 py-3">
-          <div class="h-3 w-11/12 rounded bg-zinc-700/80" />
-          <div class="h-3 w-3/5 rounded bg-zinc-700/60" />
+        <div class="w-[72%] max-w-xs space-y-2 rounded-2xl rounded-br-sm border border-border/60 bg-muted/80 px-3.5 py-3">
+          <div class="h-3 w-11/12 rounded bg-border/80" />
+          <div class="h-3 w-3/5 rounded bg-border/60" />
         </div>
       </div>
       <div class="flex items-center justify-between gap-2 rounded-xl border border-border/60 bg-card/60 px-3 py-2.5">
         <div class="flex items-center gap-2">
-          <div class="h-4 w-4 rounded-full bg-zinc-800" />
-          <div class="h-3 w-36 rounded bg-zinc-800" />
+          <div class="h-4 w-4 rounded-full bg-muted" />
+          <div class="h-3 w-36 rounded bg-muted" />
         </div>
-        <div class="h-2.5 w-12 rounded bg-zinc-800/80" />
+        <div class="h-2.5 w-12 rounded bg-muted/80" />
       </div>
       <div class="space-y-2.5 rounded-2xl rounded-bl-sm border border-border/70 bg-card/85 px-3.5 py-3.5">
-        <div class="h-3 w-10/12 rounded bg-zinc-800" />
-        <div class="h-3 w-full rounded bg-zinc-800/90" />
-        <div class="h-3 w-4/5 rounded bg-zinc-800/80" />
-        <div class="h-3 w-2/5 rounded bg-zinc-800/70" />
+        <div class="h-3 w-10/12 rounded bg-muted" />
+        <div class="h-3 w-full rounded bg-muted/90" />
+        <div class="h-3 w-4/5 rounded bg-muted/80" />
+        <div class="h-3 w-2/5 rounded bg-muted/70" />
       </div>
     </div>
   );
@@ -899,7 +899,7 @@ function ImageLightboxViewer(props: { url: string; onClose: () => void }) {
       <button
         type="button"
         onClick={() => props.onClose()}
-        class="safe-top absolute right-4 top-4 z-10 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-border bg-zinc-900/90 text-base text-foreground active:bg-accent"
+        class="safe-top absolute right-4 top-4 z-10 flex h-10 w-10 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-black/75 text-base text-white active:bg-black/90"
         aria-label="Close image preview"
       >
         <PhosphorIcon name="x" class="h-4 w-4" />

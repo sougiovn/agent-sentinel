@@ -13,5 +13,5 @@ export * from "./routines";
 export * from "./sessions";
 export * from "./settings";
 export * from "./terminal";
-export { SentinelFeatures } from "./SentinelFeatures";
-export { SentinelUi, sentinelShellViews, type SentinelUiProps } from "./SentinelUi";
+export { LeashFeatures } from "./LeashFeatures";
+export { LeashUi, leashShellViews, type LeashUiProps } from "./LeashUi";

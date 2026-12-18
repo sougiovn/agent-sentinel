@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { createComponent, flush } from "solid-js";
-import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
+import { LeashProviders, LeashShell } from "../src/app/LeashApp";
 import { createDaemonConnection } from "../src/daemon/connection";
 import type {
   AgentModelCatalog,
@@ -20,7 +20,7 @@ import type {
 } from "../src/daemon/generated/protocol";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
 import type { FeatureSlots } from "../src/features/context";
-import { SentinelFeatures } from "../src/features/SentinelFeatures";
+import { LeashFeatures } from "../src/features/LeashFeatures";
 import { prsShellView } from "../src/features/prs/view";
 import { reposShellView } from "../src/features/repos/view";
 import { routinesShellView } from "../src/features/routines/view";
@@ -105,7 +105,7 @@ const slots: FeatureSlots = {
 
 function WorkShell() {
   const views = [sessionsShellView(), prsShellView(), routinesShellView(), reposShellView()];
-  return createComponent(SentinelShell, { views });
+  return createComponent(LeashShell, { views });
 }
 
 export interface WorkHarness {
@@ -137,11 +137,11 @@ export function useWorkHarness(): WorkHarness {
       const connection = createDaemonConnection({ ...platform, fetch: workFetch(data, harness.requests) });
       dispose = render(
         () =>
-          createComponent(SentinelProviders, {
+          createComponent(LeashProviders, {
             platform,
             connection,
             get children() {
-              return createComponent(SentinelFeatures, {
+              return createComponent(LeashFeatures, {
                 slots,
                 get children() {
                   return createComponent(WorkShell, {});
@@ -337,7 +337,7 @@ export function routineRun(routineId: string, id: number, extra: Partial<Routine
 export function routineEntry(id: string, extra: Partial<RoutineListEntry> = {}): RoutineListEntry {
   return {
     id,
-    dir: `/home/me/.config/sentinel/routines/${id}`,
+    dir: `/home/me/.config/leash/routines/${id}`,
     name: `Routine ${id}`,
     description: `What ${id} does`,
     kind: "markdown",

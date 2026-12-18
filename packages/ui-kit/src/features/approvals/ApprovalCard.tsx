@@ -48,7 +48,7 @@ export function ApprovalCard(props: {
   return (
     <div
       data-approval={props.approval.request_id}
-      class="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-950/30 p-3 shadow-sm"
+      class="space-y-2.5 rounded-xl border border-accent-gold/55 bg-accent-gold-soft/45 p-3 shadow-sm"
     >
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
@@ -75,7 +75,7 @@ export function ApprovalCard(props: {
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            class="cursor-pointer text-xs font-medium text-sky-400 active:opacity-75"
+            class="cursor-pointer text-xs font-medium text-action active:opacity-75"
           >
             <span class="inline-flex items-center gap-1">
               <PhosphorIcon name={expanded() ? "caret-down" : "caret-right"} class="h-3 w-3" />
@@ -83,7 +83,7 @@ export function ApprovalCard(props: {
             </span>
           </button>
           <Show when={expanded()}>
-            <pre class="mt-2 max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-[#0c0d10] p-2.5 font-mono text-[11px] text-zinc-200">
+            <pre class="mt-2 max-h-52 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-border bg-code-surface p-2.5 font-mono text-[11px] text-foreground">
               {rawInput()}
             </pre>
           </Show>

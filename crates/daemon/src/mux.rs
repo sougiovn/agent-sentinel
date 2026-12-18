@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
-use sentinel_protocol::{MultiplexerInfo, MultiplexerSessionInfo};
+use leash_protocol::{MultiplexerInfo, MultiplexerSessionInfo};
 use tokio::process::Command;
 
 use crate::diagnostics::which_bin;
@@ -12,7 +12,7 @@ use crate::traits::MultiplexerPowerUp;
 ///
 /// Multiplexers are optional power-ups rather than replacements for `embedded`:
 /// any power-up that supports `attach_command` can be opened directly inside
-/// Sentinel's embedded `libghostty-vt` terminal for unified visibility and control.
+/// Leash's embedded `libghostty-vt` terminal for unified visibility and control.
 pub struct MultiplexerRegistry {
     providers: Vec<Arc<dyn MultiplexerPowerUp>>,
 }
@@ -341,7 +341,7 @@ impl MultiplexerPowerUp for TmuxPowerUp {
         }
         match target.filter(|t| !t.trim().is_empty()) {
             Some(t) => Ok(vec!["tmux".into(), "attach".into(), "-t".into(), t.to_string()]),
-            None => Ok(vec!["tmux".into(), "new-session".into(), "-A".into(), "-s".into(), "sentinel".into()]),
+            None => Ok(vec!["tmux".into(), "new-session".into(), "-A".into(), "-s".into(), "leash".into()]),
         }
     }
 }

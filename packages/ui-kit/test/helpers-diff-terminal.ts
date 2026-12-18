@@ -2,7 +2,7 @@ import { render } from "@solidjs/web";
 import { createComponent, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { vi } from "vitest";
-import { SentinelProviders } from "../src/app/SentinelApp";
+import { LeashProviders } from "../src/app/LeashApp";
 import { createDaemonConnection } from "../src/daemon/connection";
 import type { DiffFileSummary, FileDiffDetail, SessionDiffSummary } from "../src/daemon/generated/protocol";
 import type { TerminalEngine, TerminalEngineFactory, TerminalEngineHandlers } from "../src/features/terminal/engine";
@@ -76,7 +76,7 @@ export function mountWithDaemon(
   document.body.appendChild(container);
   const disposeRender = render(
     () =>
-      createComponent(SentinelProviders, {
+      createComponent(LeashProviders, {
         platform,
         connection,
         get children() {

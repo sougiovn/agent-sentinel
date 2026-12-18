@@ -9,7 +9,7 @@ export interface BotsManagerController {
 }
 
 /**
- * `SentinelFeatures` creates one and hands it to both `slots.rooms.openBotsManager` and the
+ * `LeashFeatures` creates one and hands it to both `slots.rooms.openBotsManager` and the
  * `<BotsManagerProvider>`, so they share one open state.
  */
 export function createBotsManagerController(): BotsManagerController {

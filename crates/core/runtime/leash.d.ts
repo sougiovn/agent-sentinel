@@ -1,7 +1,7 @@
-// Ambient TypeScript definitions for Agent Sentinel scripted routines (Bun runtime).
-// Materialized automatically at $SENTINEL_HOME/.runtime/sentinel.d.ts.
+// Ambient TypeScript definitions for Leash scripted routines (Bun runtime).
+// Materialized automatically at $LEASH_HOME/.runtime/leash.d.ts.
 
-export interface SentinelRoutineInfo {
+export interface LeashRoutineInfo {
   id: string;
   name: string;
   dir: string;
@@ -12,7 +12,7 @@ export interface SentinelRoutineInfo {
   eventSource?: string;
 }
 
-export interface SentinelRoutineItem {
+export interface LeashRoutineItem {
   routine_id: string;
   item_key: string;
   title: string;
@@ -28,7 +28,7 @@ export interface SentinelRoutineItem {
   dismissed: boolean;
 }
 
-export interface SentinelUpsertItemInput {
+export interface LeashUpsertItemInput {
   key: string;
   title?: string;
   url?: string | null;
@@ -40,8 +40,8 @@ export interface SentinelUpsertItemInput {
   metadata?: unknown;
 }
 
-export interface SentinelRoutineContext<TConfig = Record<string, unknown>> {
-  routine: SentinelRoutineInfo;
+export interface LeashRoutineContext<TConfig = Record<string, unknown>> {
+  routine: LeashRoutineInfo;
   config: TConfig;
   kv: {
     get<T = unknown>(key: string): Promise<T | null>;
@@ -49,23 +49,23 @@ export interface SentinelRoutineContext<TConfig = Record<string, unknown>> {
     delete(key: string): Promise<boolean>;
   };
   items: {
-    get(key: string): Promise<SentinelRoutineItem | null>;
-    list(opts?: { includeDismissed?: boolean }): Promise<SentinelRoutineItem[]>;
-    upsert(input: SentinelUpsertItemInput): Promise<SentinelRoutineItem>;
+    get(key: string): Promise<LeashRoutineItem | null>;
+    list(opts?: { includeDismissed?: boolean }): Promise<LeashRoutineItem[]>;
+    upsert(input: LeashUpsertItemInput): Promise<LeashRoutineItem>;
     setStatus(key: string, status: string, reason?: string | null): Promise<boolean>;
     linkPr(key: string, prId: string): Promise<boolean>;
-    findBySession(sessionId: string): Promise<SentinelRoutineItem | null>;
+    findBySession(sessionId: string): Promise<LeashRoutineItem | null>;
     dismiss(key: string): Promise<boolean>;
   };
 }
 
-export interface SentinelEvent<TPayload = Record<string, unknown>> {
+export interface LeashEvent<TPayload = Record<string, unknown>> {
   type: string;
   source: string;
   payload: TPayload;
 }
 
-export interface SentinelSessionSummary {
+export interface LeashSessionSummary {
   id: string;
   agent: string;
   cwd: string;
@@ -74,7 +74,7 @@ export interface SentinelSessionSummary {
   [key: string]: unknown;
 }
 
-export interface SentinelHostApi {
+export interface LeashHostApi {
   sessions: {
     create(opts: {
       agent?: string;
@@ -83,10 +83,10 @@ export interface SentinelHostApi {
       mode?: string | null;
       model?: string | null;
       effort?: string | null;
-    }): Promise<SentinelSessionSummary>;
+    }): Promise<LeashSessionSummary>;
     sendPrompt(sessionId: string, text: string): Promise<boolean>;
-    get(sessionId: string): Promise<SentinelSessionSummary | null>;
-    list(): Promise<SentinelSessionSummary[]>;
+    get(sessionId: string): Promise<LeashSessionSummary | null>;
+    list(): Promise<LeashSessionSummary[]>;
   };
   prs: {
     watch(opts: {
@@ -112,6 +112,6 @@ export interface SentinelHostApi {
 }
 
 declare global {
-  const ctx: SentinelRoutineContext;
-  const sentinel: SentinelHostApi;
+  const ctx: LeashRoutineContext;
+  const leash: LeashHostApi;
 }

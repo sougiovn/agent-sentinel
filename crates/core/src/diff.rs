@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
-use sentinel_protocol::{
+use leash_protocol::{
     DiffFileSummary, DiffHunk, DiffLine, DiffScope, FileDiffDetail, SessionDiffSummary,
 };
 use tokio::process::Command;
@@ -461,7 +461,7 @@ mod tests {
 
     #[tokio::test]
     async fn computes_working_staged_and_untracked_diffs() {
-        let tmp = std::env::temp_dir().join(format!("sentinel-diff-test-{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("leash-diff-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&tmp).unwrap();
         let cwd = tmp.display().to_string();
 
@@ -474,8 +474,8 @@ mod tests {
             assert!(st.success(), "git {args:?} failed");
         };
         git(&["init"]);
-        git(&["config", "user.email", "test@sentinel.dev"]);
-        git(&["config", "user.name", "Sentinel Test"]);
+        git(&["config", "user.email", "test@leash.dev"]);
+        git(&["config", "user.name", "Leash Test"]);
         std::fs::write(tmp.join("a.txt"), "line1\nline2\nline3\n").unwrap();
         git(&["add", "a.txt"]);
         git(&["commit", "-m", "init"]);

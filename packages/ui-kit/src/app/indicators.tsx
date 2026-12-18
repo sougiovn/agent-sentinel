@@ -1,32 +1,75 @@
-import { Match, Show, Switch, createSignal } from "solid-js";
+import { Show, createSignal } from "solid-js";
+import { useShellChrome } from "../components/chrome";
+import { RailTooltip } from "../components/RailTooltip";
 import { useDaemon } from "../daemon/context";
 import { PhosphorIcon } from "../components/PhosphorIcon";
-import { Badge, UiButton } from "../components/primitives";
+import { UiButton } from "../components/primitives";
 
-/** Event-stream state: the daemon's pid while connected. */
-export function ConnectionBadge() {
+const RAIL_EASE = "duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]";
+
+function useConnectionTone() {
   const daemon = useDaemon();
+  const pid = () => daemon.state.status?.pid ?? "…";
+  const stream = () => daemon.eventStream();
+  const isDown = () => daemon.connectionState() === "daemon_down";
+
+  return () => {
+    if (stream() === "open") {
+      return {
+        pill: "border-status-running/30 bg-status-running/15 text-status-running",
+        dot: "bg-status-running",
+        text: `pid ${pid()}`,
+        tooltip: `Connected · pid ${pid()}`,
+      };
+    }
+    if (stream() === "offline") {
+      return {
+        pill: "border-status-error/30 bg-status-error/15 text-status-error",
+        dot: "bg-status-error",
+        text: isDown() ? "daemon down" : "offline",
+        tooltip: isDown() ? "Daemon down" : "Offline · reconnecting",
+      };
+    }
+    return {
+      pill: "border-border bg-secondary text-muted-foreground",
+      dot: "animate-pulse bg-status-idle",
+      text: "connecting",
+      tooltip: "Connecting to the daemon",
+    };
+  };
+}
+
+/** Event-stream state pill for the local daemon (shows its pid while connected). */
+export function ConnectionBadge(props: { compact?: boolean; class?: string }) {
+  const tone = useConnectionTone();
+
   return (
-    <Switch>
-      <Match when={daemon.eventStream() === "open"}>
-        <Badge variant="success" title="Connected to the daemon's event stream">
-          <span class="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-          pid {daemon.state.status?.pid ?? "…"}
-        </Badge>
-      </Match>
-      <Match when={daemon.eventStream() === "offline"}>
-        <Badge variant="destructive" title="Reconnecting to the daemon">
-          <span class="h-1.5 w-1.5 rounded-full bg-red-400" />
-          {daemon.connectionState() === "daemon_down" ? "daemon down" : "offline"}
-        </Badge>
-      </Match>
-      <Match when={daemon.eventStream() === "connecting"}>
-        <Badge variant="secondary">
-          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-400" />
-          connecting
-        </Badge>
-      </Match>
-    </Switch>
+    <RailTooltip label={tone().tooltip} enabled={Boolean(props.compact)} class="inline-flex">
+      <span
+        data-connection-badge={props.compact ? "compact" : "full"}
+        title={props.compact ? undefined : tone().tooltip}
+        aria-label={props.compact ? tone().tooltip : undefined}
+        class={[
+          "inline-flex h-5 items-center overflow-hidden rounded-full border font-mono text-[10px] font-medium transition-[max-width,padding,background-color,border-color]",
+          RAIL_EASE,
+          tone().pill,
+          props.compact ? "max-w-5 px-[5px]" : "max-w-44 gap-1.5 px-2",
+          props.class ?? "",
+        ].join(" ")}
+      >
+        <span class={["h-1.5 w-1.5 shrink-0 rounded-full", tone().dot].join(" ")} />
+        <span
+          aria-hidden={props.compact ? "true" : undefined}
+          class={[
+            "whitespace-nowrap transition-opacity",
+            RAIL_EASE,
+            props.compact ? "opacity-0" : "opacity-100",
+          ].join(" ")}
+        >
+          {tone().text}
+        </span>
+      </span>
+    </RailTooltip>
   );
 }
 
@@ -44,8 +87,8 @@ export function ProtocolBanner(props: { floating?: boolean }) {
           data-banner="protocol"
           class={
             props.floating
-              ? "pointer-events-auto rounded-xl border border-amber-500/40 bg-amber-950/95 px-3.5 py-2.5 text-xs text-amber-100 shadow-xl backdrop-blur-sm"
-              : "flex shrink-0 flex-wrap items-center gap-x-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-300"
+              ? "pointer-events-auto rounded-xl border border-status-waiting/45 bg-popover/95 px-3.5 py-2.5 text-xs text-foreground shadow-xl backdrop-blur-sm"
+              : "flex shrink-0 flex-wrap items-center gap-x-2 border-b border-status-waiting/35 bg-status-waiting/12 px-3 py-1.5 text-xs text-status-waiting"
           }
         >
           <span class="font-semibold">Protocol mismatch</span>
@@ -53,7 +96,7 @@ export function ProtocolBanner(props: { floating?: boolean }) {
             {" "}
             daemon {i().daemon ?? "unknown"} · app {i().ui}
           </span>
-          <span class={props.floating ? "block break-words text-amber-200/90" : ""}>{i().hint}</span>
+          <span class={props.floating ? "block break-words text-muted-foreground" : ""}>{i().hint}</span>
         </div>
       )}
     </Show>
@@ -96,9 +139,9 @@ export function OfflineBanner() {
         role="status"
         data-banner="offline"
         data-state={down() ? "daemon_down" : "reconnecting"}
-        class="pointer-events-auto mx-auto flex items-center gap-2 rounded-full border border-red-500/40 bg-red-950/95 py-1 pr-1 pl-3 text-[11px] font-medium text-red-100 shadow-lg backdrop-blur-sm"
+        class="pointer-events-auto mx-auto flex items-center gap-2 rounded-full border border-status-error/45 bg-popover/95 py-1 pr-1 pl-3 text-[11px] font-medium text-status-error shadow-lg backdrop-blur-sm"
       >
-        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-red-400" />
+        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-error" />
         <span class="py-1 pr-2">{down() ? "Daemon not running · retrying" : "Reconnecting…"}</span>
         <Show when={down()}>
           <StartDaemonButton class="rounded-full" />
@@ -109,29 +152,66 @@ export function OfflineBanner() {
 }
 
 /** The active host, for the shell's host-switcher slot; `RemotesHostSwitcher` wires it to the hosts manager. */
-export function HostSwitcherButton(props: { onClick: () => void; class?: string }) {
+export function HostSwitcherButton(props: { onClick: () => void; class?: string; compact?: boolean }) {
   const daemon = useDaemon();
+  const chrome = useShellChrome();
+  const tone = useConnectionTone();
   const isLocal = () => daemon.activeHost().id === "local";
+  const compact = () => props.compact ?? (chrome?.sidebarCollapsed() ?? false);
+  const tooltip = () =>
+    isLocal() ? `${daemon.activeHost().name} · ${tone().tooltip}` : daemon.activeHost().name;
+  const label = () =>
+    isLocal()
+      ? `Host: ${daemon.activeHost().name} (${tone().tooltip}) — switch active daemon host or manage remote hosts`
+      : `Host: ${daemon.activeHost().name} — switch active daemon host or manage remote hosts`;
   return (
-    <button
-      type="button"
-      onClick={() => props.onClick()}
-      title="Switch active daemon host or manage remote hosts"
-      data-host={daemon.activeHost().id}
-      class={[
-        "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer touch-manipulation",
-        isLocal()
-          ? "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
-          : "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
-        props.class ?? "",
-      ].join(" ")}
-    >
-      <span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? "bg-sky-400" : "bg-amber-400"].join(" ")} />
-      <span class="min-w-0 truncate">{daemon.activeHost().name}</span>
-      <Show when={daemon.remotes().length > 0}>
-        <span class="rounded bg-background/60 px-1 font-mono text-[10px] opacity-80">+{daemon.remotes().length}</span>
-      </Show>
-      <PhosphorIcon name="caret-down" class="h-3 w-3 opacity-70" />
-    </button>
+    <RailTooltip label={tooltip()} enabled={compact()} class={props.class ?? "inline-flex"}>
+      <button
+        type="button"
+        onClick={() => props.onClick()}
+        title={compact() ? undefined : label()}
+        aria-label={compact() ? label() : undefined}
+        data-host={daemon.activeHost().id}
+        class={[
+          "inline-flex h-8 max-w-full cursor-pointer touch-manipulation items-center overflow-hidden rounded-md border px-0 text-[11px] font-medium transition-colors",
+          isLocal()
+            ? "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
+            : "border-accent-gold/50 bg-accent-gold-soft/70 text-action hover:bg-accent-gold-soft",
+          props.class ?? "",
+        ].join(" ")}
+      >
+        <span class="flex w-[38px] shrink-0 items-center justify-center gap-1">
+          <span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? tone().dot : "bg-status-waiting"].join(" ")} />
+          <PhosphorIcon name="hard-drives" class="h-3.5 w-3.5 opacity-85" />
+        </span>
+        <span
+          aria-hidden={compact() ? "true" : undefined}
+          class={[
+            "flex min-w-0 flex-1 items-center gap-1.5 pr-2 whitespace-nowrap transition-[opacity,transform]",
+            RAIL_EASE,
+            compact() ? "pointer-events-none -translate-x-1 opacity-0" : "translate-x-0 opacity-100",
+          ].join(" ")}
+        >
+          <span class="min-w-0 truncate text-left">{daemon.activeHost().name}</span>
+          <Show when={isLocal()}>
+            <span
+              data-connection-badge="inline"
+              class={[
+                "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none",
+                tone().pill,
+              ].join(" ")}
+            >
+              {tone().text}
+            </span>
+          </Show>
+          <span class="ml-auto flex shrink-0 items-center gap-1">
+            <Show when={daemon.remotes().length > 0}>
+              <span class="rounded bg-background/60 px-1 font-mono text-[10px] opacity-80">+{daemon.remotes().length}</span>
+            </Show>
+            <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 opacity-70" />
+          </span>
+        </span>
+      </button>
+    </RailTooltip>
   );
 }

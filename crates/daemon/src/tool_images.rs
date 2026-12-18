@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use sentinel_protocol::PromptImage;
+use leash_protocol::PromptImage;
 
 const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_IMAGES: usize = 4;
@@ -168,7 +168,7 @@ fn allowed_roots(cwd: &str, worktree_path: Option<&str>) -> Vec<PathBuf> {
             }
         }
     }
-    if let Some(dir) = std::env::var_os("SENTINEL_HOME")
+    if let Some(dir) = std::env::var_os("LEASH_HOME")
         && let Ok(path) = Path::new(&dir).canonicalize()
     {
         roots.push(path);
@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn reads_an_image_referenced_by_a_tool_call() {
-        let dir = std::env::temp_dir().join(format!("sentinel-tool-image-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("leash-tool-image-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shot.png");
         std::fs::write(&path, STANDARD.decode(PNG).unwrap()).unwrap();
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn ignores_non_images_and_relative_paths_outside_the_session() {
-        let dir = std::env::temp_dir().join(format!("sentinel-tool-image-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("leash-tool-image-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let text = dir.join("notes.txt");
         std::fs::write(&text, b"not an image").unwrap();

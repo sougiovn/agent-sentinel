@@ -3,7 +3,7 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use sentinel_protocol::{ActivityItem, ItemKind};
+use leash_protocol::{ActivityItem, ItemKind};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -121,6 +121,9 @@ Items that do NOT need action: approvals, praise, "LGTM", acknowledgements, pure
 
 Set shouldFix=true if at least one item needs action, and list exactly those item ids (the bracketed ids) in "items". Give a one or two sentence "reason".
 
+Respond with ONLY a single raw JSON object matching this exact schema (no markdown fences, no commentary, do not run any tools):
+{}
+
 PR: {}
 Title: {}
 
@@ -130,6 +133,7 @@ Description:
 ## New items
 {}
 "#,
+        EVAL_SCHEMA_JSON,
         input.pr_url,
         input.title,
         body,
@@ -192,6 +196,71 @@ struct RawVerdict {
     reason: String,
     #[serde(default)]
     items: Vec<String>,
+}
+
+/// Extracts the first balanced `{ ... }` JSON object from arbitrary text, respecting string escapes.
+fn extract_json_object(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut start = None;
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_string = true,
+            b'{' => {
+                if depth == 0 {
+                    start = Some(idx);
+                }
+                depth += 1;
+            }
+            b'}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0
+                    && let Some(s) = start
+                {
+                    return Some(&text[s..=idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parses a verdict JSON object from an agent's final text reply (raw JSON, fenced code block,
+/// or JSON embedded in surrounding prose).
+pub fn parse_eval_verdict_text(text: &str, cost_usd: Option<f64>) -> Result<Verdict> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        bail!("evaluator returned an empty response");
+    }
+    let raw: RawVerdict = serde_json::from_str(trimmed)
+        .or_else(|_| {
+            let candidate = extract_json_object(trimmed)
+                .ok_or_else(|| anyhow::anyhow!("no JSON object found in evaluator response"))?;
+            serde_json::from_str(candidate).map_err(anyhow::Error::from)
+        })
+        .with_context(|| {
+            let preview: String = trimmed.chars().take(200).collect();
+            format!("evaluator returned invalid verdict JSON: {preview}")
+        })?;
+    Ok(Verdict {
+        should_fix: raw.should_fix,
+        reason: raw.reason,
+        items: raw.items,
+        cost_usd,
+    })
 }
 
 pub fn parse_claude_eval_json(stdout: &str) -> Result<Verdict> {
@@ -291,5 +360,29 @@ mod tests {
         assert!(v.should_fix);
         assert_eq!(v.items, vec!["inline:1"]);
         assert_eq!(v.cost_usd, Some(0.012));
+    }
+
+    #[test]
+    fn parses_verdict_from_raw_fenced_and_prose_text() {
+        let raw = r#"{"shouldFix":true,"reason":"Tests failed","items":["check:9"]}"#;
+        let v = parse_eval_verdict_text(raw, Some(0.004)).unwrap();
+        assert!(v.should_fix);
+        assert_eq!(v.reason, "Tests failed");
+        assert_eq!(v.items, vec!["check:9"]);
+        assert_eq!(v.cost_usd, Some(0.004));
+
+        let fenced = "```json\n{\"shouldFix\":false,\"reason\":\"Just an approval\",\"items\":[]}\n```";
+        let v2 = parse_eval_verdict_text(fenced, None).unwrap();
+        assert!(!v2.should_fix);
+        assert!(v2.items.is_empty());
+
+        let wrapped = "Here is the verdict:\n{\"shouldFix\":true,\"reason\":\"Contains {braces} inside string\",\"items\":[\"inline:4\"]}\nDone.";
+        let v3 = parse_eval_verdict_text(wrapped, Some(0.02)).unwrap();
+        assert!(v3.should_fix);
+        assert_eq!(v3.reason, "Contains {braces} inside string");
+        assert_eq!(v3.items, vec!["inline:4"]);
+
+        assert!(parse_eval_verdict_text("not json at all", None).is_err());
+        assert!(parse_eval_verdict_text("   ", None).is_err());
     }
 }

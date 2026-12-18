@@ -1,6 +1,6 @@
 import { Match, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { useNavigation } from "../../app/navigation";
-import type { ShellView } from "../../app/SentinelApp";
+import type { ShellView } from "../../app/LeashApp";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -64,6 +64,7 @@ export function SessionsView() {
 
   return (
     <SplitView
+      railId="sessions"
       list={<SessionList />}
       hasDetail={nav.selection() !== null}
       onBack={() => nav.back()}

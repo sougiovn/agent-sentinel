@@ -10,20 +10,20 @@ function normalizeBasePath(raw?: string): string {
 }
 
 const basePath = normalizeBasePath(process.env.VITE_BASE_PATH);
-const daemonTarget = process.env.SENTINEL_DAEMON_URL ?? "http://127.0.0.1:47821";
+const daemonTarget = process.env.LEASH_DAEMON_URL ?? "http://127.0.0.1:47821";
 
 function buildManifestJson(base: string): string {
   const manifest = {
     id: base,
-    name: "Agent Sentinel",
-    short_name: "Sentinel",
+    name: "Leash",
+    short_name: "Leash",
     description: "Mobile-first control plane for coding agents, approvals, diffs, and terminals.",
     start_url: base,
     scope: base,
     display: "standalone",
     orientation: "any",
-    background_color: "#09090b",
-    theme_color: "#111114",
+    background_color: "#FBF8F3",
+    theme_color: "#FBF8F3",
     icons: [
       {
         src: `${base}icons/icon-192.png`,
@@ -37,12 +37,6 @@ function buildManifestJson(base: string): string {
         type: "image/png",
         purpose: "any maskable",
       },
-      {
-        src: `${base}icons/icon.svg`,
-        sizes: "any",
-        type: "image/svg+xml",
-        purpose: "any",
-      },
     ],
   };
   return JSON.stringify(manifest, null, 2);
@@ -51,7 +45,7 @@ function buildManifestJson(base: string): string {
 function pwaManifestPlugin(base: string): Plugin {
   const manifestPath = `${base}manifest.webmanifest`;
   return {
-    name: "sentinel-pwa-manifest",
+    name: "leash-pwa-manifest",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const reqPath = (req.url ?? "").split("?")[0];

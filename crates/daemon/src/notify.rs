@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use sentinel_core::config::{NotificationsConfig, SentinelConfig};
-use sentinel_protocol::DaemonEvent;
+use leash_core::config::{NotificationsConfig, LeashConfig};
+use leash_protocol::DaemonEvent;
 use tokio::sync::{RwLock, broadcast};
 
 /// Broadcasts a notification to connected UIs (which toast it) and to the OS forwarder
@@ -38,9 +38,9 @@ pub fn room_route(room_id: &str) -> String {
     format!("room/{}", encode_segment(room_id))
 }
 
-/// `session/abc` → `sentinel://session/abc`, the URL the desktop app registers.
+/// `session/abc` → `leash://session/abc`, the URL the desktop app registers.
 pub fn app_link(route: &str) -> String {
-    format!("sentinel://{}", route.trim_start_matches(['#', '/']))
+    format!("leash://{}", route.trim_start_matches(['#', '/']))
 }
 
 /// Percent-encodes everything but RFC 3986 unreserved characters, like `encodeURIComponent`.
@@ -103,7 +103,7 @@ impl Drop for ClientFocus {
 pub struct OsNotification {
     pub title: String,
     pub body: String,
-    /// `sentinel://…`, opened when the notification is clicked.
+    /// `leash://…`, opened when the notification is clicked.
     pub link: Option<String>,
 }
 
@@ -138,7 +138,7 @@ fn should_send(cfg: &NotificationsConfig, event_key: &str, any_focused: bool) ->
 /// UI window is focused. Reads the config per event, so settings apply without a restart.
 pub fn spawn_os_forwarder(
     events: &broadcast::Sender<DaemonEvent>,
-    config: Arc<RwLock<SentinelConfig>>,
+    config: Arc<RwLock<LeashConfig>>,
     focus: Arc<FocusTracker>,
     notifier: Arc<dyn OsNotifier>,
 ) -> tokio::task::JoinHandle<()> {
@@ -155,7 +155,7 @@ pub fn spawn_os_forwarder(
 }
 
 async fn forward(
-    config: &RwLock<SentinelConfig>,
+    config: &RwLock<LeashConfig>,
     focus: &FocusTracker,
     notifier: &dyn OsNotifier,
     event: DaemonEvent,
@@ -225,9 +225,9 @@ mod macos {
 
     /// The desktop app's identifier (`crates/desktop/tauri.conf.json`). Notifications sent under
     /// it carry the app's name and icon, and macOS opens the app when one is clicked.
-    const APP_BUNDLE_ID: &str = "dev.sentinel.agent";
+    const APP_BUNDLE_ID: &str = "com.github.sougiovn.leash";
     /// Overrides [`APP_BUNDLE_ID`], e.g. for a dev build with another identifier.
-    const APP_BUNDLE_ID_ENV: &str = "SENTINEL_APP_BUNDLE_ID";
+    const APP_BUNDLE_ID_ENV: &str = "LEASH_APP_BUNDLE_ID";
 
     /// A notification that waits for a click holds a thread until it is clicked or cleared from
     /// Notification Center, which can be days. Beyond this many, new ones are sent without
@@ -251,7 +251,7 @@ mod macos {
                     tracing::warn!(
                         %bundle_id,
                         error = %err,
-                        "can't send notifications as the Sentinel app (is Agent Sentinel.app installed and opened once?); using osascript"
+                        "can't send notifications as the Leash app (is Leash.app installed and opened once?); using osascript"
                     );
                     false
                 }
@@ -266,7 +266,7 @@ mod macos {
         }
         let wait = n.link.is_some() && reserve_waiter();
         let spawned = std::thread::Builder::new()
-            .name("sentinel-notify".into())
+            .name("leash-notify".into())
             .spawn(move || {
                 let response = Notification::new()
                     .title(&n.title)
@@ -361,7 +361,7 @@ mod tests {
 
     #[derive(Default)]
     struct Harness {
-        config: RwLock<SentinelConfig>,
+        config: RwLock<LeashConfig>,
         focus: Arc<FocusTracker>,
         sent: Recorder,
     }
@@ -388,8 +388,8 @@ mod tests {
     fn routes_and_links() {
         assert_eq!(session_route("abc-1"), "session/abc-1");
         assert_eq!(room_route("r 1/x"), "room/r%201%2Fx");
-        assert_eq!(app_link("session/abc"), "sentinel://session/abc");
-        assert_eq!(app_link("#/prs/o%2Fr%231"), "sentinel://prs/o%2Fr%231");
+        assert_eq!(app_link("session/abc"), "leash://session/abc");
+        assert_eq!(app_link("#/prs/o%2Fr%231"), "leash://prs/o%2Fr%231");
         assert_eq!(encode_segment("PROJ-12_a.b~"), "PROJ-12_a.b~");
         assert_eq!(encode_segment("é"), "%C3%A9");
     }
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn method_values_stay_compatible() {
         let method = |raw: &str| {
-            let cfg = sentinel_core::config::parse_config(&format!(
+            let cfg = leash_core::config::parse_config(&format!(
                 r#"{{"notifications":{{"method":"{raw}"}}}}"#
             ))
             .expect("old method values still load");
@@ -428,7 +428,7 @@ mod tests {
         let sent = Arc::new(Recorder::default());
         spawn_os_forwarder(
             &events,
-            Arc::new(RwLock::new(SentinelConfig::default())),
+            Arc::new(RwLock::new(LeashConfig::default())),
             Arc::new(FocusTracker::default()),
             sent.clone(),
         );
@@ -454,7 +454,7 @@ mod tests {
                 OsNotification {
                     title: "done".into(),
                     body: "body".into(),
-                    link: Some("sentinel://session/s1".into()),
+                    link: Some("leash://session/s1".into()),
                 }
             )]
         );

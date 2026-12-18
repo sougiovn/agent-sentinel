@@ -2,15 +2,15 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { getCurrent, onOpenUrl } from "@tauri-apps/plugin-deep-link";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { appLinkToHash } from "@sentinel/ui-kit/app/deep-link";
-import type { DaemonTarget } from "@sentinel/ui-kit/daemon";
-import type { Platform } from "@sentinel/ui-kit/platform";
+import { appLinkToHash } from "@leash/ui-kit/app/deep-link";
+import type { DaemonTarget } from "@leash/ui-kit/daemon";
+import type { Platform } from "@leash/ui-kit/platform";
 
 interface DaemonConnectionInfo {
   url: string;
   ws_url: string;
   token: string | null;
-  sentinel_home: string;
+  leash_home: string;
   error: string | null;
 }
 
@@ -32,7 +32,7 @@ async function tauriStartDaemon(): Promise<void> {
   if (info.error) throw new Error(info.error);
 }
 
-// The daemon sends OS notifications as this app; a click opens `sentinel://{route}`, which
+// The daemon sends OS notifications as this app; a click opens `leash://{route}`, which
 // launches or focuses the app (the shell raises the window) and lands here.
 function tauriOnNavigate(handler: (url: string, sessionId: string | null) => void): () => void {
   let disposed = false;
@@ -65,6 +65,11 @@ const tauriPlatform: Platform = {
   onNavigate: tauriOnNavigate,
   openExternal: (url) => openUrl(url),
   copyText: (text) => writeText(text),
+  setTheme: (resolved, preference) =>
+    invoke("set_app_theme", { resolved, preference }).then(
+      () => {},
+      () => {},
+    ),
 };
 
 // Plain `bun run dev` in a browser: vite proxies /api and /ws to the daemon on the page's origin.
@@ -75,12 +80,12 @@ const browserPlatform: Platform = {
   localDaemon: async () => {
     const token =
       new URLSearchParams(window.location.search).get("token") ??
-      localStorage.getItem("sentinel_token");
+      localStorage.getItem("leash_token");
     return { baseUrl: "", token };
   },
   setToken: (token) => {
-    if (token) localStorage.setItem("sentinel_token", token);
-    else localStorage.removeItem("sentinel_token");
+    if (token) localStorage.setItem("leash_token", token);
+    else localStorage.removeItem("leash_token");
   },
   openExternal: async (url) => void window.open(url, "_blank", "noopener,noreferrer"),
   copyText: (text) => navigator.clipboard.writeText(text),

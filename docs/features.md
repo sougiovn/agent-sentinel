@@ -1,6 +1,6 @@
-# Agent Sentinel features
+# Leash features
 
-This page describes what Sentinel does today and how each part behaves. The [README](../README.md) has install steps and a quick overview, [architecture.md](architecture.md) explains how the crates and processes fit together, and [deployment.md](deployment.md) covers running the daemon behind a reverse proxy for remote access.
+This page describes what Leash does today and how each part behaves. The [README](../README.md) has install steps and a quick overview, [architecture.md](architecture.md) explains how the crates and processes fit together, and [deployment.md](deployment.md) covers running the daemon behind a reverse proxy for remote access.
 
 - [How it fits together](#how-it-fits-together)
 - [The PR flow end to end](#the-pr-flow-end-to-end)
@@ -34,38 +34,38 @@ This page describes what Sentinel does today and how each part behaves. The [REA
 
 ## How it fits together
 
-- **`sentinel-daemon`** does all the work: it polls GitHub and Jira, runs routines, talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), hosts embedded terminals, and is the only process that writes to the database.
-- **`sentinel`** is the CLI. Agents use it to hand off PRs (`sentinel watch`) and to record draft replies (`sentinel draft`); you use it to inspect and control the daemon. It talks to the local daemon over a Unix socket, or to a remote one over HTTP (`--host`).
+- **`leash-daemon`** does all the work: it polls GitHub and Jira, runs routines, talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), hosts embedded terminals, and is the only process that writes to the database.
+- **`leash`** is the CLI. Agents use it to hand off PRs (`leash watch`) and to record draft replies (`leash draft`); you use it to inspect and control the daemon. It talks to the local daemon over a Unix socket, or to a remote one over HTTP (`--host`).
 - **The desktop app** (Tauri) and **the PWA** are the user interfaces. They talk to the daemon over its loopback HTTP and WebSocket listener.
 
 **Sessions are the core entity.** Every piece of work runs in an agent session: a PR watch, a Jira ticket and a routine run each own one, and you can start sessions by hand. A session is an ACP conversation with one agent (Claude, Codex, Antigravity or OpenCode) in one directory.
 
-Everything Sentinel stores lives in `$SENTINEL_HOME`, by default `~/.config/sentinel` (see [Data on disk](#data-on-disk)).
+Everything Leash stores lives in `$LEASH_HOME`, by default `~/.config/leash` (see [Data on disk](#data-on-disk)).
 
 ## The PR flow end to end
 
-1. An agent runs `sentinel watch <pr>` from its working directory, or you watch a PR from the desktop app. Sentinel records the PR, the agent kind, the session ID and the directory, and treats everything already on the PR as seen.
+1. An agent runs `leash watch <pr>` from its working directory, or you watch a PR from the desktop app. Leash records the PR, the agent kind, the session ID and the directory, and treats everything already on the PR as seen.
 2. Every poll interval, the daemon fetches each PR's comments, reviews, review threads and checks with `gh`.
 3. Anything new is batched per PR and sent to one headless `claude -p` call, the evaluator, which decides whether the agent needs to act.
-4. Flagged items go into a queue per session. When the session isn't busy, Sentinel renders them into one prompt and sends it to the session's ACP agent, starting the agent if it isn't running.
-   - For human comments, the prompt tells the agent to record a draft reply with `sentinel draft` instead of answering on GitHub.
-5. When the PR is closed or merged, Sentinel deletes everything it stored about it.
+4. Flagged items go into a queue per session. When the session isn't busy, Leash renders them into one prompt and sends it to the session's ACP agent, starting the agent if it isn't running.
+   - For human comments, the prompt tells the agent to record a draft reply with `leash draft` instead of answering on GitHub.
+5. When the PR is closed or merged, Leash deletes everything it stored about it.
 
 Code map: `crates/daemon/src/engine.rs` (steps 1, 3 to 5), `crates/core/src/github.rs` (step 2), `crates/core/src/evaluator.rs` (step 3), `crates/daemon/src/acp.rs` (step 4).
 
 ## Handing off PRs
 
 ```sh
-sentinel watch <pr> [<pr>...] [--agent claude|codex|agy|opencode] [--session <id>] [--cwd <dir>] [--include-existing]
+leash watch <pr> [<pr>...] [--agent claude|codex|agy|opencode] [--session <id>] [--cwd <dir>] [--include-existing]
 ```
 
 - **PR formats:** a PR URL (`https://github.com/owner/repo/pull/123`, trailing paths, query strings and fragments allowed), `owner/repo#123`, or `host/owner/repo#123` for GitHub Enterprise. Hosts are lowercased. Internally a PR is identified as `host/owner/repo#123`.
 - **Agent and session detection:**
-  - Without `--agent`: `$CLAUDE_CODE_SESSION_ID` set → agent `claude` with that session. Otherwise `$CODEX_THREAD_ID` → `codex`. Otherwise `$SENTINEL_SESSION_ID` (set inside Sentinel's [embedded terminals](#embedded-terminals)) → `agy`.
-  - With `--agent` (`claude`/`claude-code`, `codex`, `agy`/`antigravity`, `opencode`): the session comes from `--session`, else the first of `$SENTINEL_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID`, `$CODEX_THREAD_ID`.
+  - Without `--agent`: `$CLAUDE_CODE_SESSION_ID` set → agent `claude` with that session. Otherwise `$CODEX_THREAD_ID` → `codex`. Otherwise `$LEASH_SESSION_ID` (set inside Leash's [embedded terminals](#embedded-terminals)) → `agy`.
+  - With `--agent` (`claude`/`claude-code`, `codex`, `agy`/`antigravity`, `opencode`): the session comes from `--session`, else the first of `$LEASH_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID`, `$CODEX_THREAD_ID`.
   - `--session` overrides the detected session. If neither can be determined, `watch` exits with an error.
   - The current directory, or `--cwd`, becomes the session's directory.
-- **The session ID is Sentinel's, and the conversation carries over.** The ID becomes the Sentinel session that owns the PR, and is also recorded as the agent's native session id. The first delivery asks the adapter to `session/load` it in that directory, so the agent continues the conversation you ran `watch` from. If the adapter doesn't know the id, Sentinel starts a new ACP session instead. Close the terminal session before the first fix arrives, or two processes work on the same conversation.
+- **The session ID is Leash's, and the conversation carries over.** The ID becomes the Leash session that owns the PR, and is also recorded as the agent's native session id. The first delivery asks the adapter to `session/load` it in that directory, so the agent continues the conversation you ran `watch` from. If the adapter doesn't know the id, Leash starts a new ACP session instead. Close the terminal session before the first fix arrives, or two processes work on the same conversation.
 - **Baseline:** comments, reviews, checks and a current merge conflict that exist at registration are marked seen, so only later activity triggers anything. Human comments already on the PR are recorded (see [Human comments](#human-comments-and-drafts)). The PR's status starts as `no_changes` with the reason "Baseline recorded". With `--include-existing`, nothing is marked seen and the PR is checked immediately.
 - **Re-registering** a PR that's already watched replaces its owner (agent, session, directory), and items already queued for it move to the new session. A session that no longer owns a PR, ticket or routine is removed, unless you started it by hand.
 - **Rejected:** PRs that are closed or merged at registration time, PRs `gh` can't read, and references that don't parse. Each PR in a multi-PR `watch` is reported separately (`✓` or `✗`), and the command exits non-zero if any failed.
@@ -74,19 +74,19 @@ sentinel watch <pr> [<pr>...] [--agent claude|codex|agy|opencode] [--session <id
 
 ### Watching with a new session
 
-The desktop app can watch one of your PRs with a new session. It lists your open PRs with `gh search prs --author=@me --state=open` (up to 200; `newWatch.onlyMine: false` uses `--involves=@me`), marking those Sentinel already watches. The request carries the agent, directory, model and effort, and two switches:
+The desktop app can watch one of your PRs with a new session. It lists your open PRs with `gh search prs --author=@me --state=open` (up to 200; `newWatch.onlyMine: false` uses `--involves=@me`), marking those Leash already watches. The request carries the agent, directory, model and effort, and two switches:
 
-- **Start now:** Sentinel creates the ACP session right away (in the picked permission mode, titled `repo#number`) and sends it `introPromptTemplate`, which tells the agent to check out the PR branch, read the change and wait. The PR's history records `session_started`. Without it, nothing starts until a poll finds something to fix.
+- **Start now:** Leash creates the ACP session right away (in the picked permission mode, titled `repo#number`) and sends it `introPromptTemplate`, which tells the agent to check out the PR branch, read the change and wait. The PR's history records `session_started`. Without it, nothing starts until a poll finds something to fix.
 - **Include existing:** the same as `--include-existing`.
 
 ## Polling
 
 - One global interval, `pollIntervalSec` (default 300, minimum 30). The first poll runs about 3 seconds after the daemon starts; each later one is scheduled after the previous pass finishes, and the interval is read again every cycle.
 - **Manual refresh** (`POST /api/prs/refresh`, the refresh button in the apps): a full pass over every watched PR. It is refused while a poll is running and for 30 seconds after the previous accepted refresh; the response says how long to wait. It doesn't restart the countdown to the next scheduled poll.
-- `sentinel check [<pr>]` polls one PR, or all of them, immediately.
+- `leash check [<pr>]` polls one PR, or all of them, immediately.
 - PRs are checked one at a time. Scheduled polls, checks, refreshes, registrations and Jira polls share one lock, so they never overlap.
-- After every pass, Sentinel tries to deliver anything still queued.
-- Per PR, Sentinel fetches, in parallel:
+- After every pass, Leash tries to deliver anything still queued.
+- Per PR, Leash fetches, in parallel:
   - `gh pr view --json state,title,body,headRefOid,mergeable,baseRefName,statusCheckRollup`
   - `gh api repos/{owner}/{repo}/pulls/{n}/comments` (inline review comments)
   - `gh api repos/{owner}/{repo}/issues/{n}/comments` (conversation comments)
@@ -112,11 +112,11 @@ Everything fetched is turned into items with stable IDs, and new items are those
 - **Checks:** passing, skipped and in-progress checks are never items. A re-run produces a new details URL and therefore a new item; a commit status is keyed by head SHA, so each new commit can fail again.
 - **Merge conflicts** skip the evaluator, since they always need the agent, and are queued with whatever else the evaluator flags. The prompt names the base branch and asks the agent to bring it into the PR branch, resolve the conflicts, run the tests and push. The item is keyed by head SHA, so it's delivered once per head commit.
 - **Edits are ignored:** an edited comment keeps its ID, so it's never re-evaluated.
-- **Failed-run logs:** for failed check runs that have an Actions run ID, Sentinel attaches the last `evaluator.failedLogLines` lines (default 150) of `gh run view <run> --log-failed`, for at most 5 checks per batch. Set `failedLogLines` to 0 to skip this.
+- **Failed-run logs:** for failed check runs that have an Actions run ID, Leash attaches the last `evaluator.failedLogLines` lines (default 150) of `gh run view <run> --log-failed`, for at most 5 checks per batch. Set `failedLogLines` to 0 to skip this.
 
 ## Human comments and drafts
 
-Agents never reply to, react to, or resolve comments written by humans; you do. Sentinel tracks those comments so you can see which ones still need you, and gets a draft answer for each one from the agent.
+Agents never reply to, react to, or resolve comments written by humans; you do. Leash tracks those comments so you can see which ones still need you, and gets a draft answer for each one from the agent.
 
 **Tracking** (`human_comments` table, updated on every poll and at registration):
 - A human comment is an inline review comment, conversation comment or review body whose author isn't a bot (`user.type` `Bot` or a login ending in `[bot]`) and isn't in `ignoredAuthors`. An author that can't be identified counts as human.
@@ -125,31 +125,25 @@ Agents never reply to, react to, or resolve comments written by humans; you do. 
 - **Conversation comments and review bodies** have no resolved state on GitHub. They stay open until you mark them resolved (`POST /api/pr-resolve-comment`, or the apps), even after someone replies. Marking one resolved can be undone the same way.
 
 **Drafts from the agent:**
-- The fix prompt tells the agent to run `sentinel draft <pr> <item-id> --summary … --change … --reply …` for every human comment it was given: what the comment asks, what it changed (or why nothing), and a reply you can post. Fields left out keep their previous value. The draft is stored with `by: agent`.
+- The fix prompt tells the agent to run `leash draft <pr> <item-id> --summary … --change … --reply …` for every human comment it was given: what the comment asks, what it changed (or why nothing), and a reply you can post. Fields left out keep their previous value. The draft is stored with `by: agent`.
 - Drafts are accepted only for tracked human comments; anything else is "comment not found".
-- Sentinel never posts anything to GitHub.
+- Leash never posts anything to GitHub.
 
-`sentinel comments <pr>` lists them with a state of `open`, `drafted` or `resolved`.
+`leash comments <pr>` lists them with a state of `open`, `drafted` or `resolved`.
 
 ## Evaluation
 
-All new items for one PR, except merge conflicts, go to a single headless Claude call (`crates/core/src/evaluator.rs`):
+All new items for one PR, except merge conflicts, are evaluated in a single throwaway ACP session on the configured `evaluator.agent` (`crates/core/src/evaluator.rs`, `crates/daemon/src/acp.rs`):
 
-```sh
-<agents.claude.command> -p --model <evaluator.model> --output-format json --json-schema <schema> \
-  --tools "" --no-session-persistence --strict-mcp-config --disable-slash-commands \
-  [--max-budget-usd <evaluator.maxBudgetUsd>]
-```
-
-- **Input:** the PR URL, title and description, plus each item's ID, type, author (`user.login`, `user.type`, bot or human), file and line, URL, body and log tail. The diff is not sent. Descriptions and bodies are cut at 4,000 characters. The prompt is passed on stdin.
-- **Output:** `{ shouldFix, reason, items }`, read from the CLI's `structured_output` field. `items` lists the IDs that need action.
-- **Isolation:** the call runs in `$SENTINEL_HOME/eval/`, so it doesn't load a project's `CLAUDE.md`. No tools, MCP servers or slash commands are loaded, and no session is saved. Variables that identify the agent session the daemon was started from (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_PID`, `CODEX_THREAD_ID`, `CODEX_TOOL_CALL_ID`) are removed; authentication variables are kept.
-- **Cost tracking:** the `total_cost_usd` Claude reports is added to the PR's and its session's totals in the database. The session total survives the PR being merged or unwatched.
-- **Budget:** `evaluator.maxBudgetUsd` defaults to 0, which means no `--max-budget-usd` flag. Any positive value is passed through, and Claude stops the call at that limit.
+- **Agent, model & effort:** `evaluator.agent` selects which agent runs triage (`agy`, `claude`, `codex`, or `opencode`; default `claude`), and `evaluator.model` / `evaluator.effort` are applied via ACP session config options (`model`, `thought_level`).
+- **Input:** the PR URL, title and description, plus each item's ID, type, author (`user.login`, `user.type`, bot or human), file and line, URL, body and log tail. The diff is not sent. Descriptions and bodies are cut at 4,000 characters.
+- **Output:** the prompt asks for a raw JSON object `{ shouldFix, reason, items }` with no tools or commentary. `items` lists the IDs that need action.
+- **Isolation:** the throwaway session runs in `$LEASH_HOME/eval/`, is never persisted in Leash's session list, and any ACP tool permission or elicitation request it emits is automatically cancelled.
+- **Cost tracking & budget:** any USD cost reported via ACP `UsageUpdate` is added to the PR's and its session's totals in the database (the session total survives the PR being merged or unwatched). When `evaluator.maxBudgetUsd` is positive, Leash enforces the cap itself and cancels the evaluation turn if reported USD spend exceeds it.
 - **Results:**
   - `shouldFix: false` → every item is marked seen and the status becomes `no_action` with the evaluator's reason (unless a merge conflict was found too).
   - `shouldFix: true` → every item is marked seen, and the flagged ones (all of them, if `items` is empty or matches none) are queued for the PR's session with the reason.
-  - Error or invalid output → nothing is marked seen, the status becomes `error`, and the same items are evaluated again next poll together with anything newer.
+  - Error, budget exceeded, timeout (120s), or invalid output → nothing is marked seen, the status becomes `error`, and the same items are evaluated again next poll together with anything newer.
 
 ## Queueing and delivery
 
@@ -159,7 +153,7 @@ Queued items wait in SQLite (`pending_items`) until their session can take them.
 - **Sessions run in parallel.** `spawn.maxConcurrent` caps how many sessions can be starting or running at once, counting every session the daemon knows; the default 0 means unlimited.
 - **Pause:** a paused session (`POST /api/sessions/{id}/pause`) keeps queueing but receives no PR deliveries until it's resumed. Prompts you send it yourself still go through.
 - **Prompt:** items are grouped by PR, and each group is rendered with `fixPromptTemplate`, which supports `{{prUrl}}`, `{{reason}}` and `{{items}}`. Groups are joined with `---`. The default template asks the agent to fix, commit and push, to reply only to bot comments, never to reply to or resolve human comments, and to record a draft for each human comment.
-- **Sending:** the prompt goes into the session's [prompt queue](#prompts-and-the-queue). If the session's ACP agent isn't running, Sentinel starts it first. On success the queued items are cleared, each PR's status becomes `fix_running` with "Fix delivered via ACP", and its history gets `fix_delivered`.
+- **Sending:** the prompt goes into the session's [prompt queue](#prompts-and-the-queue). If the session's ACP agent isn't running, Leash starts it first. On success the queued items are cleared, each PR's status becomes `fix_running` with "Fix delivered via ACP", and its history gets `fix_delivered`.
 - **When sending fails** (for example the session row is gone or its worker can't be reached): the queued items are dropped and un-marked as seen, and each PR becomes `spawn_failed` with the error. The next poll sees them as new again and evaluates them together with anything newer, so nothing is lost.
 - A failure that happens later inside the session (the adapter can't start, the agent returns an error) shows on the session as `error`, not on the PR.
 
@@ -181,22 +175,22 @@ PR history (`GET /api/pr-history`) keeps the newest 50 events per PR: `registere
 
 ## Closed and merged PRs
 
-When a poll finds a PR in `CLOSED` or `MERGED` state, Sentinel deletes the PR row and, through cascading deletes, its seen items, queued items, human comments and history. The owning session is removed if it no longer owns a PR, ticket or routine and wasn't started by hand. The PR is no longer polled. Draft PRs keep being watched. `sentinel unwatch <pr>` deletes a PR the same way.
+When a poll finds a PR in `CLOSED` or `MERGED` state, Leash deletes the PR row and, through cascading deletes, its seen items, queued items, human comments and history. The owning session is removed if it no longer owns a PR, ticket or routine and wasn't started by hand. The PR is no longer polled. Draft PRs keep being watched. `leash unwatch <pr>` deletes a PR the same way.
 
 ## Routines
 
 Routines automate recurring work and react to stimuli (`crates/core/src/routines.rs`, `crates/core/src/bun_runtime.rs`, `crates/daemon/src/scripting.rs`). They are on by default (`routines.enabled`). For a complete guide with examples (including `jira-tickets` and an on-call `incident.io` setup), see [docs/routines.md](routines.md).
 
-- **Two routine formats** under `$SENTINEL_HOME/routines/<id>/` (lower kebab-case id; hidden folders ignored; rescanned on every tick and list):
+- **Two routine formats** under `$LEASH_HOME/routines/<id>/` (lower kebab-case id; hidden folders ignored; rescanned on every tick and list):
   - **Markdown (`ROUTINE.md`)**: YAML frontmatter (`name`, `schedule` cron, optional `description`, `model`, `effort`, `cwd`, `enabled`) plus prompt body.
-  - **Scripted (`routine.toml` + `routine.ts` or `routine.js`)**: a full Bun TypeScript/JavaScript app (`routines.bunCommand`, default `bun`) with optional `package.json`, npm/Git dependencies, and local modules. Supports `schedule` (5-field cron), `interval_sec` (polling, minimum 10 s), `timeout_sec` (default 60 s), internal Sentinel events (`pr.watched`, `pr.merged`, `pr.closed`, `session.finished`), and custom routine-to-routine events declared in the `[emits]` table (`sentinel.emit(name, payload)`).
+  - **Scripted (`routine.toml` + `routine.ts` or `routine.js`)**: a full Bun TypeScript/JavaScript app (`routines.bunCommand`, default `bun`) with optional `package.json`, npm/Git dependencies, and local modules. Supports `schedule` (5-field cron), `interval_sec` (polling, minimum 10 s), `timeout_sec` (default 60 s), internal Leash events (`pr.watched`, `pr.merged`, `pr.closed`, `session.finished`), and custom routine-to-routine events declared in the `[emits]` table (`leash.emit(name, payload)`).
 - **Persistent state & tracked items**: scripted routines get per-routine KV storage (`ctx.kv.*`) and tracked items (`ctx.items.*` — shown in the routine's detail view with status, session/PR chips and Dismiss), plus captured `console.*` logs in `routine_runs`.
 - **Schedules & catch-up**: cron routines follow standard 5-field local-time cron (plus `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`) with same-day catch-up; `interval_sec` routines run whenever at least `interval_sec` has elapsed since the last attempt. Overlapping runs of the same routine are skipped.
-- **Validation, dependencies & CLI**: `sentinel routines check` validates manifests and loads scripted routines through Bun, exiting 1 if any are invalid. `sentinel routines install [<id>]` installs npm dependencies (`bun install`) for routines with `package.json`. Missing `node_modules` are also installed automatically before running or checking.
+- **Validation, dependencies & CLI**: `leash routines check` validates manifests and loads scripted routines through Bun, exiting 1 if any are invalid. `leash routines install [<id>]` installs npm dependencies (`bun install`) for routines with `package.json`. Missing `node_modules` are also installed automatically before running or checking.
 
 ## Agent sessions (ACP)
 
-Every agent session runs through the Agent Client Protocol: Sentinel starts an ACP adapter process, speaks JSON-RPC to it over stdio, and turns its updates into a timeline that the apps render (`crates/daemon/src/acp.rs`).
+Every agent session runs through the Agent Client Protocol: Leash starts an ACP adapter process, speaks JSON-RPC to it over stdio, and turns its updates into a timeline that the apps render (`crates/daemon/src/acp.rs`).
 
 ### Supported agents
 
@@ -209,22 +203,22 @@ Every agent session runs through the Agent Client Protocol: Sentinel starts an A
 
 - `agents.<agent>.acpCommand` (an argument list, e.g. `["/opt/bin/claude-agent-acp", "--debug"]`) replaces the default. The adapter command is resolved when a session's worker starts.
 - **One process per adapter:** sessions with the same agent and command share one adapter process, multiplexed by ACP session id. This keeps rooms with several bots of the same agent cheap. If the process exits, its sessions go back to idle and the next prompt starts a new one.
-- Sentinel reads the adapter's capabilities on `initialize`: whether it accepts images in prompts, whether it supports `session/load`, and whether it can list sessions (`session/list`, used for OpenCode titles).
-- **Slash commands:** agents advertise their own commands through ACP `available_commands_update`; skills are ordinary commands in ACP, so they arrive the same way. Sentinel marks known skills from provider markers and the global skill directories (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.config/opencode/skills`), and keeps the latest list per session (`available_commands`, persisted in `sessions.available_commands_json`), so it survives restarts, and lists it in the composer's `/` menu. Commands that arrive before `session/new` returns are buffered until the session is routed. `POST /api/sessions/{id}/commands/refresh` starts a restored session's worker when it has no persisted list; the composer calls it the first time you type `/`. OpenCode's adapter does not advertise its global skills yet, so OpenCode sessions also read the global skill sources OpenCode uses, respect its hidden-skill flags, and append them after the agent's own commands. Duplicate names are dropped, so a future OpenCode version that lists skills itself won't double them. ACP runs commands only at the start of a prompt; skills can be mentioned inline, any number of times.
+- Leash reads the adapter's capabilities on `initialize`: whether it accepts images in prompts, whether it supports `session/load`, and whether it can list sessions (`session/list`, used for OpenCode titles).
+- **Slash commands:** agents advertise their own commands through ACP `available_commands_update`; skills are ordinary commands in ACP, so they arrive the same way. Leash marks known skills from provider markers and the global skill directories (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.gemini/config/skills`, `~/.config/opencode/skills`), and keeps the latest list per session (`available_commands`, persisted in `sessions.available_commands_json`), so it survives restarts, and lists it in the composer's `/` menu. Commands that arrive before `session/new` returns are buffered until the session is routed. `POST /api/sessions/{id}/commands/refresh` starts a restored session's worker when it has no persisted list; the composer calls it the first time you type `/`. OpenCode's adapter does not advertise its global skills yet, so OpenCode sessions also read the global skill sources OpenCode uses, respect its hidden-skill flags, and append them after the agent's own commands. Duplicate names are dropped, so a future OpenCode version that lists skills itself won't double them. ACP runs commands only at the start of a prompt; skills can be mentioned inline, any number of times.
 
 ### Starting and resuming
 
 - **Creating a session** (`POST /api/sessions`, or a PR, ticket or routine) stores it in SQLite and starts its worker. The worker asks the adapter for `session/new` in the session's directory and stores the agent's own session id (`native_session_id`).
-- **Resuming:** a session restored from the database (after a daemon restart, or one whose worker stopped) gets a worker again the first time something needs it, such as a prompt or a config change. When it has a native session id and the adapter supports `session/load`, Sentinel loads that ACP session, so the agent keeps its context. Messages the agent replays while loading are ignored, since the timeline is already in SQLite. If loading fails, Sentinel falls back to `session/new`.
-- **Titles:** the agent names its session. Claude Code titles it from the first prompt a few seconds into the first turn, and Codex sends its thread name; each arrives as an ACP `session_info_update` (also on `session/load`), and the list and header follow it live. OpenCode's adapter sends no title notification, but lists its generated title through ACP `session/list`; Sentinel reads it after a turn and on `session/load`, skipping OpenCode's "New session - <time>" placeholder, and only while the session still has its default title. Until then a session is "<Agent> · <directory>". Sentinel's own titles stay: `repo#123` for a PR's session, `KEY: summary` for a ticket, `routine: <name>`, and `<room> (@handle)` for a room member. A rename (`PATCH /api/sessions/{id}` with `{ "title": … }`, 1–200 characters, or the [session info sheet](#session-info-sheet)) is yours, and the agent never replaces it. `title_source` on the session says which applies: `default`, `agent` or `explicit`. An agent that sends neither a title notification nor a `session/list` title (Antigravity, untested) keeps the default until you rename it.
+- **Resuming:** a session restored from the database (after a daemon restart, or one whose worker stopped) gets a worker again the first time something needs it, such as a prompt or a config change. When it has a native session id and the adapter supports `session/load`, Leash loads that ACP session, so the agent keeps its context. Messages the agent replays while loading are ignored, since the timeline is already in SQLite. If loading fails, Leash falls back to `session/new`.
+- **Titles:** the agent names its session. Claude Code titles it from the first prompt a few seconds into the first turn, and Codex sends its thread name; each arrives as an ACP `session_info_update` (also on `session/load`), and the list and header follow it live. OpenCode's adapter sends no title notification, but lists its generated title through ACP `session/list`; Leash reads it after a turn and on `session/load`, skipping OpenCode's "New session - <time>" placeholder, and only while the session still has its default title. Until then a session is "<Agent> · <directory>". Leash's own titles stay: `repo#123` for a PR's session, `KEY: summary` for a ticket, `routine: <name>`, and `<room> (@handle)` for a room member. A rename (`PATCH /api/sessions/{id}` with `{ "title": … }`, 1–200 characters, or the [session info sheet](#session-info-sheet)) is yours, and the agent never replaces it. `title_source` on the session says which applies: `default`, `agent` or `explicit`. An agent that sends neither a title notification nor a `session/list` title (Antigravity, untested) keeps the default until you rename it.
 - **Statuses:** `starting`, `idle`, `running`, `waiting_approval`, `error`, `exited`.
-- **Timeline:** user messages (with images and text files), agent messages and thoughts (streamed as deltas), tool calls and their updates, permission requests, agent questions, errors and turn ends. It is persisted in `acp_events` and survives restarts. A tool call also keeps up to four images whose local paths appear in its input or output (for example a Playwright screenshot); each image appears as its own agent-side **Screenshot** message in the chat, outside the tool-call card, and opens in the lightbox. The daemon reads those files only from the session/worktree directory, the temp directory, the user cache or `$SENTINEL_HOME`, up to 8 MiB each, and checks the image signature before attaching them.
+- **Timeline:** user messages (with images and text files), agent messages and thoughts (streamed as deltas), tool calls and their updates, permission requests, agent questions, errors and turn ends. It is persisted in `acp_events` and survives restarts. A tool call also keeps up to four images whose local paths appear in its input or output (for example a Playwright screenshot); each image appears as its own agent-side **Screenshot** message in the chat, outside the tool-call card, and opens in the lightbox. The daemon reads those files only from the session/worktree directory, the temp directory, the user cache or `$LEASH_HOME`, up to 8 MiB each, and checks the image signature before attaching them.
 
 ### Prompts and the queue
 
 - `POST /api/sessions/{id}/prompt` takes text, up to 8 images (PNG, JPEG, WebP or GIF, 15 MiB each) and up to 8 text files (256 KiB each, 1 MiB total; UTF-8 source, logs, Markdown, JSON, YAML, TOML, CSV, XML and similar). Images go to ACP as image blocks; each text file is embedded as a text block with its name and type. Request body up to 25 MiB. An image prompt to an adapter that doesn't advertise image input fails with an error on the timeline.
 - Every prompt goes into the session's queue. If the session is idle, the queue starts draining at once; the response says whether the prompt was `queued` behind others. Queued prompts run one after another, each as one ACP turn.
-- Each queued prompt, and the `user_message` it becomes on the timeline, carries a `source`: `user` (omitted from the JSON) for prompts sent through the API, or why Sentinel wrote it: `pr_handoff`, `pr_fix`, `ticket`, `routine` or `room`. The queue tray tags Sentinel's prompts the same way the timeline does. When a session is promoted to a room, its Sentinel prompts are imported under the name "Sentinel" instead of "You".
+- Each queued prompt, and the `user_message` it becomes on the timeline, carries a `source`: `user` (omitted from the JSON) for prompts sent through the API, or why Leash wrote it: `pr_handoff`, `pr_fix`, `ticket`, `routine` or `room`. The queue tray tags Leash's prompts the same way the timeline does. When a session is promoted to a room, its Leash prompts are imported under the name "Leash" instead of "You".
 - The queue can be inspected in the session detail, a single prompt removed (`DELETE /api/sessions/{id}/queue/{queueId}`), the whole queue cleared (`DELETE /api/sessions/{id}/queue`), or a stalled queue restarted (`POST /api/sessions/{id}/queue/drain`).
 - After a turn that ends in an error, or a cancelled turn, the queue stops: the remaining prompts wait until you drain the queue or send another prompt.
 - The queue lives in memory; prompts still queued when the daemon stops are lost.
@@ -237,12 +231,12 @@ Every agent session runs through the Agent Client Protocol: Sentinel starts an A
 
 ### Permission modes and approvals
 
-Sentinel uses each agent's own permission modes and never answers a permission request itself. An agent that has modes advertises them as its ACP `mode` option (Claude Code: `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`), and the mode decides when it asks; your own agent settings (for Claude Code, `~/.claude/settings.json` and the project's settings, with their allow and deny rules, hooks and sandbox) still apply.
+Leash uses each agent's own permission modes and never answers a permission request itself. An agent that has modes advertises them as its ACP `mode` option (Claude Code: `default`, `acceptEdits`, `plan`, `auto`, `bypassPermissions`), and the mode decides when it asks; your own agent settings (for Claude Code, `~/.claude/settings.json` and the project's settings, with their allow and deny rules, hooks and sandbox) still apply.
 
 - A session starts in the `mode` it was created with (`POST /api/sessions`, the watch request, a bot, or `newWatch.agentMode`, `jira.agentMode`, `routines.agentMode`), applied after `session/new` like model and effort; without one it starts in the agent's default.
 - The mode changes like any config option (`POST /api/sessions/{id}/config`); an agent that switches mode by itself (leaving plan mode, say) updates the session too.
 - An agent without modes asks for every tool it needs.
-- Sessions and bots saved with Sentinel's former modes keep their meaning: `auto_edit` became `acceptEdits` and `auto_all` became `auto` (migration 16); `ask` became the agent's default. Bot files may still say `permission_mode: auto_edit` or `auto_all`; `mode:` takes the agent's value directly.
+- Sessions and bots saved with Leash's former modes keep their meaning: `auto_edit` became `acceptEdits` and `auto_all` became `auto` (migration 16); `ask` became the agent's default. Bot files may still say `permission_mode: auto_edit` or `auto_all`; `mode:` takes the agent's value directly.
 
 Every request the agent sends:
 - is added to the timeline and to the pending approvals (`GET /api/approvals` lists them across all sessions), and the session's status becomes `waiting_approval`;
@@ -253,12 +247,12 @@ Pending approvals are held by the running worker; a daemon restart cancels them.
 
 ### Questions (ACP form elicitation)
 
-Agents can ask structured questions, not just permissions. Sentinel advertises ACP form elicitation and renders the question's JSON Schema as fields.
+Agents can ask structured questions, not just permissions. Leash advertises ACP form elicitation and renders the question's JSON Schema as fields.
 
 | Agent | What asks | Notes |
 | --- | --- | --- |
 | OpenCode | its `question` tool | MCP servers' form elicitations and the web-search provider prompt use the same form path. |
-| Claude Code | the `AskUserQuestion` tool | `claude-agent-acp` enables the tool only for clients with form elicitation, which Sentinel advertises. Option previews aren't shown. |
+| Claude Code | the `AskUserQuestion` tool | `claude-agent-acp` enables the tool only for clients with form elicitation, which Leash advertises. Option previews aren't shown. |
 | Codex | `request_user_input`, and its async questions | Codex asks only in its Plan collaboration mode. Every question is required. Async questions let Codex keep working; `codex-acp` sends the answer as a new message. |
 | Antigravity | its `ask_question` tool | Questions arrive as a `q<n>` field with options plus an optional `q<n>_other` free-text answer. |
 
@@ -294,21 +288,21 @@ Antigravity's `update_focus` tool supplies the finer-grained “Now: …” line
 
 ### Model, effort and other options
 
-Adapters advertise their settings as ACP config options (for example model, thinking level or mode). Sentinel stores them on the session and shows them in the apps.
+Adapters advertise their settings as ACP config options (for example model, thinking level or mode). Leash stores them on the session and shows them in the apps.
 
 - `POST /api/sessions/{id}/config` with `config_id` and `value` changes one through `session/set_config_option`; the adapter's answer updates the session. This works while a turn is running.
 - **Defaults for new sessions:** each agent has `agents.<agent>.model` and `.effort` (Settings › Agents & Mux, picked from that agent's catalog). A session request that sets a model or effort wins; when it doesn't, the daemon fills the agent's configured default before starting the session. A resumed session keeps the model and effort it already had. The New Session dialog's **Last used** quick start and saved presets send their stored model, effort and permission mode explicitly, so they win over these defaults.
 - **Model catalog:** forms offer each agent's models and thinking levels before a session exists. `GET /api/agents/catalog` returns, per agent, the models, each model's thinking levels (`efforts_by_model`), the defaults, and where the list came from (`source`):
-  - `probe`: the daemon asked the agent. It opens a throwaway ACP session in `$TMPDIR/sentinel-agent-probe` on the agent's shared process, reads the options, and switches through each model to read its levels. The result is stored (`agent_catalogs` table) and refreshed once it is a day old: at daemon start and whenever an app asks for the list (on open). A failed probe keeps the stored list and is retried after an hour; a whole probe gives up after 90 seconds. ACP can't close a session, so the throwaway one stays in the adapter until it exits (Claude Code keeps it in its history for that folder). With `--no-pollers` nothing is probed.
+  - `probe`: the daemon asked the agent. It opens a throwaway ACP session in `$TMPDIR/leash-agent-probe` on the agent's shared process, reads the options, and switches through each model to read its levels. The result is stored (`agent_catalogs` table) and refreshed once it is a day old: at daemon start and whenever an app asks for the list (on open). A failed probe keeps the stored list and is retried after an hour; a whole probe gives up after 90 seconds. ACP can't close a session, so the throwaway one stays in the adapter until it exits (Claude Code keeps it in its history for that folder). With `--no-pollers` nothing is probed.
   - `session`: until a probe succeeds, the options of the agent's latest session that reported any.
   - `none`: nothing known yet; the pickers offer only the agent's default.
   An `agent_catalogs_changed` event follows each probe, and the apps refetch the list.
-- A session created with a `model` or `effort` has it applied after `session/new` or `session/load`: Sentinel looks for the option in the `model` or `thought_level` category (or with that id) and picks the choice whose value or name matches, ignoring case. A value that matches no choice is ignored.
+- A session created with a `model` or `effort` has it applied after `session/new` or `session/load`: Leash looks for the option in the `model` or `thought_level` category (or with that id) and picks the choice whose value or name matches, ignoring case. A value that matches no choice is ignored.
 - The session's `model` and `effort` show the selected choice's name.
 
 ### Token usage and cost
 
-Sentinel keeps per-session usage from what the adapter reports: context used and context size, token counts per turn (total, input, output, thought, cached read, cached write, summed across turns), and the cost the adapter reports with its currency. It is stored on the session and survives restarts. The evaluator's cost is tracked separately (see [Evaluation](#evaluation)).
+Leash keeps per-session usage from what the adapter reports: context used and context size, token counts per turn (total, input, output, thought, cached read, cached write, summed across turns), and the cost the adapter reports with its currency. It is stored on the session and survives restarts. The evaluator's cost is tracked separately (see [Evaluation](#evaluation)).
 
 ## Multi-agent rooms and bots
 
@@ -320,8 +314,8 @@ A bot is a reusable persona: handle (slug), display name, avatar, colour, agent,
 
 - **Handles** are lowercase, start with a letter, use letters, digits, `-` and `_`, are at most 24 characters, and must be unique. Spaces become `-`. `all`, `everyone`, `here`, `human`, `user` and `system` are reserved.
 - Bots are created and edited over the API (`/api/bots`) or from Markdown files:
-  - `$SENTINEL_HOME/bots/<slug>.md` for global bots;
-  - `<repo>/.sentinel/bots/<slug>.md` for a repository's bots.
+  - `$LEASH_HOME/bots/<slug>.md` for global bots;
+  - `<repo>/.leash/bots/<slug>.md` for a repository's bots.
 - **Bot files:** optional YAML frontmatter with `slug`, `name`, `avatar`, `color`, `agent`, `model`, `effort`, `mode` (the agent's permission mode; the former `permission_mode: auto_edit`/`auto_all` still map to `acceptEdits`/`auto`), `role` and `can_edit`, then the instructions. The slug defaults to the file name, the name to the title-cased slug, the agent to `agy`, the mode to the agent's default.
 
   ```md
@@ -333,7 +327,7 @@ A bot is a reusable persona: handle (slug), display name, avatar, colour, agent,
   ---
   Focus on boundaries and simplicity.
   ```
-- **Syncing files:** the daemon imports the global bot files when it starts. `POST /api/bots/sync-files` imports again, also reading `<cwd>/.sentinel/bots/` when a `cwd` is given. New slugs are imported; existing ones are skipped unless `overwrite_existing` is set. Invalid files are skipped and logged.
+- **Syncing files:** the daemon imports the global bot files when it starts. `POST /api/bots/sync-files` imports again, also reading `<cwd>/.leash/bots/` when a `cwd` is given. New slugs are imported; existing ones are skipped unless `overwrite_existing` is set. Invalid files are skipped and logged.
 
 ### Rooms and members
 
@@ -361,7 +355,7 @@ The bot's streamed reply is posted to the room when its turn ends. A turn that e
 ### Hand-offs and the hop limit
 
 - When a bot's reply mentions other members, they are queued next. `@all` from a bot is ignored, so bots can't broadcast.
-- Each bot-to-bot hand-off counts as a hop. Your messages start at zero. When a hand-off would exceed `max_bot_hops`, Sentinel pauses it, posts a system message, and sends a `room_handoff_paused` notification. `POST /api/rooms/{id}/continue` resumes the paused hand-off with the count reset; a new message from you also clears the pause.
+- Each bot-to-bot hand-off counts as a hop. Your messages start at zero. When a hand-off would exceed `max_bot_hops`, Leash pauses it, posts a system message, and sends a `room_handoff_paused` notification. `POST /api/rooms/{id}/continue` resumes the paused hand-off with the count reset; a new message from you also clears the pause.
 - A reply that mentions `@human` sends a `room_human_mention` notification.
 - `POST /api/rooms/{id}/stop` cancels the running turn, clears the queue and every member's prompt queue, and drops a paused hand-off.
 - The turn queue and a paused hand-off live in memory and are lost when the daemon stops; messages and each member's read position are in SQLite.
@@ -374,11 +368,11 @@ The bot's streamed reply is posted to the room when its turn ends. A turn that e
 
 A new session can get its own git worktree (`isolate_worktree` on `POST /api/sessions`), so parallel agents don't edit the same checkout (`crates/core/src/worktrees.rs`).
 
-- The directory must be inside a git repository. Sentinel creates a worktree under `$SENTINEL_HOME/worktrees/<repo>-<branch slug>-<8 hex>` on a new branch, `sentinel/<8 hex>` by default or `worktree_branch` if given. An existing branch of that name is checked out instead of created.
+- The directory must be inside a git repository. Leash creates a worktree under `$LEASH_HOME/worktrees/<repo>-<branch slug>-<8 hex>` on a new branch, `leash/<8 hex>` by default or `worktree_branch` if given. An existing branch of that name is checked out instead of created.
 - The session runs in the worktree, and stores its path and branch.
 - `POST /api/sessions/{id}/cleanup-worktree` removes it with `git worktree remove --force` (uncommitted changes are lost) and `git worktree prune`. The branch is kept.
 
-**Repos view** (`GET /api/repos`, `sentinel repos`): every git repo found two levels deep under `newWatch.repoRoots`, with all of its worktrees (from `git worktree list --porcelain`) and the watched PRs and tickets that belong to each one. A PR goes under the worktree containing its session's directory (the deepest one when worktrees are nested); a ticket under the worktree of the PR it handed off, every worktree whose branch or directory name contains the ticket key as a whole token, or else the worktree containing its session's directory.
+**Repos view** (`GET /api/repos`, `leash repos`): every git repo found two levels deep under `newWatch.repoRoots`, with all of its worktrees (from `git worktree list --porcelain`) and the watched PRs and tickets that belong to each one. A PR goes under the worktree containing its session's directory (the deepest one when worktrees are nested); a ticket under the worktree of the PR it handed off, every worktree whose branch or directory name contains the ticket key as a whole token, or else the worktree containing its session's directory.
 
 ## Git diff
 
@@ -388,13 +382,13 @@ The daemon serves structured git diffs for a session's directory or any director
 - **Summary:** branch, base, and per file its path (and old path for renames), status, staged/unstaged flags, additions, deletions and whether it is binary.
 - **File detail:** unified diff with three lines of context, parsed into hunks with old and new line numbers. Untracked files are shown as all-added. Binary files have no hunks. Output stops at 4,000 lines and says so.
 - **Staging:** `POST /api/git/stage` (`git add`) and `POST /api/git/unstage` (`git restore --staged`, falling back to `git rm --cached`) for one file.
-- `sentinel diff [<dir>] [--scope …]` prints the summary.
+- `leash diff [<dir>] [--scope …]` prints the summary.
 
 ## Embedded terminals
 
 The daemon hosts terminals itself (`crates/daemon/src/pty.rs`): a PTY per terminal, with a headless [libghostty-vt](https://ghostty.org) emulator keeping the screen and scrollback (up to 10 MiB) in memory even when nothing is attached.
 
-- `POST /api/terminals` starts one in a directory, running `$SHELL` (default `/bin/bash`) or a given command, at the given size (at least 20×5). It sets `TERM=xterm-256color`, `COLORTERM=truecolor`, `SENTINEL_TERMINAL_ID`, and `SENTINEL_SESSION_ID` when the terminal belongs to a session.
+- `POST /api/terminals` starts one in a directory, running `$SHELL` (default `/bin/bash`) or a given command, at the given size (at least 20×5). It sets `TERM=xterm-256color`, `COLORTERM=truecolor`, `LEASH_TERMINAL_ID`, and `LEASH_SESSION_ID` when the terminal belongs to a session.
 - `GET /ws/terminals/{id}` attaches: it first sends a snapshot of the current screen, then output, title changes and the exit code as they happen. The client sends input (base64 text frames, or binary frames) and resizes.
 - A snapshot is also available over HTTP, and terminals can be resized, listed and killed.
 - Creating a session with `runtime_kind: pty_tui` starts the agent's own TUI (`claude`, `codex`, `agy` or `opencode`) in a 120×34 terminal instead of an ACP session.
@@ -402,20 +396,20 @@ The daemon hosts terminals itself (`crates/daemon/src/pty.rs`): a PTY per termin
 
 ## Multiplexer power-ups
 
-Sentinel can show sessions of a terminal multiplexer you already use, and open them inside an embedded terminal (`crates/daemon/src/mux.rs`, `sentinel mux`).
+Leash can show sessions of a terminal multiplexer you already use, and open them inside an embedded terminal (`crates/daemon/src/mux.rs`, `leash mux`).
 
 | Name | Detects | Attach command |
 | --- | --- | --- |
 | `rex` | `rex ls --json` | `rex attach <target>`, or `rex` |
 | `herdr` | `herdr workspace list` | none: Herdr uses its own app |
 | `hc` | `hc ls --json` | `hc attach <address>`, or `hc run` |
-| `tmux` | `tmux list-sessions` | `tmux attach -t <target>`, or `tmux new-session -A -s sentinel` |
+| `tmux` | `tmux list-sessions` | `tmux attach -t <target>`, or `tmux new-session -A -s leash` |
 
 `POST /api/multiplexers/{name}/attach` runs the attach command in a new 120×34 embedded terminal (titled `mux:<name>` or `mux:<name> · <target>`), in the given directory or your home directory.
 
 ## Remote hosts
 
-The apps and the CLI can work with other Sentinel daemons (`crates/daemon/src/remotes.rs`, config `remotes`).
+The apps and the CLI can work with other Leash daemons (`crates/daemon/src/remotes.rs`, config `remotes`).
 
 - **Transports:** `http` connects to `url` directly (for example a Tailscale Serve URL). `ssh_tunnel` runs `ssh -N -L 127.0.0.1:<free port>:127.0.0.1:<remotePort> <sshTarget>` with `BatchMode=yes` and keep-alives, and uses `http://127.0.0.1:<free port>`. `remotePort` defaults to 47821.
 - **Token:** the value of the environment variable named in `tokenEnv` when it is set, else `token`.
@@ -442,7 +436,7 @@ Each event carries `link`, the in-app route it opens: `session/{id}` or `room/{i
 
 **Who sends the OS notification.** The daemon does, whether or not an app is open; the apps never send their own.
 
-- **macOS:** the daemon sends it as the desktop app (bundle id `dev.sentinel.agent`), so it shows Agent Sentinel's name and icon and is listed under Agent Sentinel in System Settings → Notifications. Clicking it opens `sentinel://{link}`, which launches or focuses the app on that item. That needs the app installed and opened once, so LaunchServices knows it; `SENTINEL_APP_BUNDLE_ID` in the daemon's environment picks another identifier (a dev build). When the identifier isn't registered the daemon falls back to `osascript` and logs why once; it checks at its first notification, so after installing the app run `sentinel restart`. `osascript` notifications belong to Script Editor, don't open anything when clicked, and macOS drops them silently until Script Editor is allowed in System Settings → Notifications. `notifications.method` = `osascript` forces that path.
+- **macOS:** the daemon sends it as the desktop app (bundle id `com.github.sougiovn.leash`), so it shows Leash's name and icon and is listed under Leash in System Settings → Notifications. Clicking it opens `leash://{link}`, which launches or focuses the app on that item. That needs the app installed and opened once, so LaunchServices knows it; `LEASH_APP_BUNDLE_ID` in the daemon's environment picks another identifier (a dev build). When the identifier isn't registered the daemon falls back to `osascript` and logs why once; it checks at its first notification, so after installing the app run `leash restart`. `osascript` notifications belong to Script Editor, don't open anything when clicked, and macOS drops them silently until Script Editor is allowed in System Settings → Notifications. `notifications.method` = `osascript` forces that path.
 - **Linux:** `notify-send`, when it is on the daemon's `PATH`. Clicking does nothing.
 - **Focus rule:** while a desktop app window connected to this daemon is focused, no OS notification is sent; the toast in that window is enough. The desktop app reports focus over `/ws` (`client_state`), and a closed connection counts as unfocused. The PWA never reports focus: it may be on another device (your phone), and a phone in your hand shouldn't silence the Mac.
 - They are off when `notifications.enabled` is false, and an event set to `false` under `notifications.events` is skipped. Both are read for every notification, so a saved setting applies at once. A notification that can't be sent is ignored.
@@ -454,7 +448,7 @@ At most 8 notifications at a time wait for a click (a wait lasts until the notif
 
 PWA clients can subscribe to Web Push (`crates/daemon/src/push.rs`), so notifications reach a phone with the app closed.
 
-- On first start the daemon creates a VAPID key pair in `$SENTINEL_HOME/vapid.json` (mode 0600). The VAPID `subject` is the project URL, since Apple rejects a `mailto:...@localhost` claim; an old `mailto:sentinel@localhost` is replaced on load. `GET /api/push/vapid-key` returns the public key.
+- On first start the daemon creates a VAPID key pair in `$LEASH_HOME/vapid.json` (mode 0600). The VAPID `subject` is the project URL, since Apple rejects a `mailto:...@localhost` claim; an old `mailto:leash@localhost` is replaced on load. `GET /api/push/vapid-key` returns the public key.
 - `POST /api/push/subscribe` stores a browser subscription; `POST /api/push/unsubscribe` removes it.
 - Every notification event (above, and the room ones) and every approval request is pushed to all subscriptions, with a title, body, tag and a link into the app (the session, or the room). Messages expire after an hour. Subscriptions the push service reports as gone are deleted.
 - `POST /api/push/test` sends a test push and reports how many were sent, failed and pruned.
@@ -462,10 +456,10 @@ PWA clients can subscribe to Web Push (`crates/daemon/src/push.rs`), so notifica
 
 ## Agent diagnostics
 
-`sentinel agents` and `GET /api/agents/diagnostics` check each agent (`crates/daemon/src/diagnostics.rs`):
+`leash agents` and `GET /api/agents/diagnostics` check each agent (`crates/daemon/src/diagnostics.rs`):
 
 - whether its CLI (`agents.<agent>.command`) is on the daemon's `PATH`, and its `--version` (4-second timeout);
-- the ACP command Sentinel would run;
+- the ACP command Leash would run;
 - for Claude and Codex, whether the adapter binary (`claude-agent-acp`, `codex-acp`) is installed;
 - whether ACP is ready: the CLI for Antigravity and OpenCode; the adapter, or the CLI plus `npx`, for Claude and Codex;
 - an install hint when something is missing.
@@ -474,28 +468,28 @@ PWA clients can subscribe to Web Push (`crates/daemon/src/push.rs`), so notifica
 
 ## The daemon
 
-- **Starting:** `sentinel start`, `sentinel restart` and `sentinel watch` start `sentinel-daemon` in the background when it isn't answering: the binary next to `sentinel`, else the one on `PATH`, detached into its own session, with `--listen 127.0.0.1:0`. The CLI waits up to about 5 seconds for it to answer. The desktop app starts it the same way.
-- **Single instance:** only one daemon runs per `$SENTINEL_HOME`. A daemon that finds the socket answering exits with an error; a leftover socket from a crashed daemon is removed.
-- **Listeners:** the Unix socket `$SENTINEL_HOME/sentinel.sock` (mode 0600) always; file permissions are its access control, so requests on it need no token. With `--listen`, also a loopback HTTP/WebSocket listener. Port 0 picks a free port, and the daemon writes the URL and token to `$SENTINEL_HOME/daemon-connection.json` (mode 0600), which the desktop app reads. A non-loopback `--listen` address is refused. Remote access goes through a reverse proxy; see [deployment.md](deployment.md).
-- **Token:** with `--listen`, every HTTP and WebSocket request needs the token. `--token` (or `SENTINEL_DAEMON_TOKEN`) sets it; otherwise the daemon generates one at each start, unless `--no-auth` is passed (for a reverse proxy that authenticates on its own).
-- **Logs:** to the terminal when run in one, else appended to `$SENTINEL_HOME/sentinel.log` (or `--log-file`). `RUST_LOG` overrides the default level (`sentinel_daemon=info,tower_http=info`).
+- **Starting:** `leash start`, `leash restart` and `leash watch` start `leash-daemon` in the background when it isn't answering: the binary next to `leash`, else the one on `PATH`, detached into its own session, with `--listen 127.0.0.1:0`. The CLI waits up to about 5 seconds for it to answer. The desktop app starts it the same way.
+- **Single instance:** only one daemon runs per `$LEASH_HOME`. A daemon that finds the socket answering exits with an error; a leftover socket from a crashed daemon is removed.
+- **Listeners:** the Unix socket `$LEASH_HOME/leash.sock` (mode 0600) always; file permissions are its access control, so requests on it need no token. With `--listen`, also a loopback HTTP/WebSocket listener. Port 0 picks a free port, and the daemon writes the URL and token to `$LEASH_HOME/daemon-connection.json` (mode 0600), which the desktop app reads. A non-loopback `--listen` address is refused. Remote access goes through a reverse proxy; see [deployment.md](deployment.md).
+- **Token:** with `--listen`, every HTTP and WebSocket request needs the token. `--token` (or `LEASH_DAEMON_TOKEN`) sets it; otherwise the daemon generates one at each start, unless `--no-auth` is passed (for a reverse proxy that authenticates on its own).
+- **Logs:** to the terminal when run in one, else appended to `$LEASH_HOME/leash.log` (or `--log-file`). `RUST_LOG` overrides the default level (`leash_daemon=info,tower_http=info`).
 - **Config:** an invalid `config.json` at start is reported in `status`, and the daemon runs on the defaults. See [Configuration](#configuration) for reloading.
-- **Stopping:** `sentinel stop` (`POST /api/stop`), `SIGINT` or `SIGTERM` shut it down: SSH tunnels are closed and the socket, `sentinel.pid` and `daemon-connection.json` are removed.
-- **Restarting:** `sentinel restart` asks the daemon to stop, waits up to 5 seconds for the socket to go quiet, then starts a new one. Use it after upgrading, since a daemon started from the old build keeps running until it's stopped.
+- **Stopping:** `leash stop` (`POST /api/stop`), `SIGINT` or `SIGTERM` shut it down: SSH tunnels are closed and the socket, `leash.pid` and `daemon-connection.json` are removed.
+- **Restarting:** `leash restart` asks the daemon to stop, waits up to 5 seconds for the socket to go quiet, then starts a new one. Use it after upgrading, since a daemon started from the old build keeps running until it's stopped.
 
-`sentinel-daemon` options:
+`leash-daemon` options:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--sentinel-home <dir>` (`SENTINEL_HOME`) | `~/.config/sentinel` | State directory |
-| `--socket <path>` | `<home>/sentinel.sock` | Unix socket |
+| `--leash-home <dir>` (`LEASH_HOME`) | `~/.config/leash` | State directory |
+| `--socket <path>` | `<home>/leash.sock` | Unix socket |
 | `--listen <addr>` | off | Loopback HTTP/WS address, e.g. `127.0.0.1:47821`; port 0 picks one |
-| `--token <token>` (`SENTINEL_DAEMON_TOKEN`) | generated with `--listen` | Bearer token for HTTP/WS |
+| `--token <token>` (`LEASH_DAEMON_TOKEN`) | generated with `--listen` | Bearer token for HTTP/WS |
 | `--no-auth` | off | Serve HTTP/WS without a token; can't be combined with `--token` |
-| `--log-file <path>` | `<home>/sentinel.log` | Log file when stdout isn't a terminal |
-| `--static-dir <dir>` (`SENTINEL_STATIC_DIR`) | off | Serve a built web app (e.g. `apps/pwa-ui/dist`) next to the API, with `index.html` as the fallback and `index.html`/`sw.js` sent uncached |
+| `--log-file <path>` | `<home>/leash.log` | Log file when stdout isn't a terminal |
+| `--static-dir <dir>` (`LEASH_STATIC_DIR`) | off | Serve a built web app (e.g. `apps/pwa-ui/dist`) next to the API, with `index.html` as the fallback and `index.html`/`sw.js` sent uncached |
 | `--no-pollers` | off | Don't start the PR, Jira and routine loops |
-| `SENTINEL_APP_BUNDLE_ID` (environment only) | `dev.sentinel.agent` | macOS: the app identity [OS notifications](#notifications) are sent as |
+| `LEASH_APP_BUNDLE_ID` (environment only) | `com.github.sougiovn.leash` | macOS: the app identity [OS notifications](#notifications) are sent as |
 
 ## HTTP API
 
@@ -525,83 +519,83 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 
 - `PUT /api/config` validates and saves the whole config, then applies it.
 - `GET /api/fs/dirs?path=…` lists a directory for the New Session folder browser: home when `path` is empty, otherwise an absolute path or `~`-relative; it returns the canonical path, its parent, home, and its immediate subdirectories with `hidden` and `git` flags (at most 1000, with `truncated`). `POST /api/fs/dirs` with `{ "path": "…" }` creates one directory under an existing parent and returns `{ ok: true, path }`. Both use the daemon's own permissions and the usual token auth.
-- `POST /api/hook` with `{session_id, signal}` sets a known session's stored state (`busy`, `exit`, anything else counts as idle). Sentinel doesn't install agent hooks that call it; it backs `sentinel hook`.
+- `POST /api/hook` with `{session_id, signal}` sets a known session's stored state (`busy`, `exit`, anything else counts as idle). Leash doesn't install agent hooks that call it; it backs `leash hook`.
 - `GET /ws` sends a `hello` event, then every daemon event as one JSON text frame with a `type` tag: session, timeline, delta, approval, queue, terminal, room and notification events, plus `prs_changed`, `tickets_changed`, `routines_changed` and `bots_changed`, which mean "fetch again". A client that falls behind skips events, so it should refetch after reconnecting. [architecture.md](architecture.md) lists every event. The client may send `{"type":"client_state","focused":true|false}` to say whether its window is focused (see the [focus rule](#notifications)); anything else it sends is ignored.
 
 ## CLI reference
 
-Global options go before the command (`sentinel --host dev status`):
+Global options go before the command (`leash --host dev status`):
 
 | Option | Meaning |
 | --- | --- |
-| `--sentinel-home <dir>` (`SENTINEL_HOME`) | State directory, default `~/.config/sentinel` |
-| `--host <url\|id>` (`SENTINEL_HOST`) | Send the command to a remote daemon: an `http(s)://` URL, or the id of a [remote host](#remote-hosts) the local daemon knows |
-| `--token <token>` (`SENTINEL_TOKEN`) | Bearer token for `--host`; with a host id, the configured token is used when this is unset |
+| `--leash-home <dir>` (`LEASH_HOME`) | State directory, default `~/.config/leash` |
+| `--host <url\|id>` (`LEASH_HOST`) | Send the command to a remote daemon: an `http(s)://` URL, or the id of a [remote host](#remote-hosts) the local daemon knows |
+| `--token <token>` (`LEASH_TOKEN`) | Bearer token for `--host`; with a host id, the configured token is used when this is unset |
 
 | Command | Description |
 | --- | --- |
-| `sentinel start` | Start the daemon in the background if it isn't running, and print its PID, runtime and counts (local only) |
-| `sentinel stop` | Stop the daemon |
-| `sentinel restart` | Stop the daemon and start it again (local only) |
-| `sentinel status [--json]` | PID, home directory, runtime, sessions, terminals, PRs, routines, config error |
-| `sentinel reload` | Re-read `config.json` |
-| `sentinel watch <pr>... [--agent …] [--session <id>] [--cwd <dir>] [--include-existing]` | Hand off PRs (see [Handing off PRs](#handing-off-prs)) |
-| `sentinel unwatch <pr>` | Stop watching a PR and delete its data |
-| `sentinel list [--json]` | Watched PRs: ID, agent, status, open human comments, reason |
-| `sentinel check [<pr>]` | Poll one PR, or all of them, now, then deliver queued fixes |
-| `sentinel comments <pr> [--json]` | The PR's human comments: item ID, state, author, first line |
-| `sentinel draft <pr> <item-id> [--summary …] [--change …] [--reply …]` | Record a draft for a human comment. Run by agents; see [Human comments](#human-comments-and-drafts) |
-| `sentinel routines [--json]` | Routines: id, kind (`md`/`script`), status, trigger (or why it is invalid) |
-| `sentinel routines run <id> [--json]` | Run a routine now, outside its schedule, printing captured logs and emitted events |
-| `sentinel routines check` | Validate every routine (Markdown and Script) using Bun; exits 1 if any is invalid |
-| `sentinel routines install [<id>]` | Run `bun install` for a routine with `package.json` (or all such routines when `<id>` is omitted) |
-| `sentinel routines dismiss <routine> <key>` | Dismiss a tracked item on a routine |
-| `sentinel repos [--json]` | Repos under `newWatch.repoRoots` and their worktrees, with PR and routine item counts |
-| `sentinel agents [--json]` | [Agent diagnostics](#agent-diagnostics) |
-| `sentinel mux [--json]` | [Multiplexer power-ups](#multiplexer-power-ups) and their sessions |
-| `sentinel remotes [--json]` | Configured [remote hosts](#remote-hosts) and whether they answer |
-| `sentinel diff [<dir>] [--scope working\|staged\|branch] [--json]` | [Git diff](#git-diff) summary for a directory (default: the current one) |
-| `sentinel skill show` | Print the agent skill |
-| `sentinel skill install` | Install the skill for Claude Code, Codex, OpenCode and Antigravity (see [Agent skill](#agent-skill)) |
-| `sentinel completion [bash]` | Print a bash completion script |
-| `sentinel hook <idle\|busy\|exit> [--session <id>]` | Report a session's state; the session comes from `--session`, `$SENTINEL_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`. Always succeeds |
+| `leash start` | Start the daemon in the background if it isn't running, and print its PID, runtime and counts (local only) |
+| `leash stop` | Stop the daemon |
+| `leash restart` | Stop the daemon and start it again (local only) |
+| `leash status [--json]` | PID, home directory, runtime, sessions, terminals, PRs, routines, config error |
+| `leash reload` | Re-read `config.json` |
+| `leash watch <pr>... [--agent …] [--session <id>] [--cwd <dir>] [--include-existing]` | Hand off PRs (see [Handing off PRs](#handing-off-prs)) |
+| `leash unwatch <pr>` | Stop watching a PR and delete its data |
+| `leash list [--json]` | Watched PRs: ID, agent, status, open human comments, reason |
+| `leash check [<pr>]` | Poll one PR, or all of them, now, then deliver queued fixes |
+| `leash comments <pr> [--json]` | The PR's human comments: item ID, state, author, first line |
+| `leash draft <pr> <item-id> [--summary …] [--change …] [--reply …]` | Record a draft for a human comment. Run by agents; see [Human comments](#human-comments-and-drafts) |
+| `leash routines [--json]` | Routines: id, kind (`md`/`script`), status, trigger (or why it is invalid) |
+| `leash routines run <id> [--json]` | Run a routine now, outside its schedule, printing captured logs and emitted events |
+| `leash routines check` | Validate every routine (Markdown and Script) using Bun; exits 1 if any is invalid |
+| `leash routines install [<id>]` | Run `bun install` for a routine with `package.json` (or all such routines when `<id>` is omitted) |
+| `leash routines dismiss <routine> <key>` | Dismiss a tracked item on a routine |
+| `leash repos [--json]` | Repos under `newWatch.repoRoots` and their worktrees, with PR and routine item counts |
+| `leash agents [--json]` | [Agent diagnostics](#agent-diagnostics) |
+| `leash mux [--json]` | [Multiplexer power-ups](#multiplexer-power-ups) and their sessions |
+| `leash remotes [--json]` | Configured [remote hosts](#remote-hosts) and whether they answer |
+| `leash diff [<dir>] [--scope working\|staged\|branch] [--json]` | [Git diff](#git-diff) summary for a directory (default: the current one) |
+| `leash skill show` | Print the agent skill |
+| `leash skill install` | Install the skill for Claude Code, Codex, OpenCode and Antigravity (see [Agent skill](#agent-skill)) |
+| `leash completion [bash]` | Print a bash completion script |
+| `leash hook <idle\|busy\|exit> [--session <id>]` | Report a session's state; the session comes from `--session`, `$LEASH_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID`. Always succeeds |
 
-Commands other than `start`, `restart` and `watch` need a running daemon and fail with "Sentinel daemon is not running" otherwise. `start` and `restart` refuse `--host`. `--host <id>` needs the local daemon, which resolves the id.
+Commands other than `start`, `restart` and `watch` need a running daemon and fail with "Leash daemon is not running" otherwise. `start` and `restart` refuse `--host`. `--host <id>` needs the local daemon, which resolves the id.
 
 ## Desktop app and PWA
 
-Sentinel has one graphical UI, `packages/ui-kit`, shipped two ways. Both talk to `sentinel-daemon` over HTTP (`/api/*`) and WebSocket (`/ws`, `/ws/terminals/{id}`), and neither replaces the daemon: closing the window or the browser tab does not stop agents, terminals or pollers.
+Leash has one graphical UI, `packages/ui-kit`, shipped two ways. Both talk to `leash-daemon` over HTTP (`/api/*`) and WebSocket (`/ws`, `/ws/terminals/{id}`), and neither replaces the daemon: closing the window or the browser tab does not stop agents, terminals or pollers.
 
 | App | Source | Shown in |
 | --- | --- | --- |
 | Desktop app | `apps/desktop-ui`, shell in `crates/desktop` | Tauri window (macOS, Linux) |
 | PWA | `apps/pwa-ui` | Phone, tablet or desktop browser, or an installed home-screen app |
 
-Both apps have the same views and features. What differs is only what the platform provides: the desktop app finds and starts the local daemon and opens `sentinel://` links from clicked notifications; the PWA stores a token, receives Web Push and installs to the home screen. The layout depends on the window width, not on the app: a phone gets the narrow layout, a wide browser window or a landscape tablet gets the wide one, and so does a desktop window resized below 1024 px wide (its minimum is 960 px).
+Both apps have the same views and features. What differs is only what the platform provides: the desktop app finds and starts the local daemon and opens `leash://` links from clicked notifications; the PWA stores a token, receives Web Push and installs to the home screen. The layout depends on the window width, not on the app: a phone gets the narrow layout, a wide browser window or a landscape tablet gets the wide one, and so does a desktop window resized below 1024 px wide (its minimum is 960 px).
 
-Typography and icons: the whole UI uses **OpenMono** (SIL OFL 1.1, `packages/ui-kit/src/assets/fonts/`), including code and terminal text, with its ligatures on. UI icons are **Phosphor Regular** SVGs from `@phosphor-icons/core`, inlined by `PhosphorIcon` so they follow the text color and scale with the viewport. Agent logos, the Sentinel logo and the terminal's key labels stay as artwork/text rather than Phosphor icons.
+Typography and icons: the whole UI uses **OpenMono** (SIL OFL 1.1, `packages/ui-kit/src/assets/fonts/`), including code and terminal text, with its ligatures on. UI icons are **Phosphor Regular** SVGs from `@phosphor-icons/core`, inlined by `PhosphorIcon` so they follow the text color and scale with the viewport. Agent logos, the Leash logo and the terminal's key labels stay as artwork/text rather than Phosphor icons.
 
 ### Connecting to the daemon
 
-The daemon accepts HTTP/WS clients only when started with `--listen <addr>`, and only on a loopback address (`127.0.0.1:47821`, or port `0` for a free port). It refuses anything else. Without `--token` (or `SENTINEL_DAEMON_TOKEN`) it generates a bearer token. It writes the URL and token to `<SENTINEL_HOME>/daemon-connection.json`. `--no-auth` turns the token check off, for a reverse proxy that authenticates on its own.
+The daemon accepts HTTP/WS clients only when started with `--listen <addr>`, and only on a loopback address (`127.0.0.1:47821`, or port `0` for a free port). It refuses anything else. Without `--token` (or `LEASH_DAEMON_TOKEN`) it generates a bearer token. It writes the URL and token to `<LEASH_HOME>/daemon-connection.json`. `--no-auth` turns the token check off, for a reverse proxy that authenticates on its own.
 
 Every request carries the token as `Authorization: Bearer <token>` and as a `?token=` query parameter. WebSockets carry it only in the query string.
 
 Desktop app:
 
-- At launch, the Tauri shell attaches to the daemon for its `SENTINEL_HOME` (default `~/.config/sentinel`). If none is running it starts `sentinel-daemon --listen 127.0.0.1:0` detached with `setsid`, waits up to 10 seconds, and reads `daemon-connection.json`.
+- At launch, the Tauri shell attaches to the daemon for its `LEASH_HOME` (default `~/.config/leash`). If none is running it starts `leash-daemon --listen 127.0.0.1:0` detached with `setsid`, waits up to 10 seconds, and reads `daemon-connection.json`.
 - Before starting the daemon it reads `PATH` from your login shell, since an app opened from Finder only gets `/usr/bin:/bin:/usr/sbin:/sbin` and the daemon would not find `gh`, `claude` or `npx`.
 - The UI asks the shell for the daemon's URL and token, and asks again after every lost connection, since a restarted daemon has a new port and token. The shell reads `daemon-connection.json` fresh each time and never starts a daemon on its own after launch: a daemon you stopped stays stopped until you press **Start daemon**.
-- If the daemon isn't running at startup, the window shows the reason with **Start daemon** and **Retry**, and keeps looking in the background. A daemon started by an older CLI without an HTTP listener is reported as such: run `sentinel restart`.
-- The app handles the `sentinel://` URL scheme: `sentinel://session/{id}`, `sentinel://room/{id}`, `sentinel://prs/{id}`, `sentinel://tickets/{key}`, `sentinel://routines/{id}` and `sentinel://{view}` open that item or view (the same routes as `#/…`), raising the window, or launching the app with the link when it isn't running. macOS hands a link to the running app, so there is never a second instance. The scheme is registered by the built `.app` bundle; `cargo tauri dev` doesn't register it on macOS. `open 'sentinel://session/<id>'` tries it from a terminal.
-- Opened in a plain browser instead (`bun run dev` in `apps/desktop-ui`, port 5173), the UI uses relative `/api/...` and `/ws` paths, proxied to `SENTINEL_DAEMON_URL` (default `http://127.0.0.1:47821`), and takes the token from a `?token=` query parameter or the `localStorage` key `sentinel_token`.
+- If the daemon isn't running at startup, the window shows the reason with **Start daemon** and **Retry**, and keeps looking in the background. A daemon started by an older CLI without an HTTP listener is reported as such: run `leash restart`.
+- The app handles the `leash://` URL scheme: `leash://session/{id}`, `leash://room/{id}`, `leash://prs/{id}`, `leash://tickets/{key}`, `leash://routines/{id}` and `leash://{view}` open that item or view (the same routes as `#/…`), raising the window, or launching the app with the link when it isn't running. macOS hands a link to the running app, so there is never a second instance. The scheme is registered by the built `.app` bundle; `cargo tauri dev` doesn't register it on macOS. `open 'leash://session/<id>'` tries it from a terminal.
+- Opened in a plain browser instead (`bun run dev` in `apps/desktop-ui`, port 5173), the UI uses relative `/api/...` and `/ws` paths, proxied to `LEASH_DAEMON_URL` (default `http://127.0.0.1:47821`), and takes the token from a `?token=` query parameter or the `localStorage` key `leash_token`.
 
 PWA:
 
-- Serve the built bundle from the daemon: `sentinel-daemon --listen 127.0.0.1:47821 --static-dir apps/pwa-ui/dist` (or `SENTINEL_STATIC_DIR`). The daemon serves `index.html` for unknown paths, `sw.js` and the manifest without caching.
+- Serve the built bundle from the daemon: `leash-daemon --listen 127.0.0.1:47821 --static-dir apps/pwa-ui/dist` (or `LEASH_STATIC_DIR`). The daemon serves `index.html` for unknown paths, `sw.js` and the manifest without caching.
 - Because the daemon only binds loopback, a phone reaches it through something that forwards to that port, such as Tailscale Serve or a reverse proxy.
 - Token handling, in order:
-  1. If the page URL has `?token=<token>`, the PWA stores it in `localStorage` under `sentinel_pwa_token` and removes the parameter from the address bar.
+  1. If the page URL has `?token=<token>`, the PWA stores it in `localStorage` under `leash_pwa_token` and removes the parameter from the address bar.
   2. Every request reads the token from `localStorage`.
   3. If the daemon keeps answering 401, the PWA shows a full-screen "enter your access token" form. The value you submit is stored, checked against `/api/status`, and the connection is retried.
   4. Settings › This device has a field to replace or clear the stored token.
@@ -614,28 +608,28 @@ Both apps recover from a daemon restart or a dropped network on their own:
 - When the event stream closes, a request gets no answer, or a request gets 401, the app looks for the local daemon again: it asks the platform for the address (the desktop shell re-reads `daemon-connection.json`; the PWA uses the page's origin and stored token), then probes `GET /api/status`. Attempts back off 1 s, 2 s, 4 s, 8 s, then every 10 s.
 - While it retries, a banner reads **Reconnecting…**, or **Daemon not running · retrying** when nothing answers (a proxy answering 5xx counts as not running). On the desktop the second banner has **Start daemon**. The sidebar's connection badge turns red ("offline" or "daemon down").
 - Once the daemon answers, the app reopens the event stream and fetches everything again, including the open session or room. The lists and the open chat stay on screen meanwhile.
-- The token screen appears only if 401 persists with the address and token the platform just resolved. In the desktop app, which gets its token from the shell, that screen says to run `sentinel restart` and offers Retry.
+- The token screen appears only if 401 persists with the address and token the platform just resolved. In the desktop app, which gets its token from the shell, that screen says to run `leash restart` and offers Retry.
 - Returning to the app (tab visible again, window focus, network back online) retries at once instead of waiting for the next step, and refetches, since a backgrounded tab or a suspended iOS PWA misses events.
 - A remote host's event stream retries on its own with the same backoff.
 - Until the daemon has answered once, the app shows "Connecting to the daemon…", then the error screen described above.
 
-If the daemon's protocol version differs from the one the app was built against, a **Protocol mismatch** banner shows both versions and which side to update (an older daemon: update it and run `sentinel restart`; an older app: update or reload it).
+If the daemon's protocol version differs from the one the app was built against, a **Protocol mismatch** banner shows both versions and which side to update (an older daemon: update it and run `leash restart`; an older app: update or reload it).
 
 #### Hosting under a subpath
 
-Build with `VITE_BASE_PATH` to serve the PWA from a subpath, for example `VITE_BASE_PATH=/apps/sentinel bun run build` inside `apps/pwa-ui`. The value gets a leading and a trailing slash. This changes:
+Build with `VITE_BASE_PATH` to serve the PWA from a subpath, for example `VITE_BASE_PATH=/apps/leash bun run build` inside `apps/pwa-ui`. The value gets a leading and a trailing slash. This changes:
 
 - asset URLs, the service worker scope, the manifest `id`, `start_url` and `scope`;
 - the paths the app calls: `<base>api/...` and `<base>ws`.
 
-The daemon serves everything at `/`, so the proxy in front of it must strip the prefix before forwarding. The Vite dev server does this itself (`SENTINEL_DAEMON_URL` selects the target). With the default base `/`, nothing needs stripping. Settings › This device shows the base path the build was made with.
+The daemon serves everything at `/`, so the proxy in front of it must strip the prefix before forwarding. The Vite dev server does this itself (`LEASH_DAEMON_URL` selects the target). With the default base `/`, nothing needs stripping. Settings › This device shows the base path the build was made with.
 
 #### Installing the PWA
 
 Open the daemon URL in the phone's browser first. Web Push needs HTTPS and a browser with service worker and push support.
 
-- iPhone or iPad: in Safari, tap Share, then Add to Home Screen, and open Sentinel from the home screen. iOS only allows Web Push for installed home-screen apps; in a normal Safari tab, Settings › This device shows this hint.
-- Android: use the browser's install or "Add to Home screen" action. The manifest names the app "Agent Sentinel" (short name "Sentinel") and opens it standalone.
+- iPhone or iPad: in Safari, tap Share, then Add to Home Screen, and open Leash from the home screen. iOS only allows Web Push for installed home-screen apps; in a normal Safari tab, Settings › This device shows this hint.
+- Android: use the browser's install or "Add to Home screen" action. The manifest names the app "Leash" (short name "Leash") and opens it standalone.
 
 The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) only handles push notifications and notification clicks. It does not cache anything, so the app does not work offline.
 
@@ -644,8 +638,9 @@ The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) o
 **Wide** (1024 px and up): a sidebar on the left and a header bar over the active view.
 
 - Sidebar: the connection badge (green with the daemon PID while the event stream is up, red "offline" or "daemon down" while it isn't), one entry per view with a count badge, and the host switcher at the bottom (amber while a remote host is active; see [Remote hosts](#remote-hosts-in-the-apps)).
-- Header, right to left: **+ New Session**, **+ Shell**, **Terminal (N)** (show or hide the terminal drawer, with the number of open terminals), the command palette button (⌕ with ⌘K or Ctrl K), and an amber **N Approvals** pill while approvals are pending, which opens the Approvals view.
-- List/detail views (Sessions, PRs, Tickets, Routines, Repos) show the list and the selected item side by side. The diff viewer and the session and room chats have a Chat / Diff / Term switch in their header.
+- Header, right to left: **+ New Session**, **+ Shell**, **Terminal (N)** (show or hide the terminal drawer, with the number of open terminals), the command palette button (⌕), and an amber **N Approvals** pill while approvals are pending, which opens the Approvals view.
+- Sidebar: collapsible to a slim icon rail from the bottom toggle button, the command palette (**Collapse/Expand sidebar**), or `Cmd/Ctrl+/`. The expanded/collapsed state is saved in `localStorage` and restored across restarts.
+- List/detail views (Sessions, PRs, Routines, Repos) show the list and the selected item side by side. The list rail is independently collapsible per view via the centered bump/caret handle on its right border, the command palette (**Collapse/Expand list panel**), or `Cmd/Ctrl+Shift+/`, persisted in `localStorage`. Dragging the right border resizes the list rail between `220 px` and `50%` of the available width (stopping at `220 px` without collapsing; double-click resets to the default width), sharing one saved width in `localStorage` across all views. The diff viewer and the session and room chats have a Chat / Diff / Term switch in their header.
 - Toasts appear in the bottom-right corner.
 
 **Narrow** (below 1024 px): no header bar; each view has its own. Bottom tabs: **Sessions**, **Approvals**, **PRs**, **Tickets** and **More**. More opens a sheet with buttons for the command palette and a new session at the top, then the other views: Routines, Repos, Settings and Hosts. A tab shows its view's count badge; More shows the sum of the views under it.
@@ -711,7 +706,7 @@ Timeline:
 - Agent messages are rendered as markdown: headings, bold, italic, strikethrough, inline code, fenced code blocks with a copy button, ordered and unordered lists, block quotes, tables, horizontal rules, and links (opened outside the app). File paths with a line reference are shown as chips that copy `path:line` when tapped. A copy icon under each agent message copies its raw markdown.
 - Consecutive thoughts, tool calls and permission requests are folded into one activity line that summarises the counts, failures and the running step. On wide screens clicking it expands the steps in place, under the line, in a box capped at ten lines that scrolls; click again to collapse. On narrow screens tapping it opens an **Agent steps** sheet instead. Either way each step has collapsible input and output, with **Expand all** and **Collapse all**.
 - Your messages show attached images as thumbnails that open in a full-screen lightbox, and attached text files as chips. In the lightbox, pinch or the mouse wheel zooms from 1× to 4×, double-tap toggles 1×/2.5×, and dragging pans a zoomed image within its edges; X, a backdrop click or Escape closes it. "Turn done" lines mark the end of each turn; errors show in red.
-- Prompts Sentinel sent itself (PR handoff, PR fix, ticket, routine, or a room message forwarded to a bot) sit on the agent's side in a green bubble headed by the Sentinel icon, **Sentinel** and the reason (for example `Sentinel · PR fix`). They're collapsed to two lines: tap the text or the header to expand, and the header to collapse again. Expanded, the text can be selected. Prompts from before Sentinel recorded the source still look like yours.
+- Prompts Leash sent itself (PR handoff, PR fix, ticket, routine, or a room message forwarded to a bot) sit on the agent's side in a green bubble headed by the Leash icon, **Leash** and the reason (for example `Leash · PR fix`). They're collapsed to two lines: tap the text or the header to expand, and the header to collapse again. Expanded, the text can be selected. Prompts from before Leash recorded the source still look like yours.
 - **↓ Latest** appears when you scroll up; new output keeps the view pinned to the bottom only while you are at the bottom.
 - While the session loads, a skeleton is shown. A failed load shows **Retry**. A session in an error state offers Retry and Delete session.
 
@@ -722,7 +717,7 @@ Composer:
 - A floating capsule: the empty state is one line — the round **+**, the `Message` placeholder and the round action button. Once you type or attach something, it expands to the prompt box plus a row with the permission mode, model and thinking level. Cmd/Ctrl+Enter sends; Enter adds a new line. The action is an arrow up: it sends the prompt, or queues it while the agent is working. While a turn is running it becomes a stop square once the box is empty and loses focus; focusing the box or typing a new prompt brings the arrow back.
 - Type `/` anywhere in a message to list the session agent's commands and skills. Keep typing to filter; ↑/↓ moves the highlight, Enter or Tab inserts `/name ` without sending, and Esc closes the list. The command stays in the composer so you can add arguments or attachments before sending. Skills are tagged in the list and inserted where the caret is, so you can mention several in one prompt; ACP runs commands only at the start of a prompt, so a command picked from the middle of a draft moves to the front and leaves the rest of the draft as its input. The list comes from the agent (ACP `available_commands_update`), so it includes whatever skills that agent advertises. If a restored session has no stored list yet, typing `/` starts its worker once and shows **Loading commands…** while it asks the agent.
 - Attachments: the round **+** button opens the file picker for images and text files, and pasting an image also attaches it. Images keep their resize/recompress pipeline (at most eight; PNG, JPEG, WebP and GIF up to 600 KB and 1600 px on the longest side pass through, GIFs up to 4 MB; anything else is scaled and recompressed as JPEG). Text files are limited to eight per message, 256 KiB each and 1 MiB total; source, logs, Markdown, JSON, YAML, TOML, CSV, XML and similar text types are embedded into the prompt as text. Non-text files are rejected with a toast.
-- The capsule expands when there is a draft or an attachment. It shows the agent's permission mode, model and thinking level as chips; each opens a filterable select — type to narrow the choices, then use ↑/↓ and Enter or tap one. On wide screens the mode chip also follows Shift+Tab, which cycles the modes in the agent's order and never into `bypassPermissions`; the select itself lists every mode. The model chip shows the agent's logo, and the thinking level is left out when the agent reports none. On wide screens the row also shows the context window used and a `shift+tab` hint. On phones the chips stay inline and the select opens as a bottom sheet with its own search field.
+- The capsule expands when there is a draft or an attachment. It shows the agent's permission mode, model and thinking level as chips; each opens a filterable select — type to narrow the choices, then use ↑/↓ and Enter or tap one. On wide screens the mode chip also follows Shift+Tab, which cycles the modes in the agent's order and never into `bypassPermissions`; the select itself lists every mode. The model chip shows the agent's logo, and the thinking level is left out when the agent reports none. On wide screens the row also shows the context window used. On phones the chips stay inline and the select opens as a bottom sheet with its own search field.
 - Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A floating tray lists queued messages; per message you can remove it or move it back into the composer to edit it, including its images and files. **Clear** empties the queue, and **▶ Run next** starts it when the agent is idle but messages remain. The queue is held by the daemon.
 
 Diff and Term: Diff shows the [diff viewer](#diff-viewer) for the session's directory, with the linked PR's human comments inline. Term opens a shell in the session's directory, embedded in the chat; it stays attached when you switch back to Chat.
@@ -745,7 +740,7 @@ Opened from **+ New Session**, the Sessions view's **+ New**, the palette, More,
 | Bot Room | A [room](#bots-and-rooms) with the bots you pick and a maximum of bot-to-bot hops (3, 6, 10 or 15; default 6) |
 | PTY TUI | The agent's own CLI in an embedded terminal; it opens in the terminal, not as a session |
 
-Fields: the agent (only agents whose CLI and ACP adapter are ready; each shows its logo and command; the form starts with `defaultAgent` from Settings › Agents & Mux, or the first ready agent if that one isn't ready, and points there when none are), the working directory (required; chips for the repos and worktrees the daemon found, and an editable path with **Browse**), **Isolate git worktree** with an optional branch name (default `sentinel/<auto>`), a title for a room only (a session takes the name its agent gives it), and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none), and the agent's permission mode (left out for an agent without modes); switching agent resets all three to that agent's configured defaults. The model and effort start from **Settings › Agents & Mux** (`agents.<agent>.model` / `.effort`), and the daemon applies the same defaults to any new session that doesn't set its own (watching a PR, tickets, routines, bots). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
+Fields: the agent (only agents whose CLI and ACP adapter are ready; each shows its logo and command; the form starts with `defaultAgent` from Settings › Agents & Mux, or the first ready agent if that one isn't ready, and points there when none are), the working directory (required; chips for the repos and worktrees the daemon found, and an editable path with **Browse**), **Isolate git worktree** with an optional branch name (default `leash/<auto>`), a title for a room only (a session takes the name its agent gives it), and the model and effort for ACP sessions, picked from the agent's [model catalog](#model-effort-and-other-options) ("Default" keeps the agent's own; effort lists the picked model's levels and is left out when it has none), and the agent's permission mode (left out for an agent without modes); switching agent resets all three to that agent's configured defaults. The model and effort start from **Settings › Agents & Mux** (`agents.<agent>.model` / `.effort`), and the daemon applies the same defaults to any new session that doesn't set its own (watching a PR, tickets, routines, bots). The directory starts as the one asked for, else the open session's or room's, else the first repo, else `~` (the daemon expands `~`). A new session opens straight away.
 
 **Working directory.** The path stays editable for pasting, and **Browse** opens a folder browser over the daemon's filesystem (the active host, so a remote host lists its own): a path field with **Go**, clickable breadcrumbs, quick places for Home, `/`, and the repos and worktrees the daemon found, the current folder's subdirectories (only directories; git checkouts and worktrees are marked), **Show hidden** for `.*` folders, and **New folder** to create one under the current folder and open it. **Use this folder** writes the canonical path back; navigating alone does not change the form. The browser starts at the current value, or home when it is blank or relative, and lists at most 1000 folders per directory (`truncated` says when there are more). On wide screens it is a dialog over the session dialog; on phones it opens as a full-screen overlay on top of the New Session sheet (which stays open behind it), so only the folder browser is in view; closing it or using **Use this folder** returns to the form.
 
@@ -762,7 +757,7 @@ The buttons are exactly the options the agent offered, under the agent's own nam
 The list groups watched PRs by repository, newest number first. Each entry shows the number, title, status, merge conflict, open human comment count, paused, agent, evaluator cost and when it was last checked. The header shows the count and total evaluator spend, **↻ Refresh** (polls every watched PR and ticket; a cooldown shows the retry delay) and **+ Watch**. The search box below it filters the list as you type, ignoring case, by title, repo (`owner/repo`), PR number (`#12`) or full id (`github.com/owner/repo#12`); repos with no match are hidden, and "No PRs match" shows when nothing does.
 
 - Detail: **Open on GitHub ↗**, **Check now** (this PR only) and **Unwatch**; status, merge conflict, open comments, paused; the session and ticket chips; agent, base branch, evaluator cost and runs, last check, and the last reason.
-- **Comments** tab: the human review comments Sentinel tracks, with **Show resolved**. Each shows author, kind, file and line, a GitHub link and its state, and three fields: draft summary, change made and draft reply. **Save draft**, **Copy reply** (paste it on GitHub yourself) and **Mark resolved** / **Reopen**. Sentinel never posts these replies. See [Human comments](#human-comments-and-drafts).
+- **Comments** tab: the human review comments Leash tracks, with **Show resolved**. Each shows author, kind, file and line, a GitHub link and its state, and three fields: draft summary, change made and draft reply. **Save draft**, **Copy reply** (paste it on GitHub yourself) and **Mark resolved** / **Reopen**. Leash never posts these replies. See [Human comments](#human-comments-and-drafts).
 - **History** tab: the events logged for the PR with their JSON detail.
 - **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent (buttons with each agent's logo; an existing session fixes it to that session's agent), the working directory, the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch` (Claude Code); for another agent the form starts blank and that agent's configured defaults apply. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
 
@@ -807,7 +802,7 @@ Bots manager (**🤖 Bots** in the Sessions view, or from a room):
 - Lists the bots with avatar, handle, role, agent, permission mode and model.
 - **+ New bot** creates one. Fields: display name, handle (the `@tag`: lowercase letters, digits, `-` and `_`, 24 characters at most, filled in from the name), a short role shown to the other bots, the agent (with its logo), the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), the agent's permission mode, "Can edit files" (stored, not enforced yet), an avatar and an accent colour, and the persona and goals (the bot's `AGENT.md` instructions).
 - A bot can be edited or deleted.
-- **Import .md** imports the Markdown bot specs in `~/.config/sentinel/bots/*.md` and the open session's or room's folder, without overwriting existing bots.
+- **Import .md** imports the Markdown bot specs in `~/.config/leash/bots/*.md` and the open session's or room's folder, without overwriting existing bots.
 
 Rooms are created from the new session dialog (Bot Room) or by converting a session (session info › **+ Add bots**). Room chat:
 
@@ -822,22 +817,29 @@ Rooms are created from the new session dialog (Bot Room) or by converting a sess
 - Room actions drawer: **View diff** and **Terminal** for the room's directory, the max hops, **Stop all active bots**, **+ Add / manage room bots**, **Edit bot personas**, **Pause room** / **Resume room** and **Delete room**.
 - Room info (tap the title): rename it, add and remove bots, and per bot its model, thinking level and permission mode.
 
-### Settings view
+### Settings
 
-Edits the daemon config. Changes apply only after **Save**, which writes the config and applies it; **Reload** re-reads the file from disk. An "unsaved" badge and a "config error" badge show the state, and a field the daemon rejects is marked inline. Groups (a sidebar on wide screens, a chip strip on narrow ones):
+On wide screens, Settings opens as a large modal overlay over the current view—from the **Settings** button at the bottom of the left sidebar, the command palette, `#/settings` deep links, or `Cmd/Ctrl+,`—with all section tabs in a left rail and a broad content pane beside it. On narrow screens it opens as a full-screen page under **More** with a horizontal chip strip.
 
-| Group | Sections |
+Changes autosave: text, number, list, textarea and JSON fields save when they lose focus, and checkboxes, selects, agent pickers, presets and notification event toggles save immediately. Invalid values are blocked from saving and highlighted inline (with an error dot on their tab) so you can fix them in place. **Reload** re-reads `config.json` from disk. A "config error" badge appears if the daemon reports an invalid config file.
+
+| Tab | Contents |
 | --- | --- |
-| General | Polling (PR poll interval, at least 30 seconds); Evaluator (model, budget, failed CI log lines) |
-| Agents & Mux | New sessions (default agent); one section per agent (command, extra args, ACP adapter override, new-session model and effort); Runtime (runtime mode, legacy multiplexer); Spawn & concurrency; agent diagnostics with **Install adapter**; multiplexer power-up sessions with **Attach** |
-| Pull requests | Watcher rules (ignored authors, failing CI conclusions); New watch defaults (repo roots, models and efforts, checkboxes); Prompt templates |
-| Routines | Scheduler: enabled, tick interval (10 to 300 seconds), session and overlap policy, default model and effort, prompt template |
-| Notifications | OS notifications: enabled, method, one checkbox per event |
-| This device | Only where there is something to set (the PWA, and the desktop UI in a plain browser): the stored token (Save token, Clear), [Web Push](#web-push-in-the-pwa) (PWA only), and the host, daemon version and PID, protocol versions, Sentinel home, and for the PWA the base path and display mode |
+| General | Appearance (client-local theme switcher: **System** default, **Light (Sable)**, **Dark (Black-and-Tan)**, syncing in-app icons, favicons, and the macOS Dock icon); Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
+| Sessions & Presets | Default agent for New Session (`defaultAgent`); full CRUD manager for `sessionPresets` (name, agent, model, effort and permission mode) |
+| Agents | One section per agent combining its CLI/ACP status (with **Install adapter**) and config (command, extra args, ACP adapter override, new-session model and effort); uninstalled agents are truncated by default with a **Configure** toggle |
+| Runtime & Mux | Runtime mode and legacy multiplexer; Spawn & concurrency; **Multiplexer power-ups** (Rex, Herdr, hc, tmux) with **Attach** |
+| Pull Requests | Watcher rules (ignored authors, failing CI conclusions); New watch defaults (repo roots, model/effort/mode, checkboxes); Prompt templates |
+| Routines | Scheduler: enabled, tick interval (10 to 300 seconds), Bun command, session and overlap policy, default model/effort/mode, prompt template |
+| Notifications | OS notifications: enabled, method, checkboxes for every daemon-emitted and default event, plus adding/removing custom event keys |
+| Remote Hosts | Manage configured SSH tunnel and HTTP(S) remotes, connect/disconnect, edit, delete, or switch active host |
+| Daemon & Device | Daemon & app info (host, version, PID, protocol versions, Leash home), plus stored token (Save token, Clear) and [Web Push](#web-push-in-the-pwa) where the platform supports them |
+| Shortcuts | Complete reference list of every keyboard shortcut available in the app, grouped by context with platform-aware keycaps |
+| JSON | View and edit the full `config.json` directly with live syntax and schema validation, **Format**, **Revert**, **Apply**, and autosave on blur |
 
-List fields take comma-separated values. Remote hosts and New Session presets are not in this form; saving keeps the daemon's lists. See [Configuration](#configuration) for every key.
+List fields take comma-separated values. See [Configuration](#configuration) for every key.
 
-The **Agents & Mux** group carries the agent and multiplexer settings. **New sessions** picks the agent the New Session form starts with (`defaultAgent`; if it isn't ready, the first ready agent is used). Each agent section sets its CLI command and ACP adapter, plus the model and effort new sessions of that agent start with (picked from that agent's [model catalog](#model-effort-and-other-options); Default keeps the agent's own). Below the config, **Agent status** shows one card per agent: whether the CLI and ACP are ready, the CLI path and version, the ACP command, whether the adapter is installed, and a hint when something is missing. **Install adapter** runs the install and shows its output. **Multiplexer power-ups** lists Rex, Herdr, hc and tmux, whether each is available and embeddable, and its sessions; **Attach** opens the multiplexer, or one of its sessions, in a terminal.
+In **Agents**, each agent section shows its inline CLI/ACP readiness (CLI path, version, ACP command, adapter status, install hint, and **Install adapter** when available) together with its CLI command, ACP adapter override, and default model and effort (picked from that agent's [model catalog](#model-effort-and-other-options); Default keeps the agent's own). Agents not installed locally are truncated to a compact summary with a **Configure** toggle to reveal path overrides. In **Runtime & Mux**, **Multiplexer power-ups** lists Rex, Herdr, hc and tmux, whether each is available and embeddable, and its sessions; **Attach** opens the multiplexer, or one of its sessions, in a terminal.
 
 ### Remote hosts in the apps
 
@@ -857,6 +859,7 @@ Cmd+K on macOS, Ctrl+K elsewhere, opens it from anywhere (also while typing), an
 | Group | Items |
 | --- | --- |
 | Actions | New session, Open approvals (with the pending count), Refresh PRs and tickets, New shell, Show or Hide terminals |
+| Appearance | Switch theme between **System**, **Light (Sable)** and **Dark (Black-and-Tan)** |
 | Views | Go to each view |
 | Sessions | Every session, with agent, directory, branch and status or approval count |
 | Rooms | Every room, with its bots and directory |
@@ -865,11 +868,14 @@ Cmd+K on macOS, Ctrl+K elsewhere, opens it from anywhere (also while typing), an
 
 ### Keyboard shortcuts
 
-These are all the shortcuts the UI defines. "Cmd/Ctrl" is Cmd on macOS and Ctrl elsewhere.
+These are all the shortcuts the UI defines (also listed in **Settings › Shortcuts**). "Cmd/Ctrl" is Cmd on macOS and Ctrl elsewhere.
 
 | Keys | Where | Action |
 | --- | --- | --- |
 | Cmd/Ctrl+K | Anywhere, also in text fields | Open or close the command palette |
+| Cmd/Ctrl+, | Anywhere, also in text fields | Open or close Settings (modal on wide screens, page on narrow screens) |
+| Cmd/Ctrl+/ | Wide screens, also in text fields | Collapse or expand the left sidebar (persisted across restarts) |
+| Cmd/Ctrl+Shift+/ | Wide screens, also in text fields | Collapse or expand the active view's list rail (persisted per view across restarts) |
 | Arrow Up / Arrow Down | Command palette | Move the selection, wrapping at the ends |
 | Enter | Command palette | Run the selected item |
 | Esc | Command palette, dialogs | Close it |
@@ -882,6 +888,7 @@ These are all the shortcuts the UI defines. "Cmd/Ctrl" is Cmd on macOS and Ctrl 
 | Enter or Tab | Room composer, while the `@` list is open | Insert the highlighted `@handle` |
 | `j` / `k` | Diff viewer, wide screens (not in a text field, no modifier) | Next or previous file |
 | Arrow Down / Arrow Up | Diff viewer file list, wide screens | Next or previous file |
+| Tab | Settings › JSON raw editor | Insert two spaces |
 
 There are no shortcuts for switching views; use the palette.
 
@@ -906,26 +913,28 @@ Settings › This device:
 - **Enable push notifications** asks for the notification permission, subscribes the browser with the daemon's VAPID public key, and registers the subscription with the daemon under a label (iOS PWA, Android PWA or Mobile Web). It is unavailable when the browser doesn't support push (on iOS, until the app is on the home screen) or the daemon reports push as disabled.
 - When subscribed, the card shows "enabled" and offers **Send test push** (reports how many deliveries were sent, failed or pruned) and **Unsubscribe** (removes the subscription from the daemon and the browser).
 - The card shows whether daemon push is ready and how many devices are subscribed.
-- A notification shows the daemon's title and body. Tapping it focuses an open Sentinel window and opens the session or room, or opens the app at the notification's URL.
+- A notification shows the daemon's title and body. Tapping it focuses an open Leash window and opens the session or room, or opens the app at the notification's URL.
 
 Subscriptions always go to the daemon serving the PWA, even while a remote host is active.
 
 ## Configuration
 
-`$SENTINEL_HOME/config.json` is created with defaults on first run (`crates/core/src/config.rs`). Keys are camelCase. Missing fields take their defaults, so a partial file is valid, and a v1 `config.json` loads unchanged.
+`$LEASH_HOME/config.json` is created with defaults on first run (`crates/core/src/config.rs`). Keys are camelCase. Missing fields take their defaults, so a partial file is valid, and a v1 `config.json` loads unchanged.
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `runtime` | string | `"embedded"` | Reported in `status`; not otherwise used by the daemon yet |
 | `multiplexer` | string | `"rex"` | Legacy; not used by the daemon. See [Multiplexer power-ups](#multiplexer-power-ups) |
 | `pollIntervalSec` | integer | `300` | PR poll interval. Minimum 30 |
-| `evaluator.model` | string | `"sonnet"` | Any `claude --model` value |
-| `evaluator.maxBudgetUsd` | number | `0` | Passed as `--max-budget-usd`; 0 = no cap |
+| `evaluator.agent` | string | `"claude"` | Agent used to evaluate PR activity over ACP (`agy`, `claude`, `codex` or `opencode`) |
+| `evaluator.model` | string | `"sonnet"` | Model for `evaluator.agent` from its model catalog; `"default"` keeps the agent's own |
+| `evaluator.effort` | string | `"default"` | Thinking level for `evaluator.agent` from its model catalog; `"default"` keeps the agent's own |
+| `evaluator.maxBudgetUsd` | number | `0` | Per-evaluation USD cap enforced by Leash via ACP `UsageUpdate` cost; `0` = no cap |
 | `evaluator.failedLogLines` | integer | `150` | Lines of failed-run log per check; 0 disables log tails |
 | `ignoredAuthors` | string list | `["@me"]` | Case-insensitive logins; `@me` = the authenticated `gh` user for the PR's host |
 | `failingConclusions` | string list | `FAILURE`, `ERROR`, `TIMED_OUT`, `CANCELLED`, `ACTION_REQUIRED`, `STARTUP_FAILURE` | Check conclusions and status states that count as failures (case-insensitive) |
 | `defaultAgent` | string | `"claude"` | Agent the New Session form starts with: `claude`, `codex`, `agy` or `opencode`; if it isn't ready, the first ready agent is used |
-| `sessionPresets` | list | `[]` | Saved New Session combinations, one object per preset with `id`, `name`, `agent`, `model`, `effort` and `mode` (empty model, effort or mode keeps the agent's own choice). At most 24, with unique ids and names (case-insensitive); names are at most 60 characters. Managed by the New Session dialog, not the Settings form |
+| `sessionPresets` | list | `[]` | Saved New Session combinations, one object per preset with `id`, `name`, `agent`, `model`, `effort` and `mode` (empty model, effort or mode keeps the agent's own choice). At most 24, with unique ids and names (case-insensitive); names are at most 60 characters. Managed in Settings › Sessions & Presets and in the New Session dialog |
 | `agents.claude.command` | string | `"claude"` | Claude CLI: runs the evaluator, and is checked by diagnostics |
 | `agents.codex.command` | string | `"codex"` | Checked by diagnostics |
 | `agents.agy.command` | string | `"agy"` | Checked by diagnostics |
@@ -934,11 +943,11 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `agents.<agent>.acpCommand` | string list | unset | ACP adapter command and arguments, replacing the [default](#supported-agents). An empty list counts as unset |
 | `agents.<agent>.model` / `agents.<agent>.effort` | string | `"default"` / `"default"` | Default model and thinking level for new sessions of that agent, from its [model catalog](#model-effort-and-other-options); `default` keeps the agent's own. A request that sets them wins, and resumed sessions keep theirs |
 | `spawn.maxConcurrent` | integer | `0` | Most sessions starting or running at once before PR deliveries wait; 0 = unlimited |
-| `spawn.layout` | string | `"sentinel-tab"` | Legacy; not used by the daemon |
+| `spawn.layout` | string | `"leash-tab"` | Legacy; not used by the daemon |
 | `spawn.maxPanesPerTab` | integer | `4` | Legacy; not used by the daemon |
 | `spawn.busyTimeoutMin` | integer | `60` | Legacy; not used by the daemon |
 | `spawn.startTimeoutSec` | integer | `300` | Legacy; not used by the daemon |
-| `spawn.sessionName` | string | `"sentinel"` | Legacy; not used by the daemon |
+| `spawn.sessionName` | string | `"leash"` | Legacy; not used by the daemon |
 | `fixPromptTemplate` | string | built-in | Placeholders `{{prUrl}}`, `{{reason}}`, `{{items}}` |
 | `introPromptTemplate` | string | built-in | First prompt for a session started with a PR watch. Placeholders `{{prUrl}}`, `{{title}}`, `{{repo}}`, `{{number}}`, `{{cwd}}` |
 | `newWatch.onlyMine` | boolean | `true` | PR picker lists only PRs you authored; `false` = any open PR involving you |
@@ -969,30 +978,30 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 
 **Saving and reloading:**
 - `PUT /api/config` (the apps' settings) validates the new config, writes it through a temporary file and applies it.
-- After editing the file by hand, run `sentinel reload`. The daemon doesn't watch the file.
+- After editing the file by hand, run `leash reload`. The daemon doesn't watch the file.
 - An invalid file (bad JSON or a value that fails validation) on reload is reported in `status`, and the daemon keeps the config it has.
 - Loops read the config each cycle: a new poll interval applies after the current wait, other settings from the next poll, tick or delivery. Agent sessions pick up adapter and notification settings when their worker starts.
 
 ## Data on disk
 
-Everything lives in `~/.config/sentinel/`, or in `$SENTINEL_HOME` if that's set.
+Everything lives in `~/.config/leash/`, or in `$LEASH_HOME` if that's set.
 
 | Path | Contents |
 | --- | --- |
 | `config.json` | Settings |
-| `sentinel.db` | SQLite database (WAL mode) |
-| `sentinel.sock` | Daemon socket (0600) |
-| `sentinel.pid` | Daemon PID |
-| `sentinel.log` | Daemon log, when the daemon isn't run in a terminal |
+| `leash.db` | SQLite database (WAL mode) |
+| `leash.sock` | Daemon socket (0600) |
+| `leash.pid` | Daemon PID |
+| `leash.log` | Daemon log, when the daemon isn't run in a terminal |
 | `daemon-connection.json` | Loopback URL, token and PID of the running daemon (0600); removed on shutdown |
 | `vapid.json` | Web Push VAPID keys (0600) |
 | `eval/` | Working directory for evaluator calls |
 | `routines/<id>/` | Your [routines](#routines), one directory each (`ROUTINE.md` or `routine.toml` + `routine.ts`/`routine.js`) |
-| `.runtime/` | Auto-materialized Bun runner (`runner.ts`) and ambient TypeScript types (`sentinel.d.ts`) |
+| `.runtime/` | Auto-materialized Bun runner (`runner.ts`) and ambient TypeScript types (`leash.d.ts`) |
 | `bots/<slug>.md` | Global [bot](#bots) files |
 | `worktrees/` | [Isolated worktrees](#worktree-isolation) created for sessions |
 
-Bot files can also live in a repository at `.sentinel/bots/<slug>.md`.
+Bot files can also live in a repository at `.leash/bots/<slug>.md`.
 
 Database tables (`crates/core/src/db.rs`, versioned migrations in `meta.schema_version`; a v1 database is upgraded in place):
 
@@ -1014,11 +1023,11 @@ Database tables (`crates/core/src/db.rs`, versioned migrations in `meta.schema_v
 | `push_subscriptions` | Web Push subscriptions |
 | `terminals` | Reserved; terminals aren't persisted yet |
 
-The database is open for inspection, for example `sqlite3 ~/.config/sentinel/sentinel.db 'select id, last_status from prs'`. Write to it only while the daemon is stopped.
+The database is open for inspection, for example `sqlite3 ~/.config/leash/leash.db 'select id, last_status from prs'`. Write to it only while the daemon is stopped.
 
 ## Agent skill
 
-`skills/sentinel/SKILL.md` is built into the `sentinel` binary. It tells agents when to hand off a PR, the `watch`, `unwatch`, `list`, `check`, `comments`, `draft` and `status` syntax, how their identity is detected, what to expect when Sentinel sends them feedback, and how to record a draft for each human comment. `sentinel skill install` writes it to `~/.claude/skills/sentinel/`, `~/.codex/skills/sentinel/`, `~/.config/opencode/skills/sentinel/` and `~/.gemini/config/skills/sentinel/`; `sentinel skill show` prints it.
+`skills/leash/SKILL.md` is built into the `leash` binary. It tells agents when to hand off a PR, the `watch`, `unwatch`, `list`, `check`, `comments`, `draft` and `status` syntax, how their identity is detected, what to expect when Leash sends them feedback, and how to record a draft for each human comment. `leash skill install` writes it to `~/.claude/skills/leash/`, `~/.codex/skills/leash/`, `~/.config/opencode/skills/leash/` and `~/.gemini/config/skills/leash/`; `leash skill show` prints it.
 
 ## Known limits
 
@@ -1026,7 +1035,7 @@ The database is open for inspection, for example `sqlite3 ~/.config/sentinel/sen
 - **No "agent finished" signal for PRs:** a PR stays `fix_running` after the agent's turn ends, until a later poll finds new activity.
 - **Background sessions ask for permission:** PR, ticket and routine sessions start in `ask` mode, so they wait at their first tool request until you answer or change the mode.
 - **Human comments:** deleted comments aren't dropped and edits don't update the stored body.
-- **Jira:** a ticket whose session failed to start stays `spawn_failed`; it isn't retried. Deleting its row (with the daemon stopped) is the only way to have Sentinel pick it up again. A ticket whose PR was closed unmerged isn't moved to review again by a new hand-off.
+- **Jira:** a ticket whose session failed to start stays `spawn_failed`; it isn't retried. Deleting its row (with the daemon stopped) is the only way to have Leash pick it up again. A ticket whose PR was closed unmerged isn't moved to review again by a new hand-off.
 - **Routines:** `routines.overlap` and `spawn.maxConcurrent` don't apply to routines, a manual run isn't refused while the previous run is busy, and a run that failed to start is tried again on every tick for the rest of the day.
 - **Rooms:** turns are always serial; the room's `concurrency_mode` and a bot's `can_edit` are stored but not enforced.
 - Only the default `gh` account is used for each host.

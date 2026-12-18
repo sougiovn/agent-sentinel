@@ -16,7 +16,7 @@ export function checkProtocol(status: Pick<DaemonStatus, "protocol_version">): P
   if (daemon === PROTOCOL_VERSION) return { ok: true };
   const hint =
     daemon === null || daemon < PROTOCOL_VERSION
-      ? "The daemon is older than this app. Update it and run `sentinel restart`."
+      ? "The daemon is older than this app. Update it and run `leash restart`."
       : "This app is older than the daemon. Update or reload the app.";
   return { ok: false, daemon, ui: PROTOCOL_VERSION, hint };
 }

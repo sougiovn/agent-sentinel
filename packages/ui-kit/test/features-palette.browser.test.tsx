@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { SentinelShell, type ShellView } from "../src/app/SentinelApp";
+import { LeashShell, type ShellView } from "../src/app/LeashApp";
 import { approvalsShellView } from "../src/features/approvals/Approvals";
 import { CommandPaletteProvider, PaletteButton } from "../src/features/palette/CommandPalette";
 import { filterCommands, usePaletteCommands, type PaletteCommand } from "../src/features/palette/commands";
@@ -27,7 +27,7 @@ function App() {
   return (
     <CommandPaletteProvider views={views}>
       <Contributor />
-      <SentinelShell views={views} actions={<PaletteButton />} hostSwitcher={<RemotesHostSwitcher />} />
+      <LeashShell views={views} actions={<PaletteButton />} hostSwitcher={<RemotesHostSwitcher />} />
     </CommandPaletteProvider>
   );
 }

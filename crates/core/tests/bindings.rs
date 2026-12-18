@@ -1,13 +1,13 @@
 //! Keeps the TypeScript protocol in `packages/ui-kit/src/daemon/generated/protocol` identical to
 //! the Rust types the daemon serves. Fails when they drift; regenerate with
-//! `UPDATE_BINDINGS=1 cargo test -p sentinel-core --test bindings`.
+//! `UPDATE_BINDINGS=1 cargo test -p leash-core --test bindings`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sentinel_core::config::*;
-use sentinel_protocol::*;
+use leash_core::config::*;
+use leash_protocol::*;
 use ts_rs::{Config, TS};
 
 macro_rules! types {
@@ -126,7 +126,7 @@ types!(
     SendRoomMessageResult,
     PromoteSessionToRoomRequest,
     // crates/core/src/config.rs
-    SentinelConfig,
+    LeashConfig,
     SessionPreset,
     EvaluatorConfig,
     AgentCmdConfig,
@@ -137,7 +137,7 @@ types!(
     NotificationsConfig,
 );
 
-const HEADER: &str = "// Generated from crates/protocol and crates/core/src/config.rs. Do not edit.\n// Regenerate: UPDATE_BINDINGS=1 cargo test -p sentinel-core --test bindings\n";
+const HEADER: &str = "// Generated from crates/protocol and crates/core/src/config.rs. Do not edit.\n// Regenerate: UPDATE_BINDINGS=1 cargo test -p leash-core --test bindings\n";
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -173,7 +173,7 @@ fn read_dir_files(dir: &Path) -> BTreeMap<String, String> {
 }
 
 fn generate() -> BTreeMap<String, String> {
-    let tmp = std::env::temp_dir().join(format!("sentinel-bindings-{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("leash-bindings-{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
     let cfg = Config::new().with_large_int("number").with_out_dir(&tmp);
     export_all(&cfg);
@@ -226,7 +226,7 @@ fn typescript_protocol_is_current() {
         .collect();
     assert!(
         stale.is_empty(),
-        "TypeScript protocol is out of date ({}). Run: UPDATE_BINDINGS=1 cargo test -p sentinel-core --test bindings",
+        "TypeScript protocol is out of date ({}). Run: UPDATE_BINDINGS=1 cargo test -p leash-core --test bindings",
         stale.join(", ")
     );
 }

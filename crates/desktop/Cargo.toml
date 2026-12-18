@@ -1,12 +1,12 @@
 [package]
-name = "sentinel-desktop"
+name = "leash-desktop"
 version = "0.2.0-alpha.0"
 edition = "2024"
 license = "MIT"
-description = "Tauri desktop shell for Agent Sentinel"
+description = "Tauri desktop shell for Leash"
 
 [lib]
-name = "sentinel_desktop_lib"
+name = "leash_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -20,3 +20,8 @@ tauri = { version = "2", features = [] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSImage"] }
+objc2-foundation = { version = "0.3", features = ["NSData"] }

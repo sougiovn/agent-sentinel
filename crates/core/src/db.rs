@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
-use sentinel_protocol::{
+use leash_protocol::{
     ActivityItem, AgentCommandInfo, AgentKind, AgentModelCatalog, BotProfile, DraftRequest,
     ElicitationAction, HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptFile,
     PromptImage, RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineItemRow, RoutineRunRow,
@@ -167,7 +167,7 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX routine_runs_routine ON routine_runs(routine_id, id);
     CREATE INDEX routine_runs_session ON routine_runs(session_id);
     "#,
-    // 11 — Additive Agent Sentinel v2 extensions
+    // 11 — Additive Leash v2 extensions
     r#"
     ALTER TABLE sessions ADD COLUMN runtime_kind TEXT NOT NULL DEFAULT 'acp';
     ALTER TABLE sessions ADD COLUMN native_session_id TEXT;
@@ -298,7 +298,7 @@ const MIGRATIONS: &[&str] = &[
       probed_at INTEGER NOT NULL
     );
     "#,
-    // 16 — Agents' own permission modes replace Sentinel's `permission_mode` (left unused)
+    // 16 — Agents' own permission modes replace Leash's `permission_mode` (left unused)
     r#"
     ALTER TABLE sessions ADD COLUMN mode TEXT;
     UPDATE sessions SET mode = CASE permission_mode WHEN 'auto_edit' THEN 'acceptEdits' WHEN 'auto_all' THEN 'auto' END;
@@ -306,7 +306,7 @@ const MIGRATIONS: &[&str] = &[
     UPDATE bots SET mode = CASE permission_mode WHEN 'auto_edit' THEN 'acceptEdits' WHEN 'auto_all' THEN 'auto' END;
     "#,
     // 17 — Who named the session: `default`, `agent` (ACP `session_info_update`) or `explicit`.
-    // Sentinel's own titles (PR, ticket, routine, room member) and typed ones are explicit; the
+    // Leash's own titles (PR, ticket, routine, room member) and typed ones are explicit; the
     // generated default is "<Agent> · <dir>". A PR session that never got a title takes `repo#N`
     // (the text after the PR id's last `/`).
     r#"
@@ -982,7 +982,7 @@ impl Store {
                 params![id, url, agent.as_str(), session_id, cwd, now_ms],
             )?;
         }
-        // A PR handed off with `sentinel watch` carries the agent's own session id
+        // A PR handed off with `leash watch` carries the agent's own session id
         // ($CLAUDE_CODE_SESSION_ID, $CODEX_THREAD_ID). Recording it as the native id makes the
         // first delivery `session/load` that conversation instead of starting an empty one; for
         // ids the agent doesn't know, the load fails and the runtime falls back to a new session.
@@ -1874,7 +1874,7 @@ fn prune_orphan_sessions(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-/// `repo#123` from a PR id (`host/owner/repo#123`), the title Sentinel gives a PR's session.
+/// `repo#123` from a PR id (`host/owner/repo#123`), the title Leash gives a PR's session.
 pub fn pr_title_for_id(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
@@ -2594,7 +2594,7 @@ mod tests {
             description: None,
             category: Some("model".into()),
             current_value: "gemini-4-neon".into(),
-            options: vec![sentinel_protocol::SessionConfigChoice {
+            options: vec![leash_protocol::SessionConfigChoice {
                 value: "gemini-4-neon".into(),
                 name: "Gemini 4 Neon".into(),
                 description: None,
@@ -2649,7 +2649,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_sentinel_permission_modes_to_agent_modes() {
+    fn maps_leash_permission_modes_to_agent_modes() {
         let conn = Connection::open_in_memory().unwrap();
         for sql in &MIGRATIONS[..15] {
             conn.execute_batch(sql).unwrap();
@@ -2789,7 +2789,7 @@ mod tests {
         assert!(store.get_agent_catalog(AgentKind::Codex).unwrap().is_none());
         let mut catalog = AgentModelCatalog {
             agent: AgentKind::Codex,
-            models: vec![sentinel_protocol::SessionConfigChoice {
+            models: vec![leash_protocol::SessionConfigChoice {
                 value: "gpt-5".into(),
                 name: "GPT-5".into(),
                 description: None,
@@ -2801,7 +2801,7 @@ mod tests {
             default_effort: None,
             modes: Vec::new(),
             default_mode: None,
-            source: sentinel_protocol::AgentCatalogSource::Probe,
+            source: leash_protocol::AgentCatalogSource::Probe,
             updated_at_ms: Some(10),
             probing: false,
         };
@@ -3187,13 +3187,13 @@ mod tests {
                 name: "review".into(),
                 description: "Review the changes".into(),
                 input_hint: Some("branch or PR".into()),
-                kind: sentinel_protocol::AgentCommandKind::Command,
+                kind: leash_protocol::AgentCommandKind::Command,
             },
             AgentCommandInfo {
                 name: "grill-me".into(),
                 description: "Interview me about the plan".into(),
                 input_hint: None,
-                kind: sentinel_protocol::AgentCommandKind::Skill,
+                kind: leash_protocol::AgentCommandKind::Skill,
             },
         ];
         store

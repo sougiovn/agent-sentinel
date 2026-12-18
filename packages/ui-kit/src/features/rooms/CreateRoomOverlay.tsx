@@ -43,7 +43,7 @@ export function BotPicker(props: { bots: BotProfile[]; selected: string[]; onCha
               onClick={() => props.onChange(on() ? props.selected.filter((id) => id !== bot().id) : [...props.selected, bot().id])}
               class={[
                 "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors",
-                on() ? "border-emerald-500/50 bg-emerald-500/10" : "border-border bg-background hover:bg-muted",
+                on() ? "border-action/55 bg-action/10" : "border-border bg-background hover:bg-muted",
               ].join(" ")}
             >
               <div class="flex min-w-0 items-center gap-2">
@@ -56,7 +56,7 @@ export function BotPicker(props: { bots: BotProfile[]; selected: string[]; onCha
                   <div class="truncate text-[11px] text-muted-foreground">{bot().role || agentShortName(bot().agent)}</div>
                 </div>
               </div>
-              <PhosphorIcon name={on() ? "check" : "plus"} class="h-4 w-4 shrink-0 text-emerald-400" />
+              <PhosphorIcon name={on() ? "check" : "plus"} class="h-4 w-4 shrink-0 text-action" />
             </button>
           );
         }}
@@ -227,7 +227,7 @@ export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: b
               type="checkbox"
               checked={isolate()}
               onChange={(e) => setIsolate(e.currentTarget.checked)}
-              class="h-5 w-5 shrink-0 rounded border-input accent-emerald-500"
+              class="h-5 w-5 shrink-0 rounded border-input accent-action"
             />
           </label>
           <Show when={isolate()}>

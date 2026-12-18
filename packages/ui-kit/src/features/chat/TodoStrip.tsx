@@ -7,11 +7,11 @@ const HIDE_AFTER_MS = 5_000;
 function StatusMark(props: { status: TodoStatus }) {
   switch (props.status) {
     case "completed":
-      return <PhosphorIcon name="check" class="h-3.5 w-3.5 text-emerald-400" />;
+      return <PhosphorIcon name="check" class="h-3.5 w-3.5 text-status-running" />;
     case "in_progress":
-      return <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sky-400" />;
+      return <span class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-action" />;
     case "failed":
-      return <PhosphorIcon name="x" class="h-3.5 w-3.5 text-red-400" />;
+      return <PhosphorIcon name="x" class="h-3.5 w-3.5 text-status-error" />;
     case "skipped":
     case "cancelled":
       return <PhosphorIcon name="x" class="h-3.5 w-3.5 text-muted-foreground" />;
@@ -29,9 +29,9 @@ function statusTextClass(status: TodoStatus): string {
     case "in_progress":
       return "font-medium text-foreground";
     case "failed":
-      return "text-red-300";
+      return "text-status-error";
     default:
-      return "text-zinc-300";
+      return "text-foreground/90";
   }
 }
 
@@ -101,7 +101,7 @@ export function TodoStrip(props: { todos: SessionTodos | null }) {
               class="flex w-full cursor-pointer touch-manipulation items-start gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-accent/40 active:bg-accent/60"
               onClick={() => setOpen((value) => !value)}
             >
-              <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-secondary text-emerald-400">
+              <span class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-secondary text-status-running">
                 <PhosphorIcon name={todos().finished ? "seal-check" : "list"} class="h-3.5 w-3.5" />
               </span>
               <span class="min-w-0 flex-1">
@@ -118,7 +118,7 @@ export function TodoStrip(props: { todos: SessionTodos | null }) {
                   </span>
                   <span class="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-secondary" aria-hidden="true">
                     <span
-                      class="block h-full rounded-full bg-emerald-400 transition-[width]"
+                      class="block h-full rounded-full bg-status-running transition-[width]"
                       style={{ width: `${progress()}%` }}
                     />
                   </span>
@@ -129,7 +129,7 @@ export function TodoStrip(props: { todos: SessionTodos | null }) {
                   )}
                 </Show>
                 <Show when={todos().finished}>
-                  <span class="mt-0.5 block text-[11px] text-emerald-300">
+                  <span class="mt-0.5 block text-[11px] text-status-running">
                     {todos().completed === todos().total
                       ? "Everything the agent planned is done."
                       : "The agent finished with steps left over."}

@@ -98,7 +98,7 @@ function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRem
               <span>·</span>
               <span class="font-mono">seen #{props.member.last_seen_seq}</span>
               <Show when={props.member.pending_approvals > 0}>
-                <span class="text-amber-300">· {props.member.pending_approvals} approval(s)</span>
+                <span class="text-status-waiting">· {props.member.pending_approvals} approval(s)</span>
               </Show>
             </div>
           </div>
@@ -143,12 +143,12 @@ function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRem
                       }
                       class={[
                         "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs",
-                        selected() ? "border-emerald-500/50 bg-emerald-500/10 text-foreground" : "border-border/60 bg-background text-muted-foreground hover:bg-muted",
+                        selected() ? "border-action/50 bg-action/10 text-foreground" : "border-border/60 bg-background text-muted-foreground hover:bg-muted",
                       ].join(" ")}
                     >
                       <span class="truncate font-medium">{choice().name}</span>
                       <Show when={selected()}>
-                        <PhosphorIcon name="check" class="h-4 w-4 text-emerald-400" />
+                        <PhosphorIcon name="check" class="h-4 w-4 text-status-running" />
                       </Show>
                     </button>
                   );
@@ -274,7 +274,7 @@ export function RoomInfoOverlay(props: {
         </div>
 
         <Show when={showAdd()}>
-          <div data-room-add-bot="" class="space-y-2 rounded-xl border border-emerald-500/35 bg-background p-3">
+          <div data-room-add-bot="" class="space-y-2 rounded-xl border border-action/40 bg-background p-3">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-semibold text-foreground">Add a bot to the room</span>
               <button
@@ -283,7 +283,7 @@ export function RoomInfoOverlay(props: {
                   props.onOpenChange(false);
                   openBotsManager();
                 }}
-                class="cursor-pointer text-[11px] font-semibold text-sky-400 hover:text-sky-300"
+                class="cursor-pointer text-[11px] font-semibold text-action hover:text-action-hover"
               >
                 + Create new bot
               </button>
@@ -311,7 +311,7 @@ export function RoomInfoOverlay(props: {
                           <div class="truncate text-[11px] text-muted-foreground">{bot().role || agentShortName(bot().agent)}</div>
                         </div>
                       </div>
-                      <span class="text-xs font-bold text-emerald-400">+ Add</span>
+                      <span class="text-xs font-bold text-status-running">+ Add</span>
                     </button>
                   )}
                 </For>
@@ -343,10 +343,10 @@ export function RoomInfoOverlay(props: {
             <span class="text-muted-foreground">Working directory</span>
             <CopyButton text={props.room.cwd} size="sm" variant="secondary" />
           </div>
-          <div class="break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] text-zinc-200">{props.room.cwd}</div>
+          <div class="break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] text-foreground">{props.room.cwd}</div>
           <Show when={props.room.worktree_branch}>
             {(branch) => (
-              <div class="flex items-center gap-1 font-mono text-[11px] text-sky-300">
+              <div class="flex items-center gap-1 font-mono text-[11px] text-action">
                 <PhosphorIcon name="git-branch" class="h-3.5 w-3.5" /> {branch()}
               </div>
             )}

@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use sentinel_core::bun_runtime::validate_routine_scans_with_bun;
-use sentinel_core::config::parse_config;
-use sentinel_core::routines::{RoutineScan, install_routine_dependencies, scan_routines};
-use sentinel_protocol::{
+use leash_core::bun_runtime::validate_routine_scans_with_bun;
+use leash_core::config::parse_config;
+use leash_core::routines::{RoutineScan, install_routine_dependencies, scan_routines};
+use leash_protocol::{
     AgentDiagnostic, AgentKind, DaemonStatus, DraftRequest, HumanCommentRow, MultiplexerInfo,
     PrListEntry, RemoteHostStatus, RepoView, RoutineListEntry, RunRoutineResult,
     SessionDiffSummary, WatchPrRequest, WatchPrResult,
@@ -16,20 +16,20 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 
-const EMBEDDED_SKILL: &str = include_str!("../../../skills/sentinel/SKILL.md");
+const EMBEDDED_SKILL: &str = include_str!("../../../skills/leash/SKILL.md");
 
 #[derive(Debug, Parser)]
-#[command(name = "sentinel", version, about = "Agent Sentinel CLI")]
+#[command(name = "leash", version, about = "Leash CLI")]
 struct Cli {
-    #[arg(long, env = "SENTINEL_HOME")]
-    sentinel_home: Option<PathBuf>,
+    #[arg(long, env = "LEASH_HOME")]
+    leash_home: Option<PathBuf>,
 
     /// Target a remote daemon by URL (http/https) or configured remote host ID
-    #[arg(long, env = "SENTINEL_HOST")]
+    #[arg(long, env = "LEASH_HOST")]
     host: Option<String>,
 
     /// Bearer token for direct `--host <url>` remote requests
-    #[arg(long, env = "SENTINEL_TOKEN")]
+    #[arg(long, env = "LEASH_TOKEN")]
     token: Option<String>,
 
     #[command(subcommand)]
@@ -51,7 +51,7 @@ enum Commands {
     },
     /// Reload config.json in the running daemon
     Reload,
-    /// Hand off one or more PRs to Sentinel
+    /// Hand off one or more PRs to Leash
     Watch {
         prs: Vec<String>,
         #[arg(long)]
@@ -111,7 +111,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// List configured remote Sentinel hosts and their connection status
+    /// List configured remote Leash hosts and their connection status
     Remotes {
         #[arg(long)]
         json: bool,
@@ -124,7 +124,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Manage the Sentinel agent skill (Claude, Codex, OpenCode, Antigravity)
+    /// Manage the Leash agent skill (Claude, Codex, OpenCode, Antigravity)
     Skill {
         #[command(subcommand)]
         action: SkillAction,
@@ -166,12 +166,12 @@ fn resolve_home(override_home: Option<PathBuf>) -> PathBuf {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."))
             .join(".config")
-            .join("sentinel")
+            .join("leash")
     })
 }
 
 fn socket_path(home: &Path) -> PathBuf {
-    home.join("sentinel.sock")
+    home.join("leash.sock")
 }
 
 /// Minimal HTTP/1.1 client over Unix Domain Socket (avoids extra HTTP client crates).
@@ -183,7 +183,7 @@ async fn uds_request<T: DeserializeOwned>(
 ) -> Result<T> {
     let mut stream = UnixStream::connect(sock)
         .await
-        .with_context(|| format!("Sentinel daemon is not running (socket {})", sock.display()))?;
+        .with_context(|| format!("Leash daemon is not running (socket {})", sock.display()))?;
 
     let payload = body.unwrap_or("");
     let req = format!(
@@ -375,13 +375,13 @@ async fn ensure_daemon_started(home: &Path) -> Result<DaemonStatus> {
 
     let daemon_bin = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|d| d.join("sentinel-daemon")))
+        .and_then(|p| p.parent().map(|d| d.join("leash-daemon")))
         .filter(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("sentinel-daemon"));
+        .unwrap_or_else(|| PathBuf::from("leash-daemon"));
 
     let mut cmd = Command::new(&daemon_bin);
     // The loopback listener is what lets the desktop app attach to a daemon the CLI started.
-    cmd.arg("--sentinel-home")
+    cmd.arg("--leash-home")
         .arg(home)
         .args(["--listen", "127.0.0.1:0"])
         .stdin(Stdio::null())
@@ -410,7 +410,7 @@ async fn ensure_daemon_started(home: &Path) -> Result<DaemonStatus> {
             return Ok(st);
         }
     }
-    bail!("timed out waiting for sentinel-daemon to answer on {}", sock.display())
+    bail!("timed out waiting for leash-daemon to answer on {}", sock.display())
 }
 
 #[cfg(unix)]
@@ -428,7 +428,7 @@ fn detect_agent_and_session(
             .ok_or_else(|| anyhow::anyhow!("unknown agent `{a}` (use agy|opencode|codex|claude)"))?;
         let sid = session_override
             .map(String::from)
-            .or_else(|| std::env::var("SENTINEL_SESSION_ID").ok())
+            .or_else(|| std::env::var("LEASH_SESSION_ID").ok())
             .or_else(|| std::env::var("CLAUDE_CODE_SESSION_ID").ok())
             .or_else(|| std::env::var("CODEX_THREAD_ID").ok())
             .ok_or_else(|| anyhow::anyhow!("--session is required when no agent session env var is set"))?;
@@ -441,7 +441,7 @@ fn detect_agent_and_session(
     if let Ok(sid) = std::env::var("CODEX_THREAD_ID") {
         return Ok((AgentKind::Codex, session_override.map(String::from).unwrap_or(sid)));
     }
-    if let Ok(sid) = std::env::var("SENTINEL_SESSION_ID") {
+    if let Ok(sid) = std::env::var("LEASH_SESSION_ID") {
         return Ok((AgentKind::Agy, session_override.map(String::from).unwrap_or(sid)));
     }
     bail!("could not detect agent session; pass --agent and --session explicitly")
@@ -463,7 +463,7 @@ fn url_encode_query(s: &str) -> String {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    let home = resolve_home(cli.sentinel_home);
+    let home = resolve_home(cli.leash_home);
     let sock = socket_path(&home);
     let client = DaemonClient::resolve(sock.clone(), cli.host, cli.token).await?;
 
@@ -474,13 +474,13 @@ async fn main() -> Result<()> {
             }
             let st = ensure_daemon_started(&home).await?;
             println!(
-                "Sentinel daemon running (pid {}, runtime={}, prs={}, sessions={}, terminals={})",
+                "Leash daemon running (pid {}, runtime={}, prs={}, sessions={}, terminals={})",
                 st.pid, st.runtime, st.prs, st.sessions, st.terminals
             );
         }
         Commands::Stop => {
             let _: serde_json::Value = client.request("POST", "/api/stop", None).await?;
-            println!("Sentinel daemon stopped.");
+            println!("Leash daemon stopped.");
         }
         Commands::Restart => {
             if client.is_remote() {
@@ -495,7 +495,7 @@ async fn main() -> Result<()> {
                 }
             }
             let st = ensure_daemon_started(&home).await?;
-            println!("Sentinel daemon restarted (pid {}).", st.pid);
+            println!("Leash daemon restarted (pid {}).", st.pid);
         }
         Commands::Status { json } => {
             let st: DaemonStatus = client.request("GET", "/api/status", None).await?;
@@ -503,7 +503,7 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&st)?);
             } else {
                 println!("PID:        {}", st.pid);
-                println!("Home:       {}", st.sentinel_home);
+                println!("Home:       {}", st.leash_home);
                 println!("Runtime:    {}", st.runtime);
                 println!("Sessions:   {}", st.sessions);
                 println!("Terminals:  {}", st.terminals);
@@ -657,8 +657,8 @@ async fn main() -> Result<()> {
                             .or(r.error)
                             .unwrap_or_default();
                         let kind = match r.kind {
-                            sentinel_protocol::RoutineKind::Markdown => "md",
-                            sentinel_protocol::RoutineKind::Script => "script",
+                            leash_protocol::RoutineKind::Markdown => "md",
+                            leash_protocol::RoutineKind::Script => "script",
                         };
                         println!("{:<22} {:<7} {:<10} {}", r.id, kind, r.status, trigger);
                     }
@@ -854,10 +854,10 @@ async fn main() -> Result<()> {
             SkillAction::Install => {
                 let user_home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
                 for target in [
-                    user_home.join(".claude/skills/sentinel"),
-                    user_home.join(".codex/skills/sentinel"),
-                    user_home.join(".config/opencode/skills/sentinel"),
-                    user_home.join(".gemini/config/skills/sentinel"),
+                    user_home.join(".claude/skills/leash"),
+                    user_home.join(".codex/skills/leash"),
+                    user_home.join(".config/opencode/skills/leash"),
+                    user_home.join(".gemini/config/skills/leash"),
                 ] {
                     std::fs::create_dir_all(&target)?;
                     std::fs::write(target.join("SKILL.md"), EMBEDDED_SKILL)?;
@@ -873,7 +873,7 @@ async fn main() -> Result<()> {
         }
         Commands::Hook { signal, session } => {
             let sid = session
-                .or_else(|| std::env::var("SENTINEL_SESSION_ID").ok())
+                .or_else(|| std::env::var("LEASH_SESSION_ID").ok())
                 .or_else(|| std::env::var("CLAUDE_CODE_SESSION_ID").ok())
                 .or_else(|| std::env::var("CODEX_THREAD_ID").ok());
             if let Some(session_id) = sid {

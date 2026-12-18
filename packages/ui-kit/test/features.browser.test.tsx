@@ -1,21 +1,21 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
-import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
+import { LeashProviders, LeashShell } from "../src/app/LeashApp";
 import type {
   AgentCommandInfo,
   DirListing,
   PendingApproval,
   PendingElicitation,
   RoomMemberSummary,
-  SentinelConfig,
+  LeashConfig,
   SessionSummary,
   SessionTodos,
   TimelineItem,
 } from "../src/daemon/generated/protocol";
 import { approvalsShellView } from "../src/features/approvals/Approvals";
 import type { FeatureSlots } from "../src/features/context";
-import { SentinelFeatures } from "../src/features/SentinelFeatures";
+import { LeashFeatures } from "../src/features/LeashFeatures";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
 import { isApplePlatform } from "../src/lib/device";
 import type { Platform } from "../src/platform";
@@ -33,7 +33,7 @@ const slots: FeatureSlots = {
 
 function TestShell() {
   const views = [sessionsShellView(), approvalsShellView()];
-  return <SentinelShell views={views} />;
+  return <LeashShell views={views} />;
 }
 
 let container: HTMLDivElement;
@@ -46,11 +46,11 @@ function mount(options: FakeDaemonOptions = {}, platformOverrides: Partial<Platf
   const connection = fakeConnection(platform, { requests, ...options });
   dispose = render(
     () => (
-      <SentinelProviders platform={platform} connection={connection}>
-        <SentinelFeatures slots={slots}>
+      <LeashProviders platform={platform} connection={connection}>
+        <LeashFeatures slots={slots}>
           <TestShell />
-        </SentinelFeatures>
-      </SentinelProviders>
+        </LeashFeatures>
+      </LeashProviders>
     ),
     container,
   );
@@ -492,7 +492,7 @@ describe("chat", () => {
     expect(sent("DELETE", "/api/sessions/s1/queue/q1")).toHaveLength(1);
   });
 
-  test("Sentinel's prompts show as a collapsed Sentinel bubble, apart from the user's", async () => {
+  test("Leash's prompts show as a collapsed Leash bubble, apart from the user's", async () => {
     const longPrompt = Array.from({ length: 12 }, (_, i) => `Line ${i + 1}: address the review comment.`).join("\n");
     history.replaceState(null, "", "#/session/s1");
     mount({
@@ -504,19 +504,19 @@ describe("chat", () => {
     });
     const chat = await chatFor("s1");
     const bubble = await vi.waitFor(() => {
-      const el = $('[data-timeline="sentinel_prompt"]', chat);
+      const el = $('[data-timeline="leash_prompt"]', chat);
       expect(el).not.toBeNull();
       return el!;
     });
 
     expect(bubble.getAttribute("data-prompt-source")).toBe("pr_fix");
-    expect($("[data-sentinel-icon]", bubble)).not.toBeNull();
-    expect(bubble.textContent).toContain("Sentinel");
+    expect($("[data-leash-icon]", bubble)).not.toBeNull();
+    expect(bubble.textContent).toContain("Leash");
     expect(bubble.textContent).toContain("PR fix");
     expect($$('[data-timeline="user_message"]', chat)).toHaveLength(1);
     expect($('[data-timeline="user_message"]', chat)!.textContent).toContain("my own follow-up");
 
-    const text = $("[data-sentinel-prompt-text]", bubble)!;
+    const text = $("[data-leash-prompt-text]", bubble)!;
     const collapsedHeight = text.clientHeight;
     expect(collapsedHeight).toBeGreaterThan(0);
     expect(text.scrollHeight).toBeGreaterThan(collapsedHeight);
@@ -661,7 +661,7 @@ describe("chat", () => {
     );
   });
 
-  test("queued prompts from Sentinel are tagged", async () => {
+  test("queued prompts from Leash are tagged", async () => {
     history.replaceState(null, "", "#/session/s1");
     mount({
       sessions: SESSIONS,
@@ -682,7 +682,7 @@ describe("chat", () => {
     await vi.waitFor(() => expect($('[data-queued-prompt="q1"]', chat)).not.toBeNull());
     const tag = $('[data-queued-prompt="q1"] [data-queued-source]', chat);
     expect(tag?.getAttribute("data-queued-source")).toBe("routine");
-    expect(tag?.textContent).toContain("Sentinel");
+    expect(tag?.textContent).toContain("Leash");
     expect(tag?.textContent).toContain("Routine");
     expect($('[data-queued-prompt="q2"] [data-queued-source]', chat)).toBeNull();
   });
@@ -1713,7 +1713,7 @@ describe("new session", () => {
     tap(button("Save preset", form));
 
     await vi.waitFor(() => expect(sent("PUT", "/api/config")).toHaveLength(1));
-    const body = sent("PUT", "/api/config")[0]!.body as SentinelConfig;
+    const body = sent("PUT", "/api/config")[0]!.body as LeashConfig;
     expect(body.sessionPresets).toMatchObject([
       { name: "My Codex", agent: "codex", model: "gpt-5", effort: "high", mode: "" },
     ]);
@@ -1762,7 +1762,7 @@ describe("new session", () => {
     tap(remove);
 
     await vi.waitFor(() => expect(sent("PUT", "/api/config")).toHaveLength(1));
-    expect((sent("PUT", "/api/config")[0]!.body as SentinelConfig).sessionPresets).toEqual([]);
+    expect((sent("PUT", "/api/config")[0]!.body as LeashConfig).sessionPresets).toEqual([]);
     // Nothing is left to choose, so the form is open again.
     await vi.waitFor(() => expect($('[data-preset="p1"]', form)).toBeNull());
     expect($("#new-session-model", form)).not.toBeNull();

@@ -1,5 +1,5 @@
 // Generated from crates/daemon/src/server.rs. Do not edit.
-// Regenerate: UPDATE_BINDINGS=1 cargo test -p sentinel-daemon --test routes
+// Regenerate: UPDATE_BINDINGS=1 cargo test -p leash-daemon --test routes
 
 export const DAEMON_ROUTES = [
   ["DELETE", "/api/bots/{id}"],

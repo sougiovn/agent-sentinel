@@ -3,7 +3,13 @@ import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { createDaemonConnection } from "../src/daemon/connection";
 import type { BotProfile, RoomDetail, SessionSummary, TerminalSummary } from "../src/daemon/generated/protocol";
-import { SentinelUi } from "../src/features/SentinelUi";
+import {
+  LIST_RAIL_MIN_WIDTH,
+  LIST_RAIL_STORAGE_KEY,
+  LIST_RAIL_WIDTH_STORAGE_KEY,
+  SIDEBAR_STORAGE_KEY,
+} from "../src/components/chrome";
+import { LeashUi } from "../src/features/LeashUi";
 import { TerminalEngineContext } from "../src/features/terminal/engine";
 import { FakeWebSocket, fakePlatform } from "./fake-daemon";
 import { room, session, terminal } from "./fixtures";
@@ -91,7 +97,7 @@ function mount() {
   dispose = render(
     () => (
       <TerminalEngineContext value={factory}>
-        <SentinelUi platform={platform} connection={connection} />
+        <LeashUi platform={platform} connection={connection} />
       </TerminalEngineContext>
     ),
     container,
@@ -101,6 +107,10 @@ function mount() {
 /** Through the sidebar on wide screens; the bottom tabs, or "More", on narrow ones. */
 async function go(viewId: string) {
   if (wide()) {
+    if (viewId === "settings") {
+      tap(await find('[data-nav="sidebar"] [data-settings-trigger]'));
+      return;
+    }
     tap(await find(`[data-nav="sidebar"] [data-view="${viewId}"]`));
     return;
   }
@@ -114,13 +124,12 @@ async function go(viewId: string) {
   tap(await find(`[role="dialog"] [data-view="${viewId}"]`));
 }
 
-const VIEW_MARKERS: Array<[string, string]> = [
+const MAIN_VIEW_MARKERS: Array<[string, string]> = [
   ["sessions", '[data-session-id="s1"]'],
   ["approvals", '[data-view-root="approvals"]'],
   ["prs", '[data-view-root="prs"]'],
   ["routines", '[data-view-root="routines"]'],
   ["repos", '[data-view-root="repos"]'],
-  ["settings", "[data-settings-view]"],
 ];
 
 beforeEach(() => {
@@ -137,19 +146,23 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   container.remove();
+  localStorage.removeItem(SIDEBAR_STORAGE_KEY);
+  localStorage.removeItem(LIST_RAIL_STORAGE_KEY);
+  localStorage.removeItem(LIST_RAIL_WIDTH_STORAGE_KEY);
   vi.unstubAllGlobals();
   history.replaceState(null, "", location.pathname + location.search);
 });
 
-describe("SentinelUi", () => {
-  test("lists the same views in the same order, with the overflow under More on narrow screens", async () => {
+describe("LeashUi", () => {
+  test("lists the same views in the same order, with Settings as a modal trigger on wide and under More on narrow", async () => {
     mount();
-    const ids = VIEW_MARKERS.map(([id]) => id);
+    const ids = MAIN_VIEW_MARKERS.map(([id]) => id);
     if (wide()) {
       await find('[data-nav="sidebar"]');
       const listed = [...document.querySelectorAll<HTMLElement>('[data-nav="sidebar"] [data-view]')].map((el) => el.dataset.view);
-      // Hosts are switched from the sidebar's host switcher.
+      // Settings opens as an overlay from the sidebar footer; Hosts from the host switcher.
       expect(listed).toEqual(ids);
+      expect($('[data-nav="sidebar"] [data-settings-trigger]')).not.toBeNull();
       expect($("[data-palette-button]")).not.toBeNull();
       expect($('[data-shell] [data-host="local"]')).not.toBeNull();
     } else {
@@ -158,7 +171,7 @@ describe("SentinelUi", () => {
       expect(tabs).toEqual([...ids.slice(0, 4), "more"]);
       tap($('[data-nav="tabs"] [data-view="more"]'));
       const more = [...document.querySelectorAll<HTMLElement>('[role="dialog"] [data-view]')].map((el) => el.dataset.view);
-      expect(more).toEqual([...ids.slice(4), "remotes"]);
+      expect(more).toEqual([...ids.slice(4), "settings", "remotes"]);
       // No header bar on phones: each view has its own.
       expect($("[data-palette-button]")).toBeNull();
     }
@@ -178,13 +191,28 @@ describe("SentinelUi", () => {
     await find("[data-new-session]");
   });
 
-  test("navigates every view", async () => {
+  test("navigates every view and opens Settings as a modal on wide screens or page on narrow", async () => {
     mount();
-    for (const [id, marker] of VIEW_MARKERS) {
+    for (const [id, marker] of MAIN_VIEW_MARKERS) {
       await go(id);
       await find(marker);
     }
-    if (!wide()) {
+    await go("settings");
+    if (wide()) {
+      await find('[data-overlay="settings"] [data-settings-view][data-settings-mode="modal"]');
+      // Underlying main view stays mounted while the overlay is open.
+      expect($('[data-view-root="repos"]')).not.toBeNull();
+      tap(await find("[data-settings-close]"));
+      await vi.waitFor(() => expect($('[data-overlay="settings"]')).toBeNull());
+
+      // Cmd/Ctrl+, toggles the settings modal on wide screens.
+      const apple = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: apple, ctrlKey: !apple, bubbles: true }));
+      await find('[data-overlay="settings"]');
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: ",", metaKey: apple, ctrlKey: !apple, bubbles: true }));
+      await vi.waitFor(() => expect($('[data-overlay="settings"]')).toBeNull());
+    } else {
+      await find('[data-settings-view][data-settings-mode="page"]');
       await go("remotes");
       await find("[data-remotes-view]");
     }
@@ -249,6 +277,8 @@ describe("SentinelUi", () => {
         "action:new-shell",
         "action:toggle-terminal",
         "action:refresh-prs",
+        "action:toggle-sidebar",
+        "action:toggle-list-rail",
         "view:settings",
         "session:s1",
         "hosts:manage",
@@ -259,5 +289,103 @@ describe("SentinelUi", () => {
 
     tap($('[data-command="action:new-shell"]'));
     await find('[data-terminal-drawer] [data-terminal-view="t1"]');
+  });
+
+  test("collapses the second rail per view via bump handle and Cmd/Ctrl+Shift+/ and persists across restarts", async () => {
+    if (!wide()) return;
+    mount();
+    const sessionsRail = () => $('[data-split-list][data-rail-id="sessions"]') as HTMLElement;
+    await find('[data-split-list][data-rail-id="sessions"]');
+    expect(sessionsRail().dataset.collapsed).toBe("false");
+
+    // Click the right-border bump/collapse trigger on Sessions.
+    const toggle = await find('[data-list-rail-toggle="sessions"]');
+    expect(toggle.getAttribute("aria-label")).toBe("Collapse");
+    tap(toggle);
+    expect(sessionsRail().dataset.collapsed).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Expand");
+    expect(JSON.parse(localStorage.getItem(LIST_RAIL_STORAGE_KEY) ?? "{}")).toEqual({ sessions: true });
+
+    // Switching to PRs keeps PRs' rail expanded independently.
+    await go("prs");
+    const prsRail = () => $('[data-split-list][data-rail-id="prs"]') as HTMLElement;
+    await find('[data-split-list][data-rail-id="prs"]');
+    expect(prsRail().dataset.collapsed).toBe("false");
+
+    // Cmd/Ctrl+Shift+/ toggles PRs' rail even while focused in an input.
+    const input = document.createElement("input");
+    container.appendChild(input);
+    input.focus();
+    const apple = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "?", code: "Slash", metaKey: apple, ctrlKey: !apple, shiftKey: true, bubbles: true }),
+    );
+    flush();
+    expect(prsRail().dataset.collapsed).toBe("true");
+    expect(JSON.parse(localStorage.getItem(LIST_RAIL_STORAGE_KEY) ?? "{}")).toEqual({ sessions: true, prs: true });
+
+    // Remount restores persisted per-view state (URL is still #/prs, and Sessions also stays collapsed).
+    dispose?.();
+    mount();
+    await find('[data-split-list][data-rail-id="prs"]');
+    expect(prsRail().dataset.collapsed).toBe("true");
+    await go("sessions");
+    await find('[data-split-list][data-rail-id="sessions"]');
+    expect(sessionsRail().dataset.collapsed).toBe("true");
+    tap(await find('[data-list-rail-toggle="sessions"]'));
+    expect(sessionsRail().dataset.collapsed).toBe("false");
+  });
+
+  test("resizes the second rail with min 220px, max 50%, shared persistence across views, and double-click reset", async () => {
+    if (!wide()) return;
+    mount();
+    const sessionsRail = () => $('[data-split-list][data-rail-id="sessions"]') as HTMLElement;
+    const splitEl = () => $('[data-split="side-by-side"]') as HTMLElement;
+    const handle = await find('[data-list-rail-resize="sessions"]');
+
+    const dragBy = (el: HTMLElement, dx: number) => {
+      const startX = 400;
+      el.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: startX, pointerId: 1, bubbles: true }));
+      flush();
+      window.dispatchEvent(new PointerEvent("pointermove", { button: 0, clientX: startX + dx, pointerId: 1, bubbles: true }));
+      flush();
+      window.dispatchEvent(new PointerEvent("pointerup", { button: 0, clientX: startX + dx, pointerId: 1, bubbles: true }));
+      flush();
+    };
+
+    const maxAllowed = Math.floor(splitEl().getBoundingClientRect().width * 0.5);
+
+    // Drag way past the right edge: capped at 50% of available split width.
+    dragBy(handle, 900);
+    expect(sessionsRail().style.width).toBe(`${maxAllowed}px`);
+    expect(Number(localStorage.getItem(LIST_RAIL_WIDTH_STORAGE_KEY))).toBe(maxAllowed);
+
+    // Drag way past the left edge: stops at 220px and does NOT collapse.
+    dragBy(handle, -900);
+    expect(sessionsRail().style.width).toBe(`${LIST_RAIL_MIN_WIDTH}px`);
+    expect(sessionsRail().dataset.collapsed).toBe("false");
+    expect(Number(localStorage.getItem(LIST_RAIL_WIDTH_STORAGE_KEY))).toBe(LIST_RAIL_MIN_WIDTH);
+
+    // Drag to an intermediate custom width (+80px => 300px) and verify PRs shares the same width.
+    dragBy(handle, 80);
+    expect(sessionsRail().style.width).toBe("300px");
+    expect(localStorage.getItem(LIST_RAIL_WIDTH_STORAGE_KEY)).toBe("300");
+
+    await go("prs");
+    const prsRail = await find('[data-split-list][data-rail-id="prs"]');
+    expect(prsRail.style.width).toBe("300px");
+
+    // Remounting restores the persisted width.
+    dispose?.();
+    mount();
+    const restoredPrsRail = await find('[data-split-list][data-rail-id="prs"]');
+    expect(restoredPrsRail.style.width).toBe("300px");
+
+    // Double-clicking the resize border resets to default and clears storage.
+    const prsHandle = await find('[data-list-rail-resize="prs"]');
+    prsHandle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    expect(restoredPrsRail.style.width).toBe("");
+    expect(localStorage.getItem(LIST_RAIL_WIDTH_STORAGE_KEY)).toBeNull();
   });
 });

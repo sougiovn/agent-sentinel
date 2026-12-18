@@ -9,13 +9,13 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentKind, BotProfile } from "../../daemon/generated/protocol";
-import { agentShortName } from "../../lib/format";
+import { AGENT_ORDER, agentShortName } from "../../lib/format";
 import { botColorStyle } from "../../lib/mentions";
 import { BotsManagerContext, createBotsManagerController, type BotsManagerController } from "./controller";
 
 const AVATARS = ["🤖", "🏗️", "🦀", "🎨", "🔍", "⚡", "🛡️", "🧪", "📝", "🧠", "🚀", "🔧"];
 const COLORS = ["emerald", "sky", "amber", "violet", "rose", "cyan"];
-const AGENTS: AgentKind[] = ["agy", "opencode", "codex", "claude"];
+const AGENTS: AgentKind[] = [...AGENT_ORDER];
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -149,7 +149,7 @@ function BotCard(props: { bot: BotProfile; busy: boolean; onEdit: () => void; on
 }
 
 /**
- * Bot personas: list, create, edit, delete, and import `~/.config/sentinel/bots/*.md` (plus the
+ * Bot personas: list, create, edit, delete, and import `~/.config/leash/bots/*.md` (plus the
  * open session's or room's folder). A dialog on wide screens, a sheet on narrow ones.
  */
 export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: boolean) => void; cwd?: string }) {
@@ -281,14 +281,14 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                   size="md"
                   disabled={busy()}
                   onClick={() => void syncFiles()}
-                  title="Import Markdown bot specs from ~/.config/sentinel/bots/*.md and the open folder"
+                  title="Import Markdown bot specs from ~/.config/leash/bots/*.md and the open folder"
                 >
                   Import .md
                 </UiButton>
               </div>
               <Show when={syncNotice()}>
                 {(msg) => (
-                  <div data-bots-sync-notice="" class="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+                  <div data-bots-sync-notice="" class="rounded-lg border border-status-running/35 bg-status-running/10 px-3 py-2 text-xs text-status-running">
                     {msg()}
                   </div>
                 )}
@@ -299,8 +299,8 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                   <div class="space-y-2 rounded-xl border border-border bg-background p-5 text-center">
                     <div class="text-sm font-semibold text-foreground">No bots yet</div>
                     <div class="text-xs text-muted-foreground">
-                      Create bots like <span class="font-mono text-sky-300">@architect</span>,{" "}
-                      <span class="font-mono text-amber-300">@rust</span> or <span class="font-mono text-violet-300">@reviewer</span>,
+                      Create bots like <span class="font-mono text-sky-700 dark:text-sky-300">@architect</span>,{" "}
+                      <span class="font-mono text-amber-700 dark:text-amber-300">@rust</span> or <span class="font-mono text-violet-700 dark:text-violet-300">@reviewer</span>,
                       each with its own agent, role and goals.
                     </div>
                   </div>
@@ -397,7 +397,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                 type="checkbox"
                 checked={draft().canEdit}
                 onChange={(e) => patch({ canEdit: e.currentTarget.checked })}
-                class="h-5 w-5 shrink-0 accent-emerald-500"
+                class="h-5 w-5 shrink-0 accent-action"
               />
             </label>
             <div>

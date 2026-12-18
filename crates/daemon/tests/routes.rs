@@ -1,6 +1,6 @@
 //! Publishes the daemon's HTTP/WS routes to `packages/ui-kit/src/daemon/generated/routes.ts`, so the
 //! ui-kit client can be checked against them. Regenerate with
-//! `UPDATE_BINDINGS=1 cargo test -p sentinel-daemon --test routes`.
+//! `UPDATE_BINDINGS=1 cargo test -p leash-daemon --test routes`.
 
 use std::path::Path;
 
@@ -61,7 +61,7 @@ fn parse_routes(src: &str) -> Vec<(String, String)> {
 
 fn render(routes: &[(String, String)]) -> String {
     let mut out = String::from(
-        "// Generated from crates/daemon/src/server.rs. Do not edit.\n// Regenerate: UPDATE_BINDINGS=1 cargo test -p sentinel-daemon --test routes\n\nexport const DAEMON_ROUTES = [\n",
+        "// Generated from crates/daemon/src/server.rs. Do not edit.\n// Regenerate: UPDATE_BINDINGS=1 cargo test -p leash-daemon --test routes\n\nexport const DAEMON_ROUTES = [\n",
     );
     for (method, path) in routes {
         out.push_str(&format!("  [\"{method}\", \"{path}\"],\n"));
@@ -107,6 +107,6 @@ fn ui_kit_route_table_is_current() {
     let current = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(
         current == rendered,
-        "packages/ui-kit/src/daemon/generated/routes.ts is out of date. Run: UPDATE_BINDINGS=1 cargo test -p sentinel-daemon --test routes"
+        "packages/ui-kit/src/daemon/generated/routes.ts is out of date. Run: UPDATE_BINDINGS=1 cargo test -p leash-daemon --test routes"
     );
 }

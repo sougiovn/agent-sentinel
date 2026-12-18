@@ -1,6 +1,6 @@
 import { lazy } from "solid-js";
 import { createRouteSelection } from "../../app/route-selection";
-import type { ShellView } from "../../app/SentinelApp";
+import type { ShellView } from "../../app/LeashApp";
 import { Deferred } from "../../components/Deferred";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { useRoutines } from "../../daemon/context";

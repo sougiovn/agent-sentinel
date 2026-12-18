@@ -17,7 +17,7 @@ function withRoomDetail(s: DaemonState, roomId: string): RoomDetail {
 const cases: { [K in DaemonEvent["type"]]: () => void } = {
   hello() {
     const s = initialDaemonState();
-    const ev: EventOf<"hello"> = { type: "hello", version: "0.2.0", pid: 1, started_at_ms: 0, sentinel_home: "/h" };
+    const ev: EventOf<"hello"> = { type: "hello", version: "0.2.0", pid: 1, started_at_ms: 0, leash_home: "/h" };
     expect(reduceDaemonEvent(s, ev)).toEqual([]);
     expect(s).toEqual(initialDaemonState());
   },

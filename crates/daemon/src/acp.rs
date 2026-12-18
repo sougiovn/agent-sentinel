@@ -23,9 +23,9 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use sentinel_core::config::{SentinelConfig, agent_pref};
-use sentinel_core::db::Store;
-use sentinel_protocol::{
+use leash_core::config::{LeashConfig, agent_pref};
+use leash_core::db::Store;
+use leash_protocol::{
     AgentAvailability, AgentCommandInfo, AgentCommandKind, AgentKind, DaemonEvent, DeltaKind,
     ElicitationAction, PendingApproval, PendingElicitation, PermissionOptionDto, PromptFile,
     PromptImage, PromptSource, QueuedPrompt, RuntimeKind, SendPromptResult, SessionConfigChoice,
@@ -40,7 +40,7 @@ use crate::agent_skills;
 use crate::catalog::{CatalogProber, ProbeResult};
 use crate::notify::{emit_notification, session_route};
 use crate::todos::{self, TodoState};
-use crate::traits::AgentRuntime;
+use crate::traits::{AgentRuntime, EvalPromptRequest, EvalPromptResponse};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -54,7 +54,7 @@ fn find_on_path(bin: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
 }
 
-pub fn resolve_agent_command(agent: AgentKind, cfg: &SentinelConfig) -> Vec<String> {
+pub fn resolve_agent_command(agent: AgentKind, cfg: &LeashConfig) -> Vec<String> {
     let custom = match agent {
         AgentKind::Agy => cfg.agents.agy.acp_command.as_ref(),
         AgentKind::Opencode => cfg.agents.opencode.acp_command.as_ref(),
@@ -95,12 +95,12 @@ pub fn resolve_agent_command(agent: AgentKind, cfg: &SentinelConfig) -> Vec<Stri
     }
 }
 
-pub fn detect_available_agents(cfg: &SentinelConfig) -> Vec<AgentAvailability> {
+pub fn detect_available_agents(cfg: &LeashConfig) -> Vec<AgentAvailability> {
     [
         AgentKind::Agy,
-        AgentKind::Opencode,
-        AgentKind::Codex,
         AgentKind::Claude,
+        AgentKind::Codex,
+        AgentKind::Opencode,
     ]
     .into_iter()
     .map(|agent| {
@@ -171,7 +171,7 @@ struct ManagedSession {
 
 #[derive(Clone)]
 struct RoutedSession {
-    sentinel_session_id: String,
+    leash_session_id: String,
     state: Arc<Mutex<SessionState>>,
 }
 
@@ -183,6 +183,8 @@ struct PooledAcpAgent {
     routes: Arc<RwLock<HashMap<String, RoutedSession>>>,
     /// Commands that arrived before `session/new` returned and the route existed.
     pending_commands: Arc<Mutex<HashMap<String, Vec<AgentCommandInfo>>>>,
+    /// Ephemeral notification sinks for throwaway ACP evaluation sessions.
+    eval_routes: Arc<RwLock<HashMap<String, mpsc::UnboundedSender<SessionUpdate>>>>,
 }
 
 /// Multiplexes multiple ACP sessions (including multi-bot Room members) over one shared
@@ -219,7 +221,10 @@ impl AcpProcessPool {
 
         let routes: Arc<RwLock<HashMap<String, RoutedSession>>> =
             Arc::new(RwLock::new(HashMap::new()));
+        let eval_routes: Arc<RwLock<HashMap<String, mpsc::UnboundedSender<SessionUpdate>>>> =
+            Arc::new(RwLock::new(HashMap::new()));
         let notif_routes = Arc::clone(&routes);
+        let notif_eval_routes = Arc::clone(&eval_routes);
         let notif_store = store.clone();
         let notif_events = events.clone();
         let pending_commands: Arc<Mutex<HashMap<String, Vec<AgentCommandInfo>>>> =
@@ -235,6 +240,7 @@ impl AcpProcessPool {
         let elicit_events = events.clone();
 
         let init_routes = Arc::clone(&routes);
+        let init_eval_routes = Arc::clone(&eval_routes);
         let (ready_tx, ready_rx) = oneshot::channel::<Result<Arc<PooledAcpAgent>>>();
         let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
         let ready_tx_err = Arc::clone(&ready_tx);
@@ -242,20 +248,24 @@ impl AcpProcessPool {
         tokio::spawn(async move {
             let res = agent_client_protocol::Client
                 .v1()
-                .name("agent-sentinel")
+                .name("leash")
                 .on_receive_notification(
                     async move |notification: SessionNotification, _cx| {
                         let native_id = notification.session_id.0.as_ref();
                         let routed = notif_routes.read().await.get(native_id).cloned();
                         if let Some(target) = routed {
                             handle_session_update(
-                                &target.sentinel_session_id,
+                                &target.leash_session_id,
                                 notification.update,
                                 &target.state,
                                 &notif_store,
                                 &notif_events,
                             )
                             .await;
+                        } else if let Some(eval_tx) =
+                            notif_eval_routes.read().await.get(native_id).cloned()
+                        {
+                            let _ = eval_tx.send(notification.update);
                         } else if let SessionUpdate::AvailableCommandsUpdate(upd) =
                             notification.update
                         {
@@ -295,7 +305,7 @@ impl AcpProcessPool {
                 .on_receive_request(
                     async move |request: CreateElicitationRequest, responder, _cx| {
                         let ElicitationMode::Form(form) = request.mode else {
-                            // Sentinel advertises form elicitation only.
+                            // Leash advertises form elicitation only.
                             let _ = responder.respond(CreateElicitationResponse::new(
                                 AcpElicitationAction::Decline,
                             ));
@@ -365,6 +375,7 @@ impl AcpProcessPool {
                         supports_list_sessions,
                         routes: init_routes,
                         pending_commands,
+                        eval_routes: init_eval_routes,
                     });
                     if let Some(tx) = ready_tx.lock().await.take() {
                         let _ = tx.send(Ok(pooled));
@@ -398,14 +409,14 @@ pub struct AcpRuntimeManager {
     sessions: Arc<RwLock<HashMap<String, ManagedSession>>>,
     pool: Arc<AcpProcessPool>,
     store: Store,
-    config: Arc<RwLock<SentinelConfig>>,
+    config: Arc<RwLock<LeashConfig>>,
     daemon_events: broadcast::Sender<DaemonEvent>,
 }
 
 impl AcpRuntimeManager {
     pub fn new(
         store: Store,
-        config: Arc<RwLock<SentinelConfig>>,
+        config: Arc<RwLock<LeashConfig>>,
         daemon_events: broadcast::Sender<DaemonEvent>,
     ) -> Self {
         Self {
@@ -523,13 +534,13 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 impl CatalogProber for AcpRuntimeManager {
     /// Opens a throwaway session on the agent's shared ACP process, reads its model and thinking
     /// level options, and switches through every model to learn each one's thinking levels. The
-    /// session isn't routed, so nothing it sends reaches a Sentinel session. ACP has no close
+    /// session isn't routed, so nothing it sends reaches a Leash session. ACP has no close
     /// request, so it stays in the adapter until the process ends, in a fixed temp directory so
     /// agents that keep history per project keep it in one place.
     async fn probe(&self, agent: AgentKind) -> Result<ProbeResult> {
         let cfg = self.config.read().await.clone();
         let cmd_args = resolve_agent_command(agent, &cfg);
-        let dir = std::env::temp_dir().join("sentinel-agent-probe");
+        let dir = std::env::temp_dir().join("leash-agent-probe");
         std::fs::create_dir_all(&dir)?;
         let pool = Arc::clone(&self.pool);
         let store = self.store.clone();
@@ -596,7 +607,7 @@ impl CatalogProber for AcpRuntimeManager {
 
 /// The model and effort for a new session: the caller's choice, else the agent's configured default.
 fn session_defaults(
-    cfg: &SentinelConfig,
+    cfg: &LeashConfig,
     agent: AgentKind,
     model: Option<String>,
     effort: Option<String>,
@@ -1185,6 +1196,164 @@ impl AgentRuntime for AcpRuntimeManager {
         });
         Ok(removed.is_some() || db_removed)
     }
+
+    async fn run_eval_prompt(&self, req: EvalPromptRequest) -> Result<EvalPromptResponse> {
+        const EVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+        std::fs::create_dir_all(&req.eval_cwd)?;
+        let cfg = self.config.read().await.clone();
+        let cmd_args = resolve_agent_command(req.agent, &cfg);
+        let pooled = self
+            .pool
+            .get_or_spawn(
+                req.agent,
+                cmd_args,
+                self.store.clone(),
+                self.daemon_events.clone(),
+            )
+            .await?;
+        let cx = pooled.cx.clone();
+        let new_sess = tokio::time::timeout(
+            EVAL_TIMEOUT,
+            cx.send_request(NewSessionRequest::new(req.eval_cwd))
+                .block_task(),
+        )
+        .await
+        .map_err(|_| anyhow!("evaluator session/new timed out"))?
+        .map_err(|err| anyhow!("evaluator ACP session/new failed: {err}"))?;
+
+        let native_sid = new_sess.session_id;
+        let native_str = native_sid.0.to_string();
+        let mut opts = convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
+
+        if let Some(ref req_model) = req.model
+            && let Some((cfg_id, target_val)) = find_matching_config_value(&opts, "model", req_model)
+            && let Ok(resp) = cx
+                .send_request(AcpSetConfigOptionRequest::new(
+                    native_sid.clone(),
+                    cfg_id,
+                    target_val.as_str(),
+                ))
+                .block_task()
+                .await
+        {
+            opts = convert_acp_config_options(&resp.config_options);
+        }
+        if let Some(ref req_effort) = req.effort
+            && let Some((cfg_id, target_val)) =
+                find_matching_config_value(&opts, "thought_level", req_effort)
+            && let Ok(resp) = cx
+                .send_request(AcpSetConfigOptionRequest::new(
+                    native_sid.clone(),
+                    cfg_id,
+                    target_val.as_str(),
+                ))
+                .block_task()
+                .await
+        {
+            let _ = convert_acp_config_options(&resp.config_options);
+        }
+
+        let (tx, mut rx) = mpsc::unbounded_channel::<SessionUpdate>();
+        pooled.eval_routes.write().await.insert(native_str.clone(), tx);
+
+        let cancel_cx = cx.clone();
+        let cancel_sid = native_sid.clone();
+        let max_budget_usd = req.max_budget_usd;
+        let collector = tokio::spawn(async move {
+            let mut acc = EvalTurnAccumulator::new(max_budget_usd);
+            let mut cancelled = false;
+            while let Some(upd) = rx.recv().await {
+                if acc.apply(upd) && !cancelled {
+                    cancelled = true;
+                    let _ = cancel_cx.send_notification(CancelNotification::new(cancel_sid.clone()));
+                }
+            }
+            acc
+        });
+
+        let prompt_res = tokio::time::timeout(
+            EVAL_TIMEOUT,
+            cx.send_request(PromptRequest::new(
+                native_sid.clone(),
+                vec![ContentBlock::Text(TextContent::new(req.prompt))],
+            ))
+            .block_task(),
+        )
+        .await;
+
+        // Always unregister the throwaway route so the collector terminates and nothing leaks.
+        pooled.eval_routes.write().await.remove(&native_str);
+
+        if prompt_res.is_err() {
+            let _ = cx.send_notification(CancelNotification::new(native_sid));
+        }
+
+        let acc = collector
+            .await
+            .map_err(|err| anyhow!("evaluator update collector failed: {err}"))?;
+
+        if acc.budget_exceeded {
+            return Ok(EvalPromptResponse {
+                text: acc.text,
+                cost_usd: acc.cost_usd,
+                budget_exceeded: true,
+            });
+        }
+
+        match prompt_res {
+            Err(_) => anyhow::bail!("evaluator timed out after {}s", EVAL_TIMEOUT.as_secs()),
+            Ok(Err(err)) => anyhow::bail!("evaluator ACP prompt failed: {err}"),
+            Ok(Ok(_resp)) => Ok(EvalPromptResponse {
+                text: acc.text,
+                cost_usd: acc.cost_usd,
+                budget_exceeded: acc.budget_exceeded,
+            }),
+        }
+    }
+}
+
+/// Accumulates text chunks and enforces `max_budget_usd` for a throwaway ACP evaluation turn.
+#[derive(Debug, Default)]
+struct EvalTurnAccumulator {
+    text: String,
+    cost_usd: Option<f64>,
+    max_budget_usd: f64,
+    budget_exceeded: bool,
+}
+
+impl EvalTurnAccumulator {
+    fn new(max_budget_usd: f64) -> Self {
+        Self {
+            text: String::new(),
+            cost_usd: None,
+            max_budget_usd,
+            budget_exceeded: false,
+        }
+    }
+
+    /// Processes one ACP `SessionUpdate`. Returns `true` when `max_budget_usd` is exceeded.
+    fn apply(&mut self, update: SessionUpdate) -> bool {
+        match update {
+            SessionUpdate::AgentMessageChunk(chunk) => {
+                if let Some(delta) = extract_text(&chunk.content) {
+                    self.text.push_str(&delta);
+                }
+            }
+            SessionUpdate::UsageUpdate(upd) => {
+                if let Some(cost) = upd.cost
+                    && cost.currency.eq_ignore_ascii_case("USD")
+                {
+                    self.cost_usd = Some(cost.amount);
+                    if self.max_budget_usd > 0.0 && cost.amount > self.max_budget_usd {
+                        self.budget_exceeded = true;
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        false
+    }
 }
 
 async fn handle_permission_request(
@@ -1221,7 +1390,7 @@ async fn handle_permission_request(
 
     let approval = PendingApproval {
         request_id: req_id.clone(),
-        session_id: target.sentinel_session_id.clone(),
+        session_id: target.leash_session_id.clone(),
         tool_call_id: tool_call_id.clone(),
         title: title.clone(),
         raw_input,
@@ -1258,9 +1427,9 @@ async fn handle_permission_request(
     };
 
     let _ = store.save_approval(&approval);
-    let _ = store.append_acp_event(&target.sentinel_session_id, &timeline_item, ts);
+    let _ = store.append_acp_event(&target.leash_session_id, &timeline_item, ts);
     let _ = store.update_session_runtime_state(
-        &target.sentinel_session_id,
+        &target.leash_session_id,
         "waiting_approval",
         true,
         None,
@@ -1269,7 +1438,7 @@ async fn handle_permission_request(
     );
 
     let _ = events.send(DaemonEvent::TimelineItem {
-        session_id: target.sentinel_session_id.clone(),
+        session_id: target.leash_session_id.clone(),
         item: timeline_item,
     });
     let _ = events.send(DaemonEvent::ApprovalRequested {
@@ -1283,8 +1452,8 @@ async fn handle_permission_request(
         "approvalNeeded",
         format!("Approval needed · {}", updated_summary.title),
         approval.title.clone(),
-        Some(target.sentinel_session_id.clone()),
-        Some(session_route(&target.sentinel_session_id)),
+        Some(target.leash_session_id.clone()),
+        Some(session_route(&target.leash_session_id)),
     );
 
     tokio::spawn(async move {
@@ -1331,7 +1500,7 @@ async fn handle_elicitation_request(
 
     let elicitation = PendingElicitation {
         request_id: req_id.clone(),
-        session_id: target.sentinel_session_id.clone(),
+        session_id: target.leash_session_id.clone(),
         tool_call_id: tool_call_id.clone(),
         message: message.clone(),
         requested_schema: schema_value.clone(),
@@ -1367,9 +1536,9 @@ async fn handle_elicitation_request(
         st.summary.clone()
     };
 
-    let _ = store.append_acp_event(&target.sentinel_session_id, &timeline_item, ts);
+    let _ = store.append_acp_event(&target.leash_session_id, &timeline_item, ts);
     let _ = events.send(DaemonEvent::TimelineItem {
-        session_id: target.sentinel_session_id.clone(),
+        session_id: target.leash_session_id.clone(),
         item: timeline_item,
     });
     let _ = events.send(DaemonEvent::ElicitationRequested {
@@ -1385,8 +1554,8 @@ async fn handle_elicitation_request(
         "elicitationNeeded",
         format!("Input needed · {}", updated_summary.title),
         preview,
-        Some(target.sentinel_session_id.clone()),
-        Some(session_route(&target.sentinel_session_id)),
+        Some(target.leash_session_id.clone()),
+        Some(session_route(&target.leash_session_id)),
     );
 
     let cancellation = responder.cancellation();
@@ -1630,7 +1799,7 @@ async fn run_acp_session(
 
     let persisted_native = conn_state.lock().await.summary.native_session_id.clone();
     let routed_entry = RoutedSession {
-        sentinel_session_id: conn_sid.clone(),
+        leash_session_id: conn_sid.clone(),
         state: Arc::clone(&conn_state),
     };
 
@@ -3157,7 +3326,7 @@ mod tests {
 
     #[test]
     fn session_defaults_come_from_the_agent_config() {
-        let mut cfg = SentinelConfig::default();
+        let mut cfg = LeashConfig::default();
         cfg.agents.codex.model = "gpt-5".into();
         cfg.agents.codex.effort = "high".into();
 
@@ -3214,6 +3383,38 @@ mod tests {
         let upd2 = UsageUpdate::new(62_000, 200_000);
         merge_usage_update(&mut slot, &upd2);
         assert_eq!(slot.as_ref().unwrap().context_used, Some(62_000));
+    }
+
+    #[test]
+    fn eval_accumulator_collects_text_and_enforces_usd_budget() {
+        use agent_client_protocol::v1::schema::{ContentChunk, Cost};
+
+        let mut acc = EvalTurnAccumulator::new(0.05);
+        assert!(!acc.apply(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::Text(TextContent::new(r#"{"shouldFix":true,"#)),
+        ))));
+        assert!(!acc.apply(SessionUpdate::UsageUpdate(
+            UsageUpdate::new(1000, 200_000).cost(Cost::new(0.02, "USD")),
+        )));
+        assert_eq!(acc.cost_usd, Some(0.02));
+        assert!(!acc.budget_exceeded);
+
+        assert!(!acc.apply(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+            ContentBlock::Text(TextContent::new(r#""reason":"ok","items":[]}"#)),
+        ))));
+        assert!(acc.apply(SessionUpdate::UsageUpdate(
+            UsageUpdate::new(4000, 200_000).cost(Cost::new(0.08, "USD")),
+        )));
+        assert!(acc.budget_exceeded);
+        assert_eq!(acc.cost_usd, Some(0.08));
+        assert_eq!(acc.text, r#"{"shouldFix":true,"reason":"ok","items":[]}"#);
+
+        // Zero budget disables the cap.
+        let mut unlimited = EvalTurnAccumulator::new(0.0);
+        assert!(!unlimited.apply(SessionUpdate::UsageUpdate(
+            UsageUpdate::new(4000, 200_000).cost(Cost::new(9.99, "USD")),
+        )));
+        assert!(!unlimited.budget_exceeded);
     }
 
     #[test]
@@ -3522,7 +3723,7 @@ mod tests {
 
     #[tokio::test]
     async fn emits_todos_completed_with_a_session_link() {
-        use sentinel_protocol::{SessionTodo, TodoStatus};
+        use leash_protocol::{SessionTodo, TodoStatus};
 
         let (events, mut rx) = broadcast::channel(4);
         let todos = SessionTodos {

@@ -1,24 +1,24 @@
 > Research notes written while designing v2. They record the options considered; the current behaviour is in docs/features.md and docs/architecture.md.
 
-# Research & Architecture: Agent Sentinel v2 Multi-Agent Rooms ("Bots")
+# Research & Architecture: Leash v2 Multi-Agent Rooms ("Bots")
 
 **Date:** 2026-11-29  
-**Branch:** `feat/v2-rooms` (branched from `sentinel/cd0e1b6f` @ `4589e8f`)  
-**Scope:** Evolving Sentinel v2's 1:1 ACP chat into **Multi-Agent Rooms**, where a human collaborates with multiple named, persona-driven **Bots** (powered by ACP agents like `agy`, `opencode`, `claude`, `codex`) in a shared room using `@mentions`, bot-to-bot handoffs, and swipe-to-reply auto-tagging.
+**Branch:** `feat/v2-rooms` (branched from `leash/cd0e1b6f` @ `4589e8f`)  
+**Scope:** Evolving Leash v2's 1:1 ACP chat into **Multi-Agent Rooms**, where a human collaborates with multiple named, persona-driven **Bots** (powered by ACP agents like `agy`, `opencode`, `claude`, `codex`) in a shared room using `@mentions`, bot-to-bot handoffs, and swipe-to-reply auto-tagging.
 
 ---
 
 ## Executive Summary (TL;DR)
 
-1. **Yes — Sentinel v2's existing Rust + ACP + SQLite + SolidJS stack is an ideal foundation for Multi-Agent Rooms.** You do **not** need an LLM router to coordinate the room; deterministic control-plane orchestration in `sentinel-daemon` is faster, cheaper, predictable, and immune to routing hallucinations.
+1. **Yes — Leash v2's existing Rust + ACP + SQLite + SolidJS stack is an ideal foundation for Multi-Agent Rooms.** You do **not** need an LLM router to coordinate the room; deterministic control-plane orchestration in `leash-daemon` is faster, cheaper, predictable, and immune to routing hallucinations.
 2. **Primary-source ACP probes on the dev host (`agy acp` v1.5.18 & `opencode acp` v2.2.5) confirmed three game-changing capabilities:**
    - **Multi-session multiplexing in one process:** Both `agy acp` and `opencode acp` natively serve multiple distinct `session/new` sessions over a single stdio process. Eight `agy` bots can share **1 process (~600 MB RAM)** instead of 8 processes (~4.8 GB RAM).
    - **Session resumption (`loadSession: true`):** Both advertise `loadSession: true` + `session/resume`, so bots can resume their native ACP sessions across daemon restarts.
    - **Rich prompt context (`embeddedContext: true`, `image: true`):** Both accept `ContentBlock::Resource` and `ContentBlock::Image` alongside `Text`. `agy` also advertises `_meta.antigravity.systemPrompt.append: true`, while `opencode` advertises `mcpCapabilities.http: true`.
 3. **Answering the core doubt — How to synchronize sessions across N bots without burning N× tokens:**
    - **Never eagerly broadcast** every message to all bots.
-   - Use **Cursor-Based Lazy Delta Sync (`last_seen_seq`)**: Sentinel's SQLite `room_messages` table (with strictly monotonic `seq` per room) is the single source of truth. Each bot member stores a `last_seen_seq` cursor.
-   - Silent bots receive **0 ACP calls and 0 tokens**. When a bot is `@mentioned` (by the human or another bot), Sentinel builds a compact **Catch-Up Envelope** containing only `seq > bot.last_seen_seq` (human + bot final messages, excluding verbose tool logs) plus the triggering message, sends a single `session/prompt` to that bot's ACP session, and advances `last_seen_seq`.
+   - Use **Cursor-Based Lazy Delta Sync (`last_seen_seq`)**: Leash's SQLite `room_messages` table (with strictly monotonic `seq` per room) is the single source of truth. Each bot member stores a `last_seen_seq` cursor.
+   - Silent bots receive **0 ACP calls and 0 tokens**. When a bot is `@mentioned` (by the human or another bot), Leash builds a compact **Catch-Up Envelope** containing only `seq > bot.last_seen_seq` (human + bot final messages, excluding verbose tool logs) plus the triggering message, sends a single `session/prompt` to that bot's ACP session, and advances `last_seen_seq`.
 4. **Clean 2-way door data model:** Keep `sessions` as the low-level ACP execution unit (zero breakage to existing 1:1 chats, PR watcher, Jira, Routines, Approvals, Diff, Terminal, or live model switching) and add an additive **Rooms + Bots** layer (`bots`, `rooms`, `room_members`, `room_messages`) on top. Every bot in a room automatically inherits live model/effort switching, token usage tracking, approvals, and worktrees.
 
 ---
@@ -38,7 +38,7 @@ Direct JSON-RPC `initialize` + dual `session/new` probes against the installed b
 | Native `systemPrompt` | `_meta.antigravity.systemPrompt.append: true` (vendor ext) | Not advertised | Must support **portable bootstrap framing** as universal baseline + optional native append |
 | `mcpCapabilities.http` | Not advertised | `true` | Optional Room MCP tools later, but core room orchestration must **not** depend on MCP |
 
-### 1.2 Sentinel v2 Primitives We Reuse Directly
+### 1.2 Leash v2 Primitives We Reuse Directly
 
 - **ACP Runtime (`crates/daemon/src/acp.rs`):** Already manages `agent-client-protocol` v5.6.1 (`schema` v1.22.0), streaming deltas (`AgentMessage`, `AgentThought`), tool calls, permission approvals, FIFO prompt queues, token usage (`SessionUsage`), and live `config_options` (`model`, `thought_level`).
 - **SQLite (`crates/core/src/db.rs`):** Currently at `schema_version = 13` with clean additive migrations (`11..=13`).
@@ -50,21 +50,21 @@ Direct JSON-RPC `initialize` + dual `session/new` probes against the installed b
 ## 2. Solving Session Synchronization Across Multiple Bots
 
 ### Why Eager Broadcasting Fails
-If Sentinel calls `session/prompt` on all 8 bots whenever anyone speaks:
+If Leash calls `session/prompt` on all 8 bots whenever anyone speaks:
 - **8× token burn & quota exhaustion**, even when 7 bots were instructed "don't reply unless mentioned".
 - **Accidental chatter / leaks**, because LLMs occasionally still output `"Understood, staying silent."`.
 - **Rate-limit storms** when multiple bots share the same provider key/quota.
 
 ### Recommended Architecture: Cursor-Based Lazy Delta Sync (`last_seen_seq`)
 
-Sentinel owns the canonical **Room Log** (`room_messages`, with a strictly increasing `seq` per room). Each bot in `room_members` owns:
+Leash owns the canonical **Room Log** (`room_messages`, with a strictly increasing `seq` per room). Each bot in `room_members` owns:
 - Its own `session_id` (linked to a `sessions` row + ACP `native_session_id`)
 - Its own `last_seen_seq: i64` cursor (default `0`)
 
 ```mermaid
 sequenceDiagram
     participant H as Human (PWA)
-    participant S as Sentinel Room Orchestrator (SQLite)
+    participant S as Leash Room Orchestrator (SQLite)
     participant B1 as @architect (ACP sess_1)
     participant B2 as @rust (ACP sess_2)
     participant B3 as @qa (ACP sess_3)
@@ -109,7 +109,7 @@ When bot `B` is triggered by message `M` (`seq = T`):
 
 ## 3. Orchestration, Mention Parsing & Guardrails
 
-Sentinel's Room Orchestrator (`crates/daemon/src/rooms.rs`) runs **100% deterministically in Rust** — no extra LLM calls needed for routing:
+Leash's Room Orchestrator (`crates/daemon/src/rooms.rs`) runs **100% deterministically in Rust** — no extra LLM calls needed for routing:
 
 ### 3.1 Mention Parsing Rules
 - **Handle format:** `@([a-z][a-z0-9_-]{0,23})`, case-insensitive match against active `room_members.handle` in that room.
@@ -138,11 +138,11 @@ Coding agents mutate files on disk. Running two writer bots simultaneously in th
 1. **`max_bot_hops` (default `6`, configurable per room):**
    - Human message sets `hop_count = 0`.
    - Every bot-triggered handoff increments `hop_count += 1`.
-   - When `hop_count >= max_bot_hops`, Sentinel holds the pending handoff(s), emits a system notice in the room (`"Paused automatic bot handoffs after 6 turns"`), sends a push notification, and offers a **Continue (+6 hops)** button in the chat UI.
+   - When `hop_count >= max_bot_hops`, Leash holds the pending handoff(s), emits a system notice in the room (`"Paused automatic bot handoffs after 6 turns"`), sends a push notification, and offers a **Continue (+6 hops)** button in the chat UI.
 2. **Global Room Pause & Stop All:**
    - One tap cancels all active ACP turns in the room (`CancelNotification`), clears pending room handoff queue, and sets `room.paused = true`.
 3. **Per-Bot Approvals in Room Stream:**
-   - Approvals still flow through Sentinel's existing `approvals` table, tagged with `room_id` + `bot_handle`, so inline approval cards clearly display e.g. **`@rust · Approval Needed: Run cargo test`**.
+   - Approvals still flow through Leash's existing `approvals` table, tagged with `room_id` + `bot_handle`, so inline approval cards clearly display e.g. **`@rust · Approval Needed: Run cargo test`**.
 
 ---
 
@@ -150,7 +150,7 @@ Coding agents mutate files on disk. Running two writer bots simultaneously in th
 
 Users should be able to define reusable **Bot Profiles** once and add them to any room:
 
-- **Storage:** SQLite `bots` table + optional file backing under `~/.config/sentinel/bots/<slug>.md` (YAML frontmatter + Markdown persona body, or repo-local `.sentinel/bots/<slug>.md` override).
+- **Storage:** SQLite `bots` table + optional file backing under `~/.config/leash/bots/<slug>.md` (YAML frontmatter + Markdown persona body, or repo-local `.leash/bots/<slug>.md` override).
 - **Bot fields:**
   - `id`, `slug` (default `@handle`), `name`, `avatar` (emoji/icon), `color` (accent token)
   - `agent` (`agy` | `opencode` | `codex` | `claude`)
@@ -287,8 +287,8 @@ Designed to extend our newly simplified chat UI cleanly without clutter:
 ## Open Design Questions to Confirm Before Coding Phase 1
 
 1. **Room vs Chat List:** Should existing 1:1 chats and multi-bot Rooms live together in the main **Sessions/Rooms** list (with a subtle badge showing bot count, e.g. `3 bots`, and option to "+ Add Bot" to any chat), or as two separate sections?
-2. **Unmentioned Human Messages in Multi-Bot Rooms:** When a room has 3+ bots and you send a message *without* any `@tag` (and not replying to a specific bot), should Sentinel:
+2. **Unmentioned Human Messages in Multi-Bot Rooms:** When a room has 3+ bots and you send a message *without* any `@tag` (and not replying to a specific bot), should Leash:
    - **(a)** Require picking a bot / auto-route to a designated **lead/default bot** (recommended), or
    - **(b)** Post it as a passive room note without waking any bot until someone is tagged?
 3. **Default Workspace Mode for Multi-Bot Rooms:** Start with **`serial` turns on a shared worktree/cwd** (safest, zero git conflicts, sequential bots see each other's latest edits), and add per-bot isolated worktrees in Phase 3?
-4. **Where Bot Personas (`AGENT.md`) Live:** Store them in SQLite + editable right from the PWA UI, with optional import/sync from `~/.config/sentinel/bots/*.md` (and repo `.sentinel/bots/*.md`)?
+4. **Where Bot Personas (`AGENT.md`) Live:** Store them in SQLite + editable right from the PWA UI, with optional import/sync from `~/.config/leash/bots/*.md` (and repo `.leash/bots/*.md`)?

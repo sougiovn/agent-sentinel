@@ -29,10 +29,10 @@ export function hasDeviceSettings(platform: Platform): boolean {
 
 export function SettingsCard(props: { title: string; description?: string; right?: JSX.Element; children?: JSX.Element; id?: string }) {
   return (
-    <section data-settings-card={props.id} class="space-y-3 rounded-xl border border-border bg-card p-4 text-xs">
+    <section data-settings-card={props.id} class="space-y-3 py-6 text-xs first:pt-0 last:pb-0">
       <div class="flex items-start justify-between gap-2">
         <div class="min-w-0">
-          <h3 class="text-sm font-semibold text-foreground pointer-fine:text-xs pointer-fine:uppercase pointer-fine:tracking-wider pointer-fine:text-muted-foreground">
+          <h3 class="text-sm font-semibold tracking-tight text-foreground">
             {props.title}
           </h3>
           <Show when={props.description}>{(d) => <p class="mt-0.5 text-xs text-muted-foreground">{d()}</p>}</Show>
@@ -86,13 +86,13 @@ export function PushSettings() {
   return (
     <Show when={push}>
       {(p) => (
-        <div class="space-y-4">
+        <div class="space-y-4 py-6 first:pt-0 last:pb-0">
           <Show when={ios && !standalone}>
-            <div data-ios-install-tip="" class="space-y-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 p-3.5 text-xs">
-              <div class="text-sm font-semibold text-sky-300">Install on the Home Screen</div>
-              <p class="leading-relaxed text-zinc-200">
+            <div data-ios-install-tip="" class="space-y-1.5 rounded-xl border border-accent-gold/45 bg-accent-gold-soft/50 p-3.5 text-xs">
+              <div class="text-sm font-semibold text-action">Install on the Home Screen</div>
+              <p class="leading-relaxed text-foreground/90">
                 iOS only delivers Web Push to web apps on the Home Screen. In Safari tap <strong>Share</strong>, then{" "}
-                <strong>Add to Home Screen</strong>, and open Sentinel from there.
+                <strong>Add to Home Screen</strong>, and open Leash from there.
               </p>
             </div>
           </Show>
@@ -111,13 +111,13 @@ export function PushSettings() {
               )}
             </Show>
             <Show when={!supported()}>
-              <div class="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-amber-200">
+              <div class="rounded-lg border border-status-waiting/35 bg-status-waiting/10 p-2.5 text-status-waiting">
                 Web Push needs HTTPS, a service worker and the Push API{ios && !standalone ? " (add to the Home Screen first)" : ""}.
               </div>
             </Show>
             <Show when={notice()}>
               {(msg) => (
-                <div data-push-notice="" class="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-300">
+                <div data-push-notice="" class="rounded-lg border border-status-running/35 bg-status-running/10 p-2.5 text-status-running">
                   {msg()}
                 </div>
               )}
@@ -235,7 +235,7 @@ export function TokenSettings() {
           autocomplete="off"
           class={`${INPUT_CLS} font-mono`}
         />
-        <Show when={notice()}>{(m) => <div class="text-emerald-400">{m()}</div>}</Show>
+        <Show when={notice()}>{(m) => <div class="text-status-running">{m()}</div>}</Show>
         <div class="flex gap-2">
           <UiButton size="md" class="flex-1" disabled={busy() || !draft().trim()} onClick={() => void save()}>
             Save token
@@ -272,7 +272,7 @@ export function DaemonInfo() {
         <InfoRow label="Version" value={status()?.version} />
         <InfoRow label="PID" value={status()?.pid} />
         <InfoRow label="Protocol" value={`daemon ${status()?.protocol_version ?? "?"} · app ${PROTOCOL_VERSION}`} />
-        <InfoRow label="Sentinel home" value={status()?.sentinel_home} />
+        <InfoRow label="Leash home" value={status()?.leash_home} />
         <Show when={platform.kind === "pwa"}>
           <InfoRow label="Base path" value={platform.basePath || "/"} />
           <InfoRow label="Display mode" value={isStandalone() ? "standalone app" : "browser tab"} />

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
-import { SentinelApp, type ShellView } from "../src/app/SentinelApp";
+import { LeashApp, type ShellView } from "../src/app/LeashApp";
+import { SIDEBAR_STORAGE_KEY } from "../src/components/chrome";
 import type { DaemonTarget } from "../src/daemon/client";
 import { createDaemonConnection } from "../src/daemon/connection";
 import { useSessions } from "../src/daemon/context";
@@ -37,7 +38,7 @@ function mount(options: FakeDaemonOptions & { views?: number } = {}, overrides: 
   const platform = fakePlatform(overrides);
   const connection = fakeConnection(platform, options);
   dispose = render(
-    () => <SentinelApp platform={platform} connection={connection} views={views(options.views ?? 4)} />,
+    () => <LeashApp platform={platform} connection={connection} views={views(options.views ?? 4)} />,
     container,
   );
   return { platform, connection };
@@ -45,7 +46,7 @@ function mount(options: FakeDaemonOptions & { views?: number } = {}, overrides: 
 
 /**
  * A local daemon that can restart: `restart` brings it up at another address and token (like
- * `sentinel restart` does) and `stop` takes it down; the platform resolves whatever runs now.
+ * `leash restart` does) and `stop` takes it down; the platform resolves whatever runs now.
  */
 function mountRestartable(first: FakeDaemonOptions, overrides: Partial<Platform> = {}) {
   const net = fakeNetwork();
@@ -53,13 +54,13 @@ function mountRestartable(first: FakeDaemonOptions, overrides: Partial<Platform>
   net.up("http://a.test", { requireToken: "t1", ...first });
   const platform = fakePlatform({
     localDaemon: async () => {
-      if (!target) throw new Error("The Sentinel daemon is not running.");
+      if (!target) throw new Error("The Leash daemon is not running.");
       return target;
     },
     ...overrides,
   });
   const connection = createDaemonConnection({ ...platform, fetch: net.fetch });
-  dispose = render(() => <SentinelApp platform={platform} connection={connection} views={views(4)} />, container);
+  dispose = render(() => <LeashApp platform={platform} connection={connection} views={views(4)} />, container);
   return {
     connection,
     restart(baseUrl: string, token: string, options: FakeDaemonOptions = {}) {
@@ -102,11 +103,12 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   container.remove();
+  localStorage.removeItem(SIDEBAR_STORAGE_KEY);
   vi.unstubAllGlobals();
   history.replaceState(null, "", location.pathname + location.search);
 });
 
-describe("<SentinelApp>", () => {
+describe("<LeashApp>", () => {
   test(wide ? "shows a sidebar on wide screens" : "shows bottom tabs on narrow screens", async () => {
     mount({ views: 4 });
     await vi.waitFor(() => expect($('[data-testid="session-count"]')).not.toBeNull());
@@ -316,13 +318,13 @@ describe("<SentinelApp>", () => {
     const platform = fakePlatform();
     platform.setToken!("wrong");
     const connection = fakeConnection(platform, { requireToken: "s3cret" });
-    dispose = render(() => <SentinelApp platform={platform} connection={connection} views={views(4)} />, container);
+    dispose = render(() => <LeashApp platform={platform} connection={connection} views={views(4)} />, container);
     await vi.waitFor(() => expect($('[data-screen="auth"] input')).not.toBeNull());
     expect(FakeWebSocket.instances).toHaveLength(0);
   });
 });
 
-describe("<SentinelApp> when the daemon restarts", () => {
+describe("<LeashApp> when the daemon restarts", () => {
   test("follows it to its new address and token, refetches, and clears the protocol banner", async () => {
     const d = mountRestartable({ protocolVersion: 0, sessions: [session("a")] });
     await vi.waitFor(() => expect($('[data-banner="protocol"]')).not.toBeNull());
@@ -395,5 +397,60 @@ describe("<SentinelApp> when the daemon restarts", () => {
       expect($('[data-banner="offline"]')?.getAttribute("data-state")).toBe("daemon_down"),
     );
     expect($('[data-banner="offline"] button')).toBeNull();
+  });
+
+  test.skipIf(!wide)("collapses and expands the sidebar via button and Cmd/Ctrl+/ and persists across restarts", async () => {
+    mount({ views: 4 });
+    await vi.waitFor(() => expect($('[data-nav="sidebar"]')).not.toBeNull());
+    const sidebar = () => $('[data-nav="sidebar"]') as HTMLElement;
+    const toggle = () => $("[data-sidebar-toggle]") as HTMLButtonElement;
+
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(toggle().getAttribute("aria-label")).toBe("Collapse");
+    expect($('[data-nav="sidebar"] [data-leash-icon]')).not.toBeNull();
+    expect($('[data-sidebar-divider="top"]')?.getAttribute("data-visible")).toBe("false");
+    expect(toggle().querySelector('[data-phosphor-icon="caret-left"]')?.className).toContain("rotate-0");
+
+    // Click toggle button collapses to icon rail, rotates the same arrow 180deg, and persists.
+    toggle().click();
+    flush();
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(toggle().getAttribute("aria-label")).toBe("Expand");
+    expect($('[data-nav="sidebar"] [data-leash-icon]')).not.toBeNull();
+    expect($('[data-sidebar-divider="top"]')?.getAttribute("data-visible")).toBe("true");
+    expect(toggle().querySelector('[data-phosphor-icon="caret-left"]')?.className).toContain("rotate-180");
+    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("true");
+
+    // Collapsed nav items show a floating tooltip on hover; the logo does not.
+    const prsBtn = $('[data-nav="sidebar"] [data-view="prs"]') as HTMLElement;
+    prsBtn.parentElement!.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true }));
+    flush();
+    expect(document.querySelector("[data-rail-tooltip]")?.textContent).toBe("PRs");
+    prsBtn.parentElement!.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
+    flush();
+    expect(document.querySelector("[data-rail-tooltip]")).toBeNull();
+
+    // Remounting restores the persisted collapsed state.
+    dispose?.();
+    mount({ views: 4 });
+    await vi.waitFor(() => expect($('[data-nav="sidebar"]')).not.toBeNull());
+    expect(sidebar().dataset.collapsed).toBe("true");
+
+    // Cmd/Ctrl+/ toggles even while focused in a text input.
+    const input = document.createElement("input");
+    container.appendChild(input);
+    input.focus();
+    const apple = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "/", metaKey: apple, ctrlKey: !apple, bubbles: true }));
+    flush();
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("false");
+
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "/", metaKey: apple, ctrlKey: !apple, bubbles: true }));
+    flush();
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("true");
   });
 });

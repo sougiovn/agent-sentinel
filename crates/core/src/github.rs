@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use regex::Regex;
-use sentinel_protocol::{ActivityItem, ItemKind, MyPr};
+use leash_protocol::{ActivityItem, ItemKind, MyPr};
 use serde::Deserialize;
 use tokio::process::Command;
 

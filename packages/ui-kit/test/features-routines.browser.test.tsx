@@ -11,7 +11,7 @@ const ROUTINES = [
   routineEntry("broken", { name: "Broken", valid: false, error: "schedule: invalid cron expression", status: "invalid" }),
   routineEntry("audit", { name: "Audit", enabled: false }),
 ];
-const STATUS = { routines: { enabled: true, dir: "/home/me/.config/sentinel/routines", total: 3, invalid: 1, next_run_at: null } } as Partial<DaemonStatus>;
+const STATUS = { routines: { enabled: true, dir: "/home/me/.config/leash/routines", total: 3, invalid: 1, next_run_at: null } } as Partial<DaemonStatus>;
 
 const ids = () => $$("[data-routine-list] [data-routine-id]").map((r) => r.dataset.routineId);
 const detailFor = (id: string) => find(`[data-split-detail] [data-routine-detail="${id}"]`);

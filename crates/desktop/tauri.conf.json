@@ -1,19 +1,19 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Agent Sentinel",
+  "productName": "Leash",
   "version": "0.2.0-alpha.0",
-  "identifier": "dev.sentinel.agent",
+  "identifier": "com.github.sougiovn.leash",
   "build": {
-    "beforeDevCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build -p sentinel-daemon && cd apps/desktop-ui && bun run dev",
+    "beforeDevCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build -p leash-daemon && cd apps/desktop-ui && bun run dev",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build --release -p sentinel-daemon && cd apps/desktop-ui && bun run build",
+    "beforeBuildCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build --release -p leash-daemon && cd apps/desktop-ui && bun run build",
     "frontendDist": "../../apps/desktop-ui/dist"
   },
   "app": {
     "withGlobalTauri": false,
     "windows": [
       {
-        "title": "Agent Sentinel",
+        "title": "Leash",
         "width": 1360,
         "height": 860,
         "minWidth": 960,
@@ -29,17 +29,17 @@
   "plugins": {
     "deep-link": {
       "desktop": {
-        "schemes": ["sentinel"]
+        "schemes": ["leash"]
       }
     }
   },
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/icon.png"],
+    "icon": ["icons/icon.icns", "icons/icon.png"],
     "macOS": {
       "files": {
-        "MacOS/sentinel-daemon": "../../target/release/sentinel-daemon"
+        "MacOS/leash-daemon": "../../target/release/leash-daemon"
       }
     }
   }

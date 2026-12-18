@@ -1,6 +1,6 @@
 /**
  * Where a link points inside the app. The daemon's notifications carry a route such as
- * `session/{id}` (`#/session/{id}` in pushes, `sentinel://session/{id}` from the OS); the shell
+ * `session/{id}` (`#/session/{id}` in pushes, `leash://session/{id}` from the OS); the shell
  * writes `#/{view}` as the user navigates. `/rooms/{id}` is what older daemons sent.
  */
 export type DeepLink =
@@ -31,10 +31,10 @@ export function parseDeepLink(raw: string | null | undefined): DeepLink | null {
   return { kind: "view", view: head, rest: parts.slice(1) };
 }
 
-const APP_SCHEME = "sentinel:";
+const APP_SCHEME = "leash:";
 
 /**
- * `sentinel://session/abc` (the desktop app's URL scheme, opened by a clicked OS notification)
+ * `leash://session/abc` (the desktop app's URL scheme, opened by a clicked OS notification)
  * → `#/session/abc`. Null for any other URL. Segments stay encoded; `parseDeepLink` decodes them.
  */
 export function appLinkToHash(raw: string | null | undefined): string | null {

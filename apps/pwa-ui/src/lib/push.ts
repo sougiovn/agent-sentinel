@@ -1,4 +1,4 @@
-import type { Platform } from "@sentinel/ui-kit/platform";
+import type { Platform } from "@leash/ui-kit/platform";
 
 export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
