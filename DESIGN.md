@@ -145,7 +145,7 @@ Status colors communicate live agent state at a glance and should always be pair
 
 ## 3. Typography
 
-Leash pairs **Inter** for broad interface chrome with **OpenMono** (SIL OFL 1.1, ligatures enabled) for code, logs, diffs, and terminals—both bundled locally in `@sentinel/ui-kit` so desktop and PWA stay crisp offline.
+Leash pairs **Inter** for broad interface chrome with **OpenMono** (SIL OFL 1.1, ligatures enabled) for code, logs, diffs, and terminals—both bundled locally in `@leash/ui-kit` so desktop and PWA stay crisp offline.
 
 - **UI & Display (`font-sans`, `font-display`):** `'Inter Variable'`, `'Inter'` with `-apple-system, BlinkMacSystemFont, 'SF Pro Text'` fallback. Used for all interface chrome, headings, labels, chat prose, and descriptions.
 - **Monospace (`font-mono`):** `'OpenMono'` with `ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace` fallback. Used for code blocks, diffs, JSON payloads, tool calls, token counts, latency metrics, paths, agent IDs, and terminals.

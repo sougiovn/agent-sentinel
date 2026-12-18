@@ -1,6 +1,6 @@
 # Architecture
 
-Agent Sentinel watches pull requests, decides which new review comments and failing checks need work, and hands that work to coding agents running over the Agent Client Protocol (ACP). It also runs agent sessions on demand, scheduled routines, multi-agent rooms and embedded terminals. A single local daemon owns all of this; every UI is a client of the daemon.
+Leash watches pull requests, decides which new review comments and failing checks need work, and hands that work to coding agents running over the Agent Client Protocol (ACP). It also runs agent sessions on demand, scheduled routines, multi-agent rooms and embedded terminals. A single local daemon owns all of this; every UI is a client of the daemon.
 
 This document describes how the pieces fit together. For user-facing behaviour see `docs/features.md`; for exposing the daemon beyond localhost see `docs/deployment.md`.
 
@@ -8,23 +8,23 @@ This document describes how the pieces fit together. For user-facing behaviour s
 
 ```
                          +-----------------------------+
-                         |  sentinel (CLI)             |
+                         |  leash (CLI)             |
                          |  crates/cli                 |
                          +--------------+--------------+
                                         | HTTP over Unix socket
-                                        | $SENTINEL_HOME/sentinel.sock (0600)
+                                        | $LEASH_HOME/leash.sock (0600)
                                         v
 +------------------+  loopback HTTP/WS  +---------------------------------------------+
-| desktop webview  |  (token)           |  sentinel-daemon  (crates/daemon)           |
+| desktop webview  |  (token)           |  leash-daemon  (crates/daemon)           |
 | apps/desktop-ui  +------------------->|                                             |
 | inside Tauri     |                    |  axum router: /api/*, /ws, /ws/terminals/*  |
-| crates/desktop   |                    |  SentinelEngine   (PR / Jira / routines)    |
+| crates/desktop   |                    |  LeashEngine   (PR / Jira / routines)    |
 +--------+---------+                    |  AcpRuntimeManager (agent sessions)         |
          | spawns (setsid)              |  RoomManager      (bots, rooms)             |
          +----------------------------->|  EmbeddedGhosttyBackend (PTYs)              |
                                         |  MultiplexerRegistry, WebPushService,       |
 +------------------+   HTTPS            |  RemoteHostManager                          |
-| PWA (phone)      |   reverse proxy    |  SQLite: sentinel.db                        |
+| PWA (phone)      |   reverse proxy    |  SQLite: leash.db                        |
 | apps/pwa-ui      +--> (TLS, auth) -->-|  files: config.json, vapid.json, ...        |
 +------------------+   to 127.0.0.1     +-----+----------+-----------+-------+--------+
                                               |          |           |       |
@@ -38,47 +38,47 @@ This document describes how the pieces fit together. For user-facing behaviour s
                           +----------------------+  +----------+  +------+  +------------------+
 ```
 
-- **`sentinel-daemon`** is the only long-lived process that holds state. One daemon runs per `$SENTINEL_HOME` (default `~/.config/sentinel`). If the socket already answers, a second daemon exits.
-- **`sentinel` (CLI)** is a short-lived client. `sentinel start` and every other command that needs a daemon start it detached (`setsid`) with `--listen 127.0.0.1:0` if none is running.
-- **Desktop shell** (Tauri) starts the daemon the same way at launch if it is not running, reads `daemon-connection.json` and gives the webview the URL and token. Closing the window does not stop the daemon, so agents, terminals and pollers keep running. The bundled macOS app ships `sentinel-daemon` next to the app binary in `Contents/MacOS`.
+- **`leash-daemon`** is the only long-lived process that holds state. One daemon runs per `$LEASH_HOME` (default `~/.config/leash`). If the socket already answers, a second daemon exits.
+- **`leash` (CLI)** is a short-lived client. `leash start` and every other command that needs a daemon start it detached (`setsid`) with `--listen 127.0.0.1:0` if none is running.
+- **Desktop shell** (Tauri) starts the daemon the same way at launch if it is not running, reads `daemon-connection.json` and gives the webview the URL and token. Closing the window does not stop the daemon, so agents, terminals and pollers keep running. The bundled macOS app ships `leash-daemon` next to the app binary in `Contents/MacOS`.
 - **PWA** is the same UI, built for the browser, used from a phone through the same daemon API. The daemon only binds loopback; remote access is a reverse proxy in front of it (see `docs/deployment.md`). The daemon can serve the built PWA itself with `--static-dir`.
 - **ACP agent subprocesses** are spawned by the daemon, one per `(agent kind, command)` pair, and shared by all sessions of that kind (see section 3.2).
 - **PTYs** are spawned by the daemon for embedded terminals.
 - **External tools** (`gh`, `acli`, `claude -p`, `git`, `rex`, `herdr`, `hc`, `tmux`, `ssh`, `osascript`, `notify-send`, `open`) are run as subprocesses. None of them is a long-lived dependency.
 
-Files in `$SENTINEL_HOME`:
+Files in `$LEASH_HOME`:
 
 | File | Purpose |
 | --- | --- |
-| `sentinel.sock` | Unix socket, mode 0600. The CLI talks to the daemon here. |
-| `sentinel.pid` | Daemon PID. |
-| `sentinel.log` | Daemon log. |
+| `leash.sock` | Unix socket, mode 0600. The CLI talks to the daemon here. |
+| `leash.pid` | Daemon PID. |
+| `leash.log` | Daemon log. |
 | `daemon-connection.json` | `{url, token}` of the loopback HTTP/WS listener, mode 0600. Written by the daemon on start, removed on shutdown. The desktop shell reads it. |
 | `config.json` | User configuration (section 5.2). |
-| `sentinel.db` | SQLite database (section 5.1). |
+| `leash.db` | SQLite database (section 5.1). |
 | `vapid.json` | VAPID key pair for Web Push, mode 0600, generated on first start. |
 
 ## 2. Crates, packages and apps
 
-The Rust workspace is `crates/protocol`, `crates/core`, `crates/daemon`, `crates/cli` and `crates/desktop`; the desktop shell is left out of the default members, so build it with `cargo tauri` or `-p sentinel-desktop` (see section 7). The frontends are a Bun workspace: the root `package.json` lists `apps/*` and `packages/*`, and one `bun.lock` at the root covers all of them. `packages/ui-kit` (`@sentinel/ui-kit`) holds the whole UI; `apps/desktop-ui` and `apps/pwa-ui` are thin entry points that render it.
+The Rust workspace is `crates/protocol`, `crates/core`, `crates/daemon`, `crates/cli` and `crates/desktop`; the desktop shell is left out of the default members, so build it with `cargo tauri` or `-p leash-desktop` (see section 7). The frontends are a Bun workspace: the root `package.json` lists `apps/*` and `packages/*`, and one `bun.lock` at the root covers all of them. `packages/ui-kit` (`@leash/ui-kit`) holds the whole UI; `apps/desktop-ui` and `apps/pwa-ui` are thin entry points that render it.
 
-Dependency direction: `protocol` <- `core` <- `daemon`; `cli` depends on `protocol` and `core`; `desktop` has no Sentinel crate dependency (it only spawns the daemon and exposes two commands). The UIs depend on nothing in Rust at runtime; they use the HTTP/WS API, with TypeScript types and a route table generated from the Rust code (section 6).
+Dependency direction: `protocol` <- `core` <- `daemon`; `cli` depends on `protocol` and `core`; `desktop` has no Leash crate dependency (it only spawns the daemon and exposes two commands). The UIs depend on nothing in Rust at runtime; they use the HTTP/WS API, with TypeScript types and a route table generated from the Rust code (section 6).
 
-### `crates/protocol` (`sentinel-protocol`)
+### `crates/protocol` (`leash-protocol`)
 
 Serde types shared by the daemon, the CLI and (through generated TypeScript) the UIs: sessions, task lists, timeline items, approvals, terminals, PRs, human comments and drafts, tickets, routines, repos and worktrees, directory listings, diffs, remote hosts, Web Push, rooms and bots, `DaemonStatus`, and `DaemonEvent`. It is one file, `src/lib.rs`, with no logic beyond small helpers (`AgentKind::from_str_loose` and similar). It also defines `PROTOCOL_VERSION`. See section 6.
 
-### `crates/core` (`sentinel-core`)
+### `crates/core` (`leash-core`)
 
 Domain logic that does not depend on the daemon's runtime state.
 
 | Module | Responsibility |
 | --- | --- |
 | `db.rs` | `Store`: SQLite access (rusqlite, WAL), `MIGRATIONS`, all queries. |
-| `config.rs` | `SentinelConfig` and its sub-structs, `validate`, `load_or_create_config`, `save_config`. |
+| `config.rs` | `LeashConfig` and its sub-structs, `validate`, `load_or_create_config`, `save_config`. |
 | `github.rs` | `GhCli`: wraps `gh` (PR view, GraphQL review threads, failed-check logs, viewer login, "my PRs"). Also normalises a PR's activity into `ActivityItem`s and filters them (bots, already seen, resolved threads). |
 | `evaluator.rs` | Builds the evaluator prompt and parses the verdict. `EvaluatorProvider` trait, with `ClaudeEvaluator` (runs `claude -p`). Also renders the fix prompt. |
-| `bun_runtime.rs` | Materializes `$SENTINEL_HOME/.runtime/` (`runner.ts`, `sentinel.d.ts`), runs `bun install`, and runs Bun validation checks for scripted routines. |
+| `bun_runtime.rs` | Materializes `$LEASH_HOME/.runtime/` (`runner.ts`, `leash.d.ts`), runs `bun install`, and runs Bun validation checks for scripted routines. |
 | `routines.rs` | Five-field cron parsing, next/last fire times, `ROUTINE.md` and `routine.toml` + `routine.ts`/`routine.js` scanning (including `timeout_sec` default 60 s, `[emits]` declarations, and `bun install`). |
 | `worktrees.rs` | `git worktree` listing and parsing for session isolation and the repos view. |
 | `fs.rs` | Directory listing and creation for the New Session folder browser: `~` expansion, canonical paths, hidden/git flags, one-level creation. |
@@ -86,22 +86,22 @@ Domain logic that does not depend on the daemon's runtime state.
 | `bots.rs` | Bot handle normalisation and `AGENT.md` spec file discovery/parsing. |
 | `pr_ref.rs` | Parses PR URLs and `owner/repo#n` into a `PrRef` and a stable PR id (`host/owner/repo#n`). |
 
-### `crates/daemon` (`sentinel-daemon`)
+### `crates/daemon` (`leash-daemon`)
 
 The process that runs everything. `main.rs` parses flags, opens the store and config, builds the managers, binds the Unix socket and the optional loopback TCP listener, and waits for SIGINT/SIGTERM or `POST /api/stop`.
 
 | Module | Responsibility |
 | --- | --- |
 | `server.rs` | axum router (`build_router`), `check_auth`, CORS, all `/api/*` handlers, `/ws` and `/ws/terminals/{id}`, optional static SPA serving. `AppState` holds the managers and the event bus. |
-| `engine.rs` | `SentinelEngine`: PR watching and polling, evaluation, the pending-fix queue and its delivery, routine scheduling (cron + `interval_sec`), internal/custom event dispatching, repo view. |
-| `scripting.rs` | Bun subprocess runner with newline-delimited JSON-RPC over stdio for scripted routines, `timeout_sec` enforcement, `ctx.kv`/`ctx.items`, and `sentinel.*` host calls. |
+| `engine.rs` | `LeashEngine`: PR watching and polling, evaluation, the pending-fix queue and its delivery, routine scheduling (cron + `interval_sec`), internal/custom event dispatching, repo view. |
+| `scripting.rs` | Bun subprocess runner with newline-delimited JSON-RPC over stdio for scripted routines, `timeout_sec` enforcement, `ctx.kv`/`ctx.items`, and `leash.*` host calls. |
 | `acp.rs` | `AcpRuntimeManager`: ACP client, session workers, prompt queue, permission handling, timeline persistence, usage and config options. Tool-call image paths go through `tool_images.rs`. |
-| `tool_images.rs` | Reads image files a tool call references (Playwright screenshots and similar) into the timeline, restricted to the session/worktree directory, the temp directory, the user cache and `$SENTINEL_HOME`, with a size cap and signature checks. |
+| `tool_images.rs` | Reads image files a tool call references (Playwright screenshots and similar) into the timeline, restricted to the session/worktree directory, the temp directory, the user cache and `$LEASH_HOME`, with a size cap and signature checks. |
 | `rooms.rs` | `RoomManager`: bots, rooms, members, `@mention` routing, catch-up prompts and handoff pauses between bots. Built on top of `AgentRuntime`. |
 | `pty.rs` | `EmbeddedGhosttyBackend`: PTY plus headless `ghostty-vt` terminal emulator. |
 | `mux.rs` | Multiplexer providers (`RexPowerUp`, `HerdrPowerUp`, `HcPowerUp`, `TmuxPowerUp`) and `MultiplexerRegistry`. |
 | `push.rs` | `WebPushService`: VAPID keys, subscriptions, forwarding every `Notification` event and `ApprovalRequested` as Web Push. |
-| `notify.rs` | `emit_notification` broadcasts `DaemonEvent::Notification` with its in-app `link` (`session_route`, `room_route`). `spawn_os_forwarder` turns those events into OS notifications through an `OsNotifier` (`SystemNotifier`: `mac-notification-sys` as the app's bundle id with `osascript` as fallback, `notify-send` on Linux), reading `notifications` per event and skipping while `FocusTracker` has a focused UI. A clicked macOS notification runs `open sentinel://{link}`. Because Notification Center reports clicks on the main run loop, `main.rs` runs tokio on another thread on macOS and pumps that loop (`pump_main_run_loop`) on the main thread. |
+| `notify.rs` | `emit_notification` broadcasts `DaemonEvent::Notification` with its in-app `link` (`session_route`, `room_route`). `spawn_os_forwarder` turns those events into OS notifications through an `OsNotifier` (`SystemNotifier`: `mac-notification-sys` as the app's bundle id with `osascript` as fallback, `notify-send` on Linux), reading `notifications` per event and skipping while `FocusTracker` has a focused UI. A clicked macOS notification runs `open leash://{link}`. Because Notification Center reports clicks on the main run loop, `main.rs` runs tokio on another thread on macOS and pumps that loop (`pump_main_run_loop`) on the main thread. |
 | `remotes.rs` | `RemoteHostManager`: probes configured remote daemons and opens SSH tunnels to them. |
 | `diagnostics.rs` | Detects agent CLIs and ACP adapters, and can install an adapter. |
 | `catalog.rs` | `AgentCatalogs`: each agent's models, thinking levels and permission modes for the forms. Probes every installed ACP agent once a day through `CatalogProber` (a throwaway session), caches the result in `agent_catalogs`, and falls back to the latest session's options. |
@@ -115,24 +115,24 @@ The process that runs everything. `main.rs` parses flags, opens the store and co
 | `TerminalBackend` | Spawn, list, snapshot, subscribe to output, write input, resize and kill interactive terminals. | `EmbeddedGhosttyBackend` (`pty.rs`) |
 | `MultiplexerPowerUp` | Detect an external multiplexer, list its sessions, and produce the command that attaches to one (`attach_command`). `supports_embed_attach` says whether that command can run inside an embedded terminal. | `RexPowerUp`, `HerdrPowerUp`, `HcPowerUp`, `TmuxPowerUp` (`mux.rs`) |
 
-`sentinel-core` has one more trait, `EvaluatorProvider` (`evaluator.rs`), implemented by `ClaudeEvaluator`. Note that `SentinelEngine` currently builds a `ClaudeEvaluator` directly when it evaluates a PR (`engine.rs`, in `check_single_pr_locked`) instead of taking an injected provider, so the trait is not yet a working seam for the engine.
+`leash-core` has one more trait, `EvaluatorProvider` (`evaluator.rs`), implemented by `ClaudeEvaluator`. Note that `LeashEngine` currently builds a `ClaudeEvaluator` directly when it evaluates a PR (`engine.rs`, in `check_single_pr_locked`) instead of taking an injected provider, so the trait is not yet a working seam for the engine.
 
-### `crates/cli` (`sentinel`)
+### `crates/cli` (`leash`)
 
-A single `main.rs` using clap. It talks HTTP/1.1 over the Unix socket with a small hand-written client (`uds_request`). With `--host <url|remote-id>` it instead sends requests through `curl` to a remote daemon (`http_request`), using `--token`/`SENTINEL_TOKEN` as a Bearer token. `start`, `stop` and `restart` only work on the local daemon.
+A single `main.rs` using clap. It talks HTTP/1.1 over the Unix socket with a small hand-written client (`uds_request`). With `--host <url|remote-id>` it instead sends requests through `curl` to a remote daemon (`http_request`), using `--token`/`LEASH_TOKEN` as a Bearer token. `start`, `stop` and `restart` only work on the local daemon.
 
-Commands: `start`, `stop`, `restart`, `status`, `reload`, `watch`, `unwatch`, `list`, `check`, `comments`, `draft`, `tickets`, `routines`, `repos`, `agents`, `mux`, `remotes`, `diff`, `skill show|install`, `completion`, `hook`. The embedded agent skill is `skills/sentinel/SKILL.md`, included at compile time.
+Commands: `start`, `stop`, `restart`, `status`, `reload`, `watch`, `unwatch`, `list`, `check`, `comments`, `draft`, `tickets`, `routines`, `repos`, `agents`, `mux`, `remotes`, `diff`, `skill show|install`, `completion`, `hook`. The embedded agent skill is `skills/leash/SKILL.md`, included at compile time.
 
-### `crates/desktop` (`sentinel-desktop`)
+### `crates/desktop` (`leash-desktop`)
 
-A Tauri v2 shell. `lib.rs` finds or starts the daemon at launch (`ensure_daemon`), registers the deep-link, opener and clipboard-manager plugins, and exposes two commands to the webview. The deep-link plugin registers the `sentinel://` scheme (`plugins.deep-link` in `tauri.conf.json`, written into the bundle's `Info.plist`); on an opened link the shell raises the main window and the webview navigates (`onNavigate` below). The two commands:
+A Tauri v2 shell. `lib.rs` finds or starts the daemon at launch (`ensure_daemon`), registers the deep-link, opener and clipboard-manager plugins, and exposes two commands to the webview. The deep-link plugin registers the `leash://` scheme (`plugins.deep-link` in `tauri.conf.json`, written into the bundle's `Info.plist`); on an opened link the shell raises the main window and the webview navigates (`onNavigate` below). The two commands:
 
 - `daemon_connection` returns the daemon's URL and token. It reads `daemon-connection.json` again on every call, because a restarted daemon listens on a new port with a new token, and it never starts a daemon: one the user stopped stays stopped. When the socket doesn't answer, or the daemon runs without an HTTP listener, it returns an `error`.
 - `start_daemon` runs `ensure_daemon` off the main thread (it can wait up to 10 seconds) and returns the same shape.
 
 `crates/desktop/capabilities/default.json` grants the main window exactly these: `core:default`, `deep-link:default` (reading the link the app was launched with), `opener:allow-open-url` and `clipboard-manager:allow-write-text`. The window loads `apps/desktop-ui` (dev server at `127.0.0.1:5173`, or `apps/desktop-ui/dist` in a build). Before starting the daemon the shell reads `PATH` from the user's login shell, because apps opened from Finder get only launchd's minimal `PATH`. The CSP in `tauri.conf.json` allows loopback HTTP/WS and, for remote hosts, any `https:`/`wss:` origin.
 
-### `packages/ui-kit` (`@sentinel/ui-kit`)
+### `packages/ui-kit` (`@leash/ui-kit`)
 
 Every view, the daemon client and the shell, shared by both apps. SolidJS 2 (`@solidjs/web`), `@ui-sdk/solid`, Tailwind v4 and `@wterm/ghostty` for terminal rendering. Nothing in it checks which app it runs in; what differs is behind the `Platform` contract.
 
@@ -140,8 +140,8 @@ Every view, the daemon client and the shell, shared by both apps. SolidJS 2 (`@s
 | --- | --- |
 | `src/platform.ts` | The `Platform` interface and `PlatformProvider`/`usePlatform` (below). |
 | `src/daemon/` | The daemon client: `client.ts` (route-checked `request`/`wsUrl`, `DaemonError`, `DaemonUnreachableError`), `endpoints.ts` (`ENDPOINTS` and `createDaemonApi`, one method per route), `events.ts` (the `/ws` stream), `state.ts` + `reducer.ts` + `store.ts` (the mirrored daemon state), `context.tsx` (`DaemonProvider` and the `use…` hooks), `connection.ts` (local and remote hosts), `recovery.ts` + `backoff.ts` (reconnecting), `version.ts` (protocol check), and `generated/` (section 6). |
-| `src/app/` | The shell: `SentinelApp.tsx` (`SentinelProviders`, `SentinelShell`), `navigation.ts` and `deep-link.ts` (view and selection in the URL hash), `route-selection.ts` (per-view selected item in the URL), `screens.tsx` (connecting, daemon error and token screens), `indicators.tsx` (connection badge, offline and protocol banners, host switcher button, Start daemon), `chips.tsx`, toasts. |
-| `src/features/` | One folder per feature: `sessions`, `chat`, `approvals`, `new-session`, `diff`, `terminal`, `prs`, `tickets`, `routines`, `repos`, `rooms`, `bots`, `settings`, `remotes`, `palette`. `SentinelFeatures.tsx` provides the terminal drawer, bots manager and new-session overlay; `SentinelUi.tsx` puts every view in the shell and is what the apps render. |
+| `src/app/` | The shell: `LeashApp.tsx` (`LeashProviders`, `LeashShell`), `navigation.ts` and `deep-link.ts` (view and selection in the URL hash), `route-selection.ts` (per-view selected item in the URL), `screens.tsx` (connecting, daemon error and token screens), `indicators.tsx` (connection badge, offline and protocol banners, host switcher button, Start daemon), `chips.tsx`, toasts. |
+| `src/features/` | One folder per feature: `sessions`, `chat`, `approvals`, `new-session`, `diff`, `terminal`, `prs`, `tickets`, `routines`, `repos`, `rooms`, `bots`, `settings`, `remotes`, `palette`. `LeashFeatures.tsx` provides the terminal drawer, bots manager and new-session overlay; `LeashUi.tsx` puts every view in the shell and is what the apps render. |
 | `src/components/` | Primitives, overlays, bottom sheet, side drawer, split view, swipe-back view and tab pager; `PhosphorIcon` (the Phosphor Regular SVGs inlined from `@phosphor-icons/core`), `ListSkeleton` (placeholder rows until the first snapshot), `AgentIcon` (agent logos from `src/assets/agents/`) and `ModelEffortPicker` (model, effort and permission mode from the agent catalog). |
 | `src/hooks/` | Breakpoints (`useBreakpoint`; "wide" is Tailwind's `lg`, 64rem), media queries, `useHotkeys`, `useVisualViewport` (iOS keyboard). |
 | `src/lib/` | Formatting, markdown, mentions, timeline grouping, image resizing, swipe thresholds, device checks; `agent-catalog.ts` (choices from the catalog) and `agent-modes.ts` (the agent's permission modes and the Shift+Tab cycle). |
@@ -157,19 +157,19 @@ Layout follows the window width, not the app: at 1024 px and wider the shell is 
 | Member | Desktop (Tauri) | PWA |
 | --- | --- | --- |
 | `kind` | `"desktop"` | `"pwa"` |
-| `localDaemon()` | `invoke("daemon_connection")`; throws with its `error` | The daemon serving the page (`baseUrl: ""`) with the token from `localStorage` (`sentinel_pwa_token`) |
+| `localDaemon()` | `invoke("daemon_connection")`; throws with its `error` | The daemon serving the page (`baseUrl: ""`) with the token from `localStorage` (`leash_pwa_token`) |
 | `startDaemon()` | `invoke("start_daemon")` | absent |
 | `basePath` | `""` | the build's base path (`VITE_BASE_PATH`) |
 | `setToken()` | absent (the shell supplies the token) | stores or clears the token |
-| `onNavigate()` | `sentinel://` links from the deep-link plugin (`getCurrent` at start, `onOpenUrl` after), mapped to `#/…` by `appLinkToHash` | messages from `sw.js` when a push notification is tapped |
+| `onNavigate()` | `leash://` links from the deep-link plugin (`getCurrent` at start, `onOpenUrl` after), mapped to `#/…` by `appLinkToHash` | messages from `sw.js` when a push notification is tapped |
 | `openExternal`, `copyText` | opener and clipboard-manager plugins | `window.open`, `navigator.clipboard` |
 | `push` | absent | Web Push through the service worker (`apps/pwa-ui/src/lib/push.ts`) |
 
-`localDaemon()` is called again after every connection loss, so it must return the current address, not a cached one. Outside Tauri (`bun run dev` in a browser), `apps/desktop-ui/src/platform.ts` falls back to a browser platform: relative URLs proxied by Vite, the token from `?token=` or `localStorage` (`sentinel_token`), and a `setToken` so the token screen works.
+`localDaemon()` is called again after every connection loss, so it must return the current address, not a cached one. Outside Tauri (`bun run dev` in a browser), `apps/desktop-ui/src/platform.ts` falls back to a browser platform: relative URLs proxied by Vite, the token from `?token=` or `localStorage` (`leash_token`), and a `setToken` so the token screen works.
 
 ### `apps/desktop-ui` and `apps/pwa-ui`
 
-Each app is `src/main.tsx` (renders `<SentinelUi platform={platform} />`), `src/platform.ts` and `src/index.css`. The PWA adds `src/lib/push.ts` (service worker registration and the browser side of Web Push), `public/sw.js` and a manifest built in `vite.config.ts`; `VITE_BASE_PATH` sets its base path so it can be hosted under a sub-path behind a proxy. Features never go into an app.
+Each app is `src/main.tsx` (renders `<LeashUi platform={platform} />`), `src/platform.ts` and `src/index.css`. The PWA adds `src/lib/push.ts` (service worker registration and the browser side of Web Push), `public/sw.js` and a manifest built in `vite.config.ts`; `VITE_BASE_PATH` sets its base path so it can be hosted under a sub-path behind a proxy. Features never go into an app.
 
 **State flow in the UI.** `DaemonProvider` builds a store (`createDaemonStore`) over the connection. On start and on every (re)connect it fetches a snapshot (`refreshAll`: status, sessions, approvals, questions, terminals, PRs, tickets, routines, repos, rooms, bots) and reloads the session and room details that are open. Every `/ws` event goes through `reduceDaemonEvent`, a pure function that patches the state in place and returns effects the event can't express: refetch a list (`prs_changed` and friends, plus status), reload a room, or show a notification. Its `switch` is exhaustive over `DaemonEvent`, so a new Rust event fails `bun run typecheck` until the reducer handles it; at runtime an unknown event is ignored. A refresh replaces whole lists, so an event that arrives while one is in flight would be lost; the store keeps those events and re-applies the idempotent ones (session, approval, question, terminal and room upserts and removals) on top of the response. Streaming deltas aren't replayed, since a refresh doesn't replace timelines. Switching host bumps a generation counter so responses from the previous host are dropped.
 
@@ -185,10 +185,10 @@ All flows end in the in-process event bus: a `tokio::sync::broadcast` channel of
 
 ### 3.1 PR fix: watch, poll, evaluate, queue, ACP prompt
 
-1. **Watch.** `sentinel watch <pr>` (or the PWA/desktop UI) calls `POST /api/prs/watch`. `SentinelEngine::watch_prs` parses the PR reference, checks with `gh` that the PR is open, and stores it in `prs`. If no existing session id was given, it creates a session through `AgentRuntime::create_session`, because every watched PR hangs off an agent session. By default the PR's current comments are marked as seen so only new activity is acted on.
+1. **Watch.** `leash watch <pr>` (or the PWA/desktop UI) calls `POST /api/prs/watch`. `LeashEngine::watch_prs` parses the PR reference, checks with `gh` that the PR is open, and stores it in `prs`. If no existing session id was given, it creates a session through `AgentRuntime::create_session`, because every watched PR hangs off an agent session. By default the PR's current comments are marked as seen so only new activity is acted on.
 2. **Poll.** `spawn_background_loops` runs a PR loop every `pollIntervalSec` (minimum 30). `poll_all_prs` takes `poll_lock` and calls `check_single_pr_locked` for each watched PR. `POST /api/prs/check` and `/api/prs/refresh` run the same path on demand.
 3. **Fetch and filter.** `GhCli::fetch_activity` gets the PR view, comments, reviews, GraphQL review threads and check runs. `normalize_activity` turns them into `ActivityItem`s. Items already in `seen_items`, items from bots when configured, and resolved threads are dropped. For failing checks the engine also fetches the tail of the failed log. Closed or merged PRs are cleaned up here, and a linked Jira ticket may be transitioned.
-4. **Human comments are not sent to the agent.** Human review comments are tracked in `human_comments`. The agent leaves a draft reply with `sentinel draft` (`POST /api/pr-draft`), and the user decides what to post.
+4. **Human comments are not sent to the agent.** Human review comments are tracked in `human_comments`. The agent leaves a draft reply with `leash draft` (`POST /api/pr-draft`), and the user decides what to post.
 5. **Evaluate.** Merge conflicts skip the evaluator and are queued directly. For the other fresh items the engine runs `ClaudeEvaluator`, which spawns `claude -p` with the evaluation prompt and a budget cap, and parses a JSON `Verdict` (act or not, with a reason). Cost and count are added to `prs` and `sessions` (`eval_cost_usd`, `eval_count`).
 6. **Queue.** If the verdict says to act, `Store::add_pending` writes rows to `pending_items` for the PR's session. All fresh items are then marked seen.
 7. **Deliver.** `deliver_pending_locked` runs after each poll. For each session with pending items it skips paused sessions and sessions that are already running, starting or waiting for approval, and stops when `spawn.maxConcurrent` is reached. It groups items by PR, renders `fixPromptTemplate` (`render_fix_prompt`) and calls `AgentRuntime::send_prompt`. On success it clears the pending rows and sets the PR status to `fix_running`. On failure it unmarks the items as seen so the next poll retries, and sets `spawn_failed`.
@@ -201,7 +201,7 @@ Jira follows the same pattern (`poll_jira` creates a session for a picked ticket
 
 1. The UI opens `GET /ws` once (with the token) and keeps it open. After a drop it reconnects (for the local daemon through recovery, section 2) and refetches; returning to the foreground does the same.
 2. The user sends a message: `POST /api/sessions/{id}/prompt` with `{text, images, files}`. The route allows bodies up to 25 MB. `validate_prompt_images` and `validate_prompt_files` check them (images up to 15 MiB each; UTF-8 text files up to 256 KiB each and 1 MiB total), and `AgentRuntime::send_prompt` queues the prompt with `PromptSource::User`. The engine and the room manager call the same method with their own source (`PrHandoff`, `PrFix`, `Ticket`, `Routine`, `Room`), which the queued prompt and its `UserMessage` keep so the UI can show who sent it. The response is `{ok, queued, queue_id, queued_prompts}`. If a turn is already running the prompt waits in the queue and `QueueUpdated` and `SessionUpdated` are emitted.
-3. `AcpRuntimeManager::ensure_worker` starts a worker task for the session if there is none. The worker (`run_acp_session`) gets a connection from `AcpProcessPool::get_or_spawn`. The pool keeps one child process per `(AgentKind, command)` and routes ACP session ids to the right Sentinel session, so several sessions, including bots in a room, share one process. When the agent supports `session/load`, a session is resumed from its stored `native_session_id` after a daemon restart.
+3. `AcpRuntimeManager::ensure_worker` starts a worker task for the session if there is none. The worker (`run_acp_session`) gets a connection from `AcpProcessPool::get_or_spawn`. The pool keeps one child process per `(AgentKind, command)` and routes ACP session ids to the right Leash session, so several sessions, including bots in a room, share one process. When the agent supports `session/load`, a session is resumed from its stored `native_session_id` after a daemon restart.
 4. The worker sends `session/prompt` to the agent over the child's stdio.
 5. The agent streams `session/update` notifications. `handle_session_update` converts them into `TimelineItem`s (user and agent messages, thoughts, tool calls, plans) and emits `MessageDelta` for text chunks and `TimelineItem` for finished items. The timeline is persisted in `acp_events`. Token usage and ACP config options (model, mode, effort) update the session summary (`usage_json`, `config_options_json`) and emit `SessionUpdated`.
 6. When the turn ends the worker sets the status back to idle, drains the next queued prompt, and emits `SessionUpdated` plus a `Notification` (`turnFinished`). OpenCode's adapter doesn't report a title, so the worker also fills a default title from ACP `session/list` (again shortly after the turn, for the generated title), while an agent or explicit title is left alone.
@@ -209,20 +209,20 @@ Jira follows the same pattern (`poll_jira` creates a session for a picked ticket
 
 ### 3.3 Approval request
 
-1. During a turn the agent sends an ACP `session/request_permission` request; its own permission mode (an ACP config option) decides when. Sentinel never answers one itself.
+1. During a turn the agent sends an ACP `session/request_permission` request; its own permission mode (an ACP config option) decides when. Leash never answers one itself.
 2. The daemon stores a `PendingApproval` in the session state with a oneshot responder, appends a `PermissionRequest` timeline item, saves the approval to the `approvals` table, sets the status to `WaitingApproval`, and emits `TimelineItem`, `ApprovalRequested` and `SessionUpdated`. The ACP request stays open and the agent waits.
 3. `emit_notification` broadcasts `Notification { event: "approvalNeeded" }`. `WebPushService` forwards it as a Web Push message, and the OS forwarder in `notify.rs` sends an OS notification if `notifications` allows it and no UI window is focused.
 4. The user picks one of the agent's options, or Deny: `POST /api/sessions/{id}/approvals/{request_id}` with an option id (or `null` to cancel). The UI only offers option ids the agent sent, since any other id reaches the agent as a cancellation while the timeline records it as chosen; it adds a Deny (`null`) only when the agent offered no reject option. `AgentRuntime::resolve_approval` marks the timeline item, updates `approvals`, sends the choice through the oneshot responder to the waiting ACP handler, and emits `ApprovalResolved` and `SessionUpdated`. `GET /api/approvals` lists everything pending across sessions.
 
 ### 3.4 Question (form elicitation)
 
-1. Sentinel initializes each ACP agent with the `elicitation.form` client capability. When an agent needs an answer it sends `elicitation/create` with a flat JSON Schema (`session_id`, optional `tool_call_id`, message and object properties).
+1. Leash initializes each ACP agent with the `elicitation.form` client capability. When an agent needs an answer it sends `elicitation/create` with a flat JSON Schema (`session_id`, optional `tool_call_id`, message and object properties).
 2. The daemon stores a `PendingElicitation` in the session state with a oneshot responder, appends an `ElicitationRequest` timeline item, and emits `TimelineItem`, `ElicitationRequested` and `SessionUpdated`. It is not persisted as a separate table: an unanswered question can only be answered by the live ACP request, so `load_acp_timeline` marks leftovers `cancel`.
 3. `emit_notification` broadcasts `Notification { event: "elicitationNeeded" }`, and the apps replace the chat composer with the question wizard (one question per step, Previous/Next, Submit on the last step, Dismiss always) and list the same question in the Approvals view.
 4. `POST /api/sessions/{id}/elicitations/{request_id}` with `{"action":"accept","content":{...}}`, `decline` or `cancel` resolves it. `AgentRuntime::resolve_elicitation` marks the timeline item, stores the accepted content on it (`resolved_content`, so the timeline can show the Q&A later), sends the action through the oneshot responder, and emits `ElicitationResolved` (with the content) and `SessionUpdated`. Answers to fields marked `_meta.codex.isSecret` are masked before they are stored or broadcast. Only form mode is advertised; URL-mode requests are declined.
 5. The task waiting on the responder also watches the request's `RequestCancellation` and the question's deadline (`expires_at_ms`, from `_meta.codex.autoResolutionMs`). If the agent sends `$/cancel_request` or the deadline passes, `withdraw_elicitation` removes the question, marks the timeline item `cancel`, and emits `ElicitationResolved` and `SessionUpdated`.
 
-OpenCode (`question`), Claude Code (`AskUserQuestion`), Codex (`request_user_input`) and Antigravity (`ask_question`) reach Sentinel through their ACP adapters as the same `elicitation/create`, so no agent-specific path exists in the daemon. The schema differences (companion free-text keys such as `_custom`, `_other` and `_note`, Codex's "None of the above" option, secrets) are handled in `packages/ui-kit/src/lib/elicitations.ts`.
+OpenCode (`question`), Claude Code (`AskUserQuestion`), Codex (`request_user_input`) and Antigravity (`ask_question`) reach Leash through their ACP adapters as the same `elicitation/create`, so no agent-specific path exists in the daemon. The schema differences (companion free-text keys such as `_custom`, `_other` and `_note`, Codex's "None of the above" option, secrets) are handled in `packages/ui-kit/src/lib/elicitations.ts`.
 
 ### 3.5 Todos (agent task lists)
 
@@ -247,12 +247,12 @@ The same axum router (`build_router`) is served on two listeners.
 
 | | Unix socket | Loopback TCP |
 | --- | --- | --- |
-| Address | `$SENTINEL_HOME/sentinel.sock`, mode 0600 | `--listen 127.0.0.1:<port>`; the CLI and desktop use port 0 and the daemon publishes the real address in `daemon-connection.json` |
+| Address | `$LEASH_HOME/leash.sock`, mode 0600 | `--listen 127.0.0.1:<port>`; the CLI and desktop use port 0 and the daemon publishes the real address in `daemon-connection.json` |
 | Used by | the CLI | desktop webview, PWA (through a reverse proxy), browser dev |
 | Access control | file permissions | token |
 | Non-loopback bind | not applicable | refused at start-up |
 
-`--listen` is optional. When the daemon generates a token, it is written to `daemon-connection.json`. `--token` (or `SENTINEL_DAEMON_TOKEN`) sets one explicitly, and `--no-auth` disables the check.
+`--listen` is optional. When the daemon generates a token, it is written to `daemon-connection.json`. `--token` (or `LEASH_DAEMON_TOKEN`) sets one explicitly, and `--no-auth` disables the check.
 
 **Token check.** `check_auth` in `server.rs` accepts the token either as `Authorization: Bearer <token>` or as `?token=<token>` in the query string. Every handler calls it first. The query form exists because browsers cannot set headers on a WebSocket handshake; the PWA stores the token from its first `?token=` URL and then removes it from the address bar.
 
@@ -260,13 +260,13 @@ The same axum router (`build_router`) is served on two listeners.
 
 **CORS.** `build_router` adds a permissive `CorsLayer` (any origin, any method, any header). This is what lets the Tauri webview (origin `tauri://localhost` or the Vite dev server) call the daemon on `127.0.0.1:<port>` directly. Security rests on the token, loopback-only binding and the reverse proxy in front of any remote access, not on CORS.
 
-**Remote hosts.** `config.json` can list other Sentinel daemons (`remotes`) reachable over HTTP(S) or through an SSH loopback tunnel. `RemoteHostManager` probes `/api/status`, opens `ssh -N -L` tunnels on request and closes them on disconnect and shutdown. The UIs and `sentinel --host` can then target them. The token for a remote host comes from `token` or the environment variable named in `tokenEnv`.
+**Remote hosts.** `config.json` can list other Leash daemons (`remotes`) reachable over HTTP(S) or through an SSH loopback tunnel. `RemoteHostManager` probes `/api/status`, opens `ssh -N -L` tunnels on request and closes them on disconnect and shutdown. The UIs and `leash --host` can then target them. The token for a remote host comes from `token` or the environment variable named in `tokenEnv`.
 
 ## 5. Persistence
 
-### 5.1 SQLite (`$SENTINEL_HOME/sentinel.db`)
+### 5.1 SQLite (`$LEASH_HOME/leash.db`)
 
-`Store::open` enables WAL, foreign keys and a 3 s busy timeout, then applies every migration in `MIGRATIONS` (`crates/core/src/db.rs`) that is newer than `meta.schema_version`, each in its own transaction. To change the schema, append a new entry to `MIGRATIONS`; never edit an existing one. `store.schema_version()` returns the last applied number. Migrations 1 to 10 are the schema of the earlier TypeScript implementation, so an existing `sentinel.db` opens unchanged.
+`Store::open` enables WAL, foreign keys and a 3 s busy timeout, then applies every migration in `MIGRATIONS` (`crates/core/src/db.rs`) that is newer than `meta.schema_version`, each in its own transaction. To change the schema, append a new entry to `MIGRATIONS`; never edit an existing one. `store.schema_version()` returns the last applied number. Migrations 1 to 10 are the schema of the earlier TypeScript implementation, so an existing `leash.db` opens unchanged.
 
 | # | Change |
 | --- | --- |
@@ -292,27 +292,27 @@ The same axum router (`build_router`) is served on two listeners.
 
 Sessions created by a PR watch, a ticket or a routine are pruned when their owner row goes away; sessions with `manual = 1` survive.
 
-### 5.2 Config (`$SENTINEL_HOME/config.json`)
+### 5.2 Config (`$LEASH_HOME/config.json`)
 
-- **Load.** At start-up `load_or_create_config` writes a default file if none exists, otherwise parses it with `serde_json` (missing keys get defaults) and calls `SentinelConfig::validate`. Keys are camelCase. If the file is invalid the daemon still starts with defaults, keeps the error text, and reports it in `/api/status` so UIs can show it.
+- **Load.** At start-up `load_or_create_config` writes a default file if none exists, otherwise parses it with `serde_json` (missing keys get defaults) and calls `LeashConfig::validate`. Keys are camelCase. If the file is invalid the daemon still starts with defaults, keeps the error text, and reports it in `/api/status` so UIs can show it.
 - **Validate.** `validate` checks `pollIntervalSec >= 30`, `routines.tickSec` between 10 and 300, non-empty `routines.bunCommand`, and the allowed values of `routines.session` and `routines.overlap`.
 - **Save.** `PUT /api/config` validates, then `save_config` writes `config.json.tmp` and renames it over `config.json`, so a crash never leaves a half-written file. The engine's in-memory copy is replaced.
-- **Reload.** `sentinel reload` / `POST /api/reload` re-reads the file after a manual edit. Polling loops read the config on every iteration, so interval changes apply on the next cycle.
+- **Reload.** `leash reload` / `POST /api/reload` re-reads the file after a manual edit. Polling loops read the config on every iteration, so interval changes apply on the next cycle.
 
 ## 6. Protocol types
 
-Wire types live in `crates/protocol/src/lib.rs` and are the single source of truth. The daemon and CLI import them. Conventions: structs and enums serialise with snake_case field and variant names (`#[serde(rename_all = "snake_case")]`; structs without an attribute use their Rust field names, which are already snake_case), `DaemonEvent` and the terminal messages use `#[serde(tag = "type")]`. `SentinelConfig` in `crates/core/src/config.rs` is the exception and is camelCase.
+Wire types live in `crates/protocol/src/lib.rs` and are the single source of truth. The daemon and CLI import them. Conventions: structs and enums serialise with snake_case field and variant names (`#[serde(rename_all = "snake_case")]`; structs without an attribute use their Rust field names, which are already snake_case), `DaemonEvent` and the terminal messages use `#[serde(tag = "type")]`. `LeashConfig` in `crates/core/src/config.rs` is the exception and is camelCase.
 
 The UI's TypeScript types are generated from these, never written by hand:
 
-- **Protocol types.** `crates/core/tests/bindings.rs` exports every type in its `types!` list (the protocol types plus `SentinelConfig` and its sub-structs) with [ts-rs](https://github.com/Aleph-Alpha/ts-rs) into `packages/ui-kit/src/daemon/generated/protocol/`, one file per type plus an `index.ts` that also exports `PROTOCOL_VERSION`. The test fails when the checked-in files differ from what the Rust types produce, so drift shows up in `cargo test`. ts-rs writes `#[serde(default)]` fields as required; `endpoints.ts` relaxes them for request bodies (`WithDefaults`).
+- **Protocol types.** `crates/core/tests/bindings.rs` exports every type in its `types!` list (the protocol types plus `LeashConfig` and its sub-structs) with [ts-rs](https://github.com/Aleph-Alpha/ts-rs) into `packages/ui-kit/src/daemon/generated/protocol/`, one file per type plus an `index.ts` that also exports `PROTOCOL_VERSION`. The test fails when the checked-in files differ from what the Rust types produce, so drift shows up in `cargo test`. ts-rs writes `#[serde(default)]` fields as required; `endpoints.ts` relaxes them for request bodies (`WithDefaults`).
 - **Route table.** `crates/daemon/tests/routes.rs` parses the `.route(...)` calls in `server.rs` and writes `packages/ui-kit/src/daemon/generated/routes.ts` (`DAEMON_ROUTES`), failing when it is stale. The ui-kit client's `request(method, path)` only type-checks for a `(method, path)` pair in that table, and `test/daemon-endpoints.test.ts` checks that every JSON route has exactly one `createDaemonApi` method and every method targets a served route (the WebSockets and the static PWA files are listed in `NON_JSON_ROUTES`).
 
 Regenerate both after changing a type or a route:
 
 ```bash
-UPDATE_BINDINGS=1 cargo test -p sentinel-core --test bindings
-UPDATE_BINDINGS=1 cargo test -p sentinel-daemon --test routes
+UPDATE_BINDINGS=1 cargo test -p leash-core --test bindings
+UPDATE_BINDINGS=1 cargo test -p leash-daemon --test routes
 ```
 
 **Protocol version.** `PROTOCOL_VERSION` in `crates/protocol/src/lib.rs` is reported as `DaemonStatus.protocol_version`. Bump it on any change a client built against the previous version could break on: a removed or renamed field, endpoint or event, or a changed meaning. Adding an optional field or a new endpoint doesn't need a bump. The UI shows a banner when the daemon's version differs from the one it was generated from (section 2).
@@ -320,11 +320,11 @@ UPDATE_BINDINGS=1 cargo test -p sentinel-daemon --test routes
 To add a field or an endpoint end to end:
 
 1. **Rust type.** Add the field to the struct in `crates/protocol/src/lib.rs`. Use `#[serde(default)]` (and `Option` where it makes sense) so older stored JSON and older clients keep working. A new type derives `TS` and goes in the `types!` list in `crates/core/tests/bindings.rs`.
-2. **Storage or config.** If it is stored, append a migration to `MIGRATIONS` in `crates/core/src/db.rs`, update the query and row mapper in `Store`, and extend the migration test at the bottom of `db.rs`. If it is config, add it to `SentinelConfig` (with a default and, if needed, a `validate` rule) and to the field list in `packages/ui-kit/src/features/settings/fields.ts`.
+2. **Storage or config.** If it is stored, append a migration to `MIGRATIONS` in `crates/core/src/db.rs`, update the query and row mapper in `Store`, and extend the migration test at the bottom of `db.rs`. If it is config, add it to `LeashConfig` (with a default and, if needed, a `validate` rule) and to the field list in `packages/ui-kit/src/features/settings/fields.ts`.
 3. **Daemon.** Fill the field in the daemon (`engine.rs`, `acp.rs`, `rooms.rs`, ...). For a new endpoint, add the route in `build_router` and the handler in `server.rs`, with `check_auth` first. A new `DaemonEvent` variant also needs a case in `packages/ui-kit/src/daemon/reducer.ts` (typecheck fails until it has one), and, if applying it twice gives the same result, an entry in `REPLAYABLE`.
 4. **Regenerate** the protocol and the route table (above).
 5. **Endpoint method.** For a new route, add an entry to `ENDPOINTS` and a method to `createDaemonApi` in `packages/ui-kit/src/daemon/endpoints.ts`. Ad-hoc JSON bodies the handler builds without a protocol type get a small type next to the others there, with a comment naming the handler.
-6. **CLI.** If a CLI command should show it, update `crates/cli/src/main.rs`, and `skills/sentinel/SKILL.md` if agents are affected.
+6. **CLI.** If a CLI command should show it, update `crates/cli/src/main.rs`, and `skills/leash/SKILL.md` if agents are affected.
 7. **UI.** Use it in the feature under `packages/ui-kit/src/features/`, with a test in `packages/ui-kit/test/`, then run the checks in section 7.
 8. **Docs.** Update `docs/features.md` (and the config table if it is a setting).
 
@@ -335,7 +335,7 @@ The toolchain is pinned in `mise.toml` (`mise install`). Use `mise exec -- <cmd>
 **Rust crates** (protocol, core, daemon, cli), from the repository root:
 
 ```bash
-cargo build                         # target/debug/sentinel-daemon, target/debug/sentinel
+cargo build                         # target/debug/leash-daemon, target/debug/leash
 cargo build --release
 cargo test
 cargo clippy --all-targets
@@ -347,8 +347,8 @@ The daemon's embedded terminal uses `ghostty-vt`, whose build script downloads a
 Run a throwaway daemon that does not touch your real data:
 
 ```bash
-SENTINEL_HOME=$TMPDIR/sentinel-dev cargo run --bin sentinel-daemon -- --listen 127.0.0.1:47821 --token dev-secret
-SENTINEL_HOME=$TMPDIR/sentinel-dev ./target/debug/sentinel status
+LEASH_HOME=$TMPDIR/leash-dev cargo run --bin leash-daemon -- --listen 127.0.0.1:47821 --token dev-secret
+LEASH_HOME=$TMPDIR/leash-dev ./target/debug/leash status
 ```
 
 `--no-pollers` turns off the background PR, Jira and routine loops. `--static-dir apps/pwa-ui/dist` serves a built PWA from the same listener.
@@ -371,14 +371,14 @@ Desktop UI (`apps/desktop-ui`) and PWA (`apps/pwa-ui`):
 
 ```bash
 cd apps/desktop-ui
-bun run dev          # Vite on 127.0.0.1:5173, proxies /api and /ws to SENTINEL_DAEMON_URL (default http://127.0.0.1:47821)
+bun run dev          # Vite on 127.0.0.1:5173, proxies /api and /ws to LEASH_DAEMON_URL (default http://127.0.0.1:47821)
 bun run typecheck
 bun run build        # apps/desktop-ui/dist
 
 cd apps/pwa-ui
 bun run dev                                    # Vite on 127.0.0.1:5174, proxies like the desktop UI
 bun run typecheck
-VITE_BASE_PATH=/apps/sentinel/ bun run build   # apps/pwa-ui/dist; base path defaults to /
+VITE_BASE_PATH=/apps/leash/ bun run build   # apps/pwa-ui/dist; base path defaults to /
 ```
 
 Open a dev server with `?token=<token>` when the daemon requires one. The apps have no tests of their own; their features live in ui-kit.
@@ -387,10 +387,10 @@ Open a dev server with `?token=<token>` when the daemon requires one. The apps h
 
 ```bash
 cd crates/desktop
-cargo tauri dev      # builds sentinel-daemon, runs `bun run dev` in apps/desktop-ui, builds and opens the shell
-cargo tauri build    # builds sentinel-daemon --release and apps/desktop-ui/dist, then bundles the app
+cargo tauri dev      # builds leash-daemon, runs `bun run dev` in apps/desktop-ui, builds and opens the shell
+cargo tauri build    # builds leash-daemon --release and apps/desktop-ui/dist, then bundles the app
 ```
 
-The shell looks for `sentinel-daemon` next to its own binary first, then on `PATH`. In `cargo tauri dev` both land in `target/debug/`. `cargo tauri build` copies `target/release/sentinel-daemon` into the bundle's `Contents/MacOS` (`bundle.macOS.files` in `tauri.conf.json`); Linux bundles don't carry the daemon yet, so install it on `PATH`. Set `SENTINEL_HOME` to a scratch directory to keep a dev app away from your real data.
+The shell looks for `leash-daemon` next to its own binary first, then on `PATH`. In `cargo tauri dev` both land in `target/debug/`. `cargo tauri build` copies `target/release/leash-daemon` into the bundle's `Contents/MacOS` (`bundle.macOS.files` in `tauri.conf.json`); Linux bundles don't carry the daemon yet, so install it on `PATH`. Set `LEASH_HOME` to a scratch directory to keep a dev app away from your real data.
 
-`crates/desktop` is a workspace member but not a default member, so plain `cargo build` and `cargo test` skip Tauri; `cargo build -p sentinel-desktop` builds it.
+`crates/desktop` is a workspace member but not a default member, so plain `cargo build` and `cargo test` skip Tauri; `cargo build -p leash-desktop` builds it.
