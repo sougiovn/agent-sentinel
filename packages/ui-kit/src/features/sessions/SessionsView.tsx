@@ -6,6 +6,7 @@ import { UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon } from "../../daemon/context";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { clearComposerDraft, composerDraftKey } from "../../lib/composer-drafts";
 import { SessionChat } from "../chat/SessionChat";
 import { useFeatures, useNewSession } from "../context";
 import { firstSessionId, groupSessions, linksBySession } from "./grouping";
@@ -44,6 +45,11 @@ export function SessionsView() {
 
   onCleanup(
     daemon.onEvent((ev) => {
+      if (ev.type === "session_removed") {
+        clearComposerDraft(composerDraftKey(daemon.activeHost(), "session", ev.session_id));
+      } else if (ev.type === "room_removed") {
+        clearComposerDraft(composerDraftKey(daemon.activeHost(), "room", ev.room_id));
+      }
       const sel = nav.selection();
       if (!sel) return;
       const removed =

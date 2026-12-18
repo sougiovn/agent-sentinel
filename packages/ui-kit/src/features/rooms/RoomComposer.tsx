@@ -1,13 +1,15 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { PromptFileChip } from "../../components/PromptFileChips";
 import { useDaemon } from "../../daemon/context";
 import type { RoomMessage, RoomSummary } from "../../daemon/generated/protocol";
 import { upsertRoom } from "../../daemon/state";
+import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useComposerAttachments } from "../../hooks/useComposerAttachments";
 import { useHotkeys } from "../../hooks/useHotkeys";
 import { ATTACH_ACCEPT } from "../../lib/attachments";
+import { composerDraftKey, readDraftText, writeDraftText } from "../../lib/composer-drafts";
 import { applyMentionAutocomplete, botColorStyle, ensureMentionPrefix, findActiveMentionToken } from "../../lib/mentions";
 import { mentionSuggestions, roomTargetHandles } from "./mentions";
 import { senderLabel } from "./RoomMessageBubble";
@@ -31,8 +33,10 @@ export function RoomComposer(props: {
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
-  const attachments = useComposerAttachments();
-  const [text, setText] = createSignal("");
+  const bp = useBreakpoint();
+  const draftKey = createMemo(() => composerDraftKey(daemon.activeHost(), "room", props.room.id));
+  const attachments = useComposerAttachments(draftKey);
+  const [text, setTextSignal] = createSignal(untrack(() => readDraftText(draftKey())));
   const [cursor, setCursor] = createSignal(0);
   const [sending, setSending] = createSignal(false);
   const [stopping, setStopping] = createSignal(false);
@@ -40,6 +44,25 @@ export function RoomComposer(props: {
   const [focused, setFocused] = createSignal(false);
   let textareaEl: HTMLTextAreaElement | undefined;
   let fileInputEl: HTMLInputElement | undefined;
+
+  const setText = (next: string | ((prev: string) => string)) => {
+    const resolved = typeof next === "function" ? next(untrack(text)) : next;
+    setTextSignal(resolved);
+    writeDraftText(untrack(draftKey), resolved);
+  };
+
+  let hydratedKey = untrack(draftKey);
+  createEffect(draftKey, (key) => {
+    if (key === hydratedKey) return;
+    hydratedKey = key;
+    setTextSignal(readDraftText(key));
+    setCursor(0);
+    queueMicrotask(autoResize);
+  });
+
+  onSettled(() => {
+    if (untrack(text).length > 0) queueMicrotask(autoResize);
+  });
 
   const members = () => props.room.members;
   const token = createMemo(() => findActiveMentionToken(text(), cursor()));
@@ -234,7 +257,10 @@ export function RoomComposer(props: {
 
         <div
           data-room-surface=""
-          class="overflow-hidden rounded-[28px] border border-border bg-card/95 shadow-2xl backdrop-blur-sm transition-colors focus-within:border-ring/60"
+          class={[
+            "overflow-hidden border border-border bg-card shadow-2xl transition-colors focus-within:border-ring/60",
+            bp.isWide() ? "rounded-[10px]" : "rounded-[28px]",
+          ].join(" ")}
         >
           <input
             ref={fileInputEl}

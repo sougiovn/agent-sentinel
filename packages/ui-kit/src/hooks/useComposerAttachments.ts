@@ -1,4 +1,4 @@
-import { createSignal } from "solid-js";
+import { createEffect, createSignal, untrack, type Accessor } from "solid-js";
 import { useToasts } from "../app/toasts";
 import type { PromptFile } from "../daemon/generated/protocol";
 import {
@@ -10,6 +10,7 @@ import {
   preparePromptFile,
   type PreparedPromptFile,
 } from "../lib/attachments";
+import { readDraftAttachments, writeDraftAttachments } from "../lib/composer-drafts";
 import { prepareImageForPrompt, type PreparedPromptImage } from "../lib/image";
 
 function message(err: unknown): string {
@@ -17,11 +18,44 @@ function message(err: unknown): string {
 }
 
 /** The attachment state shared by the session and room composers. */
-export function useComposerAttachments() {
+export function useComposerAttachments(draftKey?: Accessor<string>) {
   const toasts = useToasts();
-  const [images, setImages] = createSignal<PreparedPromptImage[]>([]);
-  const [files, setFiles] = createSignal<PreparedPromptFile[]>([]);
+  const initial = draftKey ? untrack(() => readDraftAttachments(draftKey())) : { images: [], files: [] };
+  const [images, setImagesSignal] = createSignal<PreparedPromptImage[]>(initial.images);
+  const [files, setFilesSignal] = createSignal<PreparedPromptFile[]>(initial.files);
   const [attaching, setAttaching] = createSignal(false);
+
+  const persist = (nextImages: PreparedPromptImage[], nextFiles: PreparedPromptFile[]) => {
+    if (!draftKey) return;
+    writeDraftAttachments(untrack(draftKey), { images: nextImages, files: nextFiles });
+  };
+
+  if (draftKey) {
+    let hydratedKey = untrack(draftKey);
+    createEffect(draftKey, (key) => {
+      if (key === hydratedKey) return;
+      hydratedKey = key;
+      const saved = readDraftAttachments(key);
+      setImagesSignal(saved.images);
+      setFilesSignal(saved.files);
+    });
+  }
+
+  const setImages = (
+    next: PreparedPromptImage[] | ((prev: PreparedPromptImage[]) => PreparedPromptImage[]),
+  ) => {
+    const resolved = typeof next === "function" ? next(untrack(images)) : next;
+    setImagesSignal(resolved);
+    persist(resolved, untrack(files));
+  };
+
+  const setFiles = (
+    next: PreparedPromptFile[] | ((prev: PreparedPromptFile[]) => PreparedPromptFile[]),
+  ) => {
+    const resolved = typeof next === "function" ? next(untrack(files)) : next;
+    setFilesSignal(resolved);
+    persist(untrack(images), resolved);
+  };
 
   async function addImageFiles(selected: File[]) {
     if (selected.length === 0) return;
@@ -92,8 +126,9 @@ export function useComposerAttachments() {
   }
 
   function clear() {
-    setImages([]);
-    setFiles([]);
+    setImagesSignal([]);
+    setFilesSignal([]);
+    persist([], []);
   }
 
   return {

@@ -7,6 +7,7 @@ import { isNotFound } from "../../daemon/client";
 import { useDaemon } from "../../daemon/context";
 import type { RoomSummary, SessionSummary } from "../../daemon/generated/protocol";
 import { removeRoom, removeSession } from "../../daemon/state";
+import { clearComposerDraft, composerDraftKey } from "../../lib/composer-drafts";
 import { agentShortName, folderName } from "../../lib/format";
 
 function message(err: unknown): string {
@@ -30,10 +31,11 @@ export function useDeleteSession() {
     } catch (err) {
       // Already gone on the daemon, so no removal event will come.
       if (!isNotFound(err)) throw err;
-      daemon.update((d) => removeSession(d, session.id));
     }
+    daemon.update((d) => removeSession(d, session.id));
+    clearComposerDraft(composerDraftKey(daemon.activeHost(), "session", session.id));
     const sel = nav.selection();
-    if (sel?.kind === "session" && sel.id === session.id) nav.back();
+    if (sel?.kind === "session" && sel.id === session.id) nav.select(null, { replace: true });
   };
 }
 
@@ -45,10 +47,11 @@ export function useDeleteRoom() {
       await daemon.api.deleteRoom(room.id);
     } catch (err) {
       if (!isNotFound(err)) throw err;
-      daemon.update((d) => removeRoom(d, room.id));
     }
+    daemon.update((d) => removeRoom(d, room.id));
+    clearComposerDraft(composerDraftKey(daemon.activeHost(), "room", room.id));
     const sel = nav.selection();
-    if (sel?.kind === "room" && sel.id === room.id) nav.back();
+    if (sel?.kind === "room" && sel.id === room.id) nav.select(null, { replace: true });
   };
 }
 

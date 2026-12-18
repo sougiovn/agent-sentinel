@@ -223,6 +223,12 @@ html[data-keyboard-open="true"] .safe-bottom {
   padding-bottom: calc(0.5rem + env(safe-area-inset-bottom, 0px));
 }
 
+@media (min-width: 1024px) {
+  .safe-bottom-composer {
+    padding-bottom: 1.5rem;
+  }
+}
+
 html[data-keyboard-open="true"] .safe-bottom-composer {
   padding-bottom: 0.5rem;
 }

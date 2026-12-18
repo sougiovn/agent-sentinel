@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { PromptFileChip } from "../../components/PromptFileChips";
@@ -6,9 +6,11 @@ import { LeashIcon } from "../../components/LeashIcon";
 import { useDaemon } from "../../daemon/context";
 import type { AgentCommandInfo, QueuedPrompt, SessionSummary } from "../../daemon/generated/protocol";
 import { upsertSession } from "../../daemon/state";
+import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useComposerAttachments } from "../../hooks/useComposerAttachments";
 import { useHotkeys } from "../../hooks/useHotkeys";
 import { ATTACH_ACCEPT, MAX_PENDING_FILES, MAX_PENDING_IMAGES } from "../../lib/attachments";
+import { composerDraftKey, readDraftText, writeDraftText } from "../../lib/composer-drafts";
 import { promptImageDataUrl } from "../../lib/image";
 import { applySlashCommand, filterSlashCommands, findSlashCommandToken } from "../../lib/slash-commands";
 import { leashPromptLabel } from "../../lib/timeline";
@@ -36,14 +38,17 @@ export function Composer(props: {
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
-  const attachments = useComposerAttachments();
-  const [text, setText] = createSignal("");
+  const bp = useBreakpoint();
+  const sessionId = () => props.session.id;
+  const draftKey = createMemo(() => composerDraftKey(daemon.activeHost(), "session", sessionId()));
+  const attachments = useComposerAttachments(draftKey);
+  const [text, setTextSignal] = createSignal(untrack(() => readDraftText(draftKey())));
   const [sending, setSending] = createSignal(false);
   const [cancelling, setCancelling] = createSignal(false);
   const [queueBusy, setQueueBusy] = createSignal(false);
   const [textareaFocused, setTextareaFocused] = createSignal(false);
   const [selectOpen, setSelectOpen] = createSignal(false);
-  const [cursor, setCursor] = createSignal(0);
+  const [cursor, setCursor] = createSignal(-1);
   const [commandActive, setCommandActive] = createSignal(0);
   const [commandDismissed, setCommandDismissed] = createSignal(false);
   const [commandsLoading, setCommandsLoading] = createSignal(false);
@@ -52,14 +57,32 @@ export function Composer(props: {
   let textareaEl: HTMLTextAreaElement | undefined;
   let fileInputEl: HTMLInputElement | undefined;
 
-  const sessionId = () => props.session.id;
+  const setText = (next: string | ((prev: string) => string)) => {
+    const resolved = typeof next === "function" ? next(untrack(text)) : next;
+    setTextSignal(resolved);
+    writeDraftText(untrack(draftKey), resolved);
+  };
+
+  let hydratedKey = untrack(draftKey);
+  createEffect(draftKey, (key) => {
+    if (key === hydratedKey) return;
+    hydratedKey = key;
+    setTextSignal(readDraftText(key));
+    setCursor(-1);
+    setCommandDismissed(false);
+    queueMicrotask(autoResize);
+  });
+
+  onSettled(() => {
+    if (untrack(text).length > 0) queueMicrotask(autoResize);
+  });
   const turnActive = createMemo(() => ["running", "waiting_approval", "starting"].includes(props.session.status));
   const canStop = createMemo(() => props.session.status === "running" || props.session.status === "waiting_approval");
   const hasDraft = createMemo(
     () => text().trim().length > 0 || attachments.images().length > 0 || attachments.files().length > 0,
   );
-  // The one-line capsule stays collapsed until there is something to send or a select is open.
-  const expanded = createMemo(() => hasDraft() || selectOpen());
+  // Desktop always shows the controls row; narrow screens collapse to one line when empty.
+  const expanded = createMemo(() => bp.isWide() || hasDraft() || selectOpen());
   const commandToken = createMemo(() => findSlashCommandToken(text(), cursor()));
   const commandMatches = createMemo(() =>
     filterSlashCommands(props.session.available_commands ?? [], commandToken()?.query ?? ""),
@@ -183,7 +206,7 @@ export function Composer(props: {
     if ((!body && imgs.length === 0 && fs.length === 0) || sending() || attachments.attaching()) return;
     setSending(true);
     setText("");
-    setCursor(0);
+    setCursor(-1);
     setCommandDismissed(false);
     attachments.clear();
     if (textareaEl) {
@@ -277,7 +300,7 @@ export function Composer(props: {
           <Show when={props.queue.length > 0}>
             <div
               data-prompt-queue=""
-              class="scroll-touch max-h-40 overflow-y-auto rounded-2xl border border-accent-gold/40 bg-popover/95 p-2 shadow-lg"
+              class="scroll-touch max-h-40 overflow-y-auto rounded-2xl border border-accent-gold/40 bg-popover/95 p-2 shadow-lg lg:rounded-xl"
             >
               <div class="space-y-1.5">
                 <div class="flex items-center justify-between gap-2 px-0.5">
@@ -389,7 +412,10 @@ export function Composer(props: {
 
             <div
               data-composer-surface=""
-              class="overflow-hidden rounded-[28px] border border-border bg-card/95 shadow-2xl backdrop-blur-sm transition-colors focus-within:border-ring/60"
+              class={[
+                "overflow-hidden border border-border bg-card shadow-2xl transition-colors focus-within:border-ring/60",
+                bp.isWide() ? "rounded-[10px]" : "rounded-[28px]",
+              ].join(" ")}
             >
               <input
                 ref={fileInputEl}
@@ -447,9 +473,9 @@ export function Composer(props: {
 
               <div
                 class={[
-                  "grid min-w-0 items-center gap-1 px-2",
+                  "grid min-w-0 items-center gap-1 px-2 lg:px-2.5",
                   expanded()
-                    ? "grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_auto] pb-2"
+                    ? "grid-cols-[auto_minmax(0,1fr)_auto] grid-rows-[auto_auto] pb-2 lg:pb-2.5"
                     : "grid-cols-[auto_minmax(0,1fr)_auto] py-1",
                 ].join(" ")}
               >
@@ -504,7 +530,7 @@ export function Composer(props: {
                   class={[
                     "block max-h-36 min-w-0 w-full resize-none bg-transparent text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none pointer-fine:text-[13px]",
                     expanded()
-                      ? "col-span-3 row-start-1 px-2 pt-2 pb-0"
+                      ? "col-span-3 row-start-1 px-2 pt-2 pb-0 lg:pt-3 lg:pb-1"
                       : "col-start-2 row-start-1 px-1 py-2",
                   ].join(" ")}
                 />
