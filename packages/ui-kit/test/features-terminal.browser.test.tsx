@@ -190,12 +190,12 @@ describe("TerminalDrawer", () => {
     flush();
     // The terminal emulator is a lazily loaded chunk.
     await vi.waitFor(() => expect($('[data-terminal-fullscreen] [data-terminal-view="t1"]')).not.toBeNull());
-    expect(history.state?.sentinelNav).toBe("terminal");
+    expect(history.state?.leashNav).toBe("terminal");
     expect($$("[data-terminal-tab]")).toHaveLength(2);
 
     tap($("[data-terminal-back]"));
     expect($("[data-terminal-fullscreen]")).toBeNull();
-    await vi.waitFor(() => expect(history.state?.sentinelNav).not.toBe("terminal"));
+    await vi.waitFor(() => expect(history.state?.leashNav).not.toBe("terminal"));
   });
 
   test.skipIf(wide)("the system back gesture closes the full-screen terminal", async () => {
@@ -203,7 +203,7 @@ describe("TerminalDrawer", () => {
     await ready();
     controller.show("t1");
     flush();
-    expect(history.state?.sentinelNav).toBe("terminal");
+    expect(history.state?.leashNav).toBe("terminal");
     history.back();
     await vi.waitFor(() => expect($("[data-terminal-fullscreen]")).toBeNull());
     expect(controller.isOpen()).toBe(false);

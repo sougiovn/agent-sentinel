@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 import { flush } from "solid-js";
-import type { AgentCmdConfig, DaemonStatus, SentinelConfig } from "../src/daemon/generated/protocol";
+import type { AgentCmdConfig, DaemonStatus, LeashConfig } from "../src/daemon/generated/protocol";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
 import {
   CONFIG_FIELDS,
@@ -21,7 +21,7 @@ useAdminTestEnv();
 
 const agent = (command: string): AgentCmdConfig => ({ command, args: [], acpCommand: null, model: "default", effort: "default" });
 
-function config(): SentinelConfig {
+function config(): LeashConfig {
   return {
     runtime: "embedded",
     multiplexer: "rex",
@@ -32,7 +32,7 @@ function config(): SentinelConfig {
     defaultAgent: "claude",
     sessionPresets: [],
     agents: { claude: agent("claude"), codex: agent("codex"), agy: agent("agy"), opencode: agent("opencode") },
-    spawn: { layout: "tiled", maxPanesPerTab: 4, maxConcurrent: 0, busyTimeoutMin: 60, startTimeoutSec: 300, sessionName: "sentinel" },
+    spawn: { layout: "tiled", maxPanesPerTab: 4, maxConcurrent: 0, busyTimeoutMin: 60, startTimeoutSec: 300, sessionName: "leash" },
     fixPromptTemplate: "fix {{pr}}",
     introPromptTemplate: "hi",
     newWatch: { onlyMine: true, repoRoots: ["~/work"], model: "", effort: "", agentMode: "", startNow: false, includeExisting: false },
@@ -107,7 +107,7 @@ describe("settings", () => {
     const poll = input("pollIntervalSec");
     focusAndTypeAndBlur(poll, "45");
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
-    const first = sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig;
+    const first = sent("PUT", "/api/config", requests)[0]!.body as LeashConfig;
     expect(first.pollIntervalSec).toBe(45);
     await waitFor(() => expect($('[data-settings-status="saved"]')).not.toBeNull());
 
@@ -123,7 +123,7 @@ describe("settings", () => {
 
     blur(authors);
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(2));
-    const second = sent("PUT", "/api/config", requests)[1]!.body as SentinelConfig;
+    const second = sent("PUT", "/api/config", requests)[1]!.body as LeashConfig;
     expect(second.ignoredAuthors).toEqual(["dependabot[bot]", "renovate[bot]"]);
     expect(second.routines).toEqual(config().routines);
   });
@@ -147,7 +147,7 @@ describe("settings", () => {
     focusAndTypeAndBlur(poll, "90");
     await waitFor(() => expect($('[data-field-error="pollIntervalSec"]')).toBeNull());
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
-    expect((sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig).pollIntervalSec).toBe(90);
+    expect((sent("PUT", "/api/config", requests)[0]!.body as LeashConfig).pollIntervalSec).toBe(90);
   });
 
   test("General Evaluator picks agent, model and effort alphabetically and resets model/effort on agent switch", async () => {
@@ -168,7 +168,7 @@ describe("settings", () => {
     // Switch evaluator agent from claude -> codex: model & effort reset to "default" in one PUT.
     tap($('[data-config-field="evaluator.agent"] [data-agent-option="codex"]')!);
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
-    const afterSwitch = sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig;
+    const afterSwitch = sent("PUT", "/api/config", requests)[0]!.body as LeashConfig;
     expect(afterSwitch.evaluator.agent).toBe("codex");
     expect(afterSwitch.evaluator.model).toBe("default");
     expect(afterSwitch.evaluator.effort).toBe("default");
@@ -181,12 +181,12 @@ describe("settings", () => {
     });
     choose(modelSel, "gpt-5");
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(2));
-    expect((sent("PUT", "/api/config", requests)[1]!.body as SentinelConfig).evaluator.model).toBe("gpt-5");
+    expect((sent("PUT", "/api/config", requests)[1]!.body as LeashConfig).evaluator.model).toBe("gpt-5");
 
     const effortSel = $("#cfg-evaluator-model-effort") as HTMLSelectElement;
     choose(effortSel, "low");
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(3));
-    expect((sent("PUT", "/api/config", requests)[2]!.body as SentinelConfig).evaluator.effort).toBe("low");
+    expect((sent("PUT", "/api/config", requests)[2]!.body as LeashConfig).evaluator.effort).toBe("low");
   });
 
   test("Sessions & Presets shows disabled agents with disabled state and alphabetical order", async () => {
@@ -250,7 +250,7 @@ describe("settings", () => {
 
     tap($('[data-agent-option="agy"]')!);
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
-    expect((sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig).defaultAgent).toBe("agy");
+    expect((sent("PUT", "/api/config", requests)[0]!.body as LeashConfig).defaultAgent).toBe("agy");
 
     // Add a preset.
     tap(button("Add preset"));
@@ -260,7 +260,7 @@ describe("settings", () => {
     choose($("#preset-picker-model") as HTMLSelectElement, "opus");
     tap(button("Save preset"));
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(2));
-    const afterAdd = sent("PUT", "/api/config", requests)[1]!.body as SentinelConfig;
+    const afterAdd = sent("PUT", "/api/config", requests)[1]!.body as LeashConfig;
     expect(afterAdd.sessionPresets).toHaveLength(1);
     expect(afterAdd.sessionPresets[0]).toMatchObject({ name: "Claude · Deep", agent: "claude", model: "opus" });
 
@@ -274,12 +274,12 @@ describe("settings", () => {
     typeInto($('input[name="preset-name"]') as HTMLInputElement, "Claude · Max");
     tap(button("Update preset"));
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(3));
-    expect((sent("PUT", "/api/config", requests)[2]!.body as SentinelConfig).sessionPresets[0]?.name).toBe("Claude · Max");
+    expect((sent("PUT", "/api/config", requests)[2]!.body as LeashConfig).sessionPresets[0]?.name).toBe("Claude · Max");
 
     // Delete the preset.
     tap(button("Delete", $("[data-preset-item]")!));
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(4));
-    expect((sent("PUT", "/api/config", requests)[3]!.body as SentinelConfig).sessionPresets).toEqual([]);
+    expect((sent("PUT", "/api/config", requests)[3]!.body as LeashConfig).sessionPresets).toEqual([]);
   });
 
   test("Agents tab merges per-agent status into each agent section and truncates uninstalled agents", async () => {
@@ -359,7 +359,7 @@ describe("settings", () => {
 
     choose(model(), "opus");
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
-    const body = sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig;
+    const body = sent("PUT", "/api/config", requests)[0]!.body as LeashConfig;
     expect(body.agents.claude.model).toBe("opus");
     expect(body.agents.claude.effort).toBe("high");
 
@@ -382,13 +382,13 @@ describe("settings", () => {
     expect(approvalBox.checked).toBe(true);
     tap(approvalBox);
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
-    expect((sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig).notifications.events.approvalNeeded).toBe(false);
+    expect((sent("PUT", "/api/config", requests)[0]!.body as LeashConfig).notifications.events.approvalNeeded).toBe(false);
 
     // Add a custom event key.
     typeInto($('input[name="custom-notification-event"]') as HTMLInputElement, "deploy.failed");
     tap(button("Add event"));
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(2));
-    expect((sent("PUT", "/api/config", requests)[1]!.body as SentinelConfig).notifications.events["deploy.failed"]).toBe(true);
+    expect((sent("PUT", "/api/config", requests)[1]!.body as LeashConfig).notifications.events["deploy.failed"]).toBe(true);
     await waitFor(() => expect($('[data-custom-event="deploy.failed"]')).not.toBeNull());
   });
 
@@ -440,7 +440,7 @@ describe("settings", () => {
     await loaded();
     focusAndTypeAndBlur(input("pollIntervalSec"), "90");
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
-    expect((sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig).remotes).toEqual([remote]);
+    expect((sent("PUT", "/api/config", requests)[0]!.body as LeashConfig).remotes).toEqual([remote]);
   });
 
   test("JSON tab highlights syntax, fills available height, and validates/autosaves raw config.json on blur", async () => {
@@ -473,7 +473,7 @@ describe("settings", () => {
     // Valid JSON saves on blur and syncs back to the form tabs.
     focusAndTypeAndBlur(editor, JSON.stringify({ ...config(), pollIntervalSec: 120 }, null, 2));
     await waitFor(() => expect(sent("PUT", "/api/config", requests)).toHaveLength(1));
-    expect((sent("PUT", "/api/config", requests)[0]!.body as SentinelConfig).pollIntervalSec).toBe(120);
+    expect((sent("PUT", "/api/config", requests)[0]!.body as LeashConfig).pollIntervalSec).toBe(120);
     expect($("[data-json-error]")).toBeNull();
 
     tap($('[data-settings-group="general"]')!);
@@ -550,13 +550,14 @@ describe("settings", () => {
     for (const id of ["command-palette", "settings", "toggle-sidebar", "toggle-list-rail", "composer-send", "diff-jk", "json-indent"]) {
       const row = $(`[data-shortcut-item="${id}"]`, panel);
       expect(row).not.toBeNull();
-      expect($$("kbd", row!).length).toBeGreaterThan(0);
+      expect($$('[data-slot="kbd-group"]', row!).length).toBeGreaterThan(0);
+      expect($$('kbd[data-slot="kbd"]', row!).length).toBeGreaterThan(0);
     }
   });
 });
 
 describe("config fields", () => {
-  test("cover every SentinelConfig key across form fields and dedicated editors", () => {
+  test("cover every LeashConfig key across form fields and dedicated editors", () => {
     const cfg = config();
     const leaves: string[] = [];
     const walk = (obj: Record<string, unknown>, prefix: string) => {

@@ -1,19 +1,19 @@
 import { describe, expect, test } from "vitest";
 import type { TimelineItem } from "../../src/daemon/generated/protocol";
-import { formatActivityGroupSummary, groupTimelineItems, sentinelPromptLabel } from "../../src/lib/timeline";
+import { formatActivityGroupSummary, groupTimelineItems, leashPromptLabel } from "../../src/lib/timeline";
 
-describe("sentinel prompt label", () => {
+describe("leash prompt label", () => {
   test("is null for the user's own prompts, including ones stored without a source", () => {
-    expect(sentinelPromptLabel("user")).toBeNull();
-    expect(sentinelPromptLabel(undefined)).toBeNull();
-    expect(sentinelPromptLabel(null)).toBeNull();
+    expect(leashPromptLabel("user")).toBeNull();
+    expect(leashPromptLabel(undefined)).toBeNull();
+    expect(leashPromptLabel(null)).toBeNull();
   });
 
-  test("names why Sentinel sent the prompt", () => {
-    expect(sentinelPromptLabel("pr_fix")).toBe("PR fix");
-    expect(sentinelPromptLabel("pr_handoff")).toBe("PR handoff");
-    expect(sentinelPromptLabel("routine")).toBe("Routine");
-    expect(sentinelPromptLabel("room")).toBe("Room");
+  test("names why Leash sent the prompt", () => {
+    expect(leashPromptLabel("pr_fix")).toBe("PR fix");
+    expect(leashPromptLabel("pr_handoff")).toBe("PR handoff");
+    expect(leashPromptLabel("routine")).toBe("Routine");
+    expect(leashPromptLabel("room")).toBe("Room");
   });
 });
 

@@ -9,7 +9,7 @@ import {
   LIST_RAIL_WIDTH_STORAGE_KEY,
   SIDEBAR_STORAGE_KEY,
 } from "../src/components/chrome";
-import { SentinelUi } from "../src/features/SentinelUi";
+import { LeashUi } from "../src/features/LeashUi";
 import { TerminalEngineContext } from "../src/features/terminal/engine";
 import { FakeWebSocket, fakePlatform } from "./fake-daemon";
 import { room, session, terminal } from "./fixtures";
@@ -97,7 +97,7 @@ function mount() {
   dispose = render(
     () => (
       <TerminalEngineContext value={factory}>
-        <SentinelUi platform={platform} connection={connection} />
+        <LeashUi platform={platform} connection={connection} />
       </TerminalEngineContext>
     ),
     container,
@@ -153,7 +153,7 @@ afterEach(() => {
   history.replaceState(null, "", location.pathname + location.search);
 });
 
-describe("SentinelUi", () => {
+describe("LeashUi", () => {
   test("lists the same views in the same order, with Settings as a modal trigger on wide and under More on narrow", async () => {
     mount();
     const ids = MAIN_VIEW_MARKERS.map(([id]) => id);

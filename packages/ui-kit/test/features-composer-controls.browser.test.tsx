@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import "../../../apps/desktop-ui/src/index.css";
-import { SentinelProviders, SentinelShell } from "../src/app/SentinelApp";
+import { LeashProviders, LeashShell } from "../src/app/LeashApp";
 import type { SessionConfigOptionInfo, SessionSummary } from "../src/daemon/generated/protocol";
 import type { FeatureSlots } from "../src/features/context";
-import { SentinelFeatures } from "../src/features/SentinelFeatures";
+import { LeashFeatures } from "../src/features/LeashFeatures";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
 import { nextMode } from "../src/lib/agent-modes";
 import { FakeWebSocket, fakeConnection, fakePlatform, type FakeRequest } from "./fake-daemon";
@@ -85,11 +85,11 @@ function mount(extra: Partial<SessionSummary> = {}) {
   });
   dispose = render(
     () => (
-      <SentinelProviders platform={platform} connection={connection}>
-        <SentinelFeatures slots={slots}>
-          <SentinelShell views={[sessionsShellView()]} />
-        </SentinelFeatures>
-      </SentinelProviders>
+      <LeashProviders platform={platform} connection={connection}>
+        <LeashFeatures slots={slots}>
+          <LeashShell views={[sessionsShellView()]} />
+        </LeashFeatures>
+      </LeashProviders>
     ),
     container,
   );

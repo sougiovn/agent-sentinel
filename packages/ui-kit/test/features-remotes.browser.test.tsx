@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { RemoteHostConfig, RemoteHostStatus } from "../src/daemon/generated/protocol";
 import { RemotesHostSwitcher } from "../src/features/remotes/RemotesManager";
 import { emptyRemoteDraft, remoteBodyFromDraft } from "../src/features/remotes/useRemoteHosts";
+import { FakeWebSocket } from "./fake-daemon";
 import { $, button, mountAdmin, sent, tap, typeInto, useAdminTestEnv, waitFor, wide } from "./helpers-admin";
 
 useAdminTestEnv();
@@ -123,9 +124,16 @@ describe("remote hosts", () => {
 
   test("using a host connects it and switches to it; managing it still goes to the local daemon", async () => {
     const { calls } = mountRemotes();
+    await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0));
+    FakeWebSocket.instances[0]!.open();
+    await waitFor(() =>
+      expect($('[data-host="local"] [data-connection-badge="inline"]')?.textContent).toContain("pid "),
+    );
     const panel = await openManager();
+    expect($('[data-remote="local"] [data-connection-badge="full"]', panel)?.textContent).toContain("pid ");
     tap(button("Use host", await remoteCard()));
     await waitFor(() => expect($("[data-host]")?.dataset.host).toBe("box"));
+    expect($('[data-host="box"] [data-connection-badge]')).toBeNull();
     expect(calls).toContain(`POST ${LOCAL}/api/remotes/box/connect`);
     expect(calls).toContain(`GET ${LOCAL}/api/remotes/box/token`);
     // The store now talks to the remote.
@@ -141,6 +149,9 @@ describe("remote hosts", () => {
     expect(calls.some((c) => c.includes(`${REMOTE}/api/remotes`))).toBe(false);
     // Disconnecting the active host falls back to the local daemon.
     await waitFor(() => expect($("[data-host]")?.dataset.host).toBe("local"));
+    await waitFor(() =>
+      expect($('[data-host="local"] [data-connection-badge="inline"]')).not.toBeNull(),
+    );
   });
 
   test("edits a host from its saved config and keeps its token", async () => {

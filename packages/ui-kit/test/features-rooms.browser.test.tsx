@@ -4,7 +4,7 @@ import "../../../apps/desktop-ui/src/index.css";
 import { CreateRoomOverlay } from "../src/features/rooms/CreateRoomOverlay";
 import { mentionSuggestions, roomTargetHandles } from "../src/features/rooms/mentions";
 import { PromoteRoomOverlay } from "../src/features/rooms/PromoteRoomOverlay";
-import { SentinelShell } from "../src/app/SentinelApp";
+import { LeashShell } from "../src/app/LeashApp";
 import type { BotProfile, RoomDetail, RoomMemberSummary, RoomMessage, RoomSummary } from "../src/daemon/generated/protocol";
 import { BotsManagerProvider } from "../src/features/bots/BotsManager";
 import { createBotsManagerController } from "../src/features/bots/controller";
@@ -72,7 +72,7 @@ function mountRoom(summary = roomWith(), messages: RoomMessage[] = []) {
   return mountAdmin(
     () => (
       <BotsManagerProvider controller={bots}>
-        <SentinelShell views={[sessionsShellView()]} />
+        <LeashShell views={[sessionsShellView()]} />
       </BotsManagerProvider>
     ),
     {
@@ -363,7 +363,7 @@ describe("creating rooms", () => {
     const [open, setOpen] = createSignal(true);
     return (
       <>
-        <SentinelShell views={[sessionsShellView()]} />
+        <LeashShell views={[sessionsShellView()]} />
         {props.promote ? (
           <PromoteRoomOverlay session={open() ? session("s1", { title: "Solo", cwd: "/work/auth", agent: "claude" }) : null} onClose={() => setOpen(false)} />
         ) : (

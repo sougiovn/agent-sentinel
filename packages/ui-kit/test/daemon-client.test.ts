@@ -32,11 +32,11 @@ describe("daemon client", () => {
   test("relative targets use the base path", async () => {
     const seen: Array<[string, RequestInit]> = [];
     const client = createDaemonClient(() => ({ baseUrl: "", token: null }), {
-      basePath: "/apps/sentinel/",
+      basePath: "/apps/leash/",
       fetch: fakeFetch(200, [], seen),
     });
     await client.request("GET", "/api/sessions");
-    expect(seen[0]![0]).toBe("/apps/sentinel/api/sessions");
+    expect(seen[0]![0]).toBe("/apps/leash/api/sessions");
   });
 
   test("errors carry the status and the daemon's message, and 401 notifies", async () => {

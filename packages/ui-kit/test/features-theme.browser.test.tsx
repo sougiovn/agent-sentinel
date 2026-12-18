@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { THEME_META_COLORS, THEME_STORAGE_KEY } from "../src/app/theme";
-import { SentinelIcon } from "../src/components/SentinelIcon";
+import { LeashIcon } from "../src/components/LeashIcon";
 import { SettingsView } from "../src/features/settings/SettingsView";
 import { $, mountAdmin, tap, useAdminTestEnv, waitFor } from "./helpers-admin";
 
@@ -18,7 +18,7 @@ describe("appearance theme switcher", () => {
       () => (
         <div>
           <div data-test-icon="">
-            <SentinelIcon class="h-6 w-6" />
+            <LeashIcon class="h-6 w-6" />
           </div>
           <SettingsView />
         </div>
@@ -46,7 +46,7 @@ describe("appearance theme switcher", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(false);
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
     expect(lightBtn.getAttribute("aria-checked")).toBe("true");
-    expect($('[data-test-icon] [data-sentinel-icon]')?.getAttribute("data-icon-theme")).toBe("sable");
+    expect($('[data-test-icon] [data-leash-icon]')?.getAttribute("data-icon-theme")).toBe("sable");
     expect(
       (document.head.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null)?.content,
     ).toBe(THEME_META_COLORS.sable);
@@ -58,7 +58,7 @@ describe("appearance theme switcher", () => {
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("dark");
     expect(darkBtn.getAttribute("aria-checked")).toBe("true");
-    expect($('[data-test-icon] [data-sentinel-icon]')?.getAttribute("data-icon-theme")).toBe("black-and-tan");
+    expect($('[data-test-icon] [data-leash-icon]')?.getAttribute("data-icon-theme")).toBe("black-and-tan");
     expect(
       (document.head.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null)?.content,
     ).toBe(THEME_META_COLORS["black-and-tan"]);

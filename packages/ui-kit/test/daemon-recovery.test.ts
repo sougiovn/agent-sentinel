@@ -21,7 +21,7 @@ function setup(options: FakeDaemonOptions = {}) {
     basePath: "",
     localDaemon: async () => {
       resolves++;
-      if (!target) throw new Error("The Sentinel daemon is not running.");
+      if (!target) throw new Error("The Leash daemon is not running.");
       return target;
     },
     fetch: fakeDaemonFetch(options),
@@ -52,7 +52,7 @@ describe("local daemon recovery", () => {
     t.stopDaemon();
     t.recovery.recover();
     await until(() => t.events.length === 1);
-    expect(t.events).toEqual(["down: The Sentinel daemon is not running."]);
+    expect(t.events).toEqual(["down: The Leash daemon is not running."]);
     expect(t.state()).toBe("daemon_down");
 
     t.startDaemon({ baseUrl: "http://daemon.test", token: null });

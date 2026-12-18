@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
-import { SentinelApp, type ShellView } from "../src/app/SentinelApp";
+import { LeashApp, type ShellView } from "../src/app/LeashApp";
 import { SIDEBAR_STORAGE_KEY } from "../src/components/chrome";
 import type { DaemonTarget } from "../src/daemon/client";
 import { createDaemonConnection } from "../src/daemon/connection";
@@ -38,7 +38,7 @@ function mount(options: FakeDaemonOptions & { views?: number } = {}, overrides: 
   const platform = fakePlatform(overrides);
   const connection = fakeConnection(platform, options);
   dispose = render(
-    () => <SentinelApp platform={platform} connection={connection} views={views(options.views ?? 4)} />,
+    () => <LeashApp platform={platform} connection={connection} views={views(options.views ?? 4)} />,
     container,
   );
   return { platform, connection };
@@ -46,7 +46,7 @@ function mount(options: FakeDaemonOptions & { views?: number } = {}, overrides: 
 
 /**
  * A local daemon that can restart: `restart` brings it up at another address and token (like
- * `sentinel restart` does) and `stop` takes it down; the platform resolves whatever runs now.
+ * `leash restart` does) and `stop` takes it down; the platform resolves whatever runs now.
  */
 function mountRestartable(first: FakeDaemonOptions, overrides: Partial<Platform> = {}) {
   const net = fakeNetwork();
@@ -54,13 +54,13 @@ function mountRestartable(first: FakeDaemonOptions, overrides: Partial<Platform>
   net.up("http://a.test", { requireToken: "t1", ...first });
   const platform = fakePlatform({
     localDaemon: async () => {
-      if (!target) throw new Error("The Sentinel daemon is not running.");
+      if (!target) throw new Error("The Leash daemon is not running.");
       return target;
     },
     ...overrides,
   });
   const connection = createDaemonConnection({ ...platform, fetch: net.fetch });
-  dispose = render(() => <SentinelApp platform={platform} connection={connection} views={views(4)} />, container);
+  dispose = render(() => <LeashApp platform={platform} connection={connection} views={views(4)} />, container);
   return {
     connection,
     restart(baseUrl: string, token: string, options: FakeDaemonOptions = {}) {
@@ -108,7 +108,7 @@ afterEach(() => {
   history.replaceState(null, "", location.pathname + location.search);
 });
 
-describe("<SentinelApp>", () => {
+describe("<LeashApp>", () => {
   test(wide ? "shows a sidebar on wide screens" : "shows bottom tabs on narrow screens", async () => {
     mount({ views: 4 });
     await vi.waitFor(() => expect($('[data-testid="session-count"]')).not.toBeNull());
@@ -318,13 +318,13 @@ describe("<SentinelApp>", () => {
     const platform = fakePlatform();
     platform.setToken!("wrong");
     const connection = fakeConnection(platform, { requireToken: "s3cret" });
-    dispose = render(() => <SentinelApp platform={platform} connection={connection} views={views(4)} />, container);
+    dispose = render(() => <LeashApp platform={platform} connection={connection} views={views(4)} />, container);
     await vi.waitFor(() => expect($('[data-screen="auth"] input')).not.toBeNull());
     expect(FakeWebSocket.instances).toHaveLength(0);
   });
 });
 
-describe("<SentinelApp> when the daemon restarts", () => {
+describe("<LeashApp> when the daemon restarts", () => {
   test("follows it to its new address and token, refetches, and clears the protocol banner", async () => {
     const d = mountRestartable({ protocolVersion: 0, sessions: [session("a")] });
     await vi.waitFor(() => expect($('[data-banner="protocol"]')).not.toBeNull());
@@ -408,7 +408,7 @@ describe("<SentinelApp> when the daemon restarts", () => {
     expect(sidebar().dataset.collapsed).toBe("false");
     expect(toggle().getAttribute("aria-expanded")).toBe("true");
     expect(toggle().getAttribute("aria-label")).toBe("Collapse");
-    expect($('[data-nav="sidebar"] [data-sentinel-icon]')).not.toBeNull();
+    expect($('[data-nav="sidebar"] [data-leash-icon]')).not.toBeNull();
     expect($('[data-sidebar-divider="top"]')?.getAttribute("data-visible")).toBe("false");
     expect(toggle().querySelector('[data-phosphor-icon="caret-left"]')?.className).toContain("rotate-0");
 
@@ -418,7 +418,7 @@ describe("<SentinelApp> when the daemon restarts", () => {
     expect(sidebar().dataset.collapsed).toBe("true");
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(toggle().getAttribute("aria-label")).toBe("Expand");
-    expect($('[data-nav="sidebar"] [data-sentinel-icon]')).not.toBeNull();
+    expect($('[data-nav="sidebar"] [data-leash-icon]')).not.toBeNull();
     expect($('[data-sidebar-divider="top"]')?.getAttribute("data-visible")).toBe("true");
     expect(toggle().querySelector('[data-phosphor-icon="caret-left"]')?.className).toContain("rotate-180");
     expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("true");

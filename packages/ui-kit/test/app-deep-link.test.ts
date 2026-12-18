@@ -39,12 +39,12 @@ describe("parseDeepLink", () => {
 });
 
 describe("appLinkToHash", () => {
-  test("maps sentinel:// links to the app's hash routes", () => {
-    expect(appLinkToHash("sentinel://session/abc")).toBe("#/session/abc");
-    expect(appLinkToHash("sentinel://room/r%201/")).toBe("#/room/r%201");
-    expect(appLinkToHash("SENTINEL:///tickets/PROJ-1?x=1")).toBe("#/tickets/PROJ-1");
-    expect(appLinkToHash("sentinel://#/routines/daily")).toBe("#/routines/daily");
-    expect(parseDeepLink(appLinkToHash("sentinel://prs/o%2Fr%231"))).toEqual({
+  test("maps leash:// links to the app's hash routes", () => {
+    expect(appLinkToHash("leash://session/abc")).toBe("#/session/abc");
+    expect(appLinkToHash("leash://room/r%201/")).toBe("#/room/r%201");
+    expect(appLinkToHash("LEASH:///tickets/PROJ-1?x=1")).toBe("#/tickets/PROJ-1");
+    expect(appLinkToHash("leash://#/routines/daily")).toBe("#/routines/daily");
+    expect(parseDeepLink(appLinkToHash("leash://prs/o%2Fr%231"))).toEqual({
       kind: "view",
       view: "prs",
       rest: ["o/r#1"],
@@ -53,7 +53,7 @@ describe("appLinkToHash", () => {
 
   test("ignores other URLs and empty routes", () => {
     expect(appLinkToHash("https://example.com/session/abc")).toBeNull();
-    expect(appLinkToHash("sentinel://")).toBeNull();
+    expect(appLinkToHash("leash://")).toBeNull();
     expect(appLinkToHash("")).toBeNull();
     expect(appLinkToHash(null)).toBeNull();
   });
