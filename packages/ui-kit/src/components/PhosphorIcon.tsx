@@ -11,6 +11,7 @@ import caretLeft from "@phosphor-icons/core/assets/regular/caret-left.svg?raw";
 import caretRight from "@phosphor-icons/core/assets/regular/caret-right.svg?raw";
 import chatsCircle from "@phosphor-icons/core/assets/regular/chats-circle.svg?raw";
 import check from "@phosphor-icons/core/assets/regular/check.svg?raw";
+import clock from "@phosphor-icons/core/assets/regular/clock.svg?raw";
 import clockCountdown from "@phosphor-icons/core/assets/regular/clock-countdown.svg?raw";
 import code from "@phosphor-icons/core/assets/regular/code.svg?raw";
 import command from "@phosphor-icons/core/assets/regular/command.svg?raw";
@@ -61,6 +62,7 @@ const ICONS = {
   "caret-right": caretRight,
   "chats-circle": chatsCircle,
   check,
+  clock,
   "clock-countdown": clockCountdown,
   code,
   command,

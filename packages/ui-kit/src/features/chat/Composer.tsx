@@ -1,10 +1,9 @@
-import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { PromptFileChip } from "../../components/PromptFileChips";
-import { LeashIcon } from "../../components/LeashIcon";
 import { useDaemon } from "../../daemon/context";
-import type { AgentCommandInfo, QueuedPrompt, SessionSummary } from "../../daemon/generated/protocol";
+import type { AgentCommandInfo, QueuedPrompt, SessionSummary, SessionTodos } from "../../daemon/generated/protocol";
 import { upsertSession } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useComposerAttachments } from "../../hooks/useComposerAttachments";
@@ -13,20 +12,20 @@ import { ATTACH_ACCEPT, MAX_PENDING_FILES, MAX_PENDING_IMAGES } from "../../lib/
 import { composerDraftKey, readDraftText, writeDraftText } from "../../lib/composer-drafts";
 import { promptImageDataUrl } from "../../lib/image";
 import { applySlashCommand, filterSlashCommands, findSlashCommandToken } from "../../lib/slash-commands";
-import { leashPromptLabel } from "../../lib/timeline";
 import { ComposerControls } from "./ComposerControls";
 import type { sessionModel } from "./SessionInfo";
 import { SlashCommandMenu } from "./SlashCommandMenu";
+import { TodoStrip } from "./TodoStrip";
 import type { SessionControls } from "./useSessionControls";
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** The queued follow-ups tray, attachments and the floating prompt capsule. */
+/** Attachments and the floating prompt capsule. */
 export function Composer(props: {
   session: SessionSummary;
-  queue: QueuedPrompt[];
+  todos?: SessionTodos | null;
   controls: SessionControls;
   model: ReturnType<typeof sessionModel>;
   onOpenImage: (url: string) => void;
@@ -35,6 +34,8 @@ export function Composer(props: {
   onFocus?: () => void;
   /** Shift+Tab in the prompt box; without it Shift+Tab moves focus as usual. */
   onShiftTab?: () => void;
+  /** Exposes a helper so editing a queued bubble in the timeline restores it into the box. */
+  onRegisterRestore?: (restore: ((item: QueuedPrompt) => void) | null) => void;
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
@@ -45,7 +46,6 @@ export function Composer(props: {
   const [text, setTextSignal] = createSignal(untrack(() => readDraftText(draftKey())));
   const [sending, setSending] = createSignal(false);
   const [cancelling, setCancelling] = createSignal(false);
-  const [queueBusy, setQueueBusy] = createSignal(false);
   const [textareaFocused, setTextareaFocused] = createSignal(false);
   const [selectOpen, setSelectOpen] = createSignal(false);
   const [cursor, setCursor] = createSignal(-1);
@@ -258,150 +258,43 @@ export function Composer(props: {
     }
   }
 
-  async function queueAction(run: () => Promise<unknown>) {
-    setQueueBusy(true);
-    try {
-      await run();
-    } catch (err) {
-      toasts.error(message(err));
-    } finally {
-      setQueueBusy(false);
-    }
-  }
-
   // Takes a queued prompt back into the box to edit it.
-  const editQueued = (item: QueuedPrompt) =>
-    queueAction(async () => {
-      await daemon.api.removeQueuedPrompt(sessionId(), item.id);
-      setText((prev) => (!prev.trim() ? item.text : !item.text.trim() ? prev : `${item.text}\n${prev}`));
-      if (item.images?.length) {
-        const restored = item.images.map((img, idx) => ({
-          ...img,
+  const restoreQueued = (item: QueuedPrompt) => {
+    setText((prev) => (!prev.trim() ? item.text : !item.text.trim() ? prev : `${item.text}\n${prev}`));
+    if (item.images?.length) {
+      const restored = item.images.map((img, idx) => ({
+        ...img,
+        id: `restored-${item.id}-${idx}-${Date.now()}`,
+        previewUrl: promptImageDataUrl(img),
+      }));
+      attachments.setImages((prev) => [...restored, ...prev].slice(0, MAX_PENDING_IMAGES));
+    }
+    if (item.files?.length) {
+      const restored = item.files
+        .filter((file) => file.data_b64)
+        .map((file, idx) => ({
+          ...file,
+          data_b64: file.data_b64 ?? "",
           id: `restored-${item.id}-${idx}-${Date.now()}`,
-          previewUrl: promptImageDataUrl(img),
         }));
-        attachments.setImages((prev) => [...restored, ...prev].slice(0, MAX_PENDING_IMAGES));
-      }
-      if (item.files?.length) {
-        const restored = item.files
-          .filter((file) => file.data_b64)
-          .map((file, idx) => ({
-            ...file,
-            data_b64: file.data_b64 ?? "",
-            id: `restored-${item.id}-${idx}-${Date.now()}`,
-          }));
-        attachments.setFiles((prev) => [...restored, ...prev].slice(0, MAX_PENDING_FILES));
-      }
-      queueMicrotask(() => {
-        autoResize();
-        textareaEl?.focus();
-      });
+      attachments.setFiles((prev) => [...restored, ...prev].slice(0, MAX_PENDING_FILES));
+    }
+    queueMicrotask(() => {
+      autoResize();
+      textareaEl?.focus();
     });
+  };
+
+  props.onRegisterRestore?.(restoreQueued);
+  onCleanup(() => props.onRegisterRestore?.(null));
 
   return (
     <>
       <div class="safe-bottom-composer shrink-0 px-2.5 pt-1">
-        <div class="mx-auto w-full max-w-3xl space-y-2">
-          <Show when={props.queue.length > 0}>
-            <div
-              data-prompt-queue=""
-              class="scroll-touch max-h-40 overflow-y-auto rounded-2xl border border-accent-gold/40 bg-popover/95 p-2 shadow-lg lg:rounded-xl"
-            >
-              <div class="space-y-1.5">
-                <div class="flex items-center justify-between gap-2 px-0.5">
-                  <div class="flex items-center gap-1.5 text-[11px] font-medium text-action">
-                    <span class="h-1.5 w-1.5 rounded-full bg-accent-gold" />
-                    <span data-queue-label="">
-                      {turnActive() ? `Queued (${props.queue.length})` : `Queue paused (${props.queue.length})`}
-                    </span>
-                  </div>
-                  <div class="flex items-center gap-1.5">
-                    <Show when={!turnActive()}>
-                      <button
-                        type="button"
-                        disabled={queueBusy()}
-                        onClick={() => void queueAction(() => daemon.api.drainPromptQueue(sessionId()))}
-                        class="flex cursor-pointer items-center gap-1 rounded-full border border-action/40 bg-action/15 px-2.5 py-1 text-[11px] font-semibold text-action hover:bg-action/25 active:bg-action/25 disabled:opacity-45"
-                      >
-                        <PhosphorIcon name="play" class="h-3 w-3" /> Run next
-                      </button>
-                    </Show>
-                    <button
-                      type="button"
-                      disabled={queueBusy()}
-                      onClick={() => void queueAction(() => daemon.api.clearPromptQueue(sessionId()))}
-                      class="cursor-pointer rounded-full border border-border bg-card px-2.5 py-1 text-[11px] text-muted-foreground hover:text-foreground active:bg-accent active:text-foreground disabled:opacity-45"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                </div>
-                <div class="space-y-1">
-                  <For each={props.queue} keyed={(q) => q.id}>
-                    {(item, idx) => (
-                      <div
-                        data-queued-prompt={item().id}
-                        class="flex items-center gap-2 rounded-2xl border border-border/80 bg-card px-2.5 py-1.5"
-                      >
-                        <span class="shrink-0 font-mono text-[10px] font-semibold text-action">#{idx() + 1}</span>
-                        <div class="min-w-0 flex-1">
-                          <Show when={leashPromptLabel(item().source)}>
-                            {(label) => (
-                              <div data-queued-source={item().source} class="mb-0.5 flex items-center gap-1 text-[10px]">
-                                <LeashIcon class="h-3.5 w-3.5" />
-                                <span class="font-semibold text-status-running">Leash</span>
-                                <span class="truncate text-muted-foreground">· {label()}</span>
-                              </div>
-                            )}
-                          </Show>
-                          <div class="line-clamp-2 break-words text-xs leading-snug text-foreground">
-                            {item().text.trim() || "(attachment)"}
-                          </div>
-                          <Show when={(item().images?.length ?? 0) > 0}>
-                            <div class="mt-0.5 text-[10px] text-muted-foreground">
-                              <PhosphorIcon name="image" class="mr-1 inline h-3 w-3" /> {item().images!.length} image
-                              {item().images!.length === 1 ? "" : "s"}
-                            </div>
-                          </Show>
-                          <Show when={(item().files?.length ?? 0) > 0}>
-                            <div class="mt-1 flex flex-wrap gap-1">
-                              <For each={item().files ?? []}>
-                                {(file) => <PromptFileChip file={file} />}
-                              </For>
-                            </div>
-                          </Show>
-                        </div>
-                        <div class="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={queueBusy()}
-                            onClick={() => void editQueued(item())}
-                            class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background text-xs text-muted-foreground hover:text-foreground active:bg-accent disabled:opacity-45"
-                            aria-label="Edit queued prompt"
-                            title="Move back to the composer to edit"
-                          >
-                            <PhosphorIcon name="arrow-u-up-left" class="h-4 w-4" />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={queueBusy()}
-                            onClick={() => void queueAction(() => daemon.api.removeQueuedPrompt(sessionId(), item().id))}
-                            class="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border/80 bg-background text-xs text-muted-foreground hover:text-status-error active:bg-status-error/15 active:text-status-error disabled:opacity-45"
-                            aria-label="Remove queued prompt"
-                            title="Remove from queue"
-                          >
-                            <PhosphorIcon name="x" class="h-4 w-4" />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </For>
-                </div>
-              </div>
-            </div>
-          </Show>
+        <div class="mx-auto w-full max-w-3xl">
+          <TodoStrip todos={props.todos ?? null} wide={bp.isWide()} />
 
-          <div class="relative isolate">
+          <div class="relative z-20 isolate">
             <SlashCommandMenu
               open={commandMenuOpen()}
               commands={commandMatches()}
@@ -488,14 +381,14 @@ export function Composer(props: {
                   disabled={sending() || attachments.attaching()}
                   onClick={() => fileInputEl?.click()}
                   class={[
-                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground/80 hover:bg-accent hover:text-foreground active:bg-accent disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground/80 hover:bg-accent hover:text-foreground active:bg-accent disabled:opacity-40 lg:h-7 lg:w-7 pointer-coarse:h-9 pointer-coarse:w-9",
                     expanded() ? "col-start-1 row-start-2" : "col-start-1 row-start-1",
                   ].join(" ")}
                   aria-label="Attach image or text file"
                   title="Attach image or text file"
                 >
                   <Show when={!attachments.attaching()} fallback={<span class="font-mono text-xs">…</span>}>
-                    <PhosphorIcon name="plus" class="h-6 w-6" />
+                    <PhosphorIcon name="plus" class="h-6 w-6 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
                   </Show>
                 </button>
 
@@ -558,14 +451,14 @@ export function Composer(props: {
                       disabled={sending() || attachments.attaching() || !hasDraft()}
                       onClick={() => void send()}
                       class={[
-                        "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-action text-action-foreground hover:bg-action-hover active:bg-action-hover disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                        "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-action text-action-foreground hover:bg-action-hover active:bg-action-hover disabled:opacity-40 lg:h-7 lg:w-7 pointer-coarse:h-9 pointer-coarse:w-9",
                         expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                       ].join(" ")}
                       aria-label={turnActive() ? "Queue prompt" : "Send prompt"}
                       title={turnActive() ? "Queue prompt" : "Send prompt"}
                     >
                       <Show when={!sending()} fallback={<span class="font-mono text-xs">…</span>}>
-                        <PhosphorIcon name="arrow-up" class="h-5 w-5" />
+                        <PhosphorIcon name="arrow-up" class="h-5 w-5 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
                       </Show>
                     </button>
                   }
@@ -575,14 +468,14 @@ export function Composer(props: {
                     disabled={cancelling()}
                     onClick={() => void cancelTurn()}
                     class={[
-                      "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-status-error text-white hover:bg-status-error/90 active:bg-status-error/85 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                      "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-status-error text-white hover:bg-status-error/90 active:bg-status-error/85 disabled:opacity-40 lg:h-7 lg:w-7 pointer-coarse:h-9 pointer-coarse:w-9",
                       expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                     ].join(" ")}
                     aria-label="Stop current turn"
                     title="Stop current turn"
                   >
                     <Show when={!cancelling()} fallback={<span class="font-mono text-xs">…</span>}>
-                      <span class="block h-3.5 w-3.5 rounded-[3px] bg-current" aria-hidden="true" />
+                      <span class="block h-3.5 w-3.5 rounded-[3px] bg-current lg:h-2.5 lg:w-2.5 pointer-coarse:h-3.5 pointer-coarse:w-3.5" aria-hidden="true" />
                     </Show>
                   </button>
                 </Show>

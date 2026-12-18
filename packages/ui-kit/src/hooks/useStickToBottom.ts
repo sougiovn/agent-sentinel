@@ -8,7 +8,7 @@ export interface UseStickToBottomOptions {
 }
 
 /**
- * Sticks a chat timeline to its bottom as new messages, status rows ("Agent is working…"),
+ * Sticks a chat timeline to its bottom as new messages, status rows ("Working…"),
  * tool calls, or bottom dock overlays grow, while immediately yielding when the user scrolls
  * away to read earlier messages.
  */
@@ -158,7 +158,7 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
   );
 
   // Observe both viewport resizes (scrollEl) and content growth (contentEl: streaming text,
-  // "Agent is working…", tool calls, expanded cards, loaded images).
+  // "Working…", tool calls, expanded cards, loaded images).
   createEffect(
     () => (opts.active() ? { el: scrollEl(), content: contentEl() } : null),
     (targets) => {
@@ -176,7 +176,7 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
         }
       });
       ro.observe(el);
-      if (content) ro.observe(content);
+      if (content) ro.observe(content, { box: "border-box" });
       return () => ro.disconnect();
     },
   );

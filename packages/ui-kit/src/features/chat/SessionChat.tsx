@@ -6,7 +6,7 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
 import { useDaemon, useSessionDetail } from "../../daemon/context";
-import type { SessionSummary } from "../../daemon/generated/protocol";
+import type { QueuedPrompt, SessionSummary, TimelineItem } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
@@ -24,12 +24,12 @@ import { useFeatures } from "../context";
 import { PromoteRoomOverlay } from "../rooms/PromoteRoomOverlay";
 import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
 import { Composer } from "./Composer";
+import { QueuedMessages } from "./QueuedMessages";
 import { attachDrawerSwipe } from "./drawer-swipe";
 import { DrawerTriggerButton, PermissionModePicker, SessionInfoOverlay, SessionMetadataContent, sessionModel } from "./SessionInfo";
 import { modeName } from "../../lib/agent-modes";
 import { useSessionControls } from "./useSessionControls";
 import { ChatTimelineSkeleton, ImageLightbox, StepsOverlay, TimelineEntries } from "./timeline";
-import { TodoStrip } from "./TodoStrip";
 
 export type ChatSegment = "chat" | "diff" | "term";
 
@@ -155,6 +155,8 @@ function LoadedSessionChat(props: {
   let dockEl: HTMLDivElement | undefined;
   let headerEl: HTMLElement | undefined;
   let cancelDrawerSwipe: (() => void) | undefined;
+  let restoreQueuedIntoComposer: ((item: QueuedPrompt) => void) | null = null;
+  const [queueBusy, setQueueBusy] = createSignal(false);
   // Last id seen while mounted: reading `props.session` in cleanup would read the parent
   // <Show>'s accessor after it has been disposed.
   let lastSessionId = "";
@@ -185,6 +187,65 @@ function LoadedSessionChat(props: {
       null,
   );
   const title = () => session().title || folderName(session().cwd);
+  const turnActive = createMemo(() => ["running", "waiting_approval", "starting"].includes(session().status));
+  const lastUserMessage = createMemo<Extract<TimelineItem, { type: "user_message" }> | null>(() => {
+    const items = props.detail.timeline();
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (item?.type === "user_message") return item;
+    }
+    return null;
+  });
+
+  async function runQueueAction(run: () => Promise<unknown>) {
+    setQueueBusy(true);
+    try {
+      await run();
+    } catch (err) {
+      toasts.error(message(err));
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  const editQueuedPrompt = (item: QueuedPrompt) =>
+    void runQueueAction(async () => {
+      await daemon.api.removeQueuedPrompt(session().id, item.id);
+      restoreQueuedIntoComposer?.(item);
+    });
+
+  const removeQueuedPrompt = (item: QueuedPrompt) =>
+    void runQueueAction(() => daemon.api.removeQueuedPrompt(session().id, item.id));
+
+  const retryLastPrompt = () => {
+    const prev = lastUserMessage();
+    if (!prev) return;
+    stick.scrollToBottom(false);
+    void runQueueAction(() =>
+      daemon.api.sendPrompt(session().id, {
+        text: prev.text,
+        images: prev.images?.map(({ data_b64, mime_type, name }) => ({ data_b64, mime_type, name })) ?? [],
+        files:
+          prev.files
+            ?.filter((f) => Boolean(f.data_b64))
+            .map(({ data_b64, mime_type, name, size }) => ({
+              data_b64: data_b64 ?? "",
+              mime_type,
+              name,
+              size,
+            })) ?? [],
+        front: true,
+      }),
+    );
+  };
+
+  const runNextQueued = () => {
+    stick.scrollToBottom(false);
+    void runQueueAction(() => daemon.api.drainPromptQueue(session().id));
+  };
+
+  const clearQueuedPrompts = () =>
+    void runQueueAction(() => daemon.api.clearPromptQueue(session().id));
 
   function selectSegment(next: ChatSegment) {
     if (next === "diff") {
@@ -218,6 +279,7 @@ function LoadedSessionChat(props: {
       items.length,
       lastLen,
       session().status,
+      props.detail.queue().length,
       props.detail.approvals().length,
       props.detail.elicitations().length,
       props.detail.todos()?.items.length ?? 0,
@@ -429,7 +491,7 @@ function LoadedSessionChat(props: {
                 </Show>
 
                 <Show
-                  when={entries().length > 0}
+                  when={entries().length > 0 || props.detail.queue().length > 0}
                   fallback={
                     <Show when={!props.detail.loading()} fallback={<ChatTimelineSkeleton />}>
                       <Show when={!props.detail.error()}>
@@ -457,9 +519,23 @@ function LoadedSessionChat(props: {
                 <Show when={session().status === "running" && props.detail.elicitations().length === 0}>
                   <div class="flex items-center gap-2 px-1 text-xs text-status-running">
                     <span class="h-2 w-2 animate-ping rounded-full bg-status-running" />
-                    <span>Agent is working…</span>
+                    <span>Working…</span>
                   </div>
                 </Show>
+
+                <QueuedMessages
+                  queue={props.detail.queue()}
+                  turnActive={turnActive()}
+                  canRetry={lastUserMessage() !== null}
+                  busy={queueBusy()}
+                  commands={commandNames()}
+                  onEdit={editQueuedPrompt}
+                  onRemove={removeQueuedPrompt}
+                  onRetry={retryLastPrompt}
+                  onRunNext={runNextQueued}
+                  onClear={clearQueuedPrompts}
+                  onOpenImage={setLightboxUrl}
+                />
               </div>
             </div>
 
@@ -498,8 +574,6 @@ function LoadedSessionChat(props: {
           </div>
 
           <div ref={dockEl} data-composer-dock="" class="absolute inset-x-0 bottom-0 z-20 flex flex-col">
-            <TodoStrip todos={props.detail.todos()} />
-
             <Show when={props.detail.approvals().length > 0}>
               <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                 <div class="mx-auto w-full max-w-4xl space-y-2">
@@ -516,7 +590,7 @@ function LoadedSessionChat(props: {
               fallback={
                 <Composer
                   session={session()}
-                  queue={props.detail.queue()}
+                  todos={props.detail.todos()}
                   controls={controls}
                   model={model}
                   onOpenImage={setLightboxUrl}
@@ -525,6 +599,9 @@ function LoadedSessionChat(props: {
                     if (stick.pinned()) stick.scrollToBottom(false);
                   }}
                   onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
+                  onRegisterRestore={(fn) => {
+                    restoreQueuedIntoComposer = fn;
+                  }}
                 />
               }
             >

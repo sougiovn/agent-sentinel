@@ -320,9 +320,28 @@ html[data-keyboard-open="true"] .safe-bottom-composer {
   opacity: 1;
 }
 
+.stacked-card-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 280ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 180ms ease-in;
+}
+
+.stacked-card-expand[data-expanded="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 320ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 220ms ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .slash-card-surface,
-  .slash-card-surface[data-state="closed"] {
+  .slash-card-surface[data-state="closed"],
+  .stacked-card-expand,
+  .stacked-card-expand[data-expanded="true"] {
     transition: none;
   }
 }

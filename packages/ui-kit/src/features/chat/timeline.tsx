@@ -307,7 +307,7 @@ function ActivityGroupPill(props: {
   );
 }
 
-function ImageAttachments(props: {
+export function ImageAttachments(props: {
   images: PromptImage[];
   onOpenImage: (url: string) => void;
   class?: string;
@@ -389,8 +389,9 @@ function UserMessage(props: { item: Item<"user_message">; commands: string[]; on
 }
 
 /**
- * A prompt Leash wrote itself (PR fix, ticket, routine, room). They run long, so they sit on
- * the agent's side, styled apart from the user's own messages, collapsed to two lines until tapped.
+ * A prompt Leash wrote itself (PR fix, ticket, routine, room). Centered in the timeline with
+ * Leash's warm gold surface so it stands apart from user and agent bubbles, collapsed to two
+ * lines until tapped.
  */
 function LeashPrompt(props: {
   item: Item<"user_message">;
@@ -400,17 +401,17 @@ function LeashPrompt(props: {
 }) {
   const [open, setOpen] = createSignal(false);
   return (
-    <div data-timeline="leash_prompt" data-prompt-source={props.item.source} class="flex justify-start">
-      <div class="min-w-0 max-w-[88%] overflow-hidden rounded-2xl rounded-tl-sm border border-status-running/30 bg-status-running/8 pointer-fine:max-w-3xl">
+    <div data-timeline="leash_prompt" data-prompt-source={props.item.source} class="flex justify-center">
+      <div class="min-w-0 w-full max-w-[92%] overflow-hidden rounded-2xl border border-accent-gold/40 bg-accent-gold-soft/55 pointer-fine:max-w-2xl">
         <button
           type="button"
           aria-expanded={open() ? "true" : "false"}
           aria-label={open() ? "Collapse Leash prompt" : "Expand Leash prompt"}
           onClick={() => setOpen((v) => !v)}
-          class="flex w-full cursor-pointer touch-manipulation items-center gap-2 px-3 pt-2 pb-1 text-left text-xs hover:bg-status-running/12 active:bg-status-running/18"
+          class="flex w-full cursor-pointer touch-manipulation items-center gap-2 px-3 pt-2 pb-1 text-left text-xs hover:bg-accent-gold/10 active:bg-accent-gold/15"
         >
           <LeashIcon class="h-5 w-5" />
-          <span class="font-semibold text-status-running">Leash</span>
+          <span class="font-semibold text-action">Leash</span>
           <span class="truncate text-muted-foreground">· {props.label}</span>
           <span class="ml-auto shrink-0 text-[10px] text-muted-foreground opacity-75">
             {formatTimeShort(props.item.ts_ms)}
