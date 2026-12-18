@@ -4,9 +4,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow, bail};
-use sentinel_core::bots::{discover_bot_spec_files, normalize_bot_handle};
-use sentinel_core::db::{RoomDbRow, RoomMemberDbRow, Store};
-use sentinel_protocol::{
+use leash_core::bots::{discover_bot_spec_files, normalize_bot_handle};
+use leash_core::db::{RoomDbRow, RoomMemberDbRow, Store};
+use leash_protocol::{
     AddRoomMemberRequest, AgentKind, BotProfile, CreateBotRequest, CreateRoomRequest, DaemonEvent,
     DeltaKind, PendingApproval, PendingElicitation, PromoteSessionToRoomRequest, PromptSource,
     RoomConcurrencyMode, RoomDetail, RoomHandoffPause, RoomMemberSummary, RoomMessage,
@@ -187,7 +187,7 @@ pub fn build_catchup_prompt(
     if last_seen_seq <= 0 {
         out.push_str("<room_context>\n");
         out.push_str(&format!(
-            "You are participating in a multi-agent Agent Sentinel Room: \"{room_title}\".\n"
+            "You are participating in a multi-agent Leash Room: \"{room_title}\".\n"
         ));
         out.push_str(&format!("Workspace directory: {room_cwd}\n"));
         out.push_str(&format!(
@@ -315,7 +315,7 @@ struct RoomRuntimeState {
 
 #[derive(Clone)]
 pub struct RoomManager {
-    sentinel_home: PathBuf,
+    leash_home: PathBuf,
     store: Store,
     agents: Arc<dyn AgentRuntime>,
     events: broadcast::Sender<DaemonEvent>,
@@ -324,13 +324,13 @@ pub struct RoomManager {
 
 impl RoomManager {
     pub fn new(
-        sentinel_home: PathBuf,
+        leash_home: PathBuf,
         store: Store,
         agents: Arc<dyn AgentRuntime>,
         events: broadcast::Sender<DaemonEvent>,
     ) -> Self {
         Self {
-            sentinel_home,
+            leash_home,
             store,
             agents,
             events,
@@ -478,7 +478,7 @@ impl RoomManager {
 
     pub fn sync_bot_files(&self, req: SyncBotFilesRequest) -> Result<SyncBotFilesResult> {
         let cwd_path = req.cwd.as_deref().map(PathBuf::from);
-        let discovered = discover_bot_spec_files(&self.sentinel_home, cwd_path.as_deref());
+        let discovered = discover_bot_spec_files(&self.leash_home, cwd_path.as_deref());
         let mut imported = 0usize;
         let mut updated = 0usize;
         let mut skipped = 0usize;
@@ -766,7 +766,7 @@ impl RoomManager {
         self.store.upsert_session(
             &session_id,
             bot.agent,
-            sentinel_protocol::RuntimeKind::Acp,
+            leash_protocol::RuntimeKind::Acp,
             &room.cwd,
             Some(&format!("{} (@{handle})", room.title)),
             bot.mode.as_deref(),
@@ -899,7 +899,7 @@ impl RoomManager {
                     source,
                     ts_ms,
                 } => {
-                    let sender_name = if source.is_user() { "You" } else { "Sentinel" };
+                    let sender_name = if source.is_user() { "You" } else { "Leash" };
                     let msg = self.store.append_room_message(
                         &room_id,
                         &format!("import-{id}"),
@@ -1229,7 +1229,7 @@ impl RoomManager {
                 &Uuid::new_v4().to_string(),
                 RoomSenderKind::System,
                 None,
-                Some("Sentinel"),
+                Some("Leash"),
                 None,
                 Some(&trigger.id),
                 &[],
@@ -1454,7 +1454,7 @@ impl RoomManager {
                             &Uuid::new_v4().to_string(),
                             RoomSenderKind::System,
                             None,
-                            Some("Sentinel"),
+                            Some("Leash"),
                             None,
                             Some(&saved_msg.id),
                             &parsed.handles,
@@ -1509,7 +1509,7 @@ impl RoomManager {
                 &Uuid::new_v4().to_string(),
                 RoomSenderKind::System,
                 None,
-                Some("Sentinel"),
+                Some("Leash"),
                 None,
                 Some(&active.trigger_msg_id),
                 &[],
@@ -1668,7 +1668,7 @@ fn default_color_for_agent(agent: AgentKind) -> &'static str {
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use sentinel_protocol::{
+    use leash_protocol::{
         ElicitationAction, PromptFile, PromptImage, RuntimeKind, SendPromptResult, SessionDetail,
     };
 
@@ -2202,7 +2202,7 @@ mod tests {
         let detail = mgr.get_room_detail(&promoted.id).await.unwrap().unwrap();
         assert_eq!(detail.messages.len(), 2);
         assert_eq!(detail.messages[0].text, "Let's plan v2");
-        assert_eq!(detail.messages[0].sender_name.as_deref(), Some("Sentinel"));
+        assert_eq!(detail.messages[0].sender_name.as_deref(), Some("Leash"));
         assert_eq!(detail.messages[1].sender_handle.as_deref(), Some("lead"));
     }
 }

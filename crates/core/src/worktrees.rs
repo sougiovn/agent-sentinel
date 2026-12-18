@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
-use sentinel_protocol::{RepoEntry, RepoView, WorktreeEntry};
+use leash_protocol::{RepoEntry, RepoView, WorktreeEntry};
 use tokio::process::Command;
 
 #[derive(Debug, Clone)]
@@ -334,7 +334,7 @@ pub async fn create_isolated_worktree(
     let short_id = &uuid::Uuid::new_v4().to_string()[..8];
     let branch = match branch_hint.map(str::trim).filter(|s| !s.is_empty()) {
         Some(custom) => custom.to_string(),
-        None => format!("sentinel/{short_id}"),
+        None => format!("leash/{short_id}"),
     };
     let slug = sanitize_slug(&branch);
     let dir_name = if slug.is_empty() {
@@ -387,7 +387,7 @@ pub async fn create_isolated_worktree(
     })
 }
 
-/// Cleanly removes an isolated git worktree created by Sentinel.
+/// Cleanly removes an isolated git worktree created by Leash.
 pub async fn remove_isolated_worktree(worktree_path: &str) -> anyhow::Result<()> {
     let wt = Path::new(worktree_path);
     if !wt.exists() {
@@ -442,7 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn creates_and_removes_isolated_worktree() {
-        let tmp = std::env::temp_dir().join(format!("sentinel-wt-test-{}", uuid::Uuid::new_v4()));
+        let tmp = std::env::temp_dir().join(format!("leash-wt-test-{}", uuid::Uuid::new_v4()));
         let repo = tmp.join("repo");
         let wts = tmp.join("worktrees");
         fs::create_dir_all(&repo).unwrap();
@@ -456,8 +456,8 @@ mod tests {
             assert!(status.success(), "git {args:?} failed");
         };
         run_git(&["init"]);
-        run_git(&["config", "user.email", "test@sentinel.dev"]);
-        run_git(&["config", "user.name", "Sentinel Test"]);
+        run_git(&["config", "user.email", "test@leash.dev"]);
+        run_git(&["config", "user.name", "Leash Test"]);
         fs::write(repo.join("README.md"), "hello\n").unwrap();
         run_git(&["add", "README.md"]);
         run_git(&["commit", "-m", "init"]);

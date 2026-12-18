@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
-use sentinel_core::config::SentinelConfig;
-use sentinel_protocol::{DaemonStatus, RemoteHostConfig, RemoteHostStatus, RemoteTransport};
+use leash_core::config::LeashConfig;
+use leash_protocol::{DaemonStatus, RemoteHostConfig, RemoteHostStatus, RemoteTransport};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{info, warn};
@@ -16,14 +16,14 @@ struct ActiveTunnel {
     child: Child,
 }
 
-/// Manages remote Agent Sentinel hosts over Tailscale/HTTPS or managed SSH local port forwards.
+/// Manages remote Leash hosts over Tailscale/HTTPS or managed SSH local port forwards.
 pub struct RemoteHostManager {
-    config: Arc<RwLock<SentinelConfig>>,
+    config: Arc<RwLock<LeashConfig>>,
     tunnels: Arc<Mutex<HashMap<String, ActiveTunnel>>>,
 }
 
 impl RemoteHostManager {
-    pub fn new(config: Arc<RwLock<SentinelConfig>>) -> Self {
+    pub fn new(config: Arc<RwLock<LeashConfig>>) -> Self {
         Self {
             config,
             tunnels: Arc::new(Mutex::new(HashMap::new())),

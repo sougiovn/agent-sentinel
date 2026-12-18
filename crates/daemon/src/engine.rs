@@ -6,21 +6,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{Local, TimeZone};
-use sentinel_core::config::{SentinelConfig, agent_pref, load_or_create_config, save_config};
-use sentinel_core::db::Store;
-use sentinel_core::evaluator::{
+use leash_core::config::{LeashConfig, agent_pref, load_or_create_config, save_config};
+use leash_core::db::Store;
+use leash_core::evaluator::{
     EvalInput, FixGroup, build_eval_prompt, parse_eval_verdict_text, render_fix_prompt,
 };
-use sentinel_core::github::{
+use leash_core::github::{
     FilterOptions, GhCli, human_items, new_items, normalize_activity, resolved_inline_ids,
 };
-use sentinel_core::pr_ref::parse_pr_ref;
-use sentinel_core::routines::{
+use leash_core::pr_ref::parse_pr_ref;
+use leash_core::routines::{
     RoutineDef, RoutineScan, last_fire_today_ms, next_fire_ms, render_routine_prompt,
     scan_routines,
 };
-use sentinel_core::worktrees::build_repo_view;
-use sentinel_protocol::{
+use leash_core::worktrees::build_repo_view;
+use leash_protocol::{
     ActivityItem, AgentKind, DaemonEvent, ItemKind, MyPr, PrListEntry, PromptSource,
     RefreshResult, RepoView, RoutineKind, RoutineListEntry, RoutinesStatusInfo, RunRoutineResult,
     SessionStatus, SessionSummary, WatchPrRequest, WatchPrResult,
@@ -51,12 +51,12 @@ struct PollBookkeeping {
     next_pr_poll_ms: Option<i64>,
 }
 
-/// Unified Sentinel v2 domain engine: PR watcher, Evaluator, Routines & Plugins scheduler,
+/// Unified Leash v2 domain engine: PR watcher, Evaluator, Routines & Plugins scheduler,
 /// and Repos/Worktrees view — delivering work directly into `AgentRuntime`.
-pub struct SentinelEngine {
-    pub sentinel_home: PathBuf,
+pub struct LeashEngine {
+    pub leash_home: PathBuf,
     pub store: Store,
-    pub config: Arc<RwLock<SentinelConfig>>,
+    pub config: Arc<RwLock<LeashConfig>>,
     pub config_error: Arc<RwLock<Option<String>>>,
     pub agents: Arc<dyn AgentRuntime>,
     pub events: broadcast::Sender<DaemonEvent>,
@@ -66,17 +66,17 @@ pub struct SentinelEngine {
     bookkeeping: Arc<RwLock<PollBookkeeping>>,
 }
 
-impl SentinelEngine {
+impl LeashEngine {
     pub fn new(
-        sentinel_home: PathBuf,
+        leash_home: PathBuf,
         store: Store,
-        config: Arc<RwLock<SentinelConfig>>,
+        config: Arc<RwLock<LeashConfig>>,
         config_error: Arc<RwLock<Option<String>>>,
         agents: Arc<dyn AgentRuntime>,
         events: broadcast::Sender<DaemonEvent>,
     ) -> Self {
         Self {
-            sentinel_home,
+            leash_home,
             store,
             config,
             config_error,
@@ -90,11 +90,11 @@ impl SentinelEngine {
     }
 
     pub fn config_path(&self) -> PathBuf {
-        self.sentinel_home.join("config.json")
+        self.leash_home.join("config.json")
     }
 
     pub fn routines_dir(&self) -> PathBuf {
-        self.sentinel_home.join("routines")
+        self.leash_home.join("routines")
     }
 
     pub async fn reload_config(&self) -> Result<(), String> {
@@ -112,7 +112,7 @@ impl SentinelEngine {
         }
     }
 
-    pub async fn update_config(&self, cfg: SentinelConfig) -> Result<()> {
+    pub async fn update_config(&self, cfg: LeashConfig) -> Result<()> {
         save_config(&self.config_path(), &cfg)?;
         *self.config.write().await = cfg;
         *self.config_error.write().await = None;
@@ -174,7 +174,7 @@ impl SentinelEngine {
                             });
                             let eng = Arc::clone(&ev_engine);
                             tokio::spawn(async move {
-                                eng.dispatch_event("session.finished", "sentinel", payload)
+                                eng.dispatch_event("session.finished", "leash", payload)
                                     .await;
                             });
                         }
@@ -395,7 +395,7 @@ impl SentinelEngine {
 
         let _ = self.events.send(DaemonEvent::PrsChanged);
         for payload in watched_events {
-            self.dispatch_event("pr.watched", "sentinel", payload).await;
+            self.dispatch_event("pr.watched", "leash", payload).await;
         }
         results
     }
@@ -424,7 +424,7 @@ impl SentinelEngine {
             };
             let _ = self.events.send(DaemonEvent::PrsChanged);
             if let Some((ev_type, payload)) = pr_event {
-                self.dispatch_event(&ev_type, "sentinel", payload).await;
+                self.dispatch_event(&ev_type, "leash", payload).await;
             }
             return Ok(vec![pr_id]);
         }
@@ -488,7 +488,7 @@ impl SentinelEngine {
         };
         let _ = self.events.send(DaemonEvent::PrsChanged);
         for (ev_type, payload) in pr_events {
-            self.dispatch_event(&ev_type, "sentinel", payload).await;
+            self.dispatch_event(&ev_type, "leash", payload).await;
         }
         Ok(checked)
     }
@@ -636,7 +636,7 @@ impl SentinelEngine {
                 model: agent_pref(&cfg.evaluator.model),
                 effort: agent_pref(&cfg.evaluator.effort),
                 max_budget_usd: cfg.evaluator.max_budget_usd,
-                eval_cwd: self.sentinel_home.join("eval"),
+                eval_cwd: self.leash_home.join("eval"),
                 prompt: build_eval_prompt(&eval_input),
             };
             let eval_res = match self.agents.run_eval_prompt(eval_req).await {
@@ -1120,7 +1120,7 @@ impl SentinelEngine {
             engine: Arc::clone(self),
         });
         let outcome = execute_script_routine(
-            &self.sentinel_home,
+            &self.leash_home,
             &bun_cmd,
             def,
             self.store.clone(),
@@ -1237,7 +1237,7 @@ impl SentinelEngine {
                     engine: Arc::clone(self),
                 });
                 let outcome = execute_script_routine(
-                    &self.sentinel_home,
+                    &self.leash_home,
                     &bun_cmd,
                     &def,
                     self.store.clone(),
@@ -1364,7 +1364,7 @@ impl SentinelEngine {
 
 fn compute_next_run_at(
     def: &RoutineDef,
-    row: Option<&sentinel_core::db::RoutineDbRow>,
+    row: Option<&leash_core::db::RoutineDbRow>,
     now: i64,
 ) -> Option<i64> {
     if let Some(interval_sec) = def.interval_sec {
@@ -1378,7 +1378,7 @@ fn compute_next_run_at(
 }
 
 struct EngineScriptHost {
-    engine: Arc<SentinelEngine>,
+    engine: Arc<LeashEngine>,
 }
 
 #[async_trait]
@@ -1474,7 +1474,7 @@ mod tests {
     #[tokio::test]
     async fn routine_emitted_event_triggers_subscribed_routine() {
         let home =
-            std::env::temp_dir().join(format!("sentinel-engine-ev-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("leash-engine-ev-{}", uuid::Uuid::new_v4()));
         let routines_dir = home.join("routines");
         std::fs::create_dir_all(routines_dir.join("detector")).unwrap();
         std::fs::create_dir_all(routines_dir.join("responder")).unwrap();
@@ -1495,7 +1495,7 @@ interval_sec = 60
             r#"
 export async function onRun(_ctx: any) {
   console.log("detecting");
-  await sentinel.emit("incident.detected", { id: "INC-99", severity: "critical" });
+  await leash.emit("incident.detected", { id: "INC-99", severity: "critical" });
 }
 "#,
         )
@@ -1526,7 +1526,7 @@ export async function onEvent(event: any, ctx: any) {
         .unwrap();
 
         let store = Store::open_in_memory().unwrap();
-        let config = Arc::new(RwLock::new(SentinelConfig::default()));
+        let config = Arc::new(RwLock::new(LeashConfig::default()));
         let config_error = Arc::new(RwLock::new(None));
         let (events_tx, _) = broadcast::channel(64);
         let agents: Arc<dyn AgentRuntime> = Arc::new(AcpRuntimeManager::new(
@@ -1534,7 +1534,7 @@ export async function onEvent(event: any, ctx: any) {
             Arc::clone(&config),
             events_tx.clone(),
         ));
-        let engine = Arc::new(SentinelEngine::new(
+        let engine = Arc::new(LeashEngine::new(
             home.clone(),
             store.clone(),
             config,

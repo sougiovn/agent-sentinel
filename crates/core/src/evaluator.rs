@@ -3,7 +3,7 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
-use sentinel_protocol::{ActivityItem, ItemKind};
+use leash_protocol::{ActivityItem, ItemKind};
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;

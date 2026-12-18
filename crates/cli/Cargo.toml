@@ -1,18 +1,18 @@
 [package]
-name = "sentinel-cli"
+name = "leash-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "sentinel"
+name = "leash"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-sentinel-core.workspace = true
-sentinel-protocol.workspace = true
+leash-core.workspace = true
+leash-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

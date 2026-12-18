@@ -22,9 +22,9 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use sentinel_core::config::{SentinelConfig, agent_pref};
-use sentinel_core::db::Store;
-use sentinel_protocol::{
+use leash_core::config::{LeashConfig, agent_pref};
+use leash_core::db::Store;
+use leash_protocol::{
     AgentAvailability, AgentKind, DaemonEvent, DeltaKind, ElicitationAction, PendingApproval,
     PendingElicitation, PermissionOptionDto, PromptFile, PromptImage, PromptSource, QueuedPrompt,
     RuntimeKind, SendPromptResult, SessionConfigChoice, SessionConfigOptionInfo, SessionDetail,
@@ -51,7 +51,7 @@ fn find_on_path(bin: &str) -> bool {
     std::env::split_paths(&path_var).any(|dir| dir.join(bin).is_file())
 }
 
-pub fn resolve_agent_command(agent: AgentKind, cfg: &SentinelConfig) -> Vec<String> {
+pub fn resolve_agent_command(agent: AgentKind, cfg: &LeashConfig) -> Vec<String> {
     let custom = match agent {
         AgentKind::Agy => cfg.agents.agy.acp_command.as_ref(),
         AgentKind::Opencode => cfg.agents.opencode.acp_command.as_ref(),
@@ -92,7 +92,7 @@ pub fn resolve_agent_command(agent: AgentKind, cfg: &SentinelConfig) -> Vec<Stri
     }
 }
 
-pub fn detect_available_agents(cfg: &SentinelConfig) -> Vec<AgentAvailability> {
+pub fn detect_available_agents(cfg: &LeashConfig) -> Vec<AgentAvailability> {
     [
         AgentKind::Agy,
         AgentKind::Claude,
@@ -168,7 +168,7 @@ struct ManagedSession {
 
 #[derive(Clone)]
 struct RoutedSession {
-    sentinel_session_id: String,
+    leash_session_id: String,
     state: Arc<Mutex<SessionState>>,
 }
 
@@ -240,14 +240,14 @@ impl AcpProcessPool {
         tokio::spawn(async move {
             let res = agent_client_protocol::Client
                 .v1()
-                .name("agent-sentinel")
+                .name("leash")
                 .on_receive_notification(
                     async move |notification: SessionNotification, _cx| {
                         let native_id = notification.session_id.0.as_ref();
                         let routed = notif_routes.read().await.get(native_id).cloned();
                         if let Some(target) = routed {
                             handle_session_update(
-                                &target.sentinel_session_id,
+                                &target.leash_session_id,
                                 notification.update,
                                 &target.state,
                                 &notif_store,
@@ -288,7 +288,7 @@ impl AcpProcessPool {
                 .on_receive_request(
                     async move |request: CreateElicitationRequest, responder, _cx| {
                         let ElicitationMode::Form(form) = request.mode else {
-                            // Sentinel advertises form elicitation only.
+                            // Leash advertises form elicitation only.
                             let _ = responder.respond(CreateElicitationResponse::new(
                                 AcpElicitationAction::Decline,
                             ));
@@ -391,14 +391,14 @@ pub struct AcpRuntimeManager {
     sessions: Arc<RwLock<HashMap<String, ManagedSession>>>,
     pool: Arc<AcpProcessPool>,
     store: Store,
-    config: Arc<RwLock<SentinelConfig>>,
+    config: Arc<RwLock<LeashConfig>>,
     daemon_events: broadcast::Sender<DaemonEvent>,
 }
 
 impl AcpRuntimeManager {
     pub fn new(
         store: Store,
-        config: Arc<RwLock<SentinelConfig>>,
+        config: Arc<RwLock<LeashConfig>>,
         daemon_events: broadcast::Sender<DaemonEvent>,
     ) -> Self {
         Self {
@@ -515,13 +515,13 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 impl CatalogProber for AcpRuntimeManager {
     /// Opens a throwaway session on the agent's shared ACP process, reads its model and thinking
     /// level options, and switches through every model to learn each one's thinking levels. The
-    /// session isn't routed, so nothing it sends reaches a Sentinel session. ACP has no close
+    /// session isn't routed, so nothing it sends reaches a Leash session. ACP has no close
     /// request, so it stays in the adapter until the process ends, in a fixed temp directory so
     /// agents that keep history per project keep it in one place.
     async fn probe(&self, agent: AgentKind) -> Result<ProbeResult> {
         let cfg = self.config.read().await.clone();
         let cmd_args = resolve_agent_command(agent, &cfg);
-        let dir = std::env::temp_dir().join("sentinel-agent-probe");
+        let dir = std::env::temp_dir().join("leash-agent-probe");
         std::fs::create_dir_all(&dir)?;
         let pool = Arc::clone(&self.pool);
         let store = self.store.clone();
@@ -588,7 +588,7 @@ impl CatalogProber for AcpRuntimeManager {
 
 /// The model and effort for a new session: the caller's choice, else the agent's configured default.
 fn session_defaults(
-    cfg: &SentinelConfig,
+    cfg: &LeashConfig,
     agent: AgentKind,
     model: Option<String>,
     effort: Option<String>,
@@ -1343,7 +1343,7 @@ async fn handle_permission_request(
 
     let approval = PendingApproval {
         request_id: req_id.clone(),
-        session_id: target.sentinel_session_id.clone(),
+        session_id: target.leash_session_id.clone(),
         tool_call_id: tool_call_id.clone(),
         title: title.clone(),
         raw_input,
@@ -1380,9 +1380,9 @@ async fn handle_permission_request(
     };
 
     let _ = store.save_approval(&approval);
-    let _ = store.append_acp_event(&target.sentinel_session_id, &timeline_item, ts);
+    let _ = store.append_acp_event(&target.leash_session_id, &timeline_item, ts);
     let _ = store.update_session_runtime_state(
-        &target.sentinel_session_id,
+        &target.leash_session_id,
         "waiting_approval",
         true,
         None,
@@ -1391,7 +1391,7 @@ async fn handle_permission_request(
     );
 
     let _ = events.send(DaemonEvent::TimelineItem {
-        session_id: target.sentinel_session_id.clone(),
+        session_id: target.leash_session_id.clone(),
         item: timeline_item,
     });
     let _ = events.send(DaemonEvent::ApprovalRequested {
@@ -1405,8 +1405,8 @@ async fn handle_permission_request(
         "approvalNeeded",
         format!("Approval needed · {}", updated_summary.title),
         approval.title.clone(),
-        Some(target.sentinel_session_id.clone()),
-        Some(session_route(&target.sentinel_session_id)),
+        Some(target.leash_session_id.clone()),
+        Some(session_route(&target.leash_session_id)),
     );
 
     tokio::spawn(async move {
@@ -1453,7 +1453,7 @@ async fn handle_elicitation_request(
 
     let elicitation = PendingElicitation {
         request_id: req_id.clone(),
-        session_id: target.sentinel_session_id.clone(),
+        session_id: target.leash_session_id.clone(),
         tool_call_id: tool_call_id.clone(),
         message: message.clone(),
         requested_schema: schema_value.clone(),
@@ -1489,9 +1489,9 @@ async fn handle_elicitation_request(
         st.summary.clone()
     };
 
-    let _ = store.append_acp_event(&target.sentinel_session_id, &timeline_item, ts);
+    let _ = store.append_acp_event(&target.leash_session_id, &timeline_item, ts);
     let _ = events.send(DaemonEvent::TimelineItem {
-        session_id: target.sentinel_session_id.clone(),
+        session_id: target.leash_session_id.clone(),
         item: timeline_item,
     });
     let _ = events.send(DaemonEvent::ElicitationRequested {
@@ -1507,8 +1507,8 @@ async fn handle_elicitation_request(
         "elicitationNeeded",
         format!("Input needed · {}", updated_summary.title),
         preview,
-        Some(target.sentinel_session_id.clone()),
-        Some(session_route(&target.sentinel_session_id)),
+        Some(target.leash_session_id.clone()),
+        Some(session_route(&target.leash_session_id)),
     );
 
     let cancellation = responder.cancellation();
@@ -1752,7 +1752,7 @@ async fn run_acp_session(
 
     let persisted_native = conn_state.lock().await.summary.native_session_id.clone();
     let routed_entry = RoutedSession {
-        sentinel_session_id: conn_sid.clone(),
+        leash_session_id: conn_sid.clone(),
         state: Arc::clone(&conn_state),
     };
 
@@ -3181,7 +3181,7 @@ mod tests {
 
     #[test]
     fn session_defaults_come_from_the_agent_config() {
-        let mut cfg = SentinelConfig::default();
+        let mut cfg = LeashConfig::default();
         cfg.agents.codex.model = "gpt-5".into();
         cfg.agents.codex.effort = "high".into();
 
@@ -3482,7 +3482,7 @@ mod tests {
 
     #[tokio::test]
     async fn emits_todos_completed_with_a_session_link() {
-        use sentinel_protocol::{SessionTodo, TodoStatus};
+        use leash_protocol::{SessionTodo, TodoStatus};
 
         let (events, mut rx) = broadcast::channel(4);
         let todos = SessionTodos {

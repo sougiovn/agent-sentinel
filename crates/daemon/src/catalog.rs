@@ -8,9 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use async_trait::async_trait;
-use sentinel_core::config::SentinelConfig;
-use sentinel_core::db::Store;
-use sentinel_protocol::{
+use leash_core::config::LeashConfig;
+use leash_core::db::Store;
+use leash_protocol::{
     AgentCatalogSource, AgentKind, AgentModelCatalog, DaemonEvent, SessionConfigChoice,
     SessionConfigOptionInfo,
 };
@@ -100,9 +100,9 @@ struct ProbeState {
 }
 
 /// The agents worth probing: installed and speaking ACP.
-pub type InstalledAgents = fn(&SentinelConfig) -> Vec<AgentKind>;
+pub type InstalledAgents = fn(&LeashConfig) -> Vec<AgentKind>;
 
-pub fn installed_acp_agents(cfg: &SentinelConfig) -> Vec<AgentKind> {
+pub fn installed_acp_agents(cfg: &LeashConfig) -> Vec<AgentKind> {
     detect_available_agents(cfg)
         .into_iter()
         .filter(|a| a.available && a.acp_supported)
@@ -112,7 +112,7 @@ pub fn installed_acp_agents(cfg: &SentinelConfig) -> Vec<AgentKind> {
 
 pub struct AgentCatalogs {
     store: Store,
-    config: Arc<RwLock<SentinelConfig>>,
+    config: Arc<RwLock<LeashConfig>>,
     events: broadcast::Sender<DaemonEvent>,
     prober: Arc<dyn CatalogProber>,
     /// Off with `--no-pollers`: tests and hand-run daemons never spawn agents to probe.
@@ -124,7 +124,7 @@ pub struct AgentCatalogs {
 impl AgentCatalogs {
     pub fn new(
         store: Store,
-        config: Arc<RwLock<SentinelConfig>>,
+        config: Arc<RwLock<LeashConfig>>,
         events: broadcast::Sender<DaemonEvent>,
         prober: Arc<dyn CatalogProber>,
         probing_enabled: bool,
@@ -259,7 +259,7 @@ impl AgentCatalogs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sentinel_protocol::RuntimeKind;
+    use leash_protocol::RuntimeKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn choice(value: &str) -> SessionConfigChoice {
@@ -317,7 +317,7 @@ mod tests {
         let (events, _) = broadcast::channel(16);
         let svc = AgentCatalogs::new(
             store.clone(),
-            Arc::new(RwLock::new(SentinelConfig::default())),
+            Arc::new(RwLock::new(LeashConfig::default())),
             events,
             prober,
             enabled,

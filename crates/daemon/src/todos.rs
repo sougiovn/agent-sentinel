@@ -4,7 +4,7 @@
 //! differently. The [`TodoParser`] implementations below own those differences; [`TodoState`]
 //! keeps one normalized list per session, and the daemon sends snapshots to the UI.
 
-use sentinel_protocol::{AgentKind, SessionTodo, SessionTodos, TimelineItem, TodoStatus};
+use leash_protocol::{AgentKind, SessionTodo, SessionTodos, TimelineItem, TodoStatus};
 use serde_json::Value;
 
 /// One tool call as seen by a parser.
@@ -267,7 +267,7 @@ pub fn rebuild(agent: AgentKind, timeline: &[TimelineItem]) -> TodoState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sentinel_protocol::TimelineItem;
+    use leash_protocol::TimelineItem;
 
     fn opencode_input() -> Value {
         serde_json::json!({

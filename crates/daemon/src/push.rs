@@ -11,8 +11,8 @@ use sad_web_push::{
     ContentEncoding, HyperWebPushClient, SubscriptionInfo, VapidSignatureBuilder, WebPushClient,
     WebPushError, WebPushMessageBuilder,
 };
-use sentinel_core::db::Store;
-use sentinel_protocol::{
+use leash_core::db::Store;
+use leash_protocol::{
     DaemonEvent, PushSubscribeRequest, PushTestResult, PushVapidInfo,
 };
 use serde::{Deserialize, Serialize};
@@ -29,10 +29,10 @@ struct VapidKeysFile {
 
 /// Apple rejects a VAPID `sub` that isn't a URL or a reachable `mailto:`; the project URL is
 /// valid everywhere and identifies the application server.
-const DEFAULT_SUBJECT: &str = "https://github.com/sougiovn/agent-sentinel";
+const DEFAULT_SUBJECT: &str = "https://github.com/sougiovn/leash";
 
 /// The old default, which Apple rejects with `BadJwtToken` because of the `localhost` domain.
-const LEGACY_DEFAULT_SUBJECT: &str = "mailto:sentinel@localhost";
+const LEGACY_DEFAULT_SUBJECT: &str = "mailto:leash@localhost";
 
 fn default_subject() -> String {
     DEFAULT_SUBJECT.to_string()
@@ -100,7 +100,7 @@ fn push_content(event: DaemonEvent) -> Option<PushContent> {
             Some(PushContent {
                 title,
                 body,
-                tag: format!("sentinel:{event}"),
+                tag: format!("leash:{event}"),
                 target,
                 session_id,
             })
@@ -156,8 +156,8 @@ pub struct WebPushService {
 }
 
 impl WebPushService {
-    pub fn new(sentinel_home: &Path, store: Store) -> Self {
-        let vapid_path: PathBuf = sentinel_home.join("vapid.json");
+    pub fn new(leash_home: &Path, store: Store) -> Self {
+        let vapid_path: PathBuf = leash_home.join("vapid.json");
         let keys = match load_or_create_vapid(&vapid_path) {
             Ok(k) => Some(k),
             Err(err) => {
@@ -356,7 +356,7 @@ mod tests {
         DEFAULT_SUBJECT, LEGACY_DEFAULT_SUBJECT, VapidKeysFile, load_or_create_vapid, push_content,
         push_target,
     };
-    use sentinel_protocol::{DaemonEvent, PendingApproval};
+    use leash_protocol::{DaemonEvent, PendingApproval};
 
     #[test]
     fn link_wins_over_the_session() {
@@ -383,7 +383,7 @@ mod tests {
             link: Some("session/s1".into()),
         };
         let content = push_content(notification).unwrap();
-        assert_eq!(content.tag, "sentinel:approvalNeeded");
+        assert_eq!(content.tag, "leash:approvalNeeded");
         assert_eq!(content.target.as_deref(), Some("#/session/s1"));
         assert_eq!(content.session_id, None);
 
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn replaces_the_legacy_localhost_vapid_subject() {
-        let dir = std::env::temp_dir().join(format!("sentinel-vapid-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("leash-vapid-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("vapid.json");
 

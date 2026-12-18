@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result, bail};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
 use regex::Regex;
-use sentinel_protocol::{RoutineEmitDef, RoutineKind};
+use leash_protocol::{RoutineEmitDef, RoutineKind};
 use serde::Deserialize;
 
 use crate::bun_runtime::run_bun_install;
@@ -282,7 +282,7 @@ pub struct RoutineDef {
     pub script: Option<String>,
     /// Entrypoint path (`routine.ts` or `routine.js`) for `RoutineKind::Script`.
     pub entry_file: Option<PathBuf>,
-    /// Sentinel or routine events this routine subscribes to.
+    /// Leash or routine events this routine subscribes to.
     pub events: Vec<String>,
     /// Events declared in this routine's `[emits]` table.
     pub emits: Vec<RoutineEmitDef>,
@@ -746,7 +746,7 @@ mod tests {
     #[test]
     fn empty_routines_dir_has_no_builtin_routines() {
         let tmp =
-            std::env::temp_dir().join(format!("sentinel-routines-empty-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("leash-routines-empty-{}", uuid::Uuid::new_v4()));
         let scans = scan_routines(&tmp.join("routines"));
         assert!(scans.is_empty());
     }
@@ -754,7 +754,7 @@ mod tests {
     #[test]
     fn local_ts_routine_scans_with_timeout_and_emits() {
         let tmp =
-            std::env::temp_dir().join(format!("sentinel-routines-test-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("leash-routines-test-{}", uuid::Uuid::new_v4()));
         let routine_dir = tmp.join("routines").join("jira-tickets");
         fs::create_dir_all(&routine_dir).unwrap();
         fs::write(

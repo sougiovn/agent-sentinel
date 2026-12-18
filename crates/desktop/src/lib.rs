@@ -43,7 +43,7 @@ pub struct DaemonConnectionInfo {
     pub url: String,
     pub ws_url: String,
     pub token: Option<String>,
-    pub sentinel_home: String,
+    pub leash_home: String,
     /// Set when the app could not reach or start the daemon; the UI shows it instead of
     /// failing every request.
     pub error: Option<String>,
@@ -53,8 +53,8 @@ struct DesktopState {
     home: PathBuf,
 }
 
-fn default_sentinel_home() -> PathBuf {
-    if let Ok(custom) = std::env::var("SENTINEL_HOME")
+fn default_leash_home() -> PathBuf {
+    if let Ok(custom) = std::env::var("LEASH_HOME")
         && !custom.is_empty()
     {
         return PathBuf::from(custom);
@@ -62,7 +62,7 @@ fn default_sentinel_home() -> PathBuf {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    home.join(".config").join("sentinel")
+    home.join(".config").join("leash")
 }
 
 /// An app opened from Finder or the Dock gets launchd's PATH (/usr/bin:/bin:/usr/sbin:/sbin),
@@ -102,7 +102,7 @@ fn user_path() -> String {
 }
 
 fn login_shell_path() -> Option<String> {
-    const MARKER: &str = "__SENTINEL_PATH__";
+    const MARKER: &str = "__LEASH_PATH__";
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
     // Interactive (-i) so rc files that run `mise activate` or set PATH are read too.
     let mut child = Command::new(shell)
@@ -135,18 +135,18 @@ fn find_on_path(bin: &str, path: &str) -> Option<PathBuf> {
         .find(|c| c.is_file())
 }
 
-/// The bundled app ships `sentinel-daemon` in Contents/MacOS, and `cargo tauri dev` builds it
+/// The bundled app ships `leash-daemon` in Contents/MacOS, and `cargo tauri dev` builds it
 /// into the same target dir, so look next to our own binary first.
 fn resolve_daemon_binary(path: &str) -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join("sentinel-daemon");
+        let sibling = dir.join("leash-daemon");
         if sibling.is_file() {
             return sibling;
         }
     }
-    find_on_path("sentinel-daemon", path).unwrap_or_else(|| PathBuf::from("sentinel-daemon"))
+    find_on_path("leash-daemon", path).unwrap_or_else(|| PathBuf::from("leash-daemon"))
 }
 
 fn read_connection_file(home: &Path) -> Option<(String, Option<String>)> {
@@ -162,7 +162,7 @@ fn connection(home: &Path, url: String, token: Option<String>) -> DaemonConnecti
         ws_url: url.replacen("http://", "ws://", 1),
         url,
         token,
-        sentinel_home: home.display().to_string(),
+        leash_home: home.display().to_string(),
         error: None,
     }
 }
@@ -172,7 +172,7 @@ fn failed(home: &Path, error: String) -> DaemonConnectionInfo {
         url: String::new(),
         ws_url: String::new(),
         token: None,
-        sentinel_home: home.display().to_string(),
+        leash_home: home.display().to_string(),
         error: Some(error),
     }
 }
@@ -180,22 +180,22 @@ fn failed(home: &Path, error: String) -> DaemonConnectionInfo {
 /// The daemon writes the connection file on every start (new port and token), so it is read
 /// again on each call rather than cached.
 fn live_connection(home: &Path) -> Result<DaemonConnectionInfo, String> {
-    if UnixStream::connect(home.join("sentinel.sock")).is_err() {
-        return Err("The Sentinel daemon is not running.".into());
+    if UnixStream::connect(home.join("leash.sock")).is_err() {
+        return Err("The Leash daemon is not running.".into());
     }
     match read_connection_file(home) {
         Some((url, token)) => Ok(connection(home, url, token)),
         None => Err(
-            "The Sentinel daemon is running without an HTTP listener. Run `sentinel restart`."
+            "The Leash daemon is running without an HTTP listener. Run `leash restart`."
                 .into(),
         ),
     }
 }
 
-/// Attaches to the daemon for this SENTINEL_HOME, or starts one detached (`setsid`) so closing
+/// Attaches to the daemon for this LEASH_HOME, or starts one detached (`setsid`) so closing
 /// the window never stops agents, terminals or pollers.
 fn ensure_daemon(home: &Path) -> DaemonConnectionInfo {
-    let socket = home.join("sentinel.sock");
+    let socket = home.join("leash.sock");
     if UnixStream::connect(&socket).is_ok() {
         return live_connection(home).unwrap_or_else(|err| failed(home, err));
     }
@@ -205,7 +205,7 @@ fn ensure_daemon(home: &Path) -> DaemonConnectionInfo {
     let daemon_bin = resolve_daemon_binary(&path);
 
     let mut cmd = Command::new(&daemon_bin);
-    cmd.arg("--sentinel-home")
+    cmd.arg("--leash-home")
         .arg(home)
         .args(["--listen", "127.0.0.1:0"])
         .env("PATH", &path)
@@ -244,8 +244,8 @@ fn ensure_daemon(home: &Path) -> DaemonConnectionInfo {
     failed(
         home,
         format!(
-            "The Sentinel daemon did not start within 10s. See {}.",
-            home.join("sentinel.log").display()
+            "The Leash daemon did not start within 10s. See {}.",
+            home.join("leash.log").display()
         ),
     )
 }
@@ -295,7 +295,7 @@ fn set_app_theme(app: tauri::AppHandle, resolved: String, preference: String) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let home = default_sentinel_home();
+    let home = default_leash_home();
     // A failure here shows up as "not running" in the UI; its Start button retries and reports it.
     let _ = ensure_daemon(&home);
 
@@ -315,7 +315,7 @@ pub fn run() {
                 let dark = matches!(window.theme(), Ok(tauri::Theme::Dark));
                 set_macos_dock_icon(dark);
             }
-            // A `sentinel://` link (a clicked notification) brings the window up; the webview
+            // A `leash://` link (a clicked notification) brings the window up; the webview
             // navigates to it (`apps/desktop-ui/src/platform.ts`). macOS hands links to the
             // running instance, so no second one starts.
             let handle = app.handle().clone();
@@ -329,5 +329,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Agent Sentinel desktop");
+        .expect("error while running Leash desktop");
 }

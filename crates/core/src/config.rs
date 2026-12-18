@@ -3,11 +3,11 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use sentinel_protocol::{AgentKind, RemoteHostConfig};
+use leash_protocol::{AgentKind, RemoteHostConfig};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-pub const DEFAULT_FIX_TEMPLATE: &str = r#"Sentinel detected new activity on {{prUrl}} that needs your attention.
+pub const DEFAULT_FIX_TEMPLATE: &str = r#"Leash detected new activity on {{prUrl}} that needs your attention.
 
 Evaluator reasoning: {{reason}}
 
@@ -17,21 +17,21 @@ Instructions:
 - Fix the items above in this repository, commit, and push to the PR branch.
 - You may reply to comments written by bots (user.type "Bot" or login ending in "[bot]").
 - Never reply to, react to, or resolve comments written by humans. The user answers them.
-- For every human comment above, once you've dealt with it, record a draft so the user sees it in Sentinel's dashboard:
-  `sentinel draft {{prUrl}} <item-id> --summary "<what it asks>" --change "<what you changed, with the commit, or why nothing>" --reply "<reply the user can post>"`
+- For every human comment above, once you've dealt with it, record a draft so the user sees it in Leash's dashboard:
+  `leash draft {{prUrl}} <item-id> --summary "<what it asks>" --change "<what you changed, with the commit, or why nothing>" --reply "<reply the user can post>"`
   The item id is the bracketed id, like `inline:123`.
 - If an item doesn't need a code change, explain why instead of changing code."#;
 
-pub const DEFAULT_INTRO_TEMPLATE: &str = r#"Sentinel started this session to own the pull request {{prUrl}} ({{title}}).
+pub const DEFAULT_INTRO_TEMPLATE: &str = r#"Leash started this session to own the pull request {{prUrl}} ({{title}}).
 
 Get familiar with it:
 - This directory ({{cwd}}) is a clone of {{repo}}. Check out the PR branch (`gh pr checkout {{number}}`) if it isn't checked out already.
 - Read the PR description and diff so you understand the change.
 
-Then stop and wait. Sentinel will resume this session with review comments and failing checks that need fixing.
+Then stop and wait. Leash will resume this session with review comments and failing checks that need fixing.
 - Never reply to, react to, or resolve comments written by humans."#;
 
-pub const DEFAULT_ROUTINE_TEMPLATE: &str = r#"Sentinel started this session to run the routine "{{name}}" ({{id}}), scheduled `{{schedule}}`. This is the run for {{slot}}.
+pub const DEFAULT_ROUTINE_TEMPLATE: &str = r#"Leash started this session to run the routine "{{name}}" ({{id}}), scheduled `{{schedule}}`. This is the run for {{slot}}.
 {{description}}
 
 The routine's directory is {{dir}}. It holds ROUTINE.md and any scripts or files the routine uses; use them as its instructions say.
@@ -87,7 +87,7 @@ impl Default for SessionPreset {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 #[ts(optional_fields = nullable)]
-pub struct SentinelConfig {
+pub struct LeashConfig {
     /// v2 runtime mode: "embedded" (default: ACP + libghostty-vt) or external multiplexer power-up.
     pub runtime: String,
     /// Legacy v1 multiplexer setting ("rex" | "herdr" | "hc"). Preserved for compatibility + power-up.
@@ -107,12 +107,12 @@ pub struct SentinelConfig {
     pub new_watch: NewWatchConfig,
     pub routines: RoutinesConfig,
     pub notifications: NotificationsConfig,
-    /// Phase 2: configured remote Sentinel hosts (Tailscale HTTP or SSH tunnel).
+    /// Phase 2: configured remote Leash hosts (Tailscale HTTP or SSH tunnel).
     #[serde(default)]
     pub remotes: Vec<RemoteHostConfig>,
 }
 
-impl Default for SentinelConfig {
+impl Default for LeashConfig {
     fn default() -> Self {
         Self {
             runtime: "embedded".into(),
@@ -263,12 +263,12 @@ pub struct SpawnConfig {
 impl Default for SpawnConfig {
     fn default() -> Self {
         Self {
-            layout: "sentinel-tab".into(),
+            layout: "leash-tab".into(),
             max_panes_per_tab: 4,
             max_concurrent: 0,
             busy_timeout_min: 60,
             start_timeout_sec: 300,
-            session_name: "sentinel".into(),
+            session_name: "leash".into(),
         }
     }
 }
@@ -368,7 +368,7 @@ impl Default for NotificationsConfig {
     }
 }
 
-impl SentinelConfig {
+impl LeashConfig {
     pub fn validate(&self) -> Result<()> {
         if self.poll_interval_sec < 30 {
             bail!("pollIntervalSec must be >= 30");
@@ -415,15 +415,15 @@ impl SentinelConfig {
     }
 }
 
-pub fn parse_config(text: &str) -> Result<SentinelConfig> {
-    let cfg: SentinelConfig = serde_json::from_str(text).context("invalid config JSON")?;
+pub fn parse_config(text: &str) -> Result<LeashConfig> {
+    let cfg: LeashConfig = serde_json::from_str(text).context("invalid config JSON")?;
     cfg.validate()?;
     Ok(cfg)
 }
 
-pub fn load_or_create_config(path: &Path) -> Result<SentinelConfig> {
+pub fn load_or_create_config(path: &Path) -> Result<LeashConfig> {
     if !path.exists() {
-        let cfg = SentinelConfig::default();
+        let cfg = LeashConfig::default();
         save_config(path, &cfg)?;
         return Ok(cfg);
     }
@@ -432,7 +432,7 @@ pub fn load_or_create_config(path: &Path) -> Result<SentinelConfig> {
     parse_config(&text)
 }
 
-pub fn save_config(path: &Path, cfg: &SentinelConfig) -> Result<()> {
+pub fn save_config(path: &Path, cfg: &LeashConfig) -> Result<()> {
     cfg.validate()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -526,7 +526,7 @@ mod tests {
         let blank_name = parse_config(r#"{"sessionPresets":[{"id":"p1","name":"  "}]}"#);
         assert!(blank_name.is_err());
 
-        let mut too_many = SentinelConfig::default();
+        let mut too_many = LeashConfig::default();
         for i in 0..=MAX_SESSION_PRESETS {
             too_many.session_presets.push(SessionPreset {
                 id: format!("p{i}"),
@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn resolves_agent_defaults_and_explicit_prefs() {
-        let mut cfg = SentinelConfig::default();
+        let mut cfg = LeashConfig::default();
         cfg.agents.claude.model = "opus".into();
         cfg.agents.claude.effort = "high".into();
 

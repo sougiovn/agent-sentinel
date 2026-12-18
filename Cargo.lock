@@ -2883,6 +2883,95 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
+name = "leash-cli"
+version = "0.2.0-alpha.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "leash-core",
+ "leash-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "leash-core"
+version = "0.2.0-alpha.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "leash-protocol",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serde_yml",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "ts-rs",
+ "uuid",
+]
+
+[[package]]
+name = "leash-daemon"
+version = "0.2.0-alpha.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "futures",
+ "ghostty-vt",
+ "leash-core",
+ "leash-protocol",
+ "mac-notification-sys",
+ "p256 0.13.2",
+ "portable-pty",
+ "rand_core 0.6.4",
+ "sad-web-push",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml 0.8.23",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "leash-desktop"
+version = "0.2.0-alpha.0"
+dependencies = [
+ "anyhow",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-clipboard-manager",
+ "tauri-plugin-deep-link",
+ "tauri-plugin-opener",
+]
+
+[[package]]
+name = "leash-protocol"
+version = "0.2.0-alpha.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "libappindicator"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4515,95 +4604,6 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 dependencies = [
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "sentinel-cli"
-version = "0.2.0-alpha.0"
-dependencies = [
- "anyhow",
- "clap",
- "sentinel-core",
- "sentinel-protocol",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "sentinel-core"
-version = "0.2.0-alpha.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "regex",
- "rusqlite",
- "sentinel-protocol",
- "serde",
- "serde_json",
- "serde_yml",
- "tokio",
- "toml 0.8.23",
- "tracing",
- "ts-rs",
- "uuid",
-]
-
-[[package]]
-name = "sentinel-daemon"
-version = "0.2.0-alpha.0"
-dependencies = [
- "agent-client-protocol",
- "anyhow",
- "async-trait",
- "axum",
- "base64 0.22.1",
- "chrono",
- "clap",
- "futures",
- "ghostty-vt",
- "mac-notification-sys",
- "p256 0.13.2",
- "portable-pty",
- "rand_core 0.6.4",
- "sad-web-push",
- "sentinel-core",
- "sentinel-protocol",
- "serde",
- "serde_json",
- "tokio",
- "toml 0.8.23",
- "tower-http",
- "tracing",
- "tracing-subscriber",
- "uuid",
-]
-
-[[package]]
-name = "sentinel-desktop"
-version = "0.2.0-alpha.0"
-dependencies = [
- "anyhow",
- "objc2",
- "objc2-app-kit",
- "objc2-foundation",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-clipboard-manager",
- "tauri-plugin-deep-link",
- "tauri-plugin-opener",
-]
-
-[[package]]
-name = "sentinel-protocol"
-version = "0.2.0-alpha.0"
-dependencies = [
- "serde",
- "serde_json",
- "ts-rs",
 ]
 
 [[package]]

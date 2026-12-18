@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use sentinel_protocol::{
+use leash_protocol::{
     AgentKind, CreateTerminalRequest, ElicitationAction, MultiplexerSessionInfo, PendingApproval,
     PendingElicitation, PromptFile, PromptImage, PromptSource, SendPromptResult, SessionDetail,
     SessionSummary, TerminalSummary,

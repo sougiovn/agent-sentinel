@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::routines::{RoutineDef, RoutineScan};
 
 pub const RUNNER_TS: &str = include_str!("../runtime/runner.ts");
-pub const SENTINEL_DTS: &str = include_str!("../runtime/sentinel.d.ts");
+pub const LEASH_DTS: &str = include_str!("../runtime/leash.d.ts");
 
 pub struct RuntimeFiles {
     pub runner_path: PathBuf,
@@ -29,13 +29,13 @@ fn write_if_changed(path: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// Ensures `$SENTINEL_HOME/.runtime/` contains the current `runner.ts` and `sentinel.d.ts`.
-pub fn ensure_runtime_files(sentinel_home: &Path) -> Result<RuntimeFiles> {
-    let runtime_dir = sentinel_home.join(".runtime");
+/// Ensures `$LEASH_HOME/.runtime/` contains the current `runner.ts` and `leash.d.ts`.
+pub fn ensure_runtime_files(leash_home: &Path) -> Result<RuntimeFiles> {
+    let runtime_dir = leash_home.join(".runtime");
     let runner_path = runtime_dir.join("runner.ts");
-    let dts_path = runtime_dir.join("sentinel.d.ts");
+    let dts_path = runtime_dir.join("leash.d.ts");
     write_if_changed(&runner_path, RUNNER_TS)?;
-    write_if_changed(&dts_path, SENTINEL_DTS)?;
+    write_if_changed(&dts_path, LEASH_DTS)?;
     Ok(RuntimeFiles {
         runner_path,
         dts_path,
@@ -153,14 +153,14 @@ fn run_bun_check_sync(bun_command: &str, runner_path: &Path, init: Value) -> Res
 /// Validates a scanned scripted routine with Bun: installs missing `node_modules` if `package.json`
 /// exists, imports the routine module, and verifies syntax and npm imports resolve.
 pub fn check_routine_with_bun(
-    sentinel_home: &Path,
+    leash_home: &Path,
     bun_command: &str,
     def: &RoutineDef,
 ) -> Result<Vec<String>> {
     let Some(entry) = &def.entry_file else {
         return Ok(Vec::new());
     };
-    let rt = ensure_runtime_files(sentinel_home)?;
+    let rt = ensure_runtime_files(leash_home)?;
     if let Some(parent) = entry.parent() {
         ensure_bun_dependencies(parent, bun_command)?;
     }
@@ -195,7 +195,7 @@ pub fn check_routine_with_bun(
 /// Runs Bun validation over a full `scan_routines` result, turning runtime/syntax load failures on
 /// scripted routines into `RoutineScan::Invalid`.
 pub fn validate_routine_scans_with_bun(
-    sentinel_home: &Path,
+    leash_home: &Path,
     bun_command: &str,
     scans: Vec<RoutineScan>,
 ) -> Vec<RoutineScan> {
@@ -203,7 +203,7 @@ pub fn validate_routine_scans_with_bun(
         .into_iter()
         .map(|scan| match scan {
             RoutineScan::Valid(def) if def.entry_file.is_some() => {
-                match check_routine_with_bun(sentinel_home, bun_command, &def) {
+                match check_routine_with_bun(leash_home, bun_command, &def) {
                     Ok(_) => RoutineScan::Valid(def),
                     Err(e) => RoutineScan::Invalid {
                         id: def.id,

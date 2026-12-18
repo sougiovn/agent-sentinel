@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use sentinel_core::config::SentinelConfig;
-use sentinel_protocol::{AgentDiagnostic, AgentKind, InstallAdapterResult};
+use leash_core::config::LeashConfig;
+use leash_protocol::{AgentDiagnostic, AgentKind, InstallAdapterResult};
 use tokio::process::Command;
 
 use crate::acp::resolve_agent_command;
@@ -37,7 +37,7 @@ async fn probe_version(bin: &str) -> Option<String> {
         .map(|s| s.chars().take(120).collect())
 }
 
-pub async fn run_agent_diagnostics(cfg: &SentinelConfig) -> Vec<AgentDiagnostic> {
+pub async fn run_agent_diagnostics(cfg: &LeashConfig) -> Vec<AgentDiagnostic> {
     let mut out = Vec::with_capacity(4);
     for agent in [
         AgentKind::Agy,
