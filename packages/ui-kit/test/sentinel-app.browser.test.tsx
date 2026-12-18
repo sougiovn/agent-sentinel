@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { SentinelApp, type ShellView } from "../src/app/SentinelApp";
+import { SIDEBAR_STORAGE_KEY } from "../src/components/chrome";
 import type { DaemonTarget } from "../src/daemon/client";
 import { createDaemonConnection } from "../src/daemon/connection";
 import { useSessions } from "../src/daemon/context";
@@ -102,6 +103,7 @@ afterEach(() => {
   dispose?.();
   dispose = undefined;
   container.remove();
+  localStorage.removeItem(SIDEBAR_STORAGE_KEY);
   vi.unstubAllGlobals();
   history.replaceState(null, "", location.pathname + location.search);
 });
@@ -395,5 +397,60 @@ describe("<SentinelApp> when the daemon restarts", () => {
       expect($('[data-banner="offline"]')?.getAttribute("data-state")).toBe("daemon_down"),
     );
     expect($('[data-banner="offline"] button')).toBeNull();
+  });
+
+  test.skipIf(!wide)("collapses and expands the sidebar via button and Cmd/Ctrl+/ and persists across restarts", async () => {
+    mount({ views: 4 });
+    await vi.waitFor(() => expect($('[data-nav="sidebar"]')).not.toBeNull());
+    const sidebar = () => $('[data-nav="sidebar"]') as HTMLElement;
+    const toggle = () => $("[data-sidebar-toggle]") as HTMLButtonElement;
+
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    expect(toggle().getAttribute("aria-label")).toBe("Collapse");
+    expect($('[data-nav="sidebar"] [data-sentinel-icon]')).not.toBeNull();
+    expect($('[data-sidebar-divider="top"]')?.getAttribute("data-visible")).toBe("false");
+    expect(toggle().querySelector('[data-phosphor-icon="caret-left"]')?.className).toContain("rotate-0");
+
+    // Click toggle button collapses to icon rail, rotates the same arrow 180deg, and persists.
+    toggle().click();
+    flush();
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(toggle().getAttribute("aria-label")).toBe("Expand");
+    expect($('[data-nav="sidebar"] [data-sentinel-icon]')).not.toBeNull();
+    expect($('[data-sidebar-divider="top"]')?.getAttribute("data-visible")).toBe("true");
+    expect(toggle().querySelector('[data-phosphor-icon="caret-left"]')?.className).toContain("rotate-180");
+    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("true");
+
+    // Collapsed nav items show a floating tooltip on hover; the logo does not.
+    const prsBtn = $('[data-nav="sidebar"] [data-view="prs"]') as HTMLElement;
+    prsBtn.parentElement!.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true }));
+    flush();
+    expect(document.querySelector("[data-rail-tooltip]")?.textContent).toBe("PRs");
+    prsBtn.parentElement!.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
+    flush();
+    expect(document.querySelector("[data-rail-tooltip]")).toBeNull();
+
+    // Remounting restores the persisted collapsed state.
+    dispose?.();
+    mount({ views: 4 });
+    await vi.waitFor(() => expect($('[data-nav="sidebar"]')).not.toBeNull());
+    expect(sidebar().dataset.collapsed).toBe("true");
+
+    // Cmd/Ctrl+/ toggles even while focused in a text input.
+    const input = document.createElement("input");
+    container.appendChild(input);
+    input.focus();
+    const apple = /Mac|iPhone|iPad|iPod/i.test(navigator.platform);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "/", metaKey: apple, ctrlKey: !apple, bubbles: true }));
+    flush();
+    expect(sidebar().dataset.collapsed).toBe("false");
+    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("false");
+
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "/", metaKey: apple, ctrlKey: !apple, bubbles: true }));
+    flush();
+    expect(sidebar().dataset.collapsed).toBe("true");
+    expect(localStorage.getItem(SIDEBAR_STORAGE_KEY)).toBe("true");
   });
 });

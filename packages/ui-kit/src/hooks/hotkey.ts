@@ -37,14 +37,24 @@ export function parseHotkey(combo: string): ParsedHotkey {
   };
 }
 
-export type HotkeyEvent = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
+export type HotkeyEvent = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey"> & {
+  code?: string;
+};
 
 export function matchesHotkey(event: HotkeyEvent, combo: string | ParsedHotkey, apple: boolean): boolean {
   const hk = typeof combo === "string" ? parseHotkey(combo) : combo;
-  if (event.key.toLowerCase() !== hk.key) return false;
   const wantMeta = hk.meta || (hk.mod && apple);
   const wantCtrl = hk.ctrl || (hk.mod && !apple);
   if (event.metaKey !== wantMeta || event.ctrlKey !== wantCtrl || event.altKey !== hk.alt) return false;
+  // Slash + Shift produces "?" on US layouts while keeping code === "Slash", so handle "/"
+  // explicitly to keep `mod+/` and `mod+shift+/` distinct across keyboard layouts.
+  if (hk.key === "/") {
+    if (hk.shift) {
+      return event.shiftKey && (event.key === "/" || event.key === "?" || event.code === "Slash");
+    }
+    return !event.shiftKey && (event.key === "/" || event.code === "Slash");
+  }
+  if (event.key.toLowerCase() !== hk.key) return false;
   // Symbols like "?" need Shift on most layouts, so Shift only counts for letters, named keys,
   // or when the combo asks for it.
   const symbol = hk.key.length === 1 && !/[a-z0-9]/.test(hk.key);

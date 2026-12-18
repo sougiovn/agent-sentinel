@@ -42,9 +42,9 @@ function RepoListRow(props: { repo: RepoEntry; selected: boolean; onSelect: () =
       onClick={() => props.onSelect()}
       class={[LIST_ROW_CLS, "space-y-1", listRowState(props.selected)].join(" ")}
     >
-      <div class="flex items-center justify-between gap-2">
-        <span class="truncate text-sm font-semibold text-foreground pointer-fine:text-xs">{folderName(props.repo.path)}</span>
-        <Badge variant="secondary">{props.repo.worktrees.length} wt</Badge>
+      <div class="flex min-w-0 items-center justify-between gap-2">
+        <span class="min-w-0 truncate text-sm font-semibold text-foreground pointer-fine:text-xs">{folderName(props.repo.path)}</span>
+        <Badge variant="secondary" class="shrink-0">{props.repo.worktrees.length} wt</Badge>
       </div>
       <div class="truncate font-mono text-[11px] text-muted-foreground">{props.repo.path}</div>
       <div class="flex flex-wrap items-center gap-1">
@@ -79,7 +79,7 @@ export function RepoList(props: { selection: RouteSelection }) {
   }
 
   return (
-    <div data-repo-list="" class="flex min-h-0 flex-1 flex-col">
+    <div data-repo-list="" class="flex min-h-0 min-w-0 flex-1 flex-col">
       <ListHeader
         title="Repos"
         count={repos().length}
@@ -107,12 +107,12 @@ export function RepoList(props: { selection: RouteSelection }) {
           class={`${INPUT_CLS} mt-2`}
         />
       </ListHeader>
-      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 py-3">
         <Show when={(daemon.state.repoView?.roots.length ?? 0) > 0}>
-          <div class="flex flex-wrap items-center gap-1 px-1 text-[10px] text-muted-foreground">
+          <div class="flex min-w-0 flex-wrap items-center gap-1 px-1 text-[10px] text-muted-foreground">
             <span>roots:</span>
             <For each={daemon.state.repoView?.roots ?? []}>
-              {(root) => <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{root}</span>}
+              {(root) => <span class="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono">{root}</span>}
             </For>
           </div>
         </Show>
@@ -277,6 +277,7 @@ export function ReposView(props: { selection: RouteSelection }) {
   return (
     <div data-view-root="repos" class="flex h-full min-h-0 flex-col">
       <SplitView
+        railId="repos"
         list={<RepoList selection={sel} />}
         hasDetail={sel.selected() !== null}
         onBack={() => sel.back()}

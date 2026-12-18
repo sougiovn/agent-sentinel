@@ -32,16 +32,16 @@ export function Notice(props: { tone: NoticeTone; onDismiss?: () => void; childr
 /** The list pane's title bar. */
 export function ListHeader(props: { title: string; count?: number; badges?: JSX.Element; actions?: JSX.Element; children?: JSX.Element }) {
   return (
-    <header class="safe-top-header shrink-0 border-b border-border bg-card px-3.5 pb-3 pointer-fine:px-3 pointer-fine:pb-2.5">
-      <div class="flex items-center justify-between gap-2">
+    <header class="safe-top-header min-w-0 shrink-0 border-b border-border bg-card px-3.5 pb-3 pointer-fine:px-3 pointer-fine:pb-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
         <div class="flex min-w-0 flex-wrap items-center gap-2">
-          <h1 class="text-lg font-bold tracking-tight text-foreground pointer-fine:text-sm">{props.title}</h1>
+          <h1 class="truncate text-lg font-bold tracking-tight text-foreground pointer-fine:text-sm">{props.title}</h1>
           <Show when={props.count !== undefined}>
-            <span class="font-mono text-[11px] text-muted-foreground">{props.count}</span>
+            <span class="shrink-0 font-mono text-[11px] text-muted-foreground">{props.count}</span>
           </Show>
           {props.badges}
         </div>
-        <div class="flex shrink-0 items-center gap-1.5">{props.actions}</div>
+        <div class="flex min-w-0 flex-wrap items-center gap-1.5">{props.actions}</div>
       </div>
       {props.children}
     </header>
@@ -108,7 +108,7 @@ export function ListSkeleton(props: { label: string; rows?: number }) {
 }
 
 export const LIST_ROW_CLS =
-  "w-full cursor-pointer touch-manipulation rounded-xl border p-2.5 text-left text-xs transition-colors pointer-coarse:p-3.5";
+  "w-full min-w-0 cursor-pointer touch-manipulation overflow-hidden rounded-xl border p-2.5 text-left text-xs transition-colors pointer-coarse:p-3.5";
 
 export function listRowState(selected: boolean): string {
   return selected ? "border-ring bg-accent text-foreground" : "border-border/80 bg-card hover:bg-muted/60 active:bg-accent";

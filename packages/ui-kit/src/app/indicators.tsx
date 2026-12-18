@@ -1,32 +1,70 @@
-import { Match, Show, Switch, createSignal } from "solid-js";
+import { Show, createSignal } from "solid-js";
+import { useShellChrome } from "../components/chrome";
+import { RailTooltip } from "../components/RailTooltip";
 import { useDaemon } from "../daemon/context";
 import { PhosphorIcon } from "../components/PhosphorIcon";
-import { Badge, UiButton } from "../components/primitives";
+import { UiButton } from "../components/primitives";
 
-/** Event-stream state: the daemon's pid while connected. */
-export function ConnectionBadge() {
+const RAIL_EASE = "duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]";
+
+/** Event-stream state: the daemon's pid while connected (smoothly collapses to a dot pill in the rail). */
+export function ConnectionBadge(props: { compact?: boolean }) {
   const daemon = useDaemon();
+  const pid = () => daemon.state.status?.pid ?? "…";
+  const stream = () => daemon.eventStream();
+  const isDown = () => daemon.connectionState() === "daemon_down";
+
+  const tone = () => {
+    if (stream() === "open") {
+      return {
+        pill: "border-emerald-500/30 bg-emerald-500/15 text-emerald-400",
+        dot: "bg-emerald-400",
+        text: `pid ${pid()}`,
+        tooltip: `Connected · pid ${pid()}`,
+      };
+    }
+    if (stream() === "offline") {
+      return {
+        pill: "border-red-500/30 bg-red-500/15 text-red-400",
+        dot: "bg-red-400",
+        text: isDown() ? "daemon down" : "offline",
+        tooltip: isDown() ? "Daemon down" : "Offline · reconnecting",
+      };
+    }
+    return {
+      pill: "border-border bg-secondary text-muted-foreground",
+      dot: "animate-pulse bg-zinc-400",
+      text: "connecting",
+      tooltip: "Connecting to the daemon",
+    };
+  };
+
   return (
-    <Switch>
-      <Match when={daemon.eventStream() === "open"}>
-        <Badge variant="success" title="Connected to the daemon's event stream">
-          <span class="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-          pid {daemon.state.status?.pid ?? "…"}
-        </Badge>
-      </Match>
-      <Match when={daemon.eventStream() === "offline"}>
-        <Badge variant="destructive" title="Reconnecting to the daemon">
-          <span class="h-1.5 w-1.5 rounded-full bg-red-400" />
-          {daemon.connectionState() === "daemon_down" ? "daemon down" : "offline"}
-        </Badge>
-      </Match>
-      <Match when={daemon.eventStream() === "connecting"}>
-        <Badge variant="secondary">
-          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-zinc-400" />
-          connecting
-        </Badge>
-      </Match>
-    </Switch>
+    <RailTooltip label={tone().tooltip} enabled={Boolean(props.compact)} class="inline-flex">
+      <span
+        data-connection-badge={props.compact ? "compact" : "full"}
+        title={props.compact ? undefined : tone().tooltip}
+        aria-label={props.compact ? tone().tooltip : undefined}
+        class={[
+          "ml-2 inline-flex h-6 items-center overflow-hidden rounded-full border font-mono text-[11px] font-medium transition-[max-width,padding,background-color,border-color]",
+          RAIL_EASE,
+          tone().pill,
+          props.compact ? "max-w-6 px-[7px]" : "max-w-44 gap-1.5 px-2",
+        ].join(" ")}
+      >
+        <span class={["h-2 w-2 shrink-0 rounded-full", tone().dot].join(" ")} />
+        <span
+          aria-hidden={props.compact ? "true" : undefined}
+          class={[
+            "whitespace-nowrap transition-opacity",
+            RAIL_EASE,
+            props.compact ? "opacity-0" : "opacity-100",
+          ].join(" ")}
+        >
+          {tone().text}
+        </span>
+      </span>
+    </RailTooltip>
   );
 }
 
@@ -109,29 +147,47 @@ export function OfflineBanner() {
 }
 
 /** The active host, for the shell's host-switcher slot; `RemotesHostSwitcher` wires it to the hosts manager. */
-export function HostSwitcherButton(props: { onClick: () => void; class?: string }) {
+export function HostSwitcherButton(props: { onClick: () => void; class?: string; compact?: boolean }) {
   const daemon = useDaemon();
+  const chrome = useShellChrome();
   const isLocal = () => daemon.activeHost().id === "local";
+  const compact = () => props.compact ?? (chrome?.sidebarCollapsed() ?? false);
+  const label = () => `Host: ${daemon.activeHost().name} — switch active daemon host or manage remote hosts`;
   return (
-    <button
-      type="button"
-      onClick={() => props.onClick()}
-      title="Switch active daemon host or manage remote hosts"
-      data-host={daemon.activeHost().id}
-      class={[
-        "inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer touch-manipulation",
-        isLocal()
-          ? "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
-          : "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
-        props.class ?? "",
-      ].join(" ")}
-    >
-      <span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? "bg-sky-400" : "bg-amber-400"].join(" ")} />
-      <span class="min-w-0 truncate">{daemon.activeHost().name}</span>
-      <Show when={daemon.remotes().length > 0}>
-        <span class="rounded bg-background/60 px-1 font-mono text-[10px] opacity-80">+{daemon.remotes().length}</span>
-      </Show>
-      <PhosphorIcon name="caret-down" class="h-3 w-3 opacity-70" />
-    </button>
+    <RailTooltip label={daemon.activeHost().name} enabled={compact()} class={props.class ?? "inline-flex"}>
+      <button
+        type="button"
+        onClick={() => props.onClick()}
+        title={compact() ? undefined : label()}
+        aria-label={compact() ? label() : undefined}
+        data-host={daemon.activeHost().id}
+        class={[
+          "inline-flex h-8 max-w-full cursor-pointer touch-manipulation items-center overflow-hidden rounded-md border px-0 text-[11px] font-medium transition-colors",
+          isLocal()
+            ? "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
+            : "border-amber-500/45 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25",
+          props.class ?? "",
+        ].join(" ")}
+      >
+        <span class="flex w-[38px] shrink-0 items-center justify-center gap-1">
+          <span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? "bg-sky-400" : "bg-amber-400"].join(" ")} />
+          <PhosphorIcon name="hard-drives" class="h-3.5 w-3.5 opacity-85" />
+        </span>
+        <span
+          aria-hidden={compact() ? "true" : undefined}
+          class={[
+            "flex min-w-0 flex-1 items-center gap-1.5 pr-2 whitespace-nowrap transition-[opacity,transform]",
+            RAIL_EASE,
+            compact() ? "pointer-events-none -translate-x-1 opacity-0" : "translate-x-0 opacity-100",
+          ].join(" ")}
+        >
+          <span class="min-w-0 flex-1 truncate text-left">{daemon.activeHost().name}</span>
+          <Show when={daemon.remotes().length > 0}>
+            <span class="rounded bg-background/60 px-1 font-mono text-[10px] opacity-80">+{daemon.remotes().length}</span>
+          </Show>
+          <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 opacity-70" />
+        </span>
+      </button>
+    </RailTooltip>
   );
 }

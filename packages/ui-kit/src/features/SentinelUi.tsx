@@ -1,16 +1,19 @@
-import { Show, createMemo } from "solid-js";
+import { Show, createMemo, onCleanup } from "solid-js";
 import { useNavigation } from "../app/navigation";
 import { SentinelProviders, SentinelShell, type ShellView } from "../app/SentinelApp";
+import { useShellChrome } from "../components/chrome";
 import { PhosphorIcon } from "../components/PhosphorIcon";
+import { RailTooltip } from "../components/RailTooltip";
 import { UiButton } from "../components/primitives";
 import type { DaemonConnection } from "../daemon/connection";
 import { useDaemon } from "../daemon/context";
 import { useBreakpoint } from "../hooks/useBreakpoint";
+import { useHotkeys } from "../hooks/useHotkeys";
 import type { Platform } from "../platform";
 import { approvalsShellView } from "./approvals/Approvals";
-import { useNewSession } from "./context";
+import { useNewSession, useSettings } from "./context";
 import { CommandPaletteProvider, PaletteButton } from "./palette/CommandPalette";
-import { createCommandPalette } from "./palette/commands";
+import { createCommandPalette, usePaletteCommands } from "./palette/commands";
 import { usePrPaletteCommands } from "./prs/commands";
 import { prsShellView } from "./prs/view";
 import { RemotesHostSwitcher, remotesShellView } from "./remotes/RemotesManager";
@@ -18,6 +21,7 @@ import { reposShellView } from "./repos/view";
 import { routinesShellView } from "./routines/view";
 import { SentinelFeatures } from "./SentinelFeatures";
 import { sessionsShellView } from "./sessions/SessionsView";
+import { SETTINGS_TABS, type SettingsTabId } from "./settings/fields";
 import { settingsShellView } from "./settings/view";
 import { useTerminalPaletteCommands } from "./terminal/commands";
 import { useTerminalDrawer } from "./terminal/controller";
@@ -32,8 +36,8 @@ export interface SentinelUiProps {
 }
 
 /**
- * Every view, in one order for both apps. "Hosts" is last: wide screens drop it, since they
- * switch hosts from the sidebar.
+ * Every view, in one order for both apps. Wide screens drop "Settings" (opened as an overlay
+ * dialog from the sidebar footer / Cmd+,) and "Hosts" (switched from the sidebar host switcher).
  */
 export function sentinelShellViews(): ShellView[] {
   return [
@@ -83,20 +87,147 @@ function HeaderActions() {
   );
 }
 
+function SidebarSettingsButton() {
+  const daemon = useDaemon();
+  const settings = useSettings();
+  const chrome = useShellChrome();
+  const hasError = () => Boolean(daemon.state.status?.config_error);
+  const collapsed = () => chrome?.sidebarCollapsed() ?? false;
+  return (
+    <RailTooltip label="Settings" enabled={collapsed()}>
+      <button
+        type="button"
+        data-settings-trigger=""
+        onClick={() => settings.open()}
+        title={collapsed() ? undefined : "Settings"}
+        aria-label={collapsed() ? "Settings" : undefined}
+        class={[
+          "relative flex h-9 w-full cursor-pointer items-center overflow-hidden rounded-md px-0 text-left text-xs font-medium transition-colors",
+          settings.isOpen()
+            ? "bg-accent text-foreground"
+            : "text-muted-foreground hover:bg-muted hover:text-foreground",
+        ].join(" ")}
+      >
+        <span class="flex w-10 shrink-0 items-center justify-center text-sm leading-none">
+          <PhosphorIcon name="gear-six" class="h-4 w-4" />
+        </span>
+        <span
+          aria-hidden={collapsed() ? "true" : undefined}
+          class={[
+            "flex min-w-0 flex-1 items-center gap-2 pr-2.5 whitespace-nowrap transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+            collapsed() ? "pointer-events-none -translate-x-1 opacity-0" : "translate-x-0 opacity-100",
+          ].join(" ")}
+        >
+          <span class="min-w-0 flex-1 truncate">Settings</span>
+          <Show when={hasError()}>
+            <span class="rounded bg-red-500 px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white">
+              1
+            </span>
+          </Show>
+        </span>
+        <Show when={hasError()}>
+          <span
+            aria-hidden={!collapsed() ? "true" : undefined}
+            class={[
+              "pointer-events-none absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500 transition-opacity duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              collapsed() ? "opacity-100" : "opacity-0",
+            ].join(" ")}
+          />
+        </Show>
+      </button>
+    </RailTooltip>
+  );
+}
+
+function useSettingsWiring() {
+  const bp = useBreakpoint();
+  const nav = useNavigation();
+  const daemon = useDaemon();
+  const settings = useSettings();
+  const chrome = useShellChrome();
+
+  useHotkeys([
+    {
+      combo: "mod+,",
+      allowInEditable: true,
+      handler: () => {
+        if (bp.isWide()) settings.toggle();
+        else nav.navigate("settings");
+      },
+    },
+  ]);
+
+  const unsub = nav.onDeepLink((link) => {
+    if (link.kind === "view" && link.view === "settings" && bp.isWide()) {
+      const requested = link.rest[0] as SettingsTabId | undefined;
+      const tab = requested && SETTINGS_TABS.some((t) => t.id === requested) ? requested : undefined;
+      settings.open(tab);
+      return true;
+    }
+    return false;
+  });
+  onCleanup(unsub);
+
+  usePaletteCommands(() => {
+    if (!bp.isWide()) return [];
+    const list = [
+      {
+        id: "view:settings",
+        group: "Views",
+        title: "Settings",
+        subtitle: "Open settings",
+        badge: daemon.state.status?.config_error ? "error" : undefined,
+        badgeVariant: "destructive" as const,
+        keywords: "settings config preferences presets remotes agents json shortcuts",
+        run: () => settings.open(),
+      },
+    ];
+    if (chrome) {
+      list.push({
+        id: "action:toggle-sidebar",
+        group: "Views",
+        title: chrome.sidebarCollapsed() ? "Expand sidebar" : "Collapse sidebar",
+        subtitle: "Toggle left navigation rail",
+        badge: undefined,
+        badgeVariant: "destructive" as const,
+        keywords: "sidebar menu collapse expand rail navigation",
+        run: () => chrome.toggleSidebar(),
+      });
+      const railId = chrome.activeListRail();
+      if (railId) {
+        list.push({
+          id: "action:toggle-list-rail",
+          group: "Views",
+          title: chrome.listRailCollapsed(railId) ? "Expand list panel" : "Collapse list panel",
+          subtitle: `Toggle ${railId} list rail`,
+          badge: undefined,
+          badgeVariant: "destructive" as const,
+          keywords: `list rail sidebar panel collapse expand ${railId}`,
+          run: () => chrome.toggleListRail(railId),
+        });
+      }
+    }
+    return list;
+  });
+}
+
 function FeatureCommands() {
   useTerminalPaletteCommands();
   usePrPaletteCommands();
+  useSettingsWiring();
   return null;
 }
 
 function SentinelUiShell(props: { maxTabs?: number }) {
   const bp = useBreakpoint();
   const all = sentinelShellViews();
-  const views = createMemo(() => (bp.isWide() ? all.filter((v) => v.id !== "remotes") : all));
+  const views = createMemo(() =>
+    bp.isWide() ? all.filter((v) => v.id !== "remotes" && v.id !== "settings") : all,
+  );
   const palette = createCommandPalette();
   const newSession = useNewSession();
-  // Narrow screens get no header bar: each view has its own, and "Hosts" sits under More, as do
-  // the palette and new-session buttons the wide header carries.
+  // Narrow screens get no header bar: each view has its own, and "Settings" and "Hosts" sit
+  // under More, as do the palette and new-session buttons the wide header carries.
   return (
     <CommandPaletteProvider views={views()} controller={palette}>
       <FeatureCommands />
@@ -110,6 +241,11 @@ function SentinelUiShell(props: { maxTabs?: number }) {
         actions={
           <Show when={bp.isWide()}>
             <HeaderActions />
+          </Show>
+        }
+        sidebarFooter={
+          <Show when={bp.isWide()}>
+            <SidebarSettingsButton />
           </Show>
         }
         hostSwitcher={

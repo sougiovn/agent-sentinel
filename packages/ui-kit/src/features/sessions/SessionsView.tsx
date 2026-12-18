@@ -64,6 +64,7 @@ export function SessionsView() {
 
   return (
     <SplitView
+      railId="sessions"
       list={<SessionList />}
       hasDetail={nav.selection() !== null}
       onBack={() => nav.back()}

@@ -60,15 +60,15 @@ function RoutineListRow(props: { routine: RoutineListEntry; selected: boolean; o
       <Show when={!props.routine.valid && props.routine.error}>
         {(err) => <div class="line-clamp-2 font-mono text-[11px] text-red-400">{err()}</div>}
       </Show>
-      <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground">
-        <span class="font-mono">{formatRoutineTrigger(props.routine)}</span>
+      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-muted-foreground">
+        <span class="min-w-0 max-w-full truncate font-mono">{formatRoutineTrigger(props.routine)}</span>
         <Show when={!props.routine.enabled}>
           <span>disabled</span>
         </Show>
         <Show when={activeItems() > 0}>
           <span class="text-sky-300">{activeItems()} item(s)</span>
         </Show>
-        <span class="ml-auto">last {formatRelativeTime(props.routine.last_run_at)}</span>
+        <span class="ml-auto shrink-0">last {formatRelativeTime(props.routine.last_run_at)}</span>
       </div>
     </button>
   );
@@ -91,7 +91,7 @@ export function RoutineList(props: { selection: RouteSelection }) {
   }
 
   return (
-    <div data-routine-list="" class="flex min-h-0 flex-1 flex-col">
+    <div data-routine-list="" class="flex min-h-0 min-w-0 flex-1 flex-col">
       <ListHeader
         title="Routines"
         count={routines().length}
@@ -121,16 +121,16 @@ export function RoutineList(props: { selection: RouteSelection }) {
       >
         <Show when={info()}>
           {(rs) => (
-            <div class="mt-1.5 flex flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
-              <span class="truncate font-mono">{rs().dir}</span>
+            <div class="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 text-[11px] text-muted-foreground">
+              <span class="min-w-0 max-w-full truncate font-mono">{rs().dir}</span>
               <Show when={rs().next_run_at}>
-                <span>next run {formatRelativeTime(rs().next_run_at)}</span>
+                <span class="shrink-0">next run {formatRelativeTime(rs().next_run_at)}</span>
               </Show>
             </div>
           )}
         </Show>
       </ListHeader>
-      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-y-auto px-3 py-3">
+      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 py-3">
         <For
           each={sorted()}
           keyed={(r) => r.id}
@@ -446,6 +446,7 @@ export function RoutinesView(props: { selection: RouteSelection }) {
   return (
     <div data-view-root="routines" class="flex h-full min-h-0 flex-col">
       <SplitView
+        railId="routines"
         list={<RoutineList selection={sel} />}
         hasDetail={sel.selected() !== null}
         onBack={() => sel.back()}

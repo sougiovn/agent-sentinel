@@ -80,8 +80,8 @@ function SessionRow(props: {
           </Badge>
           <Show when={props.session.worktree_branch}>
             {(br) => (
-              <Badge variant="info" class="max-w-[180px] truncate font-mono" title={props.session.worktree_path ?? undefined}>
-                <PhosphorIcon name="git-branch" class="h-3 w-3" /> {br()}
+              <Badge variant="info" class="max-w-full truncate font-mono" title={props.session.worktree_path ?? undefined}>
+                <PhosphorIcon name="git-branch" class="h-3 w-3 shrink-0" /> <span class="truncate">{br()}</span>
               </Badge>
             )}
           </Show>
@@ -100,7 +100,11 @@ function SessionRow(props: {
             {(pr) => <Badge variant={pr.human_open > 0 ? "warning" : "info"}>PR {repoGroupFromPrId(pr.id).number || ""}</Badge>}
           </For>
           <For each={props.items}>
-            {(item) => <Badge variant={item.status.toLowerCase() === "done" ? "success" : "secondary"}>{item.item_key}</Badge>}
+            {(item) => (
+              <Badge variant={item.status.toLowerCase() === "done" ? "success" : "secondary"} class="max-w-full truncate">
+                {item.item_key}
+              </Badge>
+            )}
           </For>
           <Show when={props.session.eval_cost_usd > 0}>
             <span class="ml-auto font-mono text-[10px] text-muted-foreground">{formatUsd(props.session.eval_cost_usd)}</span>
@@ -157,7 +161,7 @@ function RoomRow(props: { room: RoomSummary; selected: boolean; onSelect: () => 
           </Badge>
           <Show when={props.room.active_handle}>
             {(h) => (
-              <Badge variant="info" class="font-mono">
+              <Badge variant="info" class="max-w-full truncate font-mono">
                 @{h()} running
               </Badge>
             )}
@@ -176,10 +180,10 @@ function RoomRow(props: { room: RoomSummary; selected: boolean; onSelect: () => 
           <For each={props.room.members.slice(0, 4)} keyed={(m) => m.handle}>
             {(member) => (
               <span
-                class={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] ${botColorStyle(member().color).badge}`}
+                class={`inline-flex max-w-full items-center gap-1 rounded-full border px-1.5 py-0.5 font-mono text-[10px] ${botColorStyle(member().color).badge}`}
               >
-                <span>{member().avatar}</span>
-                <span>@{member().handle}</span>
+                <span class="shrink-0">{member().avatar}</span>
+                <span class="truncate">@{member().handle}</span>
               </span>
             )}
           </For>
@@ -249,26 +253,26 @@ export function SessionList() {
   );
 
   return (
-    <div data-session-list="" class="flex h-full min-h-0 flex-col bg-background">
-      <header class="safe-top-header shrink-0 border-b border-border bg-card px-3.5 pb-3 pointer-fine:px-3 pointer-fine:pb-2.5">
-        <div class="flex items-center justify-between gap-2">
+    <div data-session-list="" class="flex h-full min-h-0 min-w-0 flex-col bg-background">
+      <header class="safe-top-header min-w-0 shrink-0 border-b border-border bg-card px-3.5 pb-3 pointer-fine:px-3 pointer-fine:pb-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
           <div class="flex min-w-0 items-center gap-2">
-            <h1 class="text-lg font-bold tracking-tight text-foreground pointer-fine:text-sm">Sessions</h1>
-            <span class="font-mono text-[11px] text-muted-foreground">{s.sessions.length}</span>
+            <h1 class="truncate text-lg font-bold tracking-tight text-foreground pointer-fine:text-sm">Sessions</h1>
+            <span class="shrink-0 font-mono text-[11px] text-muted-foreground">{s.sessions.length}</span>
             <span
               data-host-pill=""
               class={[
-                "inline-flex min-w-0 items-center gap-1 truncate rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
                 daemon.eventStream() === "open"
                   ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
                   : "border-amber-500/30 bg-amber-500/10 text-amber-400",
               ].join(" ")}
             >
               <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${daemon.eventStream() === "open" ? "bg-emerald-400" : "bg-amber-400"}`} />
-              {daemon.activeHost().name}
+              <span class="truncate">{daemon.activeHost().name}</span>
             </span>
           </div>
-          <div class="flex shrink-0 items-center gap-1.5">
+          <div class="flex min-w-0 flex-wrap items-center gap-1.5">
             <Show when={slots.rooms}>
               {(rooms) => (
                 <UiButton variant="secondary" size="sm" onClick={() => rooms().openBotsManager()} title="Manage bots & personas">
@@ -295,7 +299,7 @@ export function SessionList() {
         </div>
       </header>
 
-      <div class="scroll-touch min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3 pointer-fine:px-2.5">
+      <div class="scroll-touch min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-3.5 py-3 pointer-fine:px-2.5">
         <Show
           when={!isEmpty()}
           fallback={
@@ -317,11 +321,11 @@ export function SessionList() {
           <For each={grouped().groups} keyed={(g) => g.cwd}>
             {(group) => (
               <section data-session-group={group().cwd} class="space-y-2">
-                <div class="flex items-center justify-between px-1" title={group().cwd}>
+                <div class="flex min-w-0 items-center justify-between gap-2 px-1" title={group().cwd}>
                   <h2 class="truncate font-mono text-xs font-semibold uppercase tracking-wider text-muted-foreground pointer-fine:text-[10px]">
                     {group().label}
                   </h2>
-                  <span class="text-[11px] text-muted-foreground">{group().items.length}</span>
+                  <span class="shrink-0 text-[11px] text-muted-foreground">{group().items.length}</span>
                 </div>
                 <div class="space-y-2 pointer-fine:space-y-1.5">
                   <For each={group().items} keyed={(i) => i.key}>
