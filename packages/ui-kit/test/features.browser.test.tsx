@@ -343,7 +343,8 @@ describe("chat", () => {
       session_id: "s1",
       queue: [{ id: "q1", text: "fix the tests", images: [], created_at_ms: 1 }],
     } as never);
-    await vi.waitFor(() => expect($("[data-queue-label]", chat)?.textContent).toBe("Queued (1)"));
+    await vi.waitFor(() => expect($('[data-queued-prompt="q1"]', chat)).not.toBeNull());
+    expect($('[data-queued-prompt="q1"] [data-queued-clock]', chat)).not.toBeNull();
     expect($('[data-queued-prompt="q1"]', chat)?.textContent).toContain("fix the tests");
   });
 
@@ -497,8 +498,7 @@ describe("chat", () => {
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(edit.querySelector('[data-phosphor-icon="arrow-u-up-left"]')).not.toBeNull();
-    expect(edit.getAttribute("title")).toBe("Move back to the composer to edit");
+    expect(edit.querySelector('[data-phosphor-icon="pencil-simple"]')).not.toBeNull();
     expect(
       $('[data-queued-prompt="q1"] button[aria-label="Remove queued prompt"] [data-phosphor-icon="x"]', chat),
     ).not.toBeNull();

@@ -111,7 +111,7 @@ describe("chat auto-scroll", () => {
 
     await vi.waitFor(() => expect(distanceFromBottom(scroll)).toBeLessThan(8));
 
-    // Daemon emits user message, status -> running ("Agent is working…"), tool calls, and agent output
+    // Daemon emits user message, status -> running ("Working…"), tool calls, and agent output
     ws.emit({
       type: "timeline_item",
       session_id: "s1",
@@ -147,7 +147,7 @@ describe("chat auto-scroll", () => {
     });
     flush();
 
-    await vi.waitFor(() => expect($('[data-session-chat="s1"]')?.textContent).toContain("Agent is working…"));
+    await vi.waitFor(() => expect($('[data-session-chat="s1"]')?.textContent).toContain("Working…"));
     await vi.waitFor(() => expect(distanceFromBottom(scroll)).toBeLessThan(8));
 
     // Now user scrolls up while the agent is still working -> must NOT force-scroll back down

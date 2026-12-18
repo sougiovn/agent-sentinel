@@ -523,4 +523,106 @@ describe("composer controls", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(modeSets()).toHaveLength(0);
   });
+
+  test("desktop uses compact buttons, slim-bordered controls, and pointer cursor across the whole control", async () => {
+    mount({ status: "running" });
+    await openControls();
+
+    const attachBtn = $('button[aria-label="Attach image or text file"]')!;
+    const sendBtn = $('button[aria-label="Queue prompt"]')!;
+    const modeEl = control("mode")!;
+    const modelEl = control("model")!;
+
+    if (wide) {
+      expect(attachBtn.getBoundingClientRect().height).toBeLessThanOrEqual(29);
+      expect(sendBtn.getBoundingClientRect().height).toBeLessThanOrEqual(29);
+      expect(modeEl.getBoundingClientRect().height).toBeLessThanOrEqual(29);
+      expect(modelEl.getBoundingClientRect().height).toBeLessThanOrEqual(29);
+
+      const input = selectInput("model")!;
+      const trigger = $('button[aria-label="Open model choices"]', modelEl)!;
+      expect(getComputedStyle(modelEl).cursor).toBe("pointer");
+      expect(getComputedStyle(input).cursor).toBe("pointer");
+      expect(getComputedStyle(trigger).cursor).toBe("pointer");
+    } else {
+      expect(attachBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(36);
+      expect(sendBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(36);
+    }
+
+    expect(getComputedStyle(modeEl).borderTopWidth).toBe("1px");
+    expect(getComputedStyle(modelEl).borderTopWidth).toBe("1px");
+  });
+
+  test("groups model options by explicit ACP group and filters by provider", async () => {
+    const groupedModel: SessionConfigOptionInfo = {
+      id: "model",
+      name: "Model",
+      category: "model",
+      current_value: "gemini-neon",
+      options: [
+        { value: "gemini-neon", name: "Gemini Neon", group: "Gemini" },
+        { value: "gemini-carbon", name: "Gemini Carbon", group: "Gemini" },
+        { value: "claude-opus", name: "Claude Opus 5.5", group: "Anthropic" },
+        { value: "gpt-5", name: "GPT-5", group: "OpenAI" },
+      ],
+    };
+    mount({ agent: "agy", config_options: [groupedModel, EFFORT, MODE] } as Partial<SessionSummary>);
+    await openControls();
+
+    // Open model menu without filtering and verify all three provider groups render.
+    const input = selectInput("model");
+    if (input) {
+      input.click();
+    } else {
+      $(`[data-composer-select-trigger="model"]`)!.click();
+    }
+    flush();
+
+    await vi.waitFor(() => {
+      const groups = [...document.querySelectorAll<HTMLElement>("[data-composer-option-group]")].map(
+        (el) => el.dataset.composerOptionGroup,
+      );
+      expect(groups).toEqual(["Gemini", "Anthropic", "OpenAI"]);
+    });
+
+    // Filtering by provider name narrows choices and lets the user pick a model in that group.
+    await pick("model", "claude-opus", "Anthropic");
+    await vi.waitFor(() =>
+      expect(sent("POST", "/api/sessions/s1/config").map((r) => r.body)).toContainEqual({
+        config_id: "model",
+        value: "claude-opus",
+      }),
+    );
+  });
+
+  test("groups ungrouped provider/model IDs by provider prefix", async () => {
+    const slashModels: SessionConfigOptionInfo = {
+      id: "model",
+      name: "Model",
+      category: "model",
+      current_value: "opencode-go/deepseek-v4.1-flash",
+      options: [
+        { value: "opencode/big-pickle", name: "opencode/big-pickle" },
+        { value: "opencode-go/deepseek-v4.1-flash", name: "opencode-go/deepseek-v4.1-flash" },
+        { value: "opencode/gpt-5-nano", name: "opencode/gpt-5-nano" },
+      ],
+    };
+    mount({ agent: "opencode", config_options: [slashModels, EFFORT, MODE] } as Partial<SessionSummary>);
+    await openControls();
+
+    const input = selectInput("model");
+    if (input) {
+      input.click();
+    } else {
+      $(`[data-composer-select-trigger="model"]`)!.click();
+    }
+    flush();
+
+    await vi.waitFor(() => {
+      const groups = [...document.querySelectorAll<HTMLElement>("[data-composer-option-group]")].map(
+        (el) => el.dataset.composerOptionGroup,
+      );
+      expect(groups).toEqual(["opencode", "opencode-go"]);
+    });
+  });
 });

@@ -260,7 +260,8 @@ describe("slash command overlay keyboard navigation and contrast", () => {
     expect(listboxRect.bottom).toBeLessThanOrEqual(composerRect.top + 1);
 
     // Closing transitions smoothly back down behind the composer before unmounting.
-    await userEvent.keyboard("{Escape}");
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    flush();
     expect($("[data-slash-commands]")).toBeNull();
     const closing = $("[data-slash-commands-closing]");
     expect(closing).not.toBeNull();
