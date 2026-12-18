@@ -81,16 +81,19 @@ export function RoomComposer(props: {
 
   function autoResize() {
     if (!textareaEl) return;
+    if (!textareaEl.value) {
+      textareaEl.style.height = "";
+      return;
+    }
     textareaEl.style.height = "auto";
     textareaEl.style.height = `${Math.min(textareaEl.scrollHeight, 132)}px`;
   }
 
+  // The textarea padding changes between the collapsed and expanded layouts, so resize after
+  // the layout flips; an empty box returns to its natural one-line height with centered text.
   createEffect(
     () => expanded(),
-    (isExpanded) => {
-      if (!isExpanded) return;
-      queueMicrotask(autoResize);
-    },
+    () => queueMicrotask(autoResize),
   );
 
   function focusAt(pos: number) {

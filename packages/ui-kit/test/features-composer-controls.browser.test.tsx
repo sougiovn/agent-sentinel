@@ -494,6 +494,26 @@ describe("composer controls", () => {
     await vi.waitFor(() => expect($("[data-composer-controls]")).toBeNull());
   });
 
+  test("deleting the whole draft restores the centered one-line composer", async () => {
+    if (wide) return;
+    mount();
+    const box = await promptBox();
+    box.focus();
+    flush();
+    const initial = box.getBoundingClientRect();
+    typeDraft(box, "Line one\nLine two\nLine three");
+    expect($("[data-composer-controls]")).not.toBeNull();
+    typeDraft(box, "");
+    await vi.waitFor(() => expect($("[data-composer-controls]")).toBeNull());
+    await vi.waitFor(() => expect(box.style.height).toBe(""));
+    const restored = box.getBoundingClientRect();
+    expect(Math.abs(restored.height - initial.height)).toBeLessThan(1);
+    const plus = $('[aria-label="Attach image or text file"]')!.getBoundingClientRect();
+    expect(Math.abs((plus.top + plus.bottom) / 2 - (restored.top + restored.bottom) / 2)).toBeLessThan(2);
+    const style = getComputedStyle(box);
+    expect(style.paddingTop).toBe(style.paddingBottom);
+  });
+
   test("narrow keeps Shift+Tab out of the mode", async () => {
     if (wide) return;
     mount();

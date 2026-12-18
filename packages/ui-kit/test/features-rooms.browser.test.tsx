@@ -105,6 +105,21 @@ describe("room chat", () => {
     }
   });
 
+  test("deleting the whole room message restores the centered one-line composer", async () => {
+    if (wide()) return;
+    mountRoom();
+    const input = await roomInput();
+    const initial = input.getBoundingClientRect();
+    typeInto(input, "Line one\nLine two\nLine three");
+    expect(input.getBoundingClientRect().height).toBeGreaterThan(initial.height);
+    typeInto(input, "");
+    await waitFor(() => expect(input.style.height).toBe(""));
+    const restored = input.getBoundingClientRect();
+    expect(Math.abs(restored.height - initial.height)).toBeLessThan(1);
+    const attach = $('[data-room-composer] [aria-label="Attach image or text file"]')!.getBoundingClientRect();
+    expect(Math.abs((attach.top + attach.bottom) / 2 - (restored.top + restored.bottom) / 2)).toBeLessThan(2);
+  });
+
   test("the room timeline scrolls behind its floating composer", async () => {
     mountRoom(roomWith(), [botMessage("m1", "architect", "Hello from the architect")]);
     await roomInput();
