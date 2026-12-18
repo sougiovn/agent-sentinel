@@ -1,9 +1,7 @@
 import { Show, createMemo } from "solid-js";
 import { AgentIcon } from "../../components/AgentIcon";
 import { FilterSelect } from "../../components/FilterSelect";
-import { useBreakpoint } from "../../hooks/useBreakpoint";
 import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
-import { contextUsagePercent } from "../../lib/format";
 import { modeDot, modeName, modeOption } from "../../lib/agent-modes";
 import { sessionModel } from "./SessionInfo";
 import type { SessionControls } from "./useSessionControls";
@@ -19,9 +17,7 @@ export function ComposerControls(props: {
   model: ReturnType<typeof sessionModel>;
   onSelectOpenChange?: (open: boolean) => void;
 }) {
-  const bp = useBreakpoint();
   const mode = createMemo(() => props.controls.mode() ?? modeOption(props.session.config_options));
-  const percent = createMemo(() => contextUsagePercent(props.session.usage));
   const busyId = () => props.controls.configBusyId();
   const disabled = () => busyId() !== null || props.session.status === "exited";
   const fallbackMode = () => props.session.mode || null;
@@ -82,16 +78,6 @@ export function ComposerControls(props: {
           }}
           onOpenChange={props.onSelectOpenChange}
         />
-      </Show>
-
-      <Show when={bp.isWide() && percent() !== null}>
-        <span
-          data-composer-context=""
-          class="ml-auto shrink-0 px-2 text-[10px] text-muted-foreground/75"
-          title="Context window used"
-        >
-          {Math.round(percent() ?? 0)}% ctx
-        </span>
       </Show>
     </div>
   );

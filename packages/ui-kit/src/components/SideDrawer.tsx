@@ -227,7 +227,7 @@ export function SideDrawer(props: {
             : {}),
         }}
         class={[
-          "fixed right-0 z-50 flex w-[min(86vw,340px)] flex-col border-l border-border bg-card shadow-2xl safe-top safe-bottom safe-right",
+          "fixed right-0 z-50 flex w-[min(86vw,340px)] lg:w-[380px] flex-col border-l border-border bg-card shadow-2xl safe-top safe-bottom safe-right",
           liveProgress() === null && !enteredByDrag() ? "animate-drawer-in-right" : "",
           previewOnly() ? "pointer-events-none" : "",
         ].join(" ")}

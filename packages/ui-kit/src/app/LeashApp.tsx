@@ -115,6 +115,8 @@ export interface MoreAction {
 
 export interface LeashShellProps {
   views: ShellView[];
+  /** Left side of the wide header bar (e.g. breadcrumbs). */
+  headerLeft?: JSX.Element;
   /** Header buttons (top bar on wide screens, compact header on narrow ones). */
   actions?: JSX.Element;
   /** Pinned at the bottom of the wide sidebar, just above `hostSwitcher`. */
@@ -264,6 +266,7 @@ export function LeashShell(props: LeashShellProps) {
   ]);
   // Resolved once: reading a JSX prop creates its elements again, and these are read in a
   // condition and again in the markup.
+  const headerLeft = children(() => props.headerLeft);
   const actions = children(() => props.actions);
   const sidebarFooter = children(() => props.sidebarFooter);
   const hostSwitcher = children(() => props.hostSwitcher);
@@ -408,9 +411,13 @@ export function LeashShell(props: LeashShellProps) {
           </div>
         </aside>
         <div class="flex min-w-0 flex-1 flex-col">
-          <Show when={actions()}>
-            <header class="flex h-11 shrink-0 items-center justify-end gap-1.5 border-b border-border bg-card px-3">
-              {actions()}
+          <Show when={headerLeft() || actions()}>
+            <header
+              data-shell-header=""
+              class="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3"
+            >
+              <div class="flex min-w-0 flex-1 items-center">{headerLeft()}</div>
+              <div class="flex shrink-0 items-center gap-1.5">{actions()}</div>
             </header>
           </Show>
           <ProtocolBanner />
@@ -557,6 +564,7 @@ export function LeashApp(props: LeashAppProps) {
     <LeashProviders platform={props.platform} connection={props.connection}>
       <LeashShell
         views={props.views}
+        headerLeft={props.headerLeft}
         actions={props.actions}
         sidebarFooter={props.sidebarFooter}
         hostSwitcher={props.hostSwitcher}

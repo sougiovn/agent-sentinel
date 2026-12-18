@@ -9,6 +9,7 @@ import { useDaemon, useSessionDetail } from "../../daemon/context";
 import type { SessionSummary } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { useStickToBottom } from "../../hooks/useStickToBottom";
 import {
   agentShortName,
   contextUsagePercent,
@@ -24,7 +25,7 @@ import { PromoteRoomOverlay } from "../rooms/PromoteRoomOverlay";
 import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
 import { Composer } from "./Composer";
 import { attachDrawerSwipe } from "./drawer-swipe";
-import { DrawerTriggerButton, PermissionModePicker, SessionInfoOverlay, sessionModel } from "./SessionInfo";
+import { DrawerTriggerButton, PermissionModePicker, SessionInfoOverlay, SessionMetadataContent, sessionModel } from "./SessionInfo";
 import { modeName } from "../../lib/agent-modes";
 import { useSessionControls } from "./useSessionControls";
 import { ChatTimelineSkeleton, ImageLightbox, StepsOverlay, TimelineEntries } from "./timeline";
@@ -51,30 +52,37 @@ export function SessionChat(props: {
   onSegmentChange?: (segment: ChatSegment) => void;
 }) {
   const detail = useSessionDetail(() => props.sessionId);
+  const bp = useBreakpoint();
   return (
     <Show
       when={detail.session()}
       fallback={
         <div data-session-chat={props.sessionId} class="relative flex h-full min-h-0 flex-col bg-background">
-          <header
-            class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2.5 pb-1"
-            style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
-          >
-            <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
-              <Show when={props.onBack}>
-                <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
-              </Show>
-            </div>
-            <div class="flex min-w-0 flex-1 justify-center">
-              <div class="flex h-[52px] w-full max-w-md items-center justify-center rounded-full border border-border bg-card/95 px-4 shadow-2xl backdrop-blur-sm">
-                <span class="text-sm font-semibold text-muted-foreground">Session</span>
+          <Show when={!bp.isWide()}>
+            <header
+              class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2.5 pb-1"
+              style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
+            >
+              <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+                <Show when={props.onBack}>
+                  <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
+                </Show>
               </div>
-            </div>
-            <div class="h-[52px] w-[52px] shrink-0" />
-          </header>
+              <div class="flex min-w-0 flex-1 justify-center">
+                <div class="flex h-[52px] w-full max-w-md items-center justify-center rounded-full border border-border bg-card/95 px-4 shadow-2xl backdrop-blur-sm">
+                  <span class="text-sm font-semibold text-muted-foreground">Session</span>
+                </div>
+              </div>
+              <div class="h-[52px] w-[52px] shrink-0" />
+            </header>
+          </Show>
           <div
             class="flex-1 px-3 pb-3"
-            style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 4.5rem)" }}
+            style={{
+              "padding-top": bp.isWide()
+                ? "1rem"
+                : "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 4.5rem)",
+            }}
           >
             <Show
               when={detail.error()}
@@ -138,17 +146,14 @@ function LoadedSessionChat(props: {
   });
   const [openGroupId, setOpenGroupId] = createSignal<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = createSignal<string | null>(null);
-  const [pinned, setPinned] = createSignal(true);
   const [creatingTerm, setCreatingTerm] = createSignal(false);
   const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
   const [dockHeight, setDockHeight] = createSignal(0);
   const [headerHeight, setHeaderHeight] = createSignal(0);
 
   let rootEl: HTMLDivElement | undefined;
-  let scrollEl: HTMLDivElement | undefined;
   let dockEl: HTMLDivElement | undefined;
   let headerEl: HTMLElement | undefined;
-  let lastClientHeight = 0;
   let cancelDrawerSwipe: (() => void) | undefined;
   // Last id seen while mounted: reading `props.session` in cleanup would read the parent
   // <Show>'s accessor after it has been disposed.
@@ -200,50 +205,30 @@ function LoadedSessionChat(props: {
     if (visibleChatSession() === lastSessionId) setVisibleChatSession(null);
   });
 
-  function scrollToBottom(smooth = true) {
-    if (!scrollEl) return;
-    scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: smooth ? "smooth" : "auto" });
-    setPinned(true);
-  }
-
-  function onScroll() {
-    if (!scrollEl) return;
-    // A resize (the iOS keyboard) is not the user scrolling away.
-    if (lastClientHeight > 0 && scrollEl.clientHeight !== lastClientHeight) {
-      if (pinned()) scrollEl.scrollTop = scrollEl.scrollHeight;
-      lastClientHeight = scrollEl.clientHeight;
-      return;
-    }
-    setPinned(scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 72);
-  }
-
   const scrollSignature = createMemo(() => {
     const items = props.detail.timeline();
     const last = items[items.length - 1];
-    const lastLen = last && "text" in last && typeof last.text === "string" ? last.text.length : 0;
-    return `${items.length}:${lastLen}:${props.detail.approvals().length}`;
+    const lastLen =
+      last && "text" in last && typeof last.text === "string"
+        ? last.text.length
+        : last && "status" in last && typeof last.status === "string"
+          ? `${last.status}:${last.raw_output ? 1 : 0}`
+          : 0;
+    return [
+      items.length,
+      lastLen,
+      session().status,
+      props.detail.approvals().length,
+      props.detail.elicitations().length,
+      props.detail.todos()?.items.length ?? 0,
+      headerHeight(),
+      dockHeight(),
+    ].join(":");
   });
 
-  createEffect(
-    () => ({ sig: scrollSignature(), seg: segment() }),
-    ({ seg }) => {
-      if (seg === "chat" && pinned()) queueMicrotask(() => scrollToBottom(false));
-    },
-  );
-
-  // Keeps the chat on its last message while the container resizes (keyboard open/close).
-  createEffect(segment, (seg) => {
-    if (seg !== "chat" || !scrollEl || typeof ResizeObserver === "undefined") return;
-    const el = scrollEl;
-    lastClientHeight = el.clientHeight;
-    if (pinned()) el.scrollTop = el.scrollHeight;
-    const ro = new ResizeObserver(() => {
-      if (el.clientHeight === lastClientHeight) return;
-      lastClientHeight = el.clientHeight;
-      if (pinned()) el.scrollTop = el.scrollHeight;
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
+  const stick = useStickToBottom({
+    active: () => segment() === "chat",
+    trigger: scrollSignature,
   });
 
   onSettled(() => {
@@ -308,80 +293,51 @@ function LoadedSessionChat(props: {
         style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
       >
         <div class="flex items-stretch gap-2">
-          <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
-            <Show when={props.onBack || segment() !== "chat"}>
-              <BackButton
-                onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
-                label={segment() === "chat" ? "Back to sessions" : "Back to chat"}
-              />
-            </Show>
-          </div>
+          <Show when={!bp.isWide()}>
+            <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+              <Show when={props.onBack || segment() !== "chat"}>
+                <BackButton
+                  onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
+                  label={segment() === "chat" ? "Back to sessions" : "Back to chat"}
+                />
+              </Show>
+            </div>
+          </Show>
 
           <div class="flex min-w-0 flex-1 justify-center">
-            <button
-              type="button"
-              onClick={() => setInfoOpen(true)}
-              aria-label="Open session details, model settings and actions"
-              data-session-title-trigger="true"
-              class="pointer-events-auto flex h-[52px] w-full max-w-md min-w-0 cursor-pointer touch-manipulation flex-col items-center justify-center rounded-full border border-border bg-card/95 px-4 text-center shadow-2xl backdrop-blur-sm transition-colors hover:bg-card active:bg-accent"
-            >
-              <div class="flex max-w-full min-w-0 items-center justify-center gap-1.5">
-                <span class={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(session().status)}`} />
-                <h1 class="truncate text-sm font-semibold text-foreground">{title()}</h1>
-                <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
-              </div>
-              <div class="mt-0.5 flex max-w-full min-w-0 items-center justify-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-                <Show when={!bp.isWide() && segment() !== "chat"}>
-                  <span class="shrink-0 font-medium text-foreground">{segment() === "diff" ? "Diff" : "Terminal"}</span>
+            <Show when={!bp.isWide()}>
+              <button
+                type="button"
+                onClick={() => setInfoOpen(true)}
+                aria-label="Open session details, model settings and actions"
+                data-session-title-trigger="true"
+                class="pointer-events-auto flex h-[52px] w-full max-w-md min-w-0 cursor-pointer touch-manipulation flex-col items-center justify-center rounded-full border border-border bg-card/95 px-4 text-center shadow-2xl backdrop-blur-sm transition-colors hover:bg-card active:bg-accent"
+              >
+                <div class="flex max-w-full min-w-0 items-center justify-center gap-1.5">
+                  <span class={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(session().status)}`} />
+                  <h1 class="truncate text-sm font-semibold text-foreground">{title()}</h1>
+                  <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
+                </div>
+                <div class="mt-0.5 flex max-w-full min-w-0 items-center justify-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+                  <Show when={segment() !== "chat"}>
+                    <span class="shrink-0 font-medium text-foreground">{segment() === "diff" ? "Diff" : "Terminal"}</span>
+                    <span class="shrink-0">·</span>
+                  </Show>
+                  <span class="shrink-0 font-mono text-foreground/85">{agentShortName(session().agent)}</span>
                   <span class="shrink-0">·</span>
-                </Show>
-                <span class="shrink-0 font-mono text-foreground/85">{agentShortName(session().agent)}</span>
-                <span class="shrink-0">·</span>
-                <span class="shrink-0">{session().status}</span>
-                <Show when={session().worktree_branch}>
-                  {(branch) => (
-                    <span class="hidden truncate font-mono text-action lg:inline" title={session().worktree_path ?? undefined}>
-                      · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
-                    </span>
-                  )}
-                </Show>
-                <Show when={session().paused}>
-                  <Badge variant="warning">paused</Badge>
-                </Show>
-              </div>
-            </button>
+                  <span class="shrink-0">{session().status}</span>
+                  <Show when={session().paused}>
+                    <Badge variant="warning">paused</Badge>
+                  </Show>
+                </div>
+              </button>
+            </Show>
           </div>
 
           <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
             <DrawerTriggerButton percent={contextPercent()} onClick={() => setActionsOpen(true)} />
           </div>
         </div>
-
-        <Show when={bp.isWide()}>
-          <div
-            role="tablist"
-            aria-label="Session pane"
-            class="pointer-events-auto mx-auto inline-flex items-center rounded-full border border-border bg-card/95 p-0.5 shadow-lg backdrop-blur-sm"
-          >
-            <For each={SEGMENTS}>
-              {(seg) => (
-                <button
-                  type="button"
-                  role="tab"
-                  data-segment-tab={seg.id}
-                  aria-selected={segment() === seg.id ? "true" : "false"}
-                  onClick={() => selectSegment(seg.id)}
-                  class={[
-                    "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                    segment() === seg.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-                  ].join(" ")}
-                >
-                  {seg.label}
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
 
         <Show when={linkedPrs().length > 0 || linkedItems().length > 0}>
           <div
@@ -431,15 +387,17 @@ function LoadedSessionChat(props: {
         >
           <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <div
-              ref={scrollEl}
-              onScroll={onScroll}
+              ref={stick.scrollRef}
+              onScroll={stick.onScroll}
+              onWheel={stick.onWheel}
+              onTouchStart={stick.onTouchStart}
               class="scroll-touch min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3"
               style={{
                 "padding-top": "calc(var(--chat-header-height, 0px) + 0.75rem)",
                 "padding-bottom": "calc(var(--chat-dock-height, 0px) + 0.75rem)",
               }}
             >
-              <div class="mx-auto max-w-4xl space-y-3">
+              <div ref={stick.contentRef} class="mx-auto max-w-4xl space-y-3">
                 <Show when={props.detail.error() || session().status === "error"}>
                   <div class="space-y-2 rounded-xl border border-status-error/40 bg-status-error/10 p-3">
                     <div class="text-xs font-semibold text-status-error">
@@ -505,10 +463,10 @@ function LoadedSessionChat(props: {
               </div>
             </div>
 
-            <Show when={!pinned()}>
+            <Show when={!stick.pinned()}>
               <button
                 type="button"
-                onClick={() => scrollToBottom(true)}
+                onClick={() => stick.scrollToBottom(true)}
                 style={{ bottom: "calc(var(--chat-dock-height, 0px) + 0.75rem)" }}
                 class="absolute right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
               >
@@ -524,13 +482,19 @@ function LoadedSessionChat(props: {
             style={{ height: "var(--chat-dock-height, 0px)" }}
           >
             <div
-              class="absolute inset-0 backdrop-blur-[6px]"
+              class="absolute inset-0 backdrop-blur-[2px]"
               style={{
-                "mask-image": "linear-gradient(to bottom, transparent 0%, black 70%, black 100%)",
-                "-webkit-mask-image": "linear-gradient(to bottom, transparent 0%, black 70%, black 100%)",
+                "mask-image": "linear-gradient(to bottom, transparent 0px, black 20px, black 100%)",
+                "-webkit-mask-image": "linear-gradient(to bottom, transparent 0px, black 20px, black 100%)",
               }}
             />
-            <div class="absolute inset-0 bg-gradient-to-b from-transparent via-background/70 to-background" />
+            <div
+              class="absolute inset-0"
+              style={{
+                background:
+                  "linear-gradient(to bottom, transparent 0px, var(--color-background) 20px, var(--color-background) 100%)",
+              }}
+            />
           </div>
 
           <div ref={dockEl} data-composer-dock="" class="absolute inset-x-0 bottom-0 z-20 flex flex-col">
@@ -556,12 +520,9 @@ function LoadedSessionChat(props: {
                   controls={controls}
                   model={model}
                   onOpenImage={setLightboxUrl}
-                  onSend={() => {
-                    setPinned(true);
-                    queueMicrotask(() => scrollToBottom(true));
-                  }}
+                  onSend={() => stick.scrollToBottom(false)}
                   onFocus={() => {
-                    if (pinned()) queueMicrotask(() => scrollToBottom(false));
+                    if (stick.pinned()) stick.scrollToBottom(false);
                   }}
                   onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
                 />
@@ -735,10 +696,28 @@ function LoadedSessionChat(props: {
               </For>
             </div>
           </div>
-          <div>
-            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Permission mode</div>
-            <PermissionModePicker session={session()} />
-          </div>
+          <Show
+            when={bp.isWide()}
+            fallback={
+              <div>
+                <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Permission mode</div>
+                <PermissionModePicker session={session()} />
+              </div>
+            }
+          >
+            <SessionMetadataContent
+              session={session()}
+              onDelete={() => {
+                setActionsOpen(false);
+                setDeleteOpen(true);
+              }}
+              onPromote={() => {
+                setActionsOpen(false);
+                setPromoteOpen(true);
+              }}
+              onClose={() => setActionsOpen(false)}
+            />
+          </Show>
         </div>
       </SideDrawer>
 

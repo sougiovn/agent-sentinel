@@ -14,6 +14,7 @@ import type {
 } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { useStickToBottom } from "../../hooks/useStickToBottom";
 import { folderName } from "../../lib/format";
 import { botColorStyle } from "../../lib/mentions";
 import { approvalChoices, type ApprovalTone } from "../approvals/choices";
@@ -179,12 +180,10 @@ function LoadedRoomChat(props: {
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [replyTo, setReplyTo] = createSignal<RoomMessage | null>(null);
   const [lightboxUrl, setLightboxUrl] = createSignal<string | null>(null);
-  const [pinned, setPinned] = createSignal(true);
   const [creatingTerm, setCreatingTerm] = createSignal(false);
   const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
   const [dockHeight, setDockHeight] = createSignal(0);
   const [headerHeight, setHeaderHeight] = createSignal(0);
-  let scrollEl: HTMLDivElement | undefined;
   let dockEl: HTMLDivElement | undefined;
   let headerEl: HTMLElement | undefined;
 
@@ -239,21 +238,14 @@ function LoadedRoomChat(props: {
 
   createEffect(segment, (seg) => void props.onSegmentChange?.(seg));
 
-  function scrollToBottom(smooth = true) {
-    if (!scrollEl) return;
-    scrollEl.scrollTo({ top: scrollEl.scrollHeight, behavior: smooth ? "smooth" : "auto" });
-    setPinned(true);
-  }
-
   const scrollSignature = createMemo(
-    () => `${messages().length}:${stream()?.text.length ?? 0}:${approvals().length}:${room().handoff_paused ? 1 : 0}`,
+    () =>
+      `${messages().length}:${stream()?.text.length ?? 0}:${approvals().length}:${elicitations().length}:${room().active_handle ?? ""}:${room().handoff_paused ? 1 : 0}:${headerHeight()}:${dockHeight()}`,
   );
-  createEffect(
-    () => ({ sig: scrollSignature(), seg: segment(), stick: pinned() }),
-    ({ seg, stick }) => {
-      if (seg === "chat" && stick) queueMicrotask(() => scrollToBottom(false));
-    },
-  );
+  const stick = useStickToBottom({
+    active: () => segment() === "chat",
+    trigger: scrollSignature,
+  });
 
   onSettled(() => {
     if (!dockEl || typeof ResizeObserver === "undefined") return;
@@ -399,17 +391,17 @@ function LoadedRoomChat(props: {
         >
           <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <div
-              ref={scrollEl}
-              onScroll={() => {
-                if (scrollEl) setPinned(scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < 72);
-              }}
+              ref={stick.scrollRef}
+              onScroll={stick.onScroll}
+              onWheel={stick.onWheel}
+              onTouchStart={stick.onTouchStart}
               class="scroll-touch min-h-0 flex-1 overflow-y-auto px-3 py-3"
               style={{
                 "padding-top": "calc(var(--chat-header-height, 0px) + 0.75rem)",
                 "padding-bottom": "calc(var(--chat-dock-height, 0px) + 0.75rem)",
               }}
             >
-              <div data-room-log="" class="mx-auto max-w-4xl space-y-3">
+              <div ref={stick.contentRef} data-room-log="" class="mx-auto max-w-4xl space-y-3">
                 <Show
                   when={messages().length > 0 || stream() !== null}
                   fallback={
@@ -495,10 +487,10 @@ function LoadedRoomChat(props: {
                 </Show>
               </div>
             </div>
-            <Show when={!pinned()}>
+            <Show when={!stick.pinned()}>
               <button
                 type="button"
-                onClick={() => scrollToBottom(true)}
+                onClick={() => stick.scrollToBottom(true)}
                 style={{ bottom: "calc(var(--chat-dock-height, 0px) + 0.75rem)" }}
                 class="absolute right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
               >
@@ -514,13 +506,19 @@ function LoadedRoomChat(props: {
             style={{ height: "var(--chat-dock-height, 0px)" }}
           >
             <div
-              class="absolute inset-0 backdrop-blur-[6px]"
+              class="absolute inset-0 backdrop-blur-[2px]"
               style={{
-                "mask-image": "linear-gradient(to bottom, transparent 0%, black 70%, black 100%)",
-                "-webkit-mask-image": "linear-gradient(to bottom, transparent 0%, black 70%, black 100%)",
+                "mask-image": "linear-gradient(to bottom, transparent 0px, black 20px, black 100%)",
+                "-webkit-mask-image": "linear-gradient(to bottom, transparent 0px, black 20px, black 100%)",
               }}
             />
-            <div class="absolute inset-0 bg-gradient-to-b from-transparent via-background/70 to-background" />
+            <div
+              class="absolute inset-0"
+              style={{
+                background:
+                  "linear-gradient(to bottom, transparent 0px, var(--color-background) 20px, var(--color-background) 100%)",
+              }}
+            />
           </div>
 
           <div ref={dockEl} data-composer-dock="" class="absolute inset-x-0 bottom-0 z-20 flex flex-col">
@@ -543,10 +541,7 @@ function LoadedRoomChat(props: {
                   replyTo={replyTo()}
                   onCancelReply={() => setReplyTo(null)}
                   onOpenImage={setLightboxUrl}
-                  onSend={() => {
-                    setPinned(true);
-                    queueMicrotask(() => scrollToBottom(true));
-                  }}
+                  onSend={() => stick.scrollToBottom(false)}
                 />
               }
             >

@@ -21,6 +21,7 @@ import { RemotesHostSwitcher, remotesShellView } from "./remotes/RemotesManager"
 import { reposShellView } from "./repos/view";
 import { routinesShellView } from "./routines/view";
 import { LeashFeatures } from "./LeashFeatures";
+import { HeaderBreadcrumb } from "./HeaderBreadcrumb";
 import { sessionsShellView } from "./sessions/SessionsView";
 import { SETTINGS_TABS, type SettingsTabId } from "./settings/fields";
 import { settingsShellView } from "./settings/view";
@@ -282,6 +283,11 @@ function LeashUiShell(props: { maxTabs?: number }) {
           { id: "palette", label: "Commands", icon: <PhosphorIcon name="command" class="h-4 w-4" />, run: () => palette.open() },
           { id: "new-session", label: "New session", icon: <PhosphorIcon name="plus" class="h-4 w-4" />, run: () => newSession.open() },
         ]}
+        headerLeft={
+          <Show when={bp.isWide()}>
+            <HeaderBreadcrumb views={views()} />
+          </Show>
+        }
         actions={
           <Show when={bp.isWide()}>
             <HeaderActions />

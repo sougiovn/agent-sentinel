@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
-import { INPUT_CLS, UiButton } from "../../components/primitives";
+import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
 import { upsertSession } from "../../daemon/state";
@@ -15,6 +15,7 @@ import {
   folderName,
   formatCost,
   formatTokenCount,
+  statusDotClass,
 } from "../../lib/format";
 
 function message(err: unknown): string {
@@ -48,7 +49,7 @@ export function contextStrokeColor(percent: number | null): string {
   if (percent === null) return "transparent";
   if (percent >= 90) return "#ef4444";
   if (percent >= 70) return "#f59e0b";
-  return "#fafafa";
+  return "currentColor";
 }
 
 /** Opens the actions drawer; its ring shows how full the context window is. */
@@ -68,7 +69,7 @@ export function DrawerTriggerButton(props: { percent: number | null; onClick: ()
       class="relative flex h-full w-full shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full border border-border bg-popover/90 text-foreground shadow-lg backdrop-blur-sm transition-colors hover:bg-accent active:bg-accent"
     >
       <svg viewBox="0 0 36 36" class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
-        <circle cx="18" cy="18" r={radius} fill="none" stroke="rgba(255, 255, 255, 0.16)" stroke-width="1.8" />
+        <circle cx="18" cy="18" r={radius} fill="none" stroke="currentColor" stroke-opacity="0.16" stroke-width="1.8" />
         <Show when={ratio() > 0}>
           <circle
             cx="18"
@@ -83,9 +84,9 @@ export function DrawerTriggerButton(props: { percent: number | null; onClick: ()
             class="transition-[stroke-dashoffset,stroke] duration-300 ease-out"
           />
         </Show>
-        <path d="M20.5 12h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3V12Z" fill="rgba(250, 250, 250, 0.28)" />
-        <rect x="10.5" y="12" width="15" height="12" rx="2" fill="none" stroke="#fafafa" stroke-width="1.5" />
-        <line x1="20.5" y1="12" x2="20.5" y2="24" stroke="#fafafa" stroke-width="1.5" />
+        <path d="M20.5 12h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3V12Z" fill="currentColor" fill-opacity="0.28" />
+        <rect x="10.5" y="12" width="15" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <line x1="20.5" y1="12" x2="20.5" y2="24" stroke="currentColor" stroke-width="1.5" />
       </svg>
     </button>
   );
@@ -156,14 +157,21 @@ function TokenCell(props: { label: string; value: number | null | undefined; cla
   );
 }
 
-/** Model and thinking level, context and token usage, metadata and session actions. */
-export function SessionInfoOverlay(props: {
+/**
+ * Context and token usage, metadata, optional title/model controls, and session actions.
+ * Rendered inside `SessionInfoOverlay` on narrow screens and inside the actions right rail on desktop.
+ */
+export function SessionMetadataContent(props: {
   session: SessionSummary;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   onDelete: () => void;
   /** "Convert to room": the caller opens the `PromoteRoomOverlay`. */
   onPromote: () => void;
+  /** Called after an action that should dismiss the containing sheet or drawer. */
+  onClose?: () => void;
+  /** Include the inline title rename form (narrow sheet; wide uses the header breadcrumb). */
+  showTitle?: boolean;
+  /** Include the AI model & effort controls (narrow sheet; wide always shows them in the composer). */
+  showModelControls?: boolean;
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
@@ -204,7 +212,7 @@ export function SessionInfoOverlay(props: {
     setActionBusy(true);
     try {
       await run();
-      if (close) props.onOpenChange(false);
+      if (close) props.onClose?.();
     } catch (err) {
       toasts.error(message(err));
     } finally {
@@ -240,21 +248,8 @@ export function SessionInfoOverlay(props: {
   }
 
   return (
-    <Overlay
-      open={props.open}
-      onOpenChange={(open) => {
-        props.onOpenChange(open);
-        if (!open) {
-          setPickerOpen(false);
-          setTitleDraft(null);
-        }
-      }}
-      title={props.session.title || folderName(props.session.cwd)}
-      description={`${agentShortName(props.session.agent)} · ${props.session.status}`}
-      size="md"
-      tall
-    >
-      <div class="space-y-4 pb-2" data-session-metadata-sheet="true">
+    <div class="space-y-4 pb-2" data-session-metadata-sheet="true">
+      <Show when={props.showTitle}>
         <form
           class="space-y-1.5"
           onSubmit={(e) => {
@@ -271,7 +266,7 @@ export function SessionInfoOverlay(props: {
               type="text"
               value={titleDraft() ?? props.session.title}
               onInput={(e) => setTitleDraft(e.currentTarget.value)}
-              maxlength={200}
+              maxlength={250}
               class={INPUT_CLS}
             />
             <Show when={titleChanged()}>
@@ -281,6 +276,9 @@ export function SessionInfoOverlay(props: {
             </Show>
           </div>
         </form>
+      </Show>
+
+      <Show when={props.showModelControls}>
         <div class="space-y-3 rounded-xl border border-border bg-background p-3">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
@@ -386,173 +384,215 @@ export function SessionInfoOverlay(props: {
             </div>
           </Show>
         </div>
+      </Show>
 
-        <div class="space-y-1.5 rounded-xl border border-border bg-background p-3">
-          <div class="flex items-center justify-between gap-2 text-xs">
-            <span class="font-medium text-muted-foreground">Context window</span>
-            <Show when={percent() !== null ? percent() : null} keyed fallback={<span class="font-mono text-muted-foreground">—</span>}>
-              {(p: number) => (
-                <span
-                  class={[
-                    "font-mono font-semibold",
-                    { red: "text-status-error", amber: "text-status-waiting", plain: "text-foreground" }[meterClass(p)],
-                  ].join(" ")}
-                >
-                  {p >= 10 ? `${Math.round(p)}%` : `${p.toFixed(1)}%`}
-                </span>
-              )}
-            </Show>
-          </div>
-          <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
-            <div
-              class={[
-                "h-full rounded-full transition-[width,background-color] duration-300 ease-out",
-                { red: "bg-status-error", amber: "bg-status-waiting", plain: "bg-action" }[meterClass(percent() ?? 0)],
-              ].join(" ")}
-              style={{ width: `${percent() ?? 0}%` }}
-            />
-          </div>
-          <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <Show
-              when={usage()?.context_used != null && (usage()?.context_size ?? 0) > 0}
-              fallback={<span>Waiting for agent context metrics</span>}
-            >
-              <span class="font-mono">
-                {formatTokenCount(usage()?.context_used)} / {formatTokenCount(usage()?.context_size)} tokens
+      <div class="space-y-1.5 rounded-xl border border-border bg-background p-3">
+        <div class="flex items-center justify-between gap-2 text-xs">
+          <span class="font-medium text-muted-foreground">Context window</span>
+          <Show when={percent() !== null ? percent() : null} keyed fallback={<span class="font-mono text-muted-foreground">—</span>}>
+            {(p: number) => (
+              <span
+                class={[
+                  "font-mono font-semibold",
+                  { red: "text-status-error", amber: "text-status-waiting", plain: "text-foreground" }[meterClass(p)],
+                ].join(" ")}
+              >
+                {p >= 10 ? `${Math.round(p)}%` : `${p.toFixed(1)}%`}
               </span>
-            </Show>
-            <Show when={usage()?.cost_amount != null || props.session.eval_cost_usd > 0}>
-              <span class="font-mono text-status-running" title={`${props.session.eval_count} evaluations`}>
-                {usage()?.cost_amount != null
-                  ? formatCost(usage()?.cost_amount, usage()?.cost_currency)
-                  : formatCost(props.session.eval_cost_usd, "USD")}
-              </span>
-            </Show>
-          </div>
-          <Show when={hasBreakdown()}>
-            <div class="grid grid-cols-3 gap-1.5 border-t border-border/70 pt-2.5">
-              <TokenCell label="Input" value={usage()?.input_tokens} />
-              <TokenCell label="Output" value={usage()?.output_tokens} />
-              <TokenCell label="Total" value={usage()?.total_tokens} />
-              <TokenCell label="Cache read" value={usage()?.cached_read_tokens} class="text-status-running" />
-              <TokenCell label="Cache write" value={usage()?.cached_write_tokens} class="text-status-waiting" />
-              <TokenCell label="Reasoning" value={usage()?.thought_tokens} class="text-foreground" />
-            </div>
+            )}
           </Show>
         </div>
-
-        <div class="space-y-2 rounded-xl border border-border bg-background p-3 text-xs">
-          <div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-muted-foreground">Working directory</span>
-              <button
-                type="button"
-                onClick={() => void copyCwd()}
-                class="cursor-pointer rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent active:bg-accent"
-              >
-                {copied() ? (
-                  <>
-                    <PhosphorIcon name="check" class="mr-0.5 inline h-3 w-3" /> Copied
-                  </>
-                ) : (
-                  "Copy"
-                )}
-              </button>
-            </div>
-            <div class="mt-1 break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-foreground">
-              {props.session.cwd}
-            </div>
+        <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
+          <div
+            class={[
+              "h-full rounded-full transition-[width,background-color] duration-300 ease-out",
+              { red: "bg-status-error", amber: "bg-status-waiting", plain: "bg-action" }[meterClass(percent() ?? 0)],
+            ].join(" ")}
+            style={{ width: `${percent() ?? 0}%` }}
+          />
+        </div>
+        <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <Show
+            when={usage()?.context_used != null && (usage()?.context_size ?? 0) > 0}
+            fallback={<span>Waiting for agent context metrics</span>}
+          >
+            <span class="font-mono">
+              {formatTokenCount(usage()?.context_used)} / {formatTokenCount(usage()?.context_size)} tokens
+            </span>
+          </Show>
+          <Show when={usage()?.cost_amount != null || props.session.eval_cost_usd > 0}>
+            <span class="font-mono text-status-running" title={`${props.session.eval_count} evaluations`}>
+              {usage()?.cost_amount != null
+                ? formatCost(usage()?.cost_amount, usage()?.cost_currency)
+                : formatCost(props.session.eval_cost_usd, "USD")}
+            </span>
+          </Show>
+        </div>
+        <Show when={hasBreakdown()}>
+          <div class="grid grid-cols-3 gap-1.5 border-t border-border/70 pt-2.5">
+            <TokenCell label="Input" value={usage()?.input_tokens} />
+            <TokenCell label="Output" value={usage()?.output_tokens} />
+            <TokenCell label="Total" value={usage()?.total_tokens} />
+            <TokenCell label="Cache read" value={usage()?.cached_read_tokens} class="text-status-running" />
+            <TokenCell label="Cache write" value={usage()?.cached_write_tokens} class="text-status-waiting" />
+            <TokenCell label="Reasoning" value={usage()?.thought_tokens} class="text-foreground" />
           </div>
-          <div class="space-y-1.5 border-t border-border/70 pt-2">
-            <div class="flex justify-between gap-2">
-              <span class="text-muted-foreground">Agent</span>
-              <span class="font-mono text-foreground">{props.session.agent}</span>
-            </div>
-            <div class="flex justify-between gap-2">
-              <span class="text-muted-foreground">Runtime</span>
-              <span class="font-mono text-foreground">{props.session.runtime_kind}</span>
-            </div>
-            <Show when={props.session.worktree_branch}>
-              {(br) => (
-                <div class="flex justify-between gap-2">
-                  <span class="text-muted-foreground">Worktree branch</span>
-                  <span class="truncate font-mono text-status-running">{br()}</span>
-                </div>
+        </Show>
+      </div>
+
+      <div class="space-y-2 rounded-xl border border-border bg-background p-3 text-xs">
+        <div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-muted-foreground">Working directory</span>
+            <button
+              type="button"
+              onClick={() => void copyCwd()}
+              class="cursor-pointer rounded border border-border bg-secondary px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent active:bg-accent"
+            >
+              {copied() ? (
+                <>
+                  <PhosphorIcon name="check" class="mr-0.5 inline h-3 w-3" /> Copied
+                </>
+              ) : (
+                "Copy"
               )}
-            </Show>
-            <Show when={props.session.worktree_path && props.session.worktree_path !== props.session.cwd}>
-              <div class="space-y-0.5">
-                <div class="text-muted-foreground">Worktree path</div>
-                <div class="break-all font-mono text-[11px] text-foreground/90">{props.session.worktree_path}</div>
-              </div>
-            </Show>
-            <Show when={props.session.native_session_id}>
-              {(nsid) => (
-                <div class="flex justify-between gap-2">
-                  <span class="shrink-0 text-muted-foreground">Native ID</span>
-                  <span class="truncate font-mono text-[11px] text-muted-foreground">{nsid()}</span>
-                </div>
-              )}
-            </Show>
-            <Show when={props.session.last_error}>
-              {(err) => <div class="break-words pt-1 text-status-error">Error: {err()}</div>}
-            </Show>
+            </button>
+          </div>
+          <div class="mt-1 break-all rounded-lg border border-border/60 bg-card/60 px-2.5 py-1.5 font-mono text-[11px] leading-snug text-foreground">
+            {props.session.cwd}
           </div>
         </div>
+        <div class="space-y-1.5 border-t border-border/70 pt-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-muted-foreground">Status</span>
+            <span class="inline-flex items-center gap-1.5 font-mono text-foreground">
+              <span class={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(props.session.status)}`} />
+              <span>{props.session.status}</span>
+              <Show when={props.session.paused}>
+                <Badge variant="warning">paused</Badge>
+              </Show>
+            </span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted-foreground">Agent</span>
+            <span class="font-mono text-foreground">{props.session.agent}</span>
+          </div>
+          <div class="flex justify-between gap-2">
+            <span class="text-muted-foreground">Runtime</span>
+            <span class="font-mono text-foreground">{props.session.runtime_kind}</span>
+          </div>
+          <Show when={props.session.worktree_branch}>
+            {(br) => (
+              <div class="flex justify-between gap-2">
+                <span class="text-muted-foreground">Worktree branch</span>
+                <span class="truncate font-mono text-status-running">{br()}</span>
+              </div>
+            )}
+          </Show>
+          <Show when={props.session.worktree_path && props.session.worktree_path !== props.session.cwd}>
+            <div class="space-y-0.5">
+              <div class="text-muted-foreground">Worktree path</div>
+              <div class="break-all font-mono text-[11px] text-foreground/90">{props.session.worktree_path}</div>
+            </div>
+          </Show>
+          <Show when={props.session.native_session_id}>
+            {(nsid) => (
+              <div class="flex justify-between gap-2">
+                <span class="shrink-0 text-muted-foreground">Native ID</span>
+                <span class="truncate font-mono text-[11px] text-muted-foreground">{nsid()}</span>
+              </div>
+            )}
+          </Show>
+          <Show when={props.session.last_error}>
+            {(err) => <div class="break-words pt-1 text-status-error">Error: {err()}</div>}
+          </Show>
+        </div>
+      </div>
 
-        <div data-session-controls="true">
-          <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Session actions</div>
-          <div class="space-y-2">
-            <Show when={features.slots.rooms}>
-              <UiButton
-                variant="secondary"
-                size="lg"
-                class="w-full"
-                disabled={actionBusy()}
-                onClick={() => {
-                  props.onOpenChange(false);
-                  props.onPromote();
-                }}
-              >
-                + Add bots (convert to room)
-              </UiButton>
-            </Show>
+      <div data-session-controls="true">
+        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Session actions</div>
+        <div class="space-y-2">
+          <Show when={features.slots.rooms}>
             <UiButton
               variant="secondary"
               size="lg"
               class="w-full"
               disabled={actionBusy()}
-              onClick={() => action(() => daemon.api.pauseSession(props.session.id, !props.session.paused))}
+              onClick={() => {
+                props.onClose?.();
+                props.onPromote();
+              }}
             >
-              {props.session.paused ? "Resume session" : "Pause session"}
+              + Add bots (convert to room)
             </UiButton>
-            <Show when={props.session.worktree_path || props.session.worktree_branch}>
-              <UiButton
-                variant="outline"
-                size="lg"
-                class="w-full"
-                disabled={actionBusy()}
-                title={props.session.worktree_path ? `Remove isolated worktree at ${props.session.worktree_path}` : undefined}
-                onClick={() => action(() => daemon.api.cleanupWorktree(props.session.id))}
-              >
-                Cleanup worktree
-              </UiButton>
-            </Show>
+          </Show>
+          <UiButton
+            variant="secondary"
+            size="lg"
+            class="w-full"
+            disabled={actionBusy()}
+            onClick={() => action(() => daemon.api.pauseSession(props.session.id, !props.session.paused))}
+          >
+            {props.session.paused ? "Resume session" : "Pause session"}
+          </UiButton>
+          <Show when={props.session.worktree_path || props.session.worktree_branch}>
             <UiButton
-              variant="destructive"
+              variant="outline"
               size="lg"
               class="w-full"
               disabled={actionBusy()}
-              onClick={() => {
-                props.onOpenChange(false);
-                props.onDelete();
-              }}
+              title={props.session.worktree_path ? `Remove isolated worktree at ${props.session.worktree_path}` : undefined}
+              onClick={() => action(() => daemon.api.cleanupWorktree(props.session.id))}
             >
-              Delete session
+              Cleanup worktree
             </UiButton>
-          </div>
+          </Show>
+          <UiButton
+            variant="destructive"
+            size="lg"
+            class="w-full"
+            disabled={actionBusy()}
+            onClick={() => {
+              props.onClose?.();
+              props.onDelete();
+            }}
+          >
+            Delete session
+          </UiButton>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Model and thinking level, context and token usage, metadata and session actions. */
+export function SessionInfoOverlay(props: {
+  session: SessionSummary;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onDelete: () => void;
+  /** "Convert to room": the caller opens the `PromoteRoomOverlay`. */
+  onPromote: () => void;
+}) {
+  return (
+    <Overlay
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title={props.session.title || folderName(props.session.cwd)}
+      description={`${agentShortName(props.session.agent)} · ${props.session.status}`}
+      size="md"
+      tall
+    >
+      <Show when={props.open}>
+        <SessionMetadataContent
+          session={props.session}
+          onDelete={props.onDelete}
+          onPromote={props.onPromote}
+          onClose={() => props.onOpenChange(false)}
+          showTitle
+          showModelControls
+        />
+      </Show>
     </Overlay>
   );
 }

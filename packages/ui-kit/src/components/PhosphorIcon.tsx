@@ -16,6 +16,7 @@ import code from "@phosphor-icons/core/assets/regular/code.svg?raw";
 import command from "@phosphor-icons/core/assets/regular/command.svg?raw";
 import copy from "@phosphor-icons/core/assets/regular/copy.svg?raw";
 import desktop from "@phosphor-icons/core/assets/regular/desktop.svg?raw";
+import dotsThree from "@phosphor-icons/core/assets/regular/dots-three.svg?raw";
 import fastForward from "@phosphor-icons/core/assets/regular/fast-forward.svg?raw";
 import file from "@phosphor-icons/core/assets/regular/file.svg?raw";
 import folders from "@phosphor-icons/core/assets/regular/folders.svg?raw";
@@ -29,6 +30,7 @@ import keyboard from "@phosphor-icons/core/assets/regular/keyboard.svg?raw";
 import list from "@phosphor-icons/core/assets/regular/list.svg?raw";
 import magnifyingGlass from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
 import moon from "@phosphor-icons/core/assets/regular/moon.svg?raw";
+import pencilSimple from "@phosphor-icons/core/assets/regular/pencil-simple.svg?raw";
 import play from "@phosphor-icons/core/assets/regular/play.svg?raw";
 import plus from "@phosphor-icons/core/assets/regular/plus.svg?raw";
 import puzzlePiece from "@phosphor-icons/core/assets/regular/puzzle-piece.svg?raw";
@@ -64,6 +66,7 @@ const ICONS = {
   command,
   copy,
   desktop,
+  "dots-three": dotsThree,
   "fast-forward": fastForward,
   file,
   folders,
@@ -77,6 +80,7 @@ const ICONS = {
   list,
   "magnifying-glass": magnifyingGlass,
   moon,
+  "pencil-simple": pencilSimple,
   play,
   plus,
   "puzzle-piece": puzzlePiece,
