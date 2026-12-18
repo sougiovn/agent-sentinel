@@ -631,7 +631,7 @@ describe("chat", () => {
     // Skills stay where they are, so several can be mentioned in one draft.
     typeInto(box, "explain this /re");
     await vi.waitFor(() => expect($('[data-slash-command="review"]', chat)).not.toBeNull());
-    expect($("[data-slash-commands]", chat)?.textContent).toContain("Skills insert here");
+    expect($("[data-slash-commands]", chat)?.textContent).not.toContain("Skills insert here");
     tap($('[data-slash-command="review"]', chat)!);
     await vi.waitFor(() => expect(box.value).toBe("explain this /review "));
 
