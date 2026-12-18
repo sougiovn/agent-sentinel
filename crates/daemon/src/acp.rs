@@ -532,6 +532,69 @@ impl AcpRuntimeManager {
 
         Ok((state, cmd_tx))
     }
+
+    async fn enqueue_prompt(
+        &self,
+        id: &str,
+        text: String,
+        images: Vec<PromptImage>,
+        files: Vec<PromptFile>,
+        source: PromptSource,
+        front: bool,
+    ) -> Result<SendPromptResult> {
+        let (state_arc, tx) = self.ensure_worker(id).await?;
+        let queue_id = Uuid::new_v4().to_string();
+        let created_at_ms = now_ms();
+
+        let (queued, queue_snapshot, summary_snapshot) = {
+            let mut st = state_arc.lock().await;
+            let queued = st.turn_active
+                || !st.prompt_queue.is_empty()
+                || st.summary.status == SessionStatus::Starting;
+            let entry = QueuedPrompt {
+                id: queue_id.clone(),
+                text,
+                images,
+                files,
+                source,
+                created_at_ms,
+            };
+            if front {
+                st.prompt_queue.push_front(entry);
+            } else {
+                st.prompt_queue.push_back(entry);
+            }
+            st.summary.queued_prompts = st.prompt_queue.len();
+            st.summary.updated_at_ms = created_at_ms;
+            let q: Vec<QueuedPrompt> = st.prompt_queue.iter().cloned().collect();
+            (queued, q, st.summary.clone())
+        };
+
+        if tx.send(SessionCommand::DrainQueue).is_err() {
+            let mut st = state_arc.lock().await;
+            st.prompt_queue.retain(|p| p.id != queue_id);
+            st.summary.queued_prompts = st.prompt_queue.len();
+            return Err(anyhow!("session worker is no longer running"));
+        }
+
+        let queued_prompts = queue_snapshot.len();
+        if queued {
+            let _ = self.daemon_events.send(DaemonEvent::QueueUpdated {
+                session_id: id.to_string(),
+                queue: queue_snapshot,
+            });
+            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
+                session: summary_snapshot,
+            });
+        }
+
+        Ok(SendPromptResult {
+            ok: true,
+            queued,
+            queue_id,
+            queued_prompts,
+        })
+    }
 }
 
 /// A whole probe (spawning the adapter included) gives up after this long.
@@ -868,53 +931,20 @@ impl AgentRuntime for AcpRuntimeManager {
         files: Vec<PromptFile>,
         source: PromptSource,
     ) -> Result<SendPromptResult> {
-        let (state_arc, tx) = self.ensure_worker(id).await?;
-        let queue_id = Uuid::new_v4().to_string();
-        let created_at_ms = now_ms();
+        self.enqueue_prompt(id, text, images, files, source, false)
+            .await
+    }
 
-        let (queued, queue_snapshot, summary_snapshot) = {
-            let mut st = state_arc.lock().await;
-            let queued = st.turn_active
-                || !st.prompt_queue.is_empty()
-                || st.summary.status == SessionStatus::Starting;
-            st.prompt_queue.push_back(QueuedPrompt {
-                id: queue_id.clone(),
-                text,
-                images,
-                files,
-                source,
-                created_at_ms,
-            });
-            st.summary.queued_prompts = st.prompt_queue.len();
-            st.summary.updated_at_ms = created_at_ms;
-            let q: Vec<QueuedPrompt> = st.prompt_queue.iter().cloned().collect();
-            (queued, q, st.summary.clone())
-        };
-
-        if let Err(_) = tx.send(SessionCommand::DrainQueue) {
-            let mut st = state_arc.lock().await;
-            st.prompt_queue.retain(|p| p.id != queue_id);
-            st.summary.queued_prompts = st.prompt_queue.len();
-            return Err(anyhow!("session worker is no longer running"));
-        }
-
-        let queued_prompts = queue_snapshot.len();
-        if queued {
-            let _ = self.daemon_events.send(DaemonEvent::QueueUpdated {
-                session_id: id.to_string(),
-                queue: queue_snapshot,
-            });
-            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
-                session: summary_snapshot,
-            });
-        }
-
-        Ok(SendPromptResult {
-            ok: true,
-            queued,
-            queue_id,
-            queued_prompts,
-        })
+    async fn send_prompt_front(
+        &self,
+        id: &str,
+        text: String,
+        images: Vec<PromptImage>,
+        files: Vec<PromptFile>,
+        source: PromptSource,
+    ) -> Result<SendPromptResult> {
+        self.enqueue_prompt(id, text, images, files, source, true)
+            .await
     }
 
     async fn remove_queued_prompt(&self, session_id: &str, queue_id: &str) -> Result<bool> {

@@ -4,4 +4,9 @@
 import type { PromptFile } from "./PromptFile";
 import type { PromptImage } from "./PromptImage";
 
-export type PromptRequest = { text?: string, images?: Array<PromptImage>, files?: Array<PromptFile>, };
+export type PromptRequest = { text?: string, images?: Array<PromptImage>, files?: Array<PromptFile>, 
+/**
+ * When true, enqueue ahead of waiting prompts (used to retry a stopped turn before
+ * draining the rest of the queue).
+ */
+front?: boolean, };

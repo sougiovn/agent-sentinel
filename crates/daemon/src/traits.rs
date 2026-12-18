@@ -91,6 +91,17 @@ pub trait AgentRuntime: Send + Sync {
         files: Vec<PromptFile>,
         source: PromptSource,
     ) -> Result<SendPromptResult>;
+    /// Enqueues a prompt ahead of waiting prompts (e.g. retrying a stopped turn before draining).
+    async fn send_prompt_front(
+        &self,
+        id: &str,
+        text: String,
+        images: Vec<PromptImage>,
+        files: Vec<PromptFile>,
+        source: PromptSource,
+    ) -> Result<SendPromptResult> {
+        self.send_prompt(id, text, images, files, source).await
+    }
     async fn remove_queued_prompt(&self, session_id: &str, queue_id: &str) -> Result<bool>;
     async fn clear_prompt_queue(&self, session_id: &str) -> Result<usize>;
     async fn drain_prompt_queue(&self, session_id: &str) -> Result<bool>;

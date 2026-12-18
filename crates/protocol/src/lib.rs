@@ -458,6 +458,11 @@ pub struct PromptRequest {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<PromptFile>>")]
     pub files: Vec<PromptFile>,
+    /// When true, enqueue ahead of waiting prompts (used to retry a stopped turn before
+    /// draining the rest of the queue).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub front: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

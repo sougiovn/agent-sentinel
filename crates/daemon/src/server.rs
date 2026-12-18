@@ -1529,11 +1529,18 @@ async fn send_prompt(
                 .into_response();
         }
     };
-    match state
-        .agents
-        .send_prompt(&id, req.text, images, files, PromptSource::User)
-        .await
-    {
+    let send_res = if req.front {
+        state
+            .agents
+            .send_prompt_front(&id, req.text, images, files, PromptSource::User)
+            .await
+    } else {
+        state
+            .agents
+            .send_prompt(&id, req.text, images, files, PromptSource::User)
+            .await
+    };
+    match send_res {
         Ok(result) => Json(result).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
@@ -2797,5 +2804,13 @@ mod tests {
             EventsClientMsg::ClientState { focused: true }
         ));
         assert!(serde_json::from_str::<EventsClientMsg>(r#"{"type":"other"}"#).is_err());
+    }
+
+    #[test]
+    fn prompt_request_front_defaults_false_and_parses_true() {
+        let normal: PromptRequest = serde_json::from_str(r#"{"text":"hi"}"#).unwrap();
+        assert!(!normal.front);
+        let retry: PromptRequest = serde_json::from_str(r#"{"text":"hi","front":true}"#).unwrap();
+        assert!(retry.front);
     }
 }
