@@ -307,7 +307,7 @@ export function SplitView(props: SplitViewProps) {
                 "flex h-full min-h-0 min-w-0 shrink-0 flex-col overflow-hidden transition-[opacity,transform]",
                 RAIL_EASE,
                 resolvedWidthPx() !== null ? "" : widthCls(),
-                collapsed() ? "pointer-events-none -translate-x-3 opacity-0" : "translate-x-0 opacity-100",
+                collapsed() ? "pointer-events-none -translate-x-3 opacity-0" : "opacity-100",
               ].join(" ")}
             >
               {props.list}
