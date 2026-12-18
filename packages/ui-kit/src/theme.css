@@ -125,7 +125,7 @@
   --status-idle: #7e766c;
 
   --surface-secondary: #222229;
-  --surface-accent: #222229;
+  --surface-accent: #31313c;
   --surface-code: #151519;
   --surface-terminal: #111114;
   --ink-terminal: #f4efe6;
@@ -298,6 +298,33 @@ html[data-keyboard-open="true"] .safe-bottom-composer {
 
 .animate-backdrop-fade-in {
   animation: backdrop-fade-in 150ms ease-out both;
+}
+
+.slash-card-surface {
+  will-change: transform, opacity;
+  transition:
+    transform 320ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 220ms ease-out;
+}
+
+.slash-card-surface[data-state="closed"] {
+  transform: translateY(100%);
+  opacity: 0;
+  transition:
+    transform 260ms cubic-bezier(0.32, 0.72, 0, 1),
+    opacity 200ms ease-in;
+}
+
+.slash-card-surface[data-state="open"] {
+  transform: translateY(0);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slash-card-surface,
+  .slash-card-surface[data-state="closed"] {
+    transition: none;
+  }
 }
 
 /* highlight.js syntax palette for the raw JSON config editor */

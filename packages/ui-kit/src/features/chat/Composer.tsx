@@ -88,10 +88,6 @@ export function Composer(props: {
     filterSlashCommands(props.session.available_commands ?? [], commandToken()?.query ?? ""),
   );
   const commandMenuOpen = createMemo(() => commandToken() !== null && !commandDismissed());
-  const commandMidText = createMemo(() => {
-    const token = commandToken();
-    return token !== null && text().slice(0, token.start).trim().length > 0;
-  });
   // Stop takes the button only while the turn runs and the user is not composing:
   // focusing the box or having a draft brings the arrow back (the prompt queues).
   const showStop = createMemo(
@@ -108,7 +104,7 @@ export function Composer(props: {
   createEffect(
     () => commandMatches().length,
     (len) => {
-      if (commandActive() >= len) setCommandActive(Math.max(0, len - 1));
+      if (untrack(commandActive) >= len) setCommandActive(Math.max(0, len - 1));
     },
   );
   // A session restored without a worker has no commands yet: start it when the user asks for
@@ -167,21 +163,27 @@ export function Composer(props: {
   function onComposerKeyDown(e: KeyboardEvent) {
     if (e.isComposing || !commandMenuOpen()) return;
     const matches = commandMatches();
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.altKey && !e.ctrlKey && !e.metaKey) {
       if (matches.length === 0) return;
       e.preventDefault();
+      e.stopPropagation();
       const step = e.key === "ArrowDown" ? 1 : -1;
       setCommandActive((i) => (i + step + matches.length) % matches.length);
     } else if (
-      (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) ||
-      e.key === "Tab"
+      (e.key === "Enter" || e.key === "Tab") &&
+      !e.shiftKey &&
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey
     ) {
       const command = matches[commandActive()];
       if (!command) return;
       e.preventDefault();
+      e.stopPropagation();
       pickCommand(command);
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       setCommandDismissed(true);
     }
   }
@@ -396,24 +398,23 @@ export function Composer(props: {
             </div>
           </Show>
 
-          <div class="relative">
-            <Show when={commandMenuOpen()}>
-              <SlashCommandMenu
-                commands={commandMatches()}
-                query={commandToken()?.query ?? ""}
-                active={commandActive()}
-                loading={commandsLoading()}
-                failed={commandsFailed()}
-                midText={commandMidText()}
-                onPick={pickCommand}
-                onHover={setCommandActive}
-              />
-            </Show>
+          <div class="relative isolate">
+            <SlashCommandMenu
+              open={commandMenuOpen()}
+              commands={commandMatches()}
+              query={commandToken()?.query ?? ""}
+              active={commandActive()}
+              loading={commandsLoading()}
+              failed={commandsFailed()}
+              wide={bp.isWide()}
+              onPick={pickCommand}
+              onHover={setCommandActive}
+            />
 
             <div
               data-composer-surface=""
               class={[
-                "overflow-hidden border border-border bg-card shadow-2xl transition-colors focus-within:border-ring/60",
+                "relative z-20 overflow-hidden border border-border bg-card shadow-2xl transition-colors focus-within:border-ring/60",
                 bp.isWide() ? "rounded-[10px]" : "rounded-[28px]",
               ].join(" ")}
             >
