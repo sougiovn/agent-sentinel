@@ -46,11 +46,6 @@ export function ComposerControls(props: {
           onChange={(value) => props.controls.setMode(value)}
           onOpenChange={props.onSelectOpenChange}
         />
-        <Show when={bp.isWide() && mode()}>
-          <span class="shrink-0 px-0.5 text-[10px] text-muted-foreground/60" title="Shift+Tab cycles the mode">
-            shift+tab
-          </span>
-        </Show>
       </Show>
 
       <Show when={props.model.model() || props.model.modelName() || props.model.modelId()}>

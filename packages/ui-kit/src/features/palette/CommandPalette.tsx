@@ -9,7 +9,6 @@ import { Badge } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useHotkeys } from "../../hooks/useHotkeys";
-import { isApplePlatform } from "../../lib/device";
 import { folderName } from "../../lib/format";
 import { ApprovalsOverlay } from "../approvals/Approvals";
 import { useFeatures, type FeatureContextValue } from "../context";
@@ -61,7 +60,7 @@ function PaletteList(props: { controller: CommandPaletteController; autofocus: b
   return (
     <div data-command-palette="" class="flex min-h-0 flex-1 flex-col">
       <div class="flex items-center gap-2 border-b border-border px-3 py-2.5">
-        <span class="hidden font-mono text-xs text-muted-foreground lg:inline">{isApplePlatform() ? "⌘K" : "Ctrl K"}</span>
+        <PhosphorIcon name="magnifying-glass" class="h-4 w-4 shrink-0 text-muted-foreground" />
         <input
           ref={inputEl}
           type="search"
@@ -112,8 +111,7 @@ function PaletteList(props: { controller: CommandPaletteController; autofocus: b
           </For>
         </Show>
       </div>
-      <div class="hidden items-center justify-between border-t border-border bg-muted/30 px-3 py-1.5 text-[10px] text-muted-foreground lg:flex">
-        <span>↑↓ navigate · ↵ run · esc close</span>
+      <div class="hidden items-center justify-end border-t border-border bg-muted/30 px-3 py-1.5 text-[10px] text-muted-foreground lg:flex">
         <span>{items().length} results</span>
       </div>
     </div>
@@ -266,7 +264,6 @@ export function CommandPaletteProvider(props: {
 /** Opens the palette; for the shell's header actions. */
 export function PaletteButton(props: { class?: string }) {
   const palette = useCommandPalette();
-  const bp = useBreakpoint();
   return (
     <Show when={palette}>
       {(p) => (
@@ -275,16 +272,13 @@ export function PaletteButton(props: { class?: string }) {
           data-palette-button=""
           onClick={() => p().open()}
           aria-label="Open command palette"
-          title={`Command palette (${isApplePlatform() ? "⌘K" : "Ctrl+K"})`}
+          title="Command palette"
           class={[
             "inline-flex h-7 shrink-0 cursor-pointer touch-manipulation items-center gap-1.5 rounded-md border border-border bg-background/70 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent pointer-coarse:h-9 pointer-coarse:px-2.5",
             props.class ?? "",
           ].join(" ")}
         >
           <PhosphorIcon name="magnifying-glass" class="h-3.5 w-3.5" />
-          <Show when={bp.isWide()}>
-            <span class="font-mono text-[10px] opacity-80">{isApplePlatform() ? "⌘K" : "Ctrl K"}</span>
-          </Show>
         </button>
       )}
     </Show>

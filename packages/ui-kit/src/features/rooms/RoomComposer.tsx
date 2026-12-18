@@ -378,7 +378,7 @@ export function RoomComposer(props: {
               onKeyUp={(e) => syncCursor(e.currentTarget)}
               onKeyDown={onKeyDown}
               placeholder="Message the room (@bot)…"
-              title="⌘/Ctrl+Enter to send"
+              title="Send message"
               class={[
                 "block max-h-36 min-w-0 w-full resize-none bg-transparent text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none pointer-fine:text-[13px]",
                 expanded()
@@ -399,7 +399,7 @@ export function RoomComposer(props: {
                     expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                   ].join(" ")}
                   aria-label="Send room message"
-                  title="Send message (⌘/Ctrl+Enter)"
+                  title="Send message"
                 >
                   <Show when={!sending()} fallback={<span class="font-mono text-xs">…</span>}>
                     <PhosphorIcon name="arrow-up" class="h-5 w-5" />

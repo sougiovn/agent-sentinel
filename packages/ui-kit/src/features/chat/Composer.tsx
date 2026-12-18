@@ -377,7 +377,7 @@ export function Composer(props: {
                   autoResize();
                 }}
                 placeholder="Message"
-                title="⌘/Ctrl+Enter to send"
+                title="Send prompt"
                 class={[
                   "block max-h-36 min-w-0 w-full resize-none bg-transparent text-[16px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none pointer-fine:text-[13px]",
                   expanded()
@@ -409,7 +409,7 @@ export function Composer(props: {
                       expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                     ].join(" ")}
                     aria-label={turnActive() ? "Queue prompt" : "Send prompt"}
-                    title={turnActive() ? "Queue prompt (⌘/Ctrl+Enter)" : "Send prompt (⌘/Ctrl+Enter)"}
+                    title={turnActive() ? "Queue prompt" : "Send prompt"}
                   >
                     <Show when={!sending()} fallback={<span class="font-mono text-xs">…</span>}>
                       <PhosphorIcon name="arrow-up" class="h-5 w-5" />
