@@ -23,7 +23,7 @@ export function ComposerControls(props: {
   const fallbackMode = () => props.session.mode || null;
 
   return (
-    <div data-composer-controls="" class="no-scrollbar flex min-w-0 items-center gap-0.5 overflow-x-auto">
+    <div data-composer-controls="" class="no-scrollbar flex min-w-0 items-center gap-1.5 overflow-x-auto">
       <Show when={mode() || fallbackMode()}>
         <FilterSelect
           kind="mode"
@@ -53,8 +53,9 @@ export function ComposerControls(props: {
           fallback={props.model.modelName()}
           disabled={disabled()}
           busy={busyId() !== null && busyId() === props.model.model()?.id}
-          icon={<AgentIcon agent={props.session.agent} class="h-4 w-4" />}
+          icon={<AgentIcon agent={props.session.agent} class="h-4 w-4 lg:h-3.5 lg:w-3.5" />}
           fill
+          inferProviderFromSlash
           onChange={(value) => {
             const option = props.model.model();
             if (option) void props.controls.selectConfig(option.id, value);

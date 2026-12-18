@@ -2,6 +2,7 @@ import { For, Show, createMemo } from "solid-js";
 import { useDaemon } from "../daemon/context";
 import type { AgentKind } from "../daemon/generated/protocol";
 import { catalogFor, choicesWithCurrent, effortChoices, findChoice } from "../lib/agent-catalog";
+import { groupSelectOptions } from "../lib/select-groups";
 import { INPUT_CLS } from "./primitives";
 
 const LABEL_CLS = "mb-1.5 block text-xs font-medium text-muted-foreground";
@@ -33,6 +34,7 @@ export function ModelEffortPicker(props: {
   // Config stores the agent's default as "default"; forms leave the field blank.
   const isDefault = (v: string) => v.trim() === "" || v === dflt() || v.trim().toLowerCase() === "default";
   const models = createMemo(() => choicesWithCurrent(catalog().models, props.model, isDefault(props.model)));
+  const groupedModels = createMemo(() => groupSelectOptions(models(), { inferProviderFromSlash: true }));
   const efforts = createMemo(() => effortChoices(catalog(), props.model));
   const effortList = createMemo(() => choicesWithCurrent(efforts(), props.effort, isDefault(props.effort)));
   const modeList = createMemo(() => choicesWithCurrent(catalog().modes, props.mode ?? "", isDefault(props.mode ?? "")));
@@ -70,9 +72,24 @@ export function ModelEffortPicker(props: {
         class={INPUT_CLS}
       >
         <option value={dflt()}>{defaultLabel(catalog().default_model, models)}</option>
-        <For each={models()} keyed={(c) => c.value}>
-          {(c) => <option value={c().value}>{c().name}</option>}
-        </For>
+        <Show
+          when={groupedModels().grouped}
+          fallback={
+            <For each={models()} keyed={(c) => c.value}>
+              {(c) => <option value={c().value}>{c().name}</option>}
+            </For>
+          }
+        >
+          <For each={groupedModels().groups}>
+            {(group) => (
+              <optgroup label={group.label ?? "Other"}>
+                <For each={group.options} keyed={(c) => c.value}>
+                  {(c) => <option value={c().value}>{c().name}</option>}
+                </For>
+              </optgroup>
+            )}
+          </For>
+        </Show>
       </select>
       <Show when={hint()}>{(h) => <p class="mt-1 text-[11px] text-muted-foreground">{h()}</p>}</Show>
     </div>

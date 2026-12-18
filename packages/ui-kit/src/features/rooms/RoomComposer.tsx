@@ -379,14 +379,14 @@ export function RoomComposer(props: {
               disabled={sending() || attachments.attaching()}
               onClick={() => fileInputEl?.click()}
               class={[
-                "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground/80 hover:bg-accent hover:text-foreground active:bg-accent disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground/80 hover:bg-accent hover:text-foreground active:bg-accent disabled:opacity-40 lg:h-7 lg:w-7 pointer-coarse:h-9 pointer-coarse:w-9",
                 expanded() ? "col-start-1 row-start-2" : "col-start-1 row-start-1",
               ].join(" ")}
               aria-label="Attach image or text file"
               title="Attach image or text file"
             >
               <Show when={!attachments.attaching()} fallback={<span class="font-mono text-xs">…</span>}>
-                <PhosphorIcon name="plus" class="h-6 w-6" />
+                <PhosphorIcon name="plus" class="h-6 w-6 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
               </Show>
             </button>
 
@@ -424,14 +424,14 @@ export function RoomComposer(props: {
                   disabled={sending() || attachments.attaching() || !hasDraft()}
                   onClick={() => void send()}
                   class={[
-                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-action text-action-foreground hover:bg-action-hover active:bg-action-hover disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                    "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-action text-action-foreground hover:bg-action-hover active:bg-action-hover disabled:opacity-40 lg:h-7 lg:w-7 pointer-coarse:h-9 pointer-coarse:w-9",
                     expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                   ].join(" ")}
                   aria-label="Send room message"
                   title="Send message"
                 >
                   <Show when={!sending()} fallback={<span class="font-mono text-xs">…</span>}>
-                    <PhosphorIcon name="arrow-up" class="h-5 w-5" />
+                    <PhosphorIcon name="arrow-up" class="h-5 w-5 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
                   </Show>
                 </button>
               }
@@ -441,14 +441,14 @@ export function RoomComposer(props: {
                 disabled={stopping()}
                 onClick={() => void stopAll()}
                 class={[
-                  "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-status-error text-white hover:bg-status-error/90 active:bg-status-error/85 disabled:opacity-40 pointer-fine:h-9 pointer-fine:w-9",
+                  "flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-full bg-status-error text-white hover:bg-status-error/90 active:bg-status-error/85 disabled:opacity-40 lg:h-7 lg:w-7 pointer-coarse:h-9 pointer-coarse:w-9",
                   expanded() ? "col-start-3 row-start-2" : "col-start-3 row-start-1",
                 ].join(" ")}
                 aria-label="Stop all room bots"
                 title="Stop all room bots"
               >
                 <Show when={!stopping()} fallback={<span class="font-mono text-xs">…</span>}>
-                  <span class="block h-3.5 w-3.5 rounded-[3px] bg-current" aria-hidden="true" />
+                  <span class="block h-3.5 w-3.5 rounded-[3px] bg-current lg:h-2.5 lg:w-2.5 pointer-coarse:h-3.5 pointer-coarse:w-3.5" aria-hidden="true" />
                 </Show>
               </button>
             </Show>

@@ -9,6 +9,7 @@ import { upsertSession } from "../../daemon/state";
 import { usePlatform } from "../../platform";
 import { useFeatures } from "../context";
 import { useSessionControls } from "./useSessionControls";
+import { groupSelectOptions } from "../../lib/select-groups";
 import {
   agentShortName,
   contextUsagePercent,
@@ -304,40 +305,60 @@ export function SessionMetadataContent(props: {
           </div>
 
           <Show when={pickerOpen() ? model.model() : null}>
-            {(opt) => (
-              <div class="scroll-touch max-h-60 space-y-1.5 overflow-y-auto border-t border-border/70 pt-2.5" data-model-picker-list="true">
-                <For each={opt().options} keyed={(c) => c.value}>
-                  {(choice) => {
-                    const selected = () => opt().current_value === choice().value;
-                    return (
-                      <button
-                        type="button"
-                        disabled={configBusyId() !== null}
-                        data-model-option={choice().value}
-                        onClick={() => (selected() ? setPickerOpen(false) : void selectConfig(opt().id, choice().value, true))}
-                        class={[
-                          "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-foreground transition-colors disabled:opacity-50",
-                          selected() ? "border-action/50 bg-action/10" : "border-border/70 bg-card/60 hover:bg-accent active:bg-accent",
-                        ].join(" ")}
-                      >
-                        <div class="min-w-0">
-                          <div class="truncate text-xs font-semibold">{choice().name}</div>
-                          <Show when={choice().value !== choice().name}>
-                            <div class="truncate font-mono text-[10px] text-muted-foreground">{choice().value}</div>
+            {(opt) => {
+              const grouped = createMemo(() => groupSelectOptions(opt().options, { inferProviderFromSlash: true }));
+              const renderChoice = (choice: () => SessionConfigOptionInfo["options"][number]) => {
+                const selected = () => opt().current_value === choice().value;
+                return (
+                  <button
+                    type="button"
+                    disabled={configBusyId() !== null}
+                    data-model-option={choice().value}
+                    onClick={() => (selected() ? setPickerOpen(false) : void selectConfig(opt().id, choice().value, true))}
+                    class={[
+                      "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-foreground transition-colors disabled:opacity-50",
+                      selected() ? "border-action/50 bg-action/10" : "border-border/70 bg-card/60 hover:bg-accent active:bg-accent",
+                    ].join(" ")}
+                  >
+                    <div class="min-w-0">
+                      <div class="truncate text-xs font-semibold">{choice().name}</div>
+                      <Show when={choice().value !== choice().name}>
+                        <div class="truncate font-mono text-[10px] text-muted-foreground">{choice().value}</div>
+                      </Show>
+                      <Show when={choice().description}>
+                        {(desc) => <div class="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{desc()}</div>}
+                      </Show>
+                    </div>
+                    <Show when={selected()}>
+                      <PhosphorIcon name="check" class="h-4 w-4 shrink-0 text-status-running" />
+                    </Show>
+                  </button>
+                );
+              };
+              return (
+                <div class="scroll-touch max-h-60 space-y-1.5 overflow-y-auto border-t border-border/70 pt-2.5" data-model-picker-list="true">
+                  <Show
+                    when={grouped().grouped}
+                    fallback={<For each={opt().options} keyed={(c) => c.value}>{renderChoice}</For>}
+                  >
+                    <For each={grouped().groups}>
+                      {(group) => (
+                        <div data-model-picker-group={group.label ?? ""} class="space-y-1.5">
+                          <Show when={group.label}>
+                            {(label) => (
+                              <div class="px-1 pt-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                                {label()}
+                              </div>
+                            )}
                           </Show>
-                          <Show when={choice().description}>
-                            {(desc) => <div class="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{desc()}</div>}
-                          </Show>
+                          <For each={group.options} keyed={(c) => c.value}>{renderChoice}</For>
                         </div>
-                        <Show when={selected()}>
-                          <PhosphorIcon name="check" class="h-4 w-4 shrink-0 text-status-running" />
-                        </Show>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
-            )}
+                      )}
+                    </For>
+                  </Show>
+                </div>
+              );
+            }}
           </Show>
 
           <Show when={(model.effort()?.options.length ?? 0) > 0 ? model.effort() : null}>
