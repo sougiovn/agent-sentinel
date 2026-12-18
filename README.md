@@ -85,7 +85,7 @@ Run the daemon on a machine that stays on, put `tailscale serve` in front of it,
 
 1. **Poll** (every `pollIntervalSec`). For each watched PR, Sentinel reads state, checks and mergeability with `gh pr view`, comments and reviews with `gh api`, and review-thread resolution with `gh api graphql`.
 2. **Diff** against the items it has already seen. Comments from `ignoredAuthors` (by default you) don't count; checks count only with a conclusion in `failingConclusions`; a merge conflict counts once per head commit.
-3. **Evaluate** the new batch in one `claude -p --model <evaluator.model>` call with a JSON schema. Merge conflicts skip the evaluator. On an error nothing is marked seen and the next poll retries.
+3. **Evaluate** the new batch in a throwaway ACP session on `evaluator.agent` (with configured `evaluator.model`, `evaluator.effort`, and optional `evaluator.maxBudgetUsd` cap). Merge conflicts skip the evaluator. On an error nothing is marked seen and the next poll retries.
 4. **Queue** flagged items per agent session, one fix at a time per session, at most `spawn.maxConcurrent` sessions at once.
 5. **Deliver** the fix prompt to the session over ACP. If the agent isn't running, Sentinel starts its adapter and resumes the session (`session/load`) in the session's directory. The conversation, tool calls and permission requests show up live in the desktop app and the PWA.
 6. **Clean up**: merged or closed PRs stop being watched.

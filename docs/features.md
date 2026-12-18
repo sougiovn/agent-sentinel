@@ -133,23 +133,17 @@ Agents never reply to, react to, or resolve comments written by humans; you do. 
 
 ## Evaluation
 
-All new items for one PR, except merge conflicts, go to a single headless Claude call (`crates/core/src/evaluator.rs`):
+All new items for one PR, except merge conflicts, are evaluated in a single throwaway ACP session on the configured `evaluator.agent` (`crates/core/src/evaluator.rs`, `crates/daemon/src/acp.rs`):
 
-```sh
-<agents.claude.command> -p --model <evaluator.model> --output-format json --json-schema <schema> \
-  --tools "" --no-session-persistence --strict-mcp-config --disable-slash-commands \
-  [--max-budget-usd <evaluator.maxBudgetUsd>]
-```
-
-- **Input:** the PR URL, title and description, plus each item's ID, type, author (`user.login`, `user.type`, bot or human), file and line, URL, body and log tail. The diff is not sent. Descriptions and bodies are cut at 4,000 characters. The prompt is passed on stdin.
-- **Output:** `{ shouldFix, reason, items }`, read from the CLI's `structured_output` field. `items` lists the IDs that need action.
-- **Isolation:** the call runs in `$SENTINEL_HOME/eval/`, so it doesn't load a project's `CLAUDE.md`. No tools, MCP servers or slash commands are loaded, and no session is saved. Variables that identify the agent session the daemon was started from (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_CHILD_SESSION`, `CLAUDE_PID`, `CODEX_THREAD_ID`, `CODEX_TOOL_CALL_ID`) are removed; authentication variables are kept.
-- **Cost tracking:** the `total_cost_usd` Claude reports is added to the PR's and its session's totals in the database. The session total survives the PR being merged or unwatched.
-- **Budget:** `evaluator.maxBudgetUsd` defaults to 0, which means no `--max-budget-usd` flag. Any positive value is passed through, and Claude stops the call at that limit.
+- **Agent, model & effort:** `evaluator.agent` selects which agent runs triage (`agy`, `claude`, `codex`, or `opencode`; default `claude`), and `evaluator.model` / `evaluator.effort` are applied via ACP session config options (`model`, `thought_level`).
+- **Input:** the PR URL, title and description, plus each item's ID, type, author (`user.login`, `user.type`, bot or human), file and line, URL, body and log tail. The diff is not sent. Descriptions and bodies are cut at 4,000 characters.
+- **Output:** the prompt asks for a raw JSON object `{ shouldFix, reason, items }` with no tools or commentary. `items` lists the IDs that need action.
+- **Isolation:** the throwaway session runs in `$SENTINEL_HOME/eval/`, is never persisted in Sentinel's session list, and any ACP tool permission or elicitation request it emits is automatically cancelled.
+- **Cost tracking & budget:** any USD cost reported via ACP `UsageUpdate` is added to the PR's and its session's totals in the database (the session total survives the PR being merged or unwatched). When `evaluator.maxBudgetUsd` is positive, Sentinel enforces the cap itself and cancels the evaluation turn if reported USD spend exceeds it.
 - **Results:**
   - `shouldFix: false` → every item is marked seen and the status becomes `no_action` with the evaluator's reason (unless a merge conflict was found too).
   - `shouldFix: true` → every item is marked seen, and the flagged ones (all of them, if `items` is empty or matches none) are queued for the PR's session with the reason.
-  - Error or invalid output → nothing is marked seen, the status becomes `error`, and the same items are evaluated again next poll together with anything newer.
+  - Error, budget exceeded, timeout (120s), or invalid output → nothing is marked seen, the status becomes `error`, and the same items are evaluated again next poll together with anything newer.
 
 ## Queueing and delivery
 
@@ -643,8 +637,9 @@ The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) o
 **Wide** (1024 px and up): a sidebar on the left and a header bar over the active view.
 
 - Sidebar: the connection badge (green with the daemon PID while the event stream is up, red "offline" or "daemon down" while it isn't), one entry per view with a count badge, and the host switcher at the bottom (amber while a remote host is active; see [Remote hosts](#remote-hosts-in-the-apps)).
-- Header, right to left: **+ New Session**, **+ Shell**, **Terminal (N)** (show or hide the terminal drawer, with the number of open terminals), the command palette button (⌕ with ⌘K or Ctrl K), and an amber **N Approvals** pill while approvals are pending, which opens the Approvals view.
-- List/detail views (Sessions, PRs, Tickets, Routines, Repos) show the list and the selected item side by side. The diff viewer and the session and room chats have a Chat / Diff / Term switch in their header.
+- Header, right to left: **+ New Session**, **+ Shell**, **Terminal (N)** (show or hide the terminal drawer, with the number of open terminals), the command palette button (⌕), and an amber **N Approvals** pill while approvals are pending, which opens the Approvals view.
+- Sidebar: collapsible to a slim icon rail from the bottom toggle button, the command palette (**Collapse/Expand sidebar**), or `Cmd/Ctrl+/`. The expanded/collapsed state is saved in `localStorage` and restored across restarts.
+- List/detail views (Sessions, PRs, Routines, Repos) show the list and the selected item side by side. The list rail is independently collapsible per view via the centered bump/caret handle on its right border, the command palette (**Collapse/Expand list panel**), or `Cmd/Ctrl+Shift+/`, persisted in `localStorage`. Dragging the right border resizes the list rail between `220 px` and `50%` of the available width (stopping at `220 px` without collapsing; double-click resets to the default width), sharing one saved width in `localStorage` across all views. The diff viewer and the session and room chats have a Chat / Diff / Term switch in their header.
 - Toasts appear in the bottom-right corner.
 
 **Narrow** (below 1024 px): no header bar; each view has its own. Bottom tabs: **Sessions**, **Approvals**, **PRs**, **Tickets** and **More**. More opens a sheet with buttons for the command palette and a new session at the top, then the other views: Routines, Repos, Settings and Hosts. A tab shows its view's count badge; More shows the sum of the views under it.
@@ -720,7 +715,7 @@ Composer:
 
 - A floating capsule: the empty state is one line — the round **+**, the `Message` placeholder and the round action button. Once you type or attach something, it expands to the prompt box plus a row with the permission mode, model and thinking level. Cmd/Ctrl+Enter sends; Enter adds a new line. The action is an arrow up: it sends the prompt, or queues it while the agent is working. While a turn is running it becomes a stop square once the box is empty and loses focus; focusing the box or typing a new prompt brings the arrow back.
 - Attachments: the round **+** button opens the file picker for images and text files, and pasting an image also attaches it. Images keep their resize/recompress pipeline (at most eight; PNG, JPEG, WebP and GIF up to 600 KB and 1600 px on the longest side pass through, GIFs up to 4 MB; anything else is scaled and recompressed as JPEG). Text files are limited to eight per message, 256 KiB each and 1 MiB total; source, logs, Markdown, JSON, YAML, TOML, CSV, XML and similar text types are embedded into the prompt as text. Non-text files are rejected with a toast.
-- The capsule expands when there is a draft or an attachment. It shows the agent's permission mode, model and thinking level as chips; each opens a filterable select — type to narrow the choices, then use ↑/↓ and Enter or tap one. On wide screens the mode chip also follows Shift+Tab, which cycles the modes in the agent's order and never into `bypassPermissions`; the select itself lists every mode. The model chip shows the agent's logo, and the thinking level is left out when the agent reports none. On wide screens the row also shows the context window used and a `shift+tab` hint. On phones the chips stay inline and the select opens as a bottom sheet with its own search field.
+- The capsule expands when there is a draft or an attachment. It shows the agent's permission mode, model and thinking level as chips; each opens a filterable select — type to narrow the choices, then use ↑/↓ and Enter or tap one. On wide screens the mode chip also follows Shift+Tab, which cycles the modes in the agent's order and never into `bypassPermissions`; the select itself lists every mode. The model chip shows the agent's logo, and the thinking level is left out when the agent reports none. On wide screens the row also shows the context window used. On phones the chips stay inline and the select opens as a bottom sheet with its own search field.
 - Prompt queue: while a turn is running, a message you send is queued instead of interrupting the agent. A floating tray lists queued messages; per message you can remove it or move it back into the composer to edit it, including its images and files. **Clear** empties the queue, and **▶ Run next** starts it when the agent is idle but messages remain. The queue is held by the daemon.
 
 Diff and Term: Diff shows the [diff viewer](#diff-viewer) for the session's directory, with the linked PR's human comments inline. Term opens a shell in the session's directory, embedded in the chat; it stays attached when you switch back to Chat.
@@ -820,22 +815,29 @@ Rooms are created from the new session dialog (Bot Room) or by converting a sess
 - Room actions drawer: **View diff** and **Terminal** for the room's directory, the max hops, **Stop all active bots**, **+ Add / manage room bots**, **Edit bot personas**, **Pause room** / **Resume room** and **Delete room**.
 - Room info (tap the title): rename it, add and remove bots, and per bot its model, thinking level and permission mode.
 
-### Settings view
+### Settings
 
-Edits the daemon config. Changes apply only after **Save**, which writes the config and applies it; **Reload** re-reads the file from disk. An "unsaved" badge and a "config error" badge show the state, and a field the daemon rejects is marked inline. Groups (a sidebar on wide screens, a chip strip on narrow ones):
+On wide screens, Settings opens as a large modal overlay over the current view—from the **Settings** button at the bottom of the left sidebar, the command palette, `#/settings` deep links, or `Cmd/Ctrl+,`—with all section tabs in a left rail and a broad content pane beside it. On narrow screens it opens as a full-screen page under **More** with a horizontal chip strip.
 
-| Group | Sections |
+Changes autosave: text, number, list, textarea and JSON fields save when they lose focus, and checkboxes, selects, agent pickers, presets and notification event toggles save immediately. Invalid values are blocked from saving and highlighted inline (with an error dot on their tab) so you can fix them in place. **Reload** re-reads `config.json` from disk. A "config error" badge appears if the daemon reports an invalid config file.
+
+| Tab | Contents |
 | --- | --- |
-| General | Polling (PR poll interval, at least 30 seconds); Evaluator (model, budget, failed CI log lines) |
-| Agents & Mux | New sessions (default agent); one section per agent (command, extra args, ACP adapter override, new-session model and effort); Runtime (runtime mode, legacy multiplexer); Spawn & concurrency; agent diagnostics with **Install adapter**; multiplexer power-up sessions with **Attach** |
-| Pull requests | Watcher rules (ignored authors, failing CI conclusions); New watch defaults (repo roots, models and efforts, checkboxes); Prompt templates |
-| Routines | Scheduler: enabled, tick interval (10 to 300 seconds), session and overlap policy, default model and effort, prompt template |
-| Notifications | OS notifications: enabled, method, one checkbox per event |
-| This device | Only where there is something to set (the PWA, and the desktop UI in a plain browser): the stored token (Save token, Clear), [Web Push](#web-push-in-the-pwa) (PWA only), and the host, daemon version and PID, protocol versions, Sentinel home, and for the PWA the base path and display mode |
+| General | Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
+| Sessions & Presets | Default agent for New Session (`defaultAgent`); full CRUD manager for `sessionPresets` (name, agent, model, effort and permission mode) |
+| Agents | One section per agent combining its CLI/ACP status (with **Install adapter**) and config (command, extra args, ACP adapter override, new-session model and effort); uninstalled agents are truncated by default with a **Configure** toggle |
+| Runtime & Mux | Runtime mode and legacy multiplexer; Spawn & concurrency; **Multiplexer power-ups** (Rex, Herdr, hc, tmux) with **Attach** |
+| Pull Requests | Watcher rules (ignored authors, failing CI conclusions); New watch defaults (repo roots, model/effort/mode, checkboxes); Prompt templates |
+| Routines | Scheduler: enabled, tick interval (10 to 300 seconds), Bun command, session and overlap policy, default model/effort/mode, prompt template |
+| Notifications | OS notifications: enabled, method, checkboxes for every daemon-emitted and default event, plus adding/removing custom event keys |
+| Remote Hosts | Manage configured SSH tunnel and HTTP(S) remotes, connect/disconnect, edit, delete, or switch active host |
+| Daemon & Device | Daemon & app info (host, version, PID, protocol versions, Sentinel home), plus stored token (Save token, Clear) and [Web Push](#web-push-in-the-pwa) where the platform supports them |
+| Shortcuts | Complete reference list of every keyboard shortcut available in the app, grouped by context with platform-aware keycaps |
+| JSON | View and edit the full `config.json` directly with live syntax and schema validation, **Format**, **Revert**, **Apply**, and autosave on blur |
 
-List fields take comma-separated values. Remote hosts and New Session presets are not in this form; saving keeps the daemon's lists. See [Configuration](#configuration) for every key.
+List fields take comma-separated values. See [Configuration](#configuration) for every key.
 
-The **Agents & Mux** group carries the agent and multiplexer settings. **New sessions** picks the agent the New Session form starts with (`defaultAgent`; if it isn't ready, the first ready agent is used). Each agent section sets its CLI command and ACP adapter, plus the model and effort new sessions of that agent start with (picked from that agent's [model catalog](#model-effort-and-other-options); Default keeps the agent's own). Below the config, **Agent status** shows one card per agent: whether the CLI and ACP are ready, the CLI path and version, the ACP command, whether the adapter is installed, and a hint when something is missing. **Install adapter** runs the install and shows its output. **Multiplexer power-ups** lists Rex, Herdr, hc and tmux, whether each is available and embeddable, and its sessions; **Attach** opens the multiplexer, or one of its sessions, in a terminal.
+In **Agents**, each agent section shows its inline CLI/ACP readiness (CLI path, version, ACP command, adapter status, install hint, and **Install adapter** when available) together with its CLI command, ACP adapter override, and default model and effort (picked from that agent's [model catalog](#model-effort-and-other-options); Default keeps the agent's own). Agents not installed locally are truncated to a compact summary with a **Configure** toggle to reveal path overrides. In **Runtime & Mux**, **Multiplexer power-ups** lists Rex, Herdr, hc and tmux, whether each is available and embeddable, and its sessions; **Attach** opens the multiplexer, or one of its sessions, in a terminal.
 
 ### Remote hosts in the apps
 
@@ -863,11 +865,14 @@ Cmd+K on macOS, Ctrl+K elsewhere, opens it from anywhere (also while typing), an
 
 ### Keyboard shortcuts
 
-These are all the shortcuts the UI defines. "Cmd/Ctrl" is Cmd on macOS and Ctrl elsewhere.
+These are all the shortcuts the UI defines (also listed in **Settings › Shortcuts**). "Cmd/Ctrl" is Cmd on macOS and Ctrl elsewhere.
 
 | Keys | Where | Action |
 | --- | --- | --- |
 | Cmd/Ctrl+K | Anywhere, also in text fields | Open or close the command palette |
+| Cmd/Ctrl+, | Anywhere, also in text fields | Open or close Settings (modal on wide screens, page on narrow screens) |
+| Cmd/Ctrl+/ | Wide screens, also in text fields | Collapse or expand the left sidebar (persisted across restarts) |
+| Cmd/Ctrl+Shift+/ | Wide screens, also in text fields | Collapse or expand the active view's list rail (persisted per view across restarts) |
 | Arrow Up / Arrow Down | Command palette | Move the selection, wrapping at the ends |
 | Enter | Command palette | Run the selected item |
 | Esc | Command palette, dialogs | Close it |
@@ -877,6 +882,7 @@ These are all the shortcuts the UI defines. "Cmd/Ctrl" is Cmd on macOS and Ctrl 
 | Enter or Tab | Room composer, while the `@` list is open | Insert the highlighted `@handle` |
 | `j` / `k` | Diff viewer, wide screens (not in a text field, no modifier) | Next or previous file |
 | Arrow Down / Arrow Up | Diff viewer file list, wide screens | Next or previous file |
+| Tab | Settings › JSON raw editor | Insert two spaces |
 
 There are no shortcuts for switching views; use the palette.
 
@@ -914,13 +920,15 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `runtime` | string | `"embedded"` | Reported in `status`; not otherwise used by the daemon yet |
 | `multiplexer` | string | `"rex"` | Legacy; not used by the daemon. See [Multiplexer power-ups](#multiplexer-power-ups) |
 | `pollIntervalSec` | integer | `300` | PR poll interval. Minimum 30 |
-| `evaluator.model` | string | `"sonnet"` | Any `claude --model` value |
-| `evaluator.maxBudgetUsd` | number | `0` | Passed as `--max-budget-usd`; 0 = no cap |
+| `evaluator.agent` | string | `"claude"` | Agent used to evaluate PR activity over ACP (`agy`, `claude`, `codex` or `opencode`) |
+| `evaluator.model` | string | `"sonnet"` | Model for `evaluator.agent` from its model catalog; `"default"` keeps the agent's own |
+| `evaluator.effort` | string | `"default"` | Thinking level for `evaluator.agent` from its model catalog; `"default"` keeps the agent's own |
+| `evaluator.maxBudgetUsd` | number | `0` | Per-evaluation USD cap enforced by Sentinel via ACP `UsageUpdate` cost; `0` = no cap |
 | `evaluator.failedLogLines` | integer | `150` | Lines of failed-run log per check; 0 disables log tails |
 | `ignoredAuthors` | string list | `["@me"]` | Case-insensitive logins; `@me` = the authenticated `gh` user for the PR's host |
 | `failingConclusions` | string list | `FAILURE`, `ERROR`, `TIMED_OUT`, `CANCELLED`, `ACTION_REQUIRED`, `STARTUP_FAILURE` | Check conclusions and status states that count as failures (case-insensitive) |
 | `defaultAgent` | string | `"claude"` | Agent the New Session form starts with: `claude`, `codex`, `agy` or `opencode`; if it isn't ready, the first ready agent is used |
-| `sessionPresets` | list | `[]` | Saved New Session combinations, one object per preset with `id`, `name`, `agent`, `model`, `effort` and `mode` (empty model, effort or mode keeps the agent's own choice). At most 24, with unique ids and names (case-insensitive); names are at most 60 characters. Managed by the New Session dialog, not the Settings form |
+| `sessionPresets` | list | `[]` | Saved New Session combinations, one object per preset with `id`, `name`, `agent`, `model`, `effort` and `mode` (empty model, effort or mode keeps the agent's own choice). At most 24, with unique ids and names (case-insensitive); names are at most 60 characters. Managed in Settings › Sessions & Presets and in the New Session dialog |
 | `agents.claude.command` | string | `"claude"` | Claude CLI: runs the evaluator, and is checked by diagnostics |
 | `agents.codex.command` | string | `"codex"` | Checked by diagnostics |
 | `agents.agy.command` | string | `"agy"` | Checked by diagnostics |
