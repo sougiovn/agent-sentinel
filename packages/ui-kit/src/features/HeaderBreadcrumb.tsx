@@ -7,11 +7,12 @@ import { AgentIcon } from "../components/AgentIcon";
 import { useShellChrome } from "../components/chrome";
 import { PhosphorIcon } from "../components/PhosphorIcon";
 import { useDaemon } from "../daemon/context";
-import type { RoomSummary, SessionSummary } from "../daemon/generated/protocol";
+import type { RoomSummary, SessionSummary, TerminalSummary } from "../daemon/generated/protocol";
 import { upsertSession } from "../daemon/state";
 import { folderName } from "../lib/format";
 import { roomTitle } from "./rooms/RoomInfo";
 import { DeleteSessionOverlay } from "./sessions/DeleteSessionOverlay";
+import { optionalTerminalController } from "./terminal/controller";
 
 export const MAX_BREADCRUMB_TITLE_CHARS = 250;
 
@@ -238,14 +239,42 @@ function RoomBreadcrumb(props: { room: RoomSummary }) {
   );
 }
 
+function TerminalBreadcrumb(props: { terminal: TerminalSummary }) {
+  const chrome = useShellChrome();
+  const title = () => props.terminal.title || props.terminal.id.slice(0, 8);
+  return (
+    <nav
+      aria-label="Breadcrumb"
+      data-header-breadcrumb="terminal"
+      class="flex min-w-0 flex-1 items-center gap-1.5 text-xs"
+    >
+      <button
+        type="button"
+        data-breadcrumb-root="terminals"
+        onClick={() => chrome?.setListRailCollapsed("terminals", false)}
+        class="shrink-0 cursor-pointer rounded px-1 py-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+      >
+        Terminals
+      </button>
+      <PhosphorIcon name="caret-right" class="h-3 w-3 shrink-0 text-muted-foreground/70" />
+      <PhosphorIcon name="terminal-window" class="h-4 w-4 shrink-0 text-muted-foreground" />
+      <span data-breadcrumb-terminal-name="" title={title()} class="min-w-0 truncate font-mono font-medium text-foreground">
+        {truncateSessionName(title())}
+      </span>
+    </nav>
+  );
+}
+
 /**
  * Top-bar breadcrumb for desktop/wide screens:
  * - On Sessions: `Session > [agent icon] [session name] [...]` (or empty when nothing is open).
+ * - On Terminals: `Terminals > [terminal icon] [terminal title]` (or `Terminals` when none open).
  * - On other top-level views: shows the active view label as the breadcrumb root.
  */
 export function HeaderBreadcrumb(props: { views: ShellView[] }) {
   const nav = useNavigation();
   const daemon = useDaemon();
+  const terminals = optionalTerminalController();
 
   const activeView = createMemo(() => {
     const requested = nav.view();
@@ -266,6 +295,11 @@ export function HeaderBreadcrumb(props: { views: ShellView[] }) {
     return daemon.state.rooms.find((r) => r.id === sel.id) ?? null;
   });
 
+  const activeTerminal = createMemo(() => {
+    if (activeView()?.id !== "terminals") return null;
+    return terminals?.active() ?? null;
+  });
+
   return (
     <Switch>
       <Match when={activeSession()}>
@@ -273,6 +307,9 @@ export function HeaderBreadcrumb(props: { views: ShellView[] }) {
       </Match>
       <Match when={activeRoom()}>
         {(rm) => <RoomBreadcrumb room={rm()} />}
+      </Match>
+      <Match when={activeTerminal()}>
+        {(term) => <TerminalBreadcrumb terminal={term()} />}
       </Match>
       <Match when={activeView() && activeView()!.id !== "sessions" ? activeView() : null}>
         {(view) => (

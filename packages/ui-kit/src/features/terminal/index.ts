@@ -1,11 +1,12 @@
 export { useTerminalPaletteCommands } from "./commands";
 export {
-  TerminalDrawerContext,
-  TerminalDrawerProvider,
-  createTerminalDrawerController,
-  useTerminalDrawer,
+  TerminalControllerContext,
+  TerminalControllerProvider,
+  createTerminalController,
+  optionalTerminalController,
+  useTerminalController,
   type SpawnTerminalRequest,
-  type TerminalDrawerController,
+  type TerminalController,
 } from "./controller";
 export {
   TerminalEngineContext,
@@ -15,5 +16,7 @@ export {
   type TerminalEngineFactory,
   type TerminalEngineHandlers,
 } from "./engine";
-export { TerminalDrawer, renderTerminalSlot, type TerminalDrawerProps } from "./TerminalDrawer";
+export { renderTerminalSlot } from "./slot";
 export { TERMINAL_EXTRA_KEYS, TerminalView, type TerminalConnState, type TerminalViewProps } from "./TerminalView";
+export { TerminalList, TerminalsView, filterTerminals, terminalLabel } from "./TerminalsView";
+export { terminalsShellView } from "./view";

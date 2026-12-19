@@ -8,20 +8,20 @@ import { renderDiffSlot } from "./diff/slot";
 import { NewSessionOverlay } from "./new-session/NewSessionOverlay";
 import { roomsSlot } from "./rooms/RoomDetailPane";
 import { SettingsOverlay } from "./settings/SettingsOverlay";
-import { TerminalDrawerProvider, useTerminalDrawer } from "./terminal/controller";
-import { renderTerminalSlot } from "./terminal/TerminalDrawer";
+import { TerminalControllerProvider, useTerminalController } from "./terminal/controller";
+import { renderTerminalSlot } from "./terminal/slot";
 
-/** The real diff viewer, terminal and rooms; a created terminal is shown in the terminal drawer. */
+/** The real diff viewer, terminal and rooms; a created terminal opens in the Terminals view. */
 function useDefaultSlots(bots: BotsManagerController): FeatureSlots {
   const daemon = useDaemon();
-  const drawer = useTerminalDrawer();
+  const terminals = useTerminalController();
   return {
     renderDiff: renderDiffSlot,
     renderTerminal: renderTerminalSlot,
     rooms: roomsSlot({ openBotsManager: bots.open }),
     onTerminalCreated(terminal) {
-      daemon.update((d) => upsertTerminal(d, terminal));
-      drawer.show(terminal.id);
+      daemon.update((d) => upsertTerminal(d, terminal, "start"));
+      terminals.open(terminal.id);
     },
   };
 }
@@ -40,19 +40,19 @@ function FeatureRoot(props: { slots?: FeatureSlots; bots: BotsManagerController;
 }
 
 /**
- * The shared features' context: slots, the new-session overlay, the terminal drawer and the bots
- * manager. Goes inside `LeashProviders`, around the app's shell. `slots` replaces the defaults
- * wholesale (tests use it to render stand-ins and to leave rooms out).
+ * The shared features' context: slots, the new-session overlay, the terminals controller and the
+ * bots manager. Goes inside `LeashProviders`, around the app's shell. `slots` replaces the
+ * defaults wholesale (tests use it to render stand-ins and to leave rooms out).
  */
 export function LeashFeatures(props: { slots?: FeatureSlots; children?: JSX.Element }) {
   const bots = createBotsManagerController();
   return (
-    <TerminalDrawerProvider>
+    <TerminalControllerProvider>
       <BotsManagerProvider controller={bots}>
         <FeatureRoot slots={props.slots} bots={bots}>
           {props.children}
         </FeatureRoot>
       </BotsManagerProvider>
-    </TerminalDrawerProvider>
+    </TerminalControllerProvider>
   );
 }

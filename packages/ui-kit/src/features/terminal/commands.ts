@@ -1,29 +1,21 @@
 import { usePaletteCommands, type PaletteCommand } from "../palette/commands";
-import { useTerminalDrawer } from "./controller";
+import { useTerminalController } from "./controller";
 
-/** New shell, show/hide the drawer, and one entry per open terminal. */
+/** New shell, and one entry per open terminal. */
 export function useTerminalPaletteCommands(): void {
-  const drawer = useTerminalDrawer();
+  const terminals = useTerminalController();
   usePaletteCommands(() => {
     const list: PaletteCommand[] = [
       {
         id: "action:new-shell",
         group: "Actions",
         title: "New shell",
-        subtitle: "Open a terminal in the selected session's folder",
+        subtitle: "Open a terminal in your home directory",
         keywords: "terminal pty shell spawn launch",
-        run: () => void drawer.spawn(),
-      },
-      {
-        id: "action:toggle-terminal",
-        group: "Actions",
-        title: drawer.isOpen() ? "Hide terminals" : "Show terminals",
-        subtitle: `${drawer.terminals().length} open`,
-        keywords: "terminal drawer toggle pty",
-        run: () => drawer.toggle(),
+        run: () => void terminals.spawn(),
       },
     ];
-    for (const t of drawer.terminals()) {
+    for (const t of terminals.terminals()) {
       list.push({
         id: `terminal:${t.id}`,
         group: "Terminals",
@@ -32,7 +24,7 @@ export function useTerminalPaletteCommands(): void {
         badge: t.running ? "running" : "exited",
         badgeVariant: t.running ? "success" : "secondary",
         keywords: `terminal shell pty ${t.id}`,
-        run: () => drawer.show(t.id),
+        run: () => terminals.open(t.id),
       });
     }
     return list;

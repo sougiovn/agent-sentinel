@@ -3,18 +3,19 @@ import { useNavigation } from "../app/navigation";
 import { LeashProviders, LeashShell, type ShellView } from "../app/LeashApp";
 import { useTheme } from "../app/theme";
 import { useShellChrome } from "../components/chrome";
+import { Kbd } from "../components/Kbd";
 import { PhosphorIcon } from "../components/PhosphorIcon";
 import { RailTooltip } from "../components/RailTooltip";
-import { UiButton } from "../components/primitives";
 import type { DaemonConnection } from "../daemon/connection";
 import { useDaemon } from "../daemon/context";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { useHotkeys } from "../hooks/useHotkeys";
+import { isApplePlatform } from "../lib/device";
 import type { Platform } from "../platform";
 import { approvalsShellView } from "./approvals/Approvals";
 import { useNewSession, useSettings } from "./context";
-import { CommandPaletteProvider, PaletteButton } from "./palette/CommandPalette";
-import { createCommandPalette, usePaletteCommands } from "./palette/commands";
+import { CommandPaletteProvider } from "./palette/CommandPalette";
+import { createCommandPalette, useCommandPalette, usePaletteCommands } from "./palette/commands";
 import { usePrPaletteCommands } from "./prs/commands";
 import { prsShellView } from "./prs/view";
 import { RemotesHostSwitcher, remotesShellView } from "./remotes/RemotesManager";
@@ -26,8 +27,7 @@ import { sessionsShellView } from "./sessions/SessionsView";
 import { SETTINGS_TABS, type SettingsTabId } from "./settings/fields";
 import { settingsShellView } from "./settings/view";
 import { useTerminalPaletteCommands } from "./terminal/commands";
-import { useTerminalDrawer } from "./terminal/controller";
-import { TerminalDrawer } from "./terminal/TerminalDrawer";
+import { terminalsShellView } from "./terminal/view";
 
 export interface LeashUiProps {
   platform: Platform;
@@ -48,44 +48,52 @@ export function leashShellViews(): ShellView[] {
     prsShellView(),
     routinesShellView(),
     reposShellView(),
+    terminalsShellView(),
     settingsShellView(),
     remotesShellView(),
   ];
 }
 
-function HeaderActions() {
-  const daemon = useDaemon();
-  const nav = useNavigation();
-  const drawer = useTerminalDrawer();
-  const newSession = useNewSession();
-  const approvals = () => daemon.approvalCount();
+function SidebarSearchButton() {
+  const palette = useCommandPalette();
+  const chrome = useShellChrome();
+  const collapsed = () => chrome?.sidebarCollapsed() ?? false;
+  const shortcut = isApplePlatform() ? "⌘K" : "Ctrl+K";
   return (
-    <>
-      <Show when={approvals() > 0}>
-        <button
-          type="button"
-          data-header-approvals=""
-          onClick={() => nav.navigate("approvals")}
-          title="Open the approvals inbox"
-          class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md border border-accent-gold/50 bg-accent-gold-soft/75 px-2.5 text-xs font-medium text-action transition-colors hover:bg-accent-gold-soft"
-        >
-          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-status-waiting" />
-          <span>
-            {approvals()} {approvals() === 1 ? "Approval" : "Approvals"}
-          </span>
-        </button>
-      </Show>
-      <PaletteButton />
-      <UiButton variant="outline" size="sm" data-header-terminal="" onClick={() => drawer.toggle()}>
-        {drawer.isOpen() ? "Hide Terminal" : "Terminal"} ({drawer.terminals().length})
-      </UiButton>
-      <UiButton variant="secondary" size="sm" onClick={() => void drawer.spawn()}>
-        + Shell
-      </UiButton>
-      <UiButton variant="default" size="sm" onClick={() => newSession.open()}>
-        + New Session
-      </UiButton>
-    </>
+    <Show when={palette}>
+      {(p) => (
+        <RailTooltip label="Search" enabled={collapsed()}>
+          <button
+            type="button"
+            data-palette-button=""
+            data-search-trigger=""
+            onClick={() => p().open()}
+            title={collapsed() ? undefined : `Search (${shortcut})`}
+            aria-label={collapsed() ? "Search" : undefined}
+            class={[
+              "relative flex h-9 w-full cursor-pointer items-center overflow-hidden rounded-md px-0 text-left text-xs font-medium transition-colors",
+              p().isOpen()
+                ? "bg-accent text-foreground"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            ].join(" ")}
+          >
+            <span class="flex w-10 shrink-0 items-center justify-center text-sm leading-none">
+              <PhosphorIcon name="magnifying-glass" class="h-4 w-4" />
+            </span>
+            <span
+              aria-hidden={collapsed() ? "true" : undefined}
+              class={[
+                "flex min-w-0 flex-1 items-center gap-2 pr-2.5 whitespace-nowrap transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                collapsed() ? "pointer-events-none -translate-x-1 opacity-0" : "translate-x-0 opacity-100",
+              ].join(" ")}
+            >
+              <span class="min-w-0 flex-1 truncate">Search</span>
+              <Kbd class="h-4 min-w-0 px-1 text-[10px]">{shortcut}</Kbd>
+            </span>
+          </button>
+        </RailTooltip>
+      )}
+    </Show>
   );
 }
 
@@ -288,9 +296,9 @@ function LeashUiShell(props: { maxTabs?: number }) {
             <HeaderBreadcrumb views={views()} />
           </Show>
         }
-        actions={
+        sidebarHeader={
           <Show when={bp.isWide()}>
-            <HeaderActions />
+            <SidebarSearchButton />
           </Show>
         }
         sidebarFooter={
@@ -303,7 +311,6 @@ function LeashUiShell(props: { maxTabs?: number }) {
             <RemotesHostSwitcher class="w-full" />
           </Show>
         }
-        renderMain={(content) => <TerminalDrawer>{content}</TerminalDrawer>}
       />
     </CommandPaletteProvider>
   );

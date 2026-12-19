@@ -119,6 +119,8 @@ export interface LeashShellProps {
   headerLeft?: JSX.Element;
   /** Header buttons (top bar on wide screens, compact header on narrow ones). */
   actions?: JSX.Element;
+  /** Pinned at the top of the wide sidebar nav, above the first view item. */
+  sidebarHeader?: JSX.Element;
   /** Pinned at the bottom of the wide sidebar, just above `hostSwitcher`. */
   sidebarFooter?: JSX.Element;
   /** e.g. `<HostSwitcherButton>`: bottom of the sidebar, or the narrow header. */
@@ -268,8 +270,11 @@ export function LeashShell(props: LeashShellProps) {
   // condition and again in the markup.
   const headerLeft = children(() => props.headerLeft);
   const actions = children(() => props.actions);
+  const sidebarHeader = children(() => props.sidebarHeader);
   const sidebarFooter = children(() => props.sidebarFooter);
   const hostSwitcher = children(() => props.hostSwitcher);
+  const hasWideHeader = () =>
+    props.headerLeft !== undefined || props.actions !== undefined || chrome.headerActions() !== null;
 
   const views = createMemo(() => props.views);
   const activeId = createMemo(() => {
@@ -342,6 +347,7 @@ export function LeashShell(props: LeashShellProps) {
             </div>
           </div>
           <nav class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 py-1">
+            {sidebarHeader()}
             <For each={views()}>
               {(view) => (
                 <SidebarItem
@@ -411,13 +417,18 @@ export function LeashShell(props: LeashShellProps) {
           </div>
         </aside>
         <div class="flex min-w-0 flex-1 flex-col">
-          <Show when={headerLeft() || actions()}>
+          <Show when={hasWideHeader()}>
             <header
               data-shell-header=""
               class="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border bg-card px-3"
             >
               <div class="flex min-w-0 flex-1 items-center">{headerLeft()}</div>
-              <div class="flex shrink-0 items-center gap-1.5">{actions()}</div>
+              <div data-shell-header-actions="" class="flex shrink-0 items-center gap-1.5">
+                {actions()}
+                <Show when={chrome.headerActions()} keyed>
+                  {(slot) => slot.render()}
+                </Show>
+              </div>
             </header>
           </Show>
           <ProtocolBanner />
@@ -566,6 +577,7 @@ export function LeashApp(props: LeashAppProps) {
         views={props.views}
         headerLeft={props.headerLeft}
         actions={props.actions}
+        sidebarHeader={props.sidebarHeader}
         sidebarFooter={props.sidebarFooter}
         hostSwitcher={props.hostSwitcher}
         renderMain={props.renderMain}

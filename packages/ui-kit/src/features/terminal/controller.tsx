@@ -1,88 +1,70 @@
-import { createContext, createMemo, createSignal, onCleanup, useContext, type Accessor } from "solid-js";
+import { createContext, createMemo, useContext, type Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useNavigation } from "../../app/navigation";
+import { createRouteSelection, type RouteSelection } from "../../app/route-selection";
 import { useToasts } from "../../app/toasts";
 import { useDaemon } from "../../daemon/context";
 import type { CreateTerminalBody } from "../../daemon/endpoints";
 import type { TerminalSummary } from "../../daemon/generated/protocol";
-import { upsertTerminal } from "../../daemon/state";
+import { removeTerminal, upsertTerminal } from "../../daemon/state";
 
 export type SpawnTerminalRequest = Partial<CreateTerminalBody>;
 
-/** The terminal drawer (wide) or full-screen terminal (narrow), and which terminal it shows. */
-export interface TerminalDrawerController {
-  isOpen: Accessor<boolean>;
-  /** The chosen terminal while it exists, otherwise the first one. */
-  activeId: Accessor<string | null>;
-  active: Accessor<TerminalSummary | null>;
+/** Coordinates open terminals, URL selection (`#/terminals/{id}`), spawning and killing. */
+export interface TerminalController {
   terminals: Accessor<TerminalSummary[]>;
-  /** Opens the drawer, on `id` when given. */
-  show(id?: string | null): void;
-  hide(): void;
-  toggle(): void;
-  select(id: string): void;
+  /** The selected terminal id in the Terminals view, if any. */
+  selectedId: Accessor<string | null>;
+  /** The selected terminal summary while it still exists in the daemon store. */
+  active: Accessor<TerminalSummary | null>;
+  /** Opens the Terminals view, selecting `id` when given. */
+  open(id?: string | null): void;
+  /** Selects a terminal (or `null` for the list) and updates `#/terminals`. */
+  select: RouteSelection["select"];
+  /** Goes back to the terminal list (pops history on narrow screens). */
+  back: RouteSelection["back"];
+  /** Syncs the URL hash to the current terminal selection. */
+  syncHash: RouteSelection["syncHash"];
   /**
-   * Starts a shell and shows it. Without a `cwd` it opens in the selected session's folder and
-   * belongs to that session. Errors become a toast and resolve to null.
+   * Starts a shell in `$HOME` (`~`) unless a `cwd` is explicitly provided, and opens it in the
+   * Terminals view. Errors become a toast and resolve to null.
    */
   spawn(request?: SpawnTerminalRequest): Promise<TerminalSummary | null>;
   kill(id: string): Promise<void>;
 }
 
-export function createTerminalDrawerController(): TerminalDrawerController {
+export function createTerminalController(): TerminalController {
   const daemon = useDaemon();
   const toasts = useToasts();
   const nav = useNavigation();
-  const [open, setOpen] = createSignal(false);
-  const [chosen, setChosen] = createSignal<string | null>(null);
-  // Writes commit on the next flush; toggle() must see a show() from the same tick.
-  let openNow = false;
+  const selection = createRouteSelection("terminals");
 
   const terminals = () => daemon.state.terminals;
   const active = createMemo(() => {
-    const list = terminals();
-    const id = chosen();
-    return list.find((t) => t.id === id) ?? list[0] ?? null;
+    const id = selection.selected();
+    if (!id) return null;
+    return terminals().find((t) => t.id === id) ?? null;
   });
 
-  const setOpenNow = (value: boolean) => {
-    openNow = value;
-    setOpen(value);
-  };
-
-  onCleanup(
-    daemon.onEvent((ev) => {
-      if (ev.type === "terminal_removed" && chosen() === ev.terminal_id) setChosen(null);
-    }),
-  );
-
-  const selectedSession = () => {
-    const sel = nav.selection();
-    return sel?.kind === "session" ? (daemon.state.sessions.find((s) => s.id === sel.id) ?? null) : null;
-  };
-
-  const controller: TerminalDrawerController = {
-    isOpen: open,
-    activeId: () => active()?.id ?? null,
-    active,
+  const controller: TerminalController = {
     terminals,
-    show(id) {
-      if (id) setChosen(id);
-      setOpenNow(true);
+    selectedId: selection.selected,
+    active,
+    open(id) {
+      if (id) selection.select(id, { replace: selection.selected() !== null });
+      else nav.navigate("terminals");
     },
-    hide: () => setOpenNow(false),
-    toggle: () => setOpenNow(!openNow),
-    select: (id) => void setChosen(id),
+    select: selection.select,
+    back: selection.back,
+    syncHash: selection.syncHash,
     async spawn(request = {}) {
-      const session = request.cwd ? null : selectedSession();
       try {
         const term = await daemon.api.createTerminal({
           ...request,
-          cwd: request.cwd ?? session?.cwd ?? "~",
-          session_id: request.session_id ?? session?.id,
+          cwd: request.cwd ?? "~",
         });
-        daemon.update((d) => upsertTerminal(d, term));
-        controller.show(term.id);
+        daemon.update((d) => upsertTerminal(d, term, "start"));
+        controller.open(term.id);
         return term;
       } catch (err) {
         toasts.error(err instanceof Error ? err.message : String(err));
@@ -92,6 +74,10 @@ export function createTerminalDrawerController(): TerminalDrawerController {
     async kill(id) {
       try {
         await daemon.api.killTerminal(id);
+        daemon.update((d) => removeTerminal(d, id));
+        if (selection.selected() === id && nav.view() === "terminals") {
+          selection.select(null, { replace: true });
+        }
       } catch (err) {
         toasts.error(err instanceof Error ? err.message : String(err));
       }
@@ -100,14 +86,23 @@ export function createTerminalDrawerController(): TerminalDrawerController {
   return controller;
 }
 
-export const TerminalDrawerContext = createContext<TerminalDrawerController>();
+export const TerminalControllerContext = createContext<TerminalController>();
 
-/** Goes inside `LeashProviders`, above the shell, so header actions and the drawer share it. */
-export function TerminalDrawerProvider(props: { children?: JSX.Element }) {
-  const controller = createTerminalDrawerController();
-  return <TerminalDrawerContext value={controller}>{props.children}</TerminalDrawerContext>;
+/** Goes inside `LeashProviders`, above the shell, so views, breadcrumbs and the palette share it. */
+export function TerminalControllerProvider(props: { children?: JSX.Element }) {
+  const controller = createTerminalController();
+  return <TerminalControllerContext value={controller}>{props.children}</TerminalControllerContext>;
 }
 
-export function useTerminalDrawer(): TerminalDrawerController {
-  return useContext(TerminalDrawerContext);
+export function useTerminalController(): TerminalController {
+  return useContext(TerminalControllerContext);
+}
+
+/** Safe accessor for shared shell components that may also be mounted without `TerminalControllerProvider`. */
+export function optionalTerminalController(): TerminalController | null {
+  try {
+    return useContext(TerminalControllerContext) ?? null;
+  } catch {
+    return null;
+  }
 }

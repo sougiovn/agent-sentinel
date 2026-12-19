@@ -1,4 +1,5 @@
-import { createContext, createSignal, useContext } from "solid-js";
+import { createContext, createSignal, onSettled, useContext } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 export const SIDEBAR_STORAGE_KEY = "leash_sidebar_collapsed";
 export const LIST_RAIL_STORAGE_KEY = "leash_list_rail_collapsed";
@@ -77,6 +78,11 @@ function writeListRailWidth(width: number | null): void {
   }
 }
 
+export interface HeaderActionsRegistration {
+  id: number;
+  render: () => JSX.Element;
+}
+
 /**
  * Shared shell chrome state:
  * - `immersive` / `hold`: lets a pushed full-screen layer (e.g. a chat on a phone) hide the
@@ -87,6 +93,8 @@ function writeListRailWidth(width: number | null): void {
  *   persisted in `localStorage` across restarts.
  * - `listRailWidth` / `setListRailWidth`: shared pixel width of the second rail across all views,
  *   persisted in `localStorage` (`null` means use the responsive default).
+ * - `headerActions` / `setHeaderActions`: contextual right-side topbar actions registered by the
+ *   currently open view on wide screens.
  */
 export interface ShellChrome {
   immersive: () => boolean;
@@ -103,6 +111,10 @@ export interface ShellChrome {
   activeListRail: () => string | null;
   /** Registers the currently mounted collapsible list rail for Command Palette integration. */
   registerListRail(railId: string): () => void;
+  /** Contextual right-side topbar actions for the active view. */
+  headerActions: () => HeaderActionsRegistration | null;
+  /** Registers contextual topbar actions; returns a cleanup that clears only this registration. */
+  setHeaderActions(render: (() => JSX.Element) | null): () => void;
 }
 
 export function createShellChrome(): ShellChrome {
@@ -111,6 +123,8 @@ export function createShellChrome(): ShellChrome {
   const [listRails, setListRails] = createSignal<Record<string, boolean>>(readListRails());
   const [listRailWidth, setListRailWidthSignal] = createSignal<number | null>(readListRailWidth());
   const [activeListRail, setActiveListRail] = createSignal<string | null>(null);
+  const [headerActions, setHeaderActionsSignal] = createSignal<HeaderActionsRegistration | null>(null);
+  let nextHeaderActionsId = 0;
 
   const setSidebarCollapsed = (next: boolean) => {
     setCollapsedSignal(next);
@@ -163,6 +177,18 @@ export function createShellChrome(): ShellChrome {
         if (activeListRail() === railId) setActiveListRail(null);
       };
     },
+    headerActions,
+    setHeaderActions(render) {
+      if (!render) {
+        setHeaderActionsSignal(null);
+        return () => {};
+      }
+      const id = ++nextHeaderActionsId;
+      setHeaderActionsSignal({ id, render });
+      return () => {
+        setHeaderActionsSignal((cur) => (cur?.id === id ? null : cur));
+      };
+    },
   };
 }
 
@@ -170,4 +196,11 @@ export const ShellChromeContext = createContext<ShellChrome | null>(null);
 
 export function useShellChrome(): ShellChrome | null {
   return useContext(ShellChromeContext);
+}
+
+/** Registers contextual right-side topbar actions for the lifetime of the calling view. */
+export function useHeaderActions(render: () => JSX.Element): void {
+  const chrome = useShellChrome();
+  if (!chrome) return;
+  onSettled(() => chrome.setHeaderActions(render));
 }
