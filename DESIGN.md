@@ -26,6 +26,8 @@ themes:
       accentGold: "#C59B27"
       accentGoldSoft: "#F5E9C6"
       statusRunning: "#2D7A4D"
+      statusActive: "#2563EB"
+      statusUnread: "#2D7A4D"
       statusWaiting: "#C58B1B"
       statusError: "#B83A2D"
       statusIdle: "#8C7564"
@@ -47,6 +49,8 @@ themes:
       accentGold: "#E6B84C"
       accentGoldSoft: "#2E2616"
       statusRunning: "#4CC38A"
+      statusActive: "#5B9DFF"
+      statusUnread: "#4CC38A"
       statusWaiting: "#E6B84C"
       statusError: "#E55D4F"
       statusIdle: "#7E766C"
@@ -134,12 +138,14 @@ Obsidian surfaces with warm bone typography, rich tan interactive accents, and c
 | `accentGold` | `#E6B84C` | "Leash" highlights, active agent tether, badges |
 
 ### Semantic Agent Status Colors
-Status colors communicate live agent state at a glance and should always be paired with an icon or text label (never color alone):
+Status colors communicate live agent state at a glance and should always be paired with an accessible label (never color alone). Session status dots use flat colors without pulse animation:
 
-- **Running (`statusRunning`):** `#2D7A4D` (Light) / `#4CC38A` (Dark) — Active execution, healthy heartbeat.
-- **Waiting / Approval (`statusWaiting`):** `#C58B1B` (Light) / `#E6B84C` (Dark) — Agent paused awaiting human-in-the-loop sign-off.
-- **Error / Halted (`statusError`):** `#B83A2D` (Light) / `#E55D4F` (Dark) — Failed tool call, guardrail trip, or emergency stop.
-- **Idle (`statusIdle`):** `#8C7564` (Light) / `#7E766C` (Dark) — Dormant or completed agent.
+- **Running / Starting (`statusActive`):** `#2563EB` (Light) / `#5B9DFF` (Dark) — Active execution.
+- **Waiting / Approval (`statusWaiting`):** `#C58B1B` (Light) / `#E6B84C` (Dark) — Agent awaiting human-in-the-loop sign-off.
+- **Error / Halted (`statusError`):** `#B83A2D` (Light) / `#E55D4F` (Dark) — Failed tool call, guardrail trip, or emergency stop (shown as a regular warning-circle icon in the session list).
+- **Idle (`statusIdle`):** `#8C7564` (Light) / `#7E766C` (Dark) — Dormant or completed agent with no unread messages; paused sessions also use gray with a filled pause icon.
+- **Idle with unread messages (`statusUnread`):** `#2D7A4D` (Light) / `#4CC38A` (Dark) — Finished a turn whose latest messages the user has not opened yet.
+- **Success / positive (`statusRunning`):** `#2D7A4D` (Light) / `#4CC38A` (Dark) — Kept as the general success token for checks and positive state outside session status dots.
 
 ---
 
