@@ -23,7 +23,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' data: blob: http://127.0.0.1:* ws://127.0.0.1:*; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* https: wss: ipc: http://ipc.localhost"
+      "csp": "default-src 'self' 'unsafe-inline' data: blob: http://127.0.0.1:* ws://127.0.0.1:*; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:* https: wss: ipc: http://ipc.localhost"
     }
   },
   "plugins": {
