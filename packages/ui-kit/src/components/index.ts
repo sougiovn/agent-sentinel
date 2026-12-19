@@ -8,6 +8,7 @@ export * from "./panes";
 export * from "./PhosphorIcon";
 export * from "./primitives";
 export * from "./LeashIcon";
+export * from "./LeashLoader";
 export * from "./SideDrawer";
 export * from "./SplitView";
 export * from "./SwipeBackView";
