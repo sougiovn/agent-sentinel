@@ -2,11 +2,15 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import "../../../apps/desktop-ui/src/index.css";
+import { LeashApp, type ShellView } from "../src/app/LeashApp";
+import { useHeaderActions } from "../src/components/chrome";
 import type { SessionSummary } from "../src/daemon/generated/protocol";
 import { MAX_BREADCRUMB_TITLE_CHARS, truncateSessionName } from "../src/features/HeaderBreadcrumb";
 import { LeashUi } from "../src/features/LeashUi";
+import { TerminalEngineContext } from "../src/features/terminal/engine";
 import { FakeWebSocket, fakeConnection, fakePlatform, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
-import { session } from "./fixtures";
+import { session, terminal } from "./fixtures";
+import { fakeEngines } from "./helpers-diff-terminal";
 
 const wide = window.innerWidth >= 1024;
 
@@ -336,5 +340,67 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     expect($('[data-session-group="done"]')).toBeNull();
     expect($("[data-header-breadcrumb]")).toBeNull();
     expect($("[data-split-detail]")?.textContent).toContain("+ New agent session");
+  });
+
+  test("shows Terminals breadcrumb with selected terminal title and keeps global topbar right-side contextual", async () => {
+    if (!wide) return;
+    const t = terminal("t-desk", { title: "zsh · dev", cwd: "/work/app" });
+    requests = [];
+    const platform = fakePlatform();
+    const connection = fakeConnection(platform, {
+      requests,
+      sessions: [],
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/terminals") return [t];
+        return undefined;
+      },
+    });
+    const { factory } = fakeEngines();
+    dispose = render(
+      () => (
+        <TerminalEngineContext value={factory}>
+          <LeashUi platform={platform} connection={connection} />
+        </TerminalEngineContext>
+      ),
+      container,
+    );
+
+    await vi.waitFor(() => expect($("[data-shell-header]")).not.toBeNull());
+    expect($("[data-shell-header-actions]")?.children.length).toBe(0);
+
+    $('[data-nav="sidebar"] [data-view="terminals"]')!.click();
+    flush();
+
+    await vi.waitFor(() => {
+      expect($('[data-header-breadcrumb="terminal"]')).not.toBeNull();
+      expect($("[data-breadcrumb-terminal-name]")?.textContent).toBe("zsh · dev");
+    });
+  });
+
+  test("useHeaderActions renders contextual topbar controls for the active view and clears them on view change", async () => {
+    if (!wide) return;
+    function FirstView() {
+      useHeaderActions(() => <button type="button" data-contextual-action="first">First Action</button>);
+      return <div data-testid="first-view">First</div>;
+    }
+    function SecondView() {
+      return <div data-testid="second-view">Second</div>;
+    }
+    const views: ShellView[] = [
+      { id: "first", label: "First", icon: "1", render: () => <FirstView /> },
+      { id: "second", label: "Second", icon: "2", render: () => <SecondView /> },
+    ];
+    const platform = fakePlatform();
+    const connection = fakeConnection(platform, {});
+    dispose = render(
+      () => <LeashApp platform={platform} connection={connection} views={views} headerLeft={<span>Title</span>} />,
+      container,
+    );
+
+    await vi.waitFor(() => expect($('[data-contextual-action="first"]')).not.toBeNull());
+    $('[data-nav="sidebar"] [data-view="second"]')!.click();
+    flush();
+    await vi.waitFor(() => expect($('[data-testid="second-view"]')).not.toBeNull());
+    expect($('[data-contextual-action="first"]')).toBeNull();
   });
 });

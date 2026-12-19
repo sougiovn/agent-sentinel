@@ -34,12 +34,6 @@ function tap(el: Element | null) {
   flush();
 }
 
-function buttonByText(text: string, root: ParentNode = document): HTMLButtonElement {
-  const found = [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => (b.textContent ?? "").trim() === text);
-  if (!found) throw new Error(`no button "${text}"`);
-  return found;
-}
-
 async function find(selector: string): Promise<HTMLElement> {
   return vi.waitFor(() => {
     const el = $(selector);
@@ -130,6 +124,7 @@ const MAIN_VIEW_MARKERS: Array<[string, string]> = [
   ["prs", '[data-view-root="prs"]'],
   ["routines", '[data-view-root="routines"]'],
   ["repos", '[data-view-root="repos"]'],
+  ["terminals", '[data-view-root="terminals"]'],
 ];
 
 beforeEach(() => {
@@ -163,8 +158,23 @@ describe("LeashUi", () => {
       // Settings opens as an overlay from the sidebar footer; Hosts from the host switcher.
       expect(listed).toEqual(ids);
       expect($('[data-nav="sidebar"] [data-settings-trigger]')).not.toBeNull();
-      expect($("[data-palette-button]")).not.toBeNull();
+      expect($('[data-nav="sidebar"] [data-search-trigger]')).not.toBeNull();
       expect($('[data-shell] [data-host="local"]')).not.toBeNull();
+
+      // Search is the first item in the global left rail, on top of Sessions; Terminals is last after Repos.
+      const navButtons = [...document.querySelectorAll<HTMLElement>('[data-nav="sidebar"] nav button')];
+      expect(navButtons[0]?.hasAttribute("data-search-trigger")).toBe(true);
+      expect(navButtons[1]?.dataset.view).toBe("sessions");
+      expect(navButtons[navButtons.length - 1]?.dataset.view).toBe("terminals");
+
+      // Fixed right-side topbar actions (search, terminal, + Shell, + New Session, approvals) are removed.
+      const header = await find("[data-shell-header]");
+      expect($("[data-palette-button]", header)).toBeNull();
+      expect($("[data-header-terminal]", header)).toBeNull();
+      expect($("[data-header-approvals]", header)).toBeNull();
+      expect([...header.querySelectorAll("button")].map((b) => b.textContent?.trim())).not.toEqual(
+        expect.arrayContaining(["+ Shell", "+ New Session"]),
+      );
     } else {
       await find('[data-nav="tabs"]');
       const tabs = [...document.querySelectorAll<HTMLElement>('[data-nav="tabs"] [data-view]')].map((el) => el.dataset.view);
@@ -201,7 +211,7 @@ describe("LeashUi", () => {
     if (wide()) {
       await find('[data-overlay="settings"] [data-settings-view][data-settings-mode="modal"]');
       // Underlying main view stays mounted while the overlay is open.
-      expect($('[data-view-root="repos"]')).not.toBeNull();
+      expect($('[data-view-root="terminals"]')).not.toBeNull();
       tap(await find("[data-settings-close]"));
       await vi.waitFor(() => expect($('[data-overlay="settings"]')).toBeNull());
 
@@ -243,9 +253,10 @@ describe("LeashUi", () => {
     await vi.waitFor(() => expect(requests.some((r) => r.path === "/api/sessions/s1/diff")).toBe(true));
 
     if (wide()) {
-      // The header's "+ Shell" opens one in the selected session's folder, in the drawer.
-      tap(buttonByText("+ Shell"));
-      await find('[data-terminal-drawer] [data-terminal-view="t1"]');
+      // Launching a shell from the command palette opens a new shell in $HOME (~) in the Terminals view.
+      tap(await find('[data-nav="sidebar"] [data-search-trigger]'));
+      tap(await find('[data-command="action:new-shell"]'));
+      await find('[data-view-root="terminals"] [data-terminal-view="t1"]');
     } else {
       tap(await find('[data-session-chat="s1"] [data-session-drawer-trigger]'));
       tap(await find('[data-drawer-action="term"]'));
@@ -254,13 +265,17 @@ describe("LeashUi", () => {
     }
     const created = requests.filter((r) => r.method === "POST" && r.path === "/api/terminals");
     expect(created).toHaveLength(1);
-    expect(created[0]!.body).toMatchObject({ cwd: "/work/alpha", session_id: "s1" });
+    if (wide()) {
+      expect(created[0]!.body).toEqual({ cwd: "~" });
+    } else {
+      expect(created[0]!.body).toMatchObject({ cwd: "/work/alpha", session_id: "s1" });
+    }
   });
 
   test("the command palette offers views, sessions, rooms, terminals and the feature actions", async () => {
     if (!wide()) return;
     mount();
-    tap(await find("[data-palette-button]"));
+    tap(await find('[data-nav="sidebar"] [data-palette-button]'));
     await find("[data-command-palette]");
     const ids = await vi.waitFor(() => {
       const list = [...document.querySelectorAll<HTMLElement>("[data-command]")].map((el) => el.dataset.command);
@@ -271,20 +286,22 @@ describe("LeashUi", () => {
       expect.arrayContaining([
         "action:new-session",
         "action:new-shell",
-        "action:toggle-terminal",
         "action:refresh-prs",
         "action:toggle-sidebar",
         "action:toggle-list-rail",
+        "view:terminals",
         "view:settings",
         "session:s1",
         "hosts:manage",
       ]),
     );
+    expect(ids).not.toContain("action:toggle-terminal");
     // Each command once, now that the host switcher is created once.
     expect(new Set(ids).size).toBe(ids.length);
 
     tap($('[data-command="action:new-shell"]'));
-    await find('[data-terminal-drawer] [data-terminal-view="t1"]');
+    await find('[data-view-root="terminals"] [data-terminal-view="t1"]');
+    expect(location.hash).toBe("#/terminals/t1");
   });
 
   test("collapses the second rail per view via bump handle and Cmd/Ctrl+Shift+/ and persists across restarts", async () => {

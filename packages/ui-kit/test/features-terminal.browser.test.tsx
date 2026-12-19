@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { flush } from "solid-js";
 import type { TerminalSummary } from "../src/daemon/generated/protocol";
 import {
-  TerminalDrawerProvider,
-  useTerminalDrawer,
-  type TerminalDrawerController,
+  TerminalControllerProvider,
+  useTerminalController,
+  type TerminalController,
 } from "../src/features/terminal/controller";
 import { TerminalEngineContext } from "../src/features/terminal/engine";
-import { TerminalDrawer } from "../src/features/terminal/TerminalDrawer";
+import { TerminalsView, filterTerminals, terminalLabel } from "../src/features/terminal/TerminalsView";
 import { TerminalView } from "../src/features/terminal/TerminalView";
 import { FakeWebSocket } from "./fake-daemon";
 import { terminal } from "./fixtures";
@@ -37,6 +37,23 @@ afterEach(() => {
   harness = undefined;
   vi.unstubAllGlobals();
   history.replaceState(null, "", location.pathname + location.search);
+});
+
+describe("filterTerminals", () => {
+  test("matches by title, cwd, id, and linked session title", () => {
+    const list = [
+      terminal("t1", { title: "zsh", cwd: "/work/api", session_id: "s1" }),
+      terminal("t2", { title: "", cwd: "/work/web", running: false, exit_code: 0 }),
+    ];
+    const sessions = new Map([["s1", "Fix auth"]]);
+    expect(terminalLabel(list[0]!)).toBe("zsh");
+    expect(terminalLabel(list[1]!)).toBe("t2");
+    expect(filterTerminals(list, "", sessions)).toHaveLength(2);
+    expect(filterTerminals(list, "api", sessions).map((t) => t.id)).toEqual(["t1"]);
+    expect(filterTerminals(list, "fix auth", sessions).map((t) => t.id)).toEqual(["t1"]);
+    expect(filterTerminals(list, "t2", sessions).map((t) => t.id)).toEqual(["t2"]);
+    expect(filterTerminals(list, "missing", sessions)).toEqual([]);
+  });
 });
 
 describe("TerminalView", () => {
@@ -111,35 +128,37 @@ describe("TerminalView", () => {
   });
 });
 
-describe("TerminalDrawer", () => {
+describe("TerminalsView", () => {
   let terminals: TerminalSummary[];
-  let controller!: TerminalDrawerController;
+  let controller!: TerminalController;
 
   function Capture() {
-    controller = useTerminalDrawer();
-    return <p data-testid="main">main view</p>;
+    controller = useTerminalController();
+    return <TerminalsView />;
   }
 
-  function mountDrawer() {
+  function mountTerminals() {
     const { factory } = fakeEngines();
     const handle = (req: RecordedRequest) => {
       if (req.path === "/api/terminals" && req.method === "GET") return terminals;
       if (req.path === "/api/terminals" && req.method === "POST") {
         const created = terminal("t9", { cwd: (req.body as { cwd: string }).cwd, title: "new shell" });
-        terminals = [...terminals, created];
+        terminals = [created, ...terminals];
         return created;
       }
-      if (req.method === "DELETE") return { removed: true };
+      if (req.method === "DELETE") {
+        const id = req.path.split("/").pop();
+        terminals = terminals.filter((t) => t.id !== id);
+        return { removed: true };
+      }
       return undefined;
     };
     harness = mountWithDaemon(
       () => (
         <TerminalEngineContext value={factory}>
-          <TerminalDrawerProvider>
-            <TerminalDrawer>
-              <Capture />
-            </TerminalDrawer>
-          </TerminalDrawerProvider>
+          <TerminalControllerProvider>
+            <Capture />
+          </TerminalControllerProvider>
         </TerminalEngineContext>
       ),
       { handle },
@@ -147,89 +166,112 @@ describe("TerminalDrawer", () => {
   }
 
   beforeEach(() => {
-    terminals = [terminal("t1", { title: "one" }), terminal("t2", { title: "two" })];
+    terminals = [
+      terminal("t1", { title: "one", cwd: "/work/one" }),
+      terminal("t2", { title: "two", cwd: "/work/two" }),
+    ];
   });
 
-  async function ready() {
-    await vi.waitFor(() => expect($('[data-testid="main"]')).not.toBeNull());
-    // The store's first snapshot brings the terminals in.
-    await vi.waitFor(() => expect(controller.terminals()).toHaveLength(2));
+  async function ready(expected = 2) {
+    await vi.waitFor(() => expect($('[data-view-root="terminals"]')).not.toBeNull());
+    await vi.waitFor(() => expect(controller.terminals()).toHaveLength(expected));
   }
 
-  test.skipIf(!wide)("wide screens get a bottom drawer with a tab per terminal", async () => {
-    mountDrawer();
+  test.skipIf(!wide)("wide screens show list and terminal side by side, auto-selecting the first", async () => {
+    mountTerminals();
     await ready();
-    expect($('[data-terminal-layout="drawer"]')).not.toBeNull();
-    expect($("[data-terminal-drawer]")).toBeNull();
-
-    controller.show("t2");
-    flush();
-    expect($("[data-terminal-drawer]")).not.toBeNull();
-    expect($('[data-testid="main"]')).not.toBeNull();
-    expect($$("[data-terminal-tab]").map((t) => t.dataset.terminalTab)).toEqual(["t1", "t2"]);
-    expect($('[data-terminal-tab="t2"]')!.getAttribute("aria-selected")).toBe("true");
-    await terminalSocket("t2");
-
-    tap($('[data-terminal-tab="t1"]'));
-    expect($('[data-terminal-view="t1"]')).not.toBeNull();
+    expect($$("[data-terminal-id]").map((el) => el.dataset.terminalId)).toEqual(["t1", "t2"]);
+    await vi.waitFor(() => expect($('[data-terminal-view="t1"]')).not.toBeNull());
     await terminalSocket("t1");
+    expect(location.hash).toBe("#/terminals/t1");
 
-    tap(buttonByText("Hide"));
-    expect($("[data-terminal-drawer]")).toBeNull();
-    controller.toggle();
-    flush();
-    expect($("[data-terminal-drawer]")).not.toBeNull();
+    tap($('[data-terminal-id="t2"]'));
+    await vi.waitFor(() => expect($('[data-terminal-view="t2"]')).not.toBeNull());
+    await terminalSocket("t2");
+    expect(location.hash).toBe("#/terminals/t2");
   });
 
-  test.skipIf(wide)("narrow screens push a full-screen terminal that back closes", async () => {
-    mountDrawer();
+  test.skipIf(wide)("narrow screens list terminals and push the selected terminal full screen with back", async () => {
+    mountTerminals();
     await ready();
-    expect($('[data-terminal-layout="fullscreen"]')).not.toBeNull();
+    expect($("[data-terminal-detail]")).toBeNull();
+    expect($$("[data-terminal-id]").map((el) => el.dataset.terminalId)).toEqual(["t1", "t2"]);
 
-    controller.show("t1");
-    flush();
-    // The terminal emulator is a lazily loaded chunk.
-    await vi.waitFor(() => expect($('[data-terminal-fullscreen] [data-terminal-view="t1"]')).not.toBeNull());
-    expect(history.state?.leashNav).toBe("terminal");
-    expect($$("[data-terminal-tab]")).toHaveLength(2);
+    tap($('[data-terminal-id="t1"]'));
+    await vi.waitFor(() => expect($('[data-terminal-detail="t1"] [data-terminal-view="t1"]')).not.toBeNull());
+    expect(location.hash).toBe("#/terminals/t1");
+    expect(history.state?.leashNav).toBe("leash-terminals");
 
     tap($("[data-terminal-back]"));
-    expect($("[data-terminal-fullscreen]")).toBeNull();
-    await vi.waitFor(() => expect(history.state?.leashNav).not.toBe("terminal"));
+    await vi.waitFor(() => expect($("[data-terminal-detail]")).toBeNull());
+    expect(location.hash).toBe("#/terminals");
   });
 
-  test.skipIf(wide)("the system back gesture closes the full-screen terminal", async () => {
-    mountDrawer();
+  test.skipIf(wide)("the system back gesture closes the pushed terminal on narrow screens", async () => {
+    mountTerminals();
     await ready();
-    controller.show("t1");
-    flush();
-    expect(history.state?.leashNav).toBe("terminal");
+    tap($('[data-terminal-id="t1"]'));
+    await vi.waitFor(() => expect($('[data-terminal-detail="t1"]')).not.toBeNull());
     history.back();
-    await vi.waitFor(() => expect($("[data-terminal-fullscreen]")).toBeNull());
-    expect(controller.isOpen()).toBe(false);
+    await vi.waitFor(() => expect($("[data-terminal-detail]")).toBeNull());
+    expect(controller.selectedId()).toBeNull();
   });
 
-  test("spawning starts a shell, adds it to the store and shows it", async () => {
-    mountDrawer();
+  test("spawning from + Shell always starts in $HOME (~), even when another terminal is active", async () => {
+    mountTerminals();
+    await ready();
+    if (wide) {
+      await vi.waitFor(() => expect($('[data-terminal-view="t1"]')).not.toBeNull());
+    }
+    tap(buttonByText("Shell"));
+    await vi.waitFor(() => expect($('[data-terminal-view="t9"]')).not.toBeNull());
+    const post = harness!.requests.find((r) => r.method === "POST" && r.path === "/api/terminals");
+    expect(post?.body).toEqual({ cwd: "~" });
+    expect(controller.selectedId()).toBe("t9");
+    await terminalSocket("t9");
+  });
+
+  test("spawning with an explicit cwd passes it through", async () => {
+    mountTerminals();
     await ready();
     const created = await controller.spawn({ cwd: "/work/repo" });
     flush();
     expect(created?.id).toBe("t9");
     const post = harness!.requests.find((r) => r.method === "POST" && r.path === "/api/terminals");
     expect(post?.body).toMatchObject({ cwd: "/work/repo" });
-    expect(controller.isOpen()).toBe(true);
-    expect(controller.activeId()).toBe("t9");
+    expect(controller.selectedId()).toBe("t9");
+    await vi.waitFor(() => expect($('[data-terminal-view="t9"]')).not.toBeNull());
     await terminalSocket("t9");
   });
 
-  test("killing a terminal calls the daemon", async () => {
-    mountDrawer();
+  test("empty state spawns a new shell", async () => {
+    terminals = [];
+    mountTerminals();
+    await ready(0);
+    if (wide) {
+      tap($("[data-terminal-empty] button"));
+    } else {
+      tap(buttonByText("Shell"));
+    }
+    await vi.waitFor(() => expect($('[data-terminal-view="t9"]')).not.toBeNull());
+    const post = harness!.requests.find((r) => r.method === "POST" && r.path === "/api/terminals");
+    expect(post?.body).toMatchObject({ cwd: "~" });
+  });
+
+  test("killing a terminal calls the daemon and removes it", async () => {
+    mountTerminals();
     await ready();
-    controller.show("t1");
-    flush();
-    tap(wide ? $('[data-terminal-close="t1"]') : buttonByText("Kill"));
+    if (wide) {
+      await vi.waitFor(() => expect($('[data-terminal-view="t1"]')).not.toBeNull());
+      tap($('[data-terminal-close="t1"]'));
+    } else {
+      tap($('[data-terminal-id="t1"]'));
+      await vi.waitFor(() => expect($('[data-terminal-detail="t1"]')).not.toBeNull());
+      tap(buttonByText("Kill"));
+    }
     await vi.waitFor(() =>
       expect(harness!.requests.some((r) => r.method === "DELETE" && r.path === "/api/terminals/t1")).toBe(true),
     );
+    await vi.waitFor(() => expect($('[data-terminal-id="t1"]')).toBeNull());
   });
 });
