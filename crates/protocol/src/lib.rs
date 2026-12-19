@@ -1065,6 +1065,8 @@ pub struct DaemonStatus {
     pub pid: u32,
     pub started_at_ms: i64,
     pub leash_home: String,
+    #[serde(default)]
+    pub home: String,
     pub runtime: String,
     pub poll_interval_sec: u64,
     pub next_poll_at: Option<i64>,

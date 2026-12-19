@@ -476,6 +476,7 @@ async fn status(
         pid: state.pid,
         started_at_ms: state.started_at_ms,
         leash_home: state.leash_home.clone(),
+        home: std::env::var("HOME").unwrap_or_default(),
         runtime: cfg.runtime.clone(),
         poll_interval_sec: cfg.poll_interval_sec,
         next_poll_at,

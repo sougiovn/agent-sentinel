@@ -4,4 +4,4 @@
 import type { AgentAvailability } from "./AgentAvailability";
 import type { RoutinesStatusInfo } from "./RoutinesStatusInfo";
 
-export type DaemonStatus = { version: string, protocol_version: number, pid: number, started_at_ms: number, leash_home: string, runtime: string, poll_interval_sec: number, next_poll_at?: number | null, poll_in_progress: boolean, config_error?: string | null, sessions: number, terminals: number, prs: number, routines: RoutinesStatusInfo, available_agents: Array<AgentAvailability>, };
+export type DaemonStatus = { version: string, protocol_version: number, pid: number, started_at_ms: number, leash_home: string, home: string, runtime: string, poll_interval_sec: number, next_poll_at?: number | null, poll_in_progress: boolean, config_error?: string | null, sessions: number, terminals: number, prs: number, routines: RoutinesStatusInfo, available_agents: Array<AgentAvailability>, };
