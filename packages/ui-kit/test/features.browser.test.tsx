@@ -1133,6 +1133,57 @@ describe("chat", () => {
       expect($("[data-activity-steps]", chat)).toBeNull();
     }
   });
+
+  test("activity groups show a session-style status dot instead of the bark loader", async () => {
+    const tool = (id: string, status: string, ts: number): TimelineItem => ({
+      type: "tool_call",
+      tool_call_id: id,
+      title: `Tool ${id}`,
+      kind: "read",
+      status,
+      raw_input: null,
+      raw_output: null,
+      ts_ms: ts,
+    });
+    const note = (id: string, ts: number): TimelineItem => ({
+      type: "agent_message",
+      id,
+      text: `Note ${id}`,
+      ts_ms: ts,
+    });
+    history.replaceState(null, "", "#/session/s2");
+    mount({
+      sessions: SESSIONS,
+      handle: (req) =>
+        req.method === "GET" && req.path === "/api/sessions/s2"
+          ? {
+              session: SESSIONS.find((s) => s.id === "s2"),
+              timeline: [
+                tool("running", "in_progress", 1),
+                note("m1", 2),
+                tool("failed", "failed", 3),
+                note("m2", 4),
+                tool("done", "completed", 5),
+              ],
+              approvals: [],
+              queued_prompts: [],
+            }
+          : undefined,
+    });
+    const chat = await chatFor("s2");
+    await vi.waitFor(() => expect($$("[data-activity-group]", chat)).toHaveLength(3));
+    const pills = $$("[data-activity-group]", chat);
+    const dot = (pill: HTMLElement) => pill.querySelector<HTMLElement>("[data-activity-status-dot]")!;
+
+    expect(pills.map((pill) => dot(pill).dataset.activityStatus)).toEqual(["running", "error", "idle"]);
+    expect(dot(pills[0]!).className).toContain("bg-status-active");
+    expect(dot(pills[1]!).className).toContain("bg-status-error");
+    expect(dot(pills[2]!).className).toContain("bg-status-idle");
+    expect(dot(pills[0]!).getAttribute("aria-label")).toBe("running");
+    expect(dot(pills[1]!).getAttribute("aria-label")).toBe("failed");
+    expect(dot(pills[2]!).getAttribute("aria-label")).toBe("completed");
+    expect(chat.querySelector("[data-activity-group] [data-leash-loader]")).toBeNull();
+  });
 });
 
 function withOptions(a: PendingApproval, options: PendingApproval["options"], title = a.title): PendingApproval {
