@@ -213,9 +213,23 @@ Corners are softly rounded to echo the macOS squircle and the Leash app icon wit
 - High-contrast destructive button using `statusError` for immediately halting a runaway agent.
 - Requires either a single-click with immediate confirmation toast or a press-and-hold on mobile PWA to prevent accidental taps.
 
-### Agent Status Card
-- Displays: Agent name, live status pill (`Running` / `Waiting` / `Error` / `Idle`), current task summary, and `tabular-nums` token/cost readout.
-- When an agent is `Waiting`, highlight the card border with `accentGold` so human-in-the-loop approvals stand out immediately.
+### Session List Card (reference design)
+
+The canonical row pattern for session and room listings across Leash. Reference implementation: `packages/ui-kit/src/features/sessions/SessionList.tsx`; behavior details in `docs/features.md` (Sessions view). New list cards should follow this structure and restraint.
+
+**Row chrome**
+- Rows are borderless on `canvas` — no per-card border, background or radius. The selected row uses `bg-accent` with rounded corners; hover uses a subtle muted tint; pressed uses `accent`.
+- Rows in a group are separated by a 1px `border` hairline inset from the rail edges (20px each side, from rail padding plus row inset), never full rail width. Folder group headings use Inter (`font-sans`), semibold, uppercase, tracked; the group count is tabular.
+- Each row has a title line, a cwd line, an optional branch line, and a bottom footer line:
+  1. **Title line:** `AgentIcon` (14px desktop / 16px touch, tooltip with full agent name) + status slot + title (12px semibold desktop / 14px touch; falls back to folder name). Room rows omit the agent icon.
+  2. **cwd line:** mono 11px, abbreviated under the host's `$HOME` to `~/…` (`DaemonStatus.home` via `abbreviateHome`).
+  3. **Branch line:** when present, mono 11px with the git-branch icon. Extra branches discovered from linked worktrees add a `+N` badge beside the primary branch; hovering/focusing `+N` opens a tooltip listing all branches.
+  4. **Footer line (always last):** left side holds muted colored icon + count indicators — git-pull-request (linked PRs; hover/focus tooltip lists each PR as a link), clock (queued prompts, count only), ticket (linked tickets; hover/focus tooltip lists each ticket as a link, falling back to the Routines route when no URL), and a tiny mono runtime label when `runtime_kind !== "acp"`. Right side holds evaluator cost (`eval_cost_usd > 0`, mono 10px) · relative time (11px tabular-nums). Nothing renders below the footer, even when indicators or room chips are present.
+- **Status slot:** flat colors only, never pulse animation. Waiting approval = amber (`statusWaiting`); idle read/no new message = gray (`statusIdle`); idle with unread latest messages = green (`statusUnread`, tracked per session in localStorage `leash_session_read`); running/starting = blue (`statusActive`); paused = filled gray pause icon replacing the dot; error = regular (not filled) red warning-circle replacing the dot, with no `last_error` text in the list. The slot always carries an accessible label/title.
+- **Notification counter:** pending approvals + pending questions (elicitations) are summed into an amber round badge (18px, dark `#14110e` text) positioned absolute at the card's top-right corner: 30% outside / 70% inside (`-top-[5.4px] -right-[5.4px]`), ring matching canvas/accent, hidden at zero. Tooltip breaks the count down (`2 approvals · 1 question`).
+- **Removal:** there is no visible delete button. Right-clicking, long-pressing (~500ms on touch), or opening the context menu shows a single-item dropdown with a trash icon and **Remove** in `statusError`; it triggers the existing delete confirmation overlay. Escape, outside click, or scroll closes it.
+- **Rooms & scope:** room rows share the borderless row, inset dividers, status/pause slot, abbreviated cwd, message preview, room chips, overflowing approval counter, bottom time, and context-menu Remove. Routine-owned sessions are hidden from the sessions rail (they live in the Routines view) and the header count reflects listed sessions. The Done group stays collapsed at the bottom.
+- **Reference checks:** toasts/overlays unchanged; touch controls keep 44px effective targets; text never relies on color alone.
 
 ### Live Trace & Tool-Call Stream
 - Recessed `surface` container with `font-mono` rows, collapsible JSON arguments, and copy-to-clipboard actions on hover.
@@ -237,4 +251,4 @@ Corners are softly rounded to echo the macOS squircle and the Leash app icon wit
 - **Don't** use pure `#FFFFFF` as the main Light canvas or pure `#000000` as the Dark canvas—always use warm `sable` (`#FBF8F3`) and deep `black-and-tan` (`#111114`).
 - **Don't** rely on color alone to indicate agent status; always pair with a label or distinct icon.
 - **Don't** animate layout properties on streaming log rows; keep telemetry calm and readable.
-- **Don't** introduce off-palette blues, purples, or neon gradients—keep the entire control plane grounded in the warm sable, espresso, tan, and gold palette.
+- **Don't** introduce off-palette blues, purples, or neon gradients—keep the entire control plane grounded in the warm sable, espresso, tan, and gold palette (the semantic `statusActive` running/starting blue is the deliberate exception).
