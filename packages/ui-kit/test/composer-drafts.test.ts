@@ -4,6 +4,8 @@ import {
   clearAllInMemoryDraftAttachments,
   clearComposerDraft,
   composerDraftKey,
+  hasDraft,
+  onDraftChange,
   readDraftAttachments,
   readDraftText,
   writeDraftAttachments,
@@ -86,6 +88,38 @@ describe("composer-drafts", () => {
     expect(readDraftText(k)).toBe("");
     writeDraftText(k, "recovered");
     expect(readDraftText(k)).toBe("recovered");
+  });
+
+  test("reports draft presence and notifies subscribers on text and attachment changes", () => {
+    const k = composerDraftKey("local", "session", "s1");
+    let changes = 0;
+    const unsubscribe = onDraftChange(() => changes++);
+
+    expect(hasDraft(k)).toBe(false);
+    writeDraftText(k, "   ");
+    expect(hasDraft(k)).toBe(false);
+    writeDraftText(k, "hello");
+    expect(hasDraft(k)).toBe(true);
+    const afterText = changes;
+
+    writeDraftAttachments(k, {
+      images: [],
+      files: [{ id: "f1", name: "notes.txt", mime_type: "text/plain", size: 4, data_b64: "dGVzdA==" }],
+    });
+    expect(changes).toBeGreaterThan(afterText);
+    writeDraftText(k, "");
+    expect(hasDraft(k)).toBe(true); // attachment remains
+
+    const beforeClear = changes;
+    clearComposerDraft(k);
+    expect(hasDraft(k)).toBe(false);
+    expect(changes).toBeGreaterThan(beforeClear);
+
+    const beforeUnsubscribe = changes;
+    unsubscribe();
+    writeDraftText(k, "ignored");
+    expect(changes).toBe(beforeUnsubscribe);
+    clearComposerDraft(k);
   });
 
   test("stores attachments in memory and clears both text and attachments together", () => {

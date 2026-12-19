@@ -156,6 +156,38 @@ describe("stateful composer drafts", () => {
     expect(readDraftText(composerDraftKey("local", "session", "s1"))).toBe("");
   });
 
+  test("session cards show a gray pencil instead of the status dot while a draft exists", async () => {
+    const s1 = session("s1", { title: "Drafting", cwd: "/work/a", updated_at_ms: 100 });
+    history.replaceState(null, "", "#/session/s1");
+    mount({ sessions: [s1] });
+    const box = await vi.waitFor(() => {
+      const el = $('[data-session-chat="s1"] [data-prompt-input]') as HTMLTextAreaElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const row = () => $('[data-session-id="s1"]')!;
+    expect($('[data-session-status-slot="dot"]', row())).not.toBeNull();
+
+    typeDraft(box, "Draft prompt");
+    await vi.waitFor(() =>
+      expect($('[data-session-status-slot="draft"] [data-phosphor-icon="pencil-simple"]', row())).not.toBeNull(),
+    );
+    expect($('[data-session-status-slot="draft"]', row())?.className).toContain("text-status-idle");
+    expect($('[data-session-status-slot="dot"]', row())).toBeNull();
+
+    typeDraft(box, "");
+    await vi.waitFor(() => expect($('[data-session-status-slot="dot"]', row())).not.toBeNull());
+    expect($('[data-session-status-slot="draft"]', row())).toBeNull();
+
+    const attachInput = $('[data-session-chat="s1"] [data-attach-input]') as HTMLInputElement;
+    const dt = new DataTransfer();
+    dt.items.add(new File(["hello"], "draft.txt", { type: "text/plain" }));
+    attachInput.files = dt.files;
+    attachInput.dispatchEvent(new Event("change", { bubbles: true }));
+    flush();
+    await vi.waitFor(() => expect($('[data-session-status-slot="draft"]', row())).not.toBeNull());
+  });
+
   test("room drafts survive remount and clear on send", async () => {
     const r1 = room("r1", { title: "Design Room", cwd: "/work/a" });
     const opts: FakeDaemonOptions = {
@@ -183,6 +215,7 @@ describe("stateful composer drafts", () => {
     });
     typeDraft(box, "Draft for the room");
     expect(readDraftText(composerDraftKey("local", "room", "r1"))).toBe("Draft for the room");
+    expect($('[data-room-id="r1"] [data-room-status-slot="draft"] [data-phosphor-icon="pencil-simple"]')).not.toBeNull();
 
     // Simulate app close & restart
     unmount();

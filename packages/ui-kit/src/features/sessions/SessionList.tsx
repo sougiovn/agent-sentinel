@@ -18,6 +18,7 @@ import {
   sessionStatusLabel,
   statusDotClass,
 } from "../../lib/format";
+import { composerDraftKey, hasDraft, onDraftChange } from "../../lib/composer-drafts";
 import { botColorStyle } from "../../lib/mentions";
 import { useFeatures, useNewSession } from "../context";
 import { DeleteRoomOverlay, DeleteSessionOverlay } from "./DeleteSessionOverlay";
@@ -435,7 +436,28 @@ function NotificationBadge(props: { count: number; label: string; selected: bool
   );
 }
 
-function SessionStatusSlot(props: { session: SessionSummary; unread: boolean }) {
+function DraftStatusIcon(props: { kind: "session" | "room" }) {
+  const content = <PhosphorIcon name="pencil-simple" label="Draft prompt" class="h-3.5 w-3.5" />;
+  return props.kind === "session" ? (
+    <span
+      data-session-status-slot="draft"
+      title="Draft prompt"
+      class="inline-flex shrink-0 items-center justify-center text-status-idle"
+    >
+      {content}
+    </span>
+  ) : (
+    <span
+      data-room-status-slot="draft"
+      title="Draft prompt"
+      class="inline-flex shrink-0 items-center justify-center text-status-idle"
+    >
+      {content}
+    </span>
+  );
+}
+
+function SessionStatusSlot(props: { session: SessionSummary; unread: boolean; draft: boolean }) {
   return (
     <Show
       when={!props.session.paused}
@@ -453,13 +475,17 @@ function SessionStatusSlot(props: { session: SessionSummary; unread: boolean }) 
           </span>
         }
       >
-        <span
-          data-session-status-slot="dot"
-          role="img"
-          aria-label={props.unread && props.session.status === "idle" ? "idle · unread" : sessionStatusLabel(props.session.status)}
-          title={props.unread && props.session.status === "idle" ? "idle · unread" : sessionStatusLabel(props.session.status)}
-          class={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass(props.session.status, props.unread)}`}
-        />
+        <Show when={props.draft} fallback={
+          <span
+            data-session-status-slot="dot"
+            role="img"
+            aria-label={props.unread && props.session.status === "idle" ? "idle · unread" : sessionStatusLabel(props.session.status)}
+            title={props.unread && props.session.status === "idle" ? "idle · unread" : sessionStatusLabel(props.session.status)}
+            class={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass(props.session.status, props.unread)}`}
+          />
+        }>
+          <DraftStatusIcon kind="session" />
+        </Show>
       </Show>
     </Show>
   );
@@ -474,6 +500,7 @@ function SessionRow(props: {
   approvals: number;
   elicitations: number;
   unread: boolean;
+  draft: boolean;
   divided: () => boolean;
   selected: boolean;
   onSelect: () => void;
@@ -516,7 +543,7 @@ function SessionRow(props: {
         <div class="flex min-w-0 flex-col gap-1">
           <div class="flex min-w-0 items-center gap-2">
             <AgentIcon agent={props.session.agent} labelled class="h-4 w-4 pointer-fine:h-3.5 pointer-fine:w-3.5" />
-            <SessionStatusSlot session={props.session} unread={props.unread} />
+            <SessionStatusSlot session={props.session} unread={props.unread} draft={props.draft} />
             <span class="truncate text-sm font-semibold text-foreground pointer-fine:text-xs">{title()}</span>
           </div>
           <div class="truncate font-mono text-[11px] text-muted-foreground">
@@ -604,6 +631,7 @@ function RoomRow(props: {
   home: string;
   approvals: number;
   elicitations: number;
+  draft: boolean;
   divided: () => boolean;
   selected: boolean;
   onSelect: () => void;
@@ -663,13 +691,17 @@ function RoomRow(props: {
                 </span>
               }
             >
-              <span
-                data-room-status-slot="dot"
-                role="img"
-                aria-label={statusLabel()}
-                title={statusLabel()}
-                class={`h-2.5 w-2.5 shrink-0 rounded-full ${dotClass()}`}
-              />
+              <Show when={props.draft} fallback={
+                <span
+                  data-room-status-slot="dot"
+                  role="img"
+                  aria-label={statusLabel()}
+                  title={statusLabel()}
+                  class={`h-2.5 w-2.5 shrink-0 rounded-full ${dotClass()}`}
+                />
+              }>
+                <DraftStatusIcon kind="room" />
+              </Show>
             </Show>
             <span class="truncate text-sm font-semibold text-foreground pointer-fine:text-xs">{title()}</span>
           </div>
@@ -715,6 +747,12 @@ export function SessionList() {
   const [deleteRoomId, setDeleteRoomId] = createSignal<string | null>(null);
   const [menu, setMenu] = createSignal<{ kind: "session" | "room"; id: string; x: number; y: number } | null>(null);
   const [readMarks, setReadMarks] = createSignal<Record<string, number>>(loadReadMarks());
+  const [draftVersion, setDraftVersion] = createSignal(0);
+  onCleanup(onDraftChange(() => setDraftVersion((v) => v + 1)));
+  const rowHasDraft = (kind: "session" | "room", id: string) => {
+    draftVersion();
+    return hasDraft(composerDraftKey(daemon.activeHost(), kind, id));
+  };
 
   const readKey = (sessionId: string) => `${daemon.activeHost().id}:${sessionId}`;
   const links = createMemo(() => linksBySession(s.prs, s.routines));
@@ -830,6 +868,7 @@ export function SessionList() {
         approvals={s.approvals[session().id]?.length ?? 0}
         elicitations={s.elicitations[session().id]?.length ?? 0}
         unread={isUnread(session())}
+        draft={rowHasDraft("session", session().id)}
         divided={divided}
         selected={isSelected({ kind: "session", id: session().id })}
         onSelect={() => select({ kind: "session", id: session().id })}
@@ -850,6 +889,7 @@ export function SessionList() {
             home={home()}
             approvals={s.roomDetails[room().id]?.approvals?.length ?? 0}
             elicitations={s.roomDetails[room().id]?.elicitations?.length ?? 0}
+            draft={rowHasDraft("room", room().id)}
             divided={divided}
             selected={isSelected({ kind: "room", id: room().id })}
             onSelect={() => select({ kind: "room", id: room().id })}

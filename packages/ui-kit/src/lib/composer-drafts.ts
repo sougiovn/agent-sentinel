@@ -11,6 +11,19 @@ export interface ComposerDraftAttachments {
 }
 
 const attachmentMemory = new Map<string, ComposerDraftAttachments>();
+const draftListeners = new Set<() => void>();
+
+function notifyDraftChange(): void {
+  for (const listener of [...draftListeners]) listener();
+}
+
+/** Subscribes to draft text/attachment writes and clears (used by lists to show draft state). */
+export function onDraftChange(listener: () => void): () => void {
+  draftListeners.add(listener);
+  return () => {
+    draftListeners.delete(listener);
+  };
+}
 
 /** Stable key scoping a composer draft to its daemon host and conversation. */
 export function composerDraftKey(
@@ -56,6 +69,13 @@ export function readDraftText(key: string): string {
   return readAllDrafts()[key] ?? "";
 }
 
+/** Whether a conversation has draft text (non-whitespace) or pending draft attachments. */
+export function hasDraft(key: string): boolean {
+  if (readDraftText(key).trim().length > 0) return true;
+  const attachments = attachmentMemory.get(key);
+  return Boolean(attachments && (attachments.images.length > 0 || attachments.files.length > 0));
+}
+
 export function writeDraftText(key: string, text: string): void {
   const map = readAllDrafts();
   if (text.length === 0) {
@@ -66,6 +86,7 @@ export function writeDraftText(key: string, text: string): void {
     map[key] = text;
   }
   writeAllDrafts(map);
+  notifyDraftChange();
 }
 
 export function readDraftAttachments(key: string): ComposerDraftAttachments {
@@ -76,18 +97,25 @@ export function readDraftAttachments(key: string): ComposerDraftAttachments {
 
 export function writeDraftAttachments(key: string, attachments: ComposerDraftAttachments): void {
   if (attachments.images.length === 0 && attachments.files.length === 0) {
-    attachmentMemory.delete(key);
+    if (!attachmentMemory.delete(key)) return;
   } else {
     attachmentMemory.set(key, {
       images: attachments.images.slice(),
       files: attachments.files.slice(),
     });
   }
+  notifyDraftChange();
 }
 
 export function clearComposerDraft(key: string): void {
-  attachmentMemory.delete(key);
-  writeDraftText(key, "");
+  const hadAttachments = attachmentMemory.delete(key);
+  const map = readAllDrafts();
+  const hadText = key in map;
+  if (hadText) {
+    delete map[key];
+    writeAllDrafts(map);
+  }
+  if (hadAttachments || hadText) notifyDraftChange();
 }
 
 export function clearAllInMemoryDraftAttachments(): void {
