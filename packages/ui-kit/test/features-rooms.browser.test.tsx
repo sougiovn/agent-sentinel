@@ -296,6 +296,7 @@ describe("room chat", () => {
       return el!;
     });
     expect(live.textContent).toContain("working…");
+    expect(live.querySelector("[data-leash-loader]")).not.toBeNull();
     // The finished reply replaces the live bubble.
     ws.emit({ type: "room_message_added", room_id: "r1", message: botMessage("m9", "rust", "Done: fixed the lifetimes") });
     await waitFor(() => expect($('[data-room-message="m9"]')).not.toBeNull());

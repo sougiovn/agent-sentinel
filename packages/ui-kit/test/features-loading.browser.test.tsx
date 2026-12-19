@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { $, find, useWorkHarness, type WorkRequest } from "./helpers-work";
+import { session } from "./fixtures";
+import { $, button, find, tap, useWorkHarness, type WorkRequest } from "./helpers-work";
 
 const h = useWorkHarness();
 
@@ -27,6 +28,8 @@ describe("loading state", () => {
       h.mount({ handle: held.handle }, { hash: c.hash });
       const skeleton = await find(`[data-list-skeleton][aria-label="${c.label}"]`);
       expect(skeleton.getAttribute("role")).toBe("status");
+      expect(skeleton.querySelector("[data-leash-loader]")).toBeNull();
+      expect(skeleton.classList.contains("animate-pulse")).toBe(true);
       expect(document.body.textContent).not.toContain(c.empty);
 
       held.release();
@@ -38,10 +41,57 @@ describe("loading state", () => {
   test("a deep-linked routine waits for the snapshot before saying it no longer exists", async () => {
     const held = holdBack("/api/routines");
     h.mount({ handle: held.handle }, { hash: "#/routines/missing-routine" });
-    await find('[data-routine-detail="missing-routine"] [data-list-skeleton]');
+    const skeleton = await find('[data-routine-detail="missing-routine"] [data-list-skeleton]');
+    expect(skeleton.querySelector("[data-leash-loader]")).toBeNull();
     expect(document.body.textContent).not.toContain("no longer exists");
 
     held.release();
     await expect.poll(() => document.body.textContent).toContain("This routine no longer exists.");
+  });
+
+  test("chat skeleton stays pulse-only while the Working row keeps its loader", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    h.mount(
+      {
+        sessions: [session("s1", { title: "Loading chat", cwd: "/work/demo", agent: "claude", status: "running" })],
+        handle: (req) =>
+          req.method === "GET" && req.path === "/api/sessions/s1" ? gate.then(() => undefined) : undefined,
+      },
+      { hash: "#/session/s1" },
+    );
+    const skeleton = await find('[data-session-chat="s1"] [aria-label="Loading session messages"]');
+    expect(skeleton.querySelector("[data-leash-loader]")).toBeNull();
+    expect(skeleton.classList.contains("animate-pulse")).toBe(true);
+    expect($("[data-chat-working] [data-leash-loader]")).not.toBeNull();
+
+    release();
+    await expect.poll(() => $('[data-session-chat="s1"] [aria-label="Loading session messages"]')).toBeNull();
+  });
+
+  test("busy action buttons show the loader while the request is in flight", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    h.mount(
+      {
+        prs: [],
+        handle: (req) =>
+          req.method === "POST" && req.path === "/api/prs/refresh"
+            ? gate.then(() => ({ accepted: true, checked: [] }))
+            : undefined,
+      },
+      { hash: "#/prs" },
+    );
+    const list = await find("[data-pr-list]");
+    await expect.poll(() => !button("Refresh", list).disabled).toBe(true);
+    tap(button("Refresh", list));
+
+    await expect.poll(() => list.querySelector("header")?.textContent).toContain("Checking…");
+    const checking = [...list.querySelectorAll("header button")].find((b) => b.textContent?.includes("Checking…"));
+    expect(checking?.querySelector("[data-leash-loader]")).not.toBeNull();
+
+    release();
+    await expect.poll(() => button("Refresh", list).disabled).toBe(false);
+    expect(button("Refresh", list).querySelector("[data-leash-loader]")).toBeNull();
   });
 });

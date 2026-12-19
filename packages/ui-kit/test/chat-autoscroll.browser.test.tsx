@@ -148,6 +148,11 @@ describe("chat auto-scroll", () => {
     flush();
 
     await vi.waitFor(() => expect($('[data-session-chat="s1"]')?.textContent).toContain("Working…"));
+    const working = $('[data-session-chat="s1"] [data-chat-working]')!;
+    const workingLoader = working.querySelector<HTMLImageElement>("[data-leash-loader]");
+    expect(workingLoader).not.toBeNull();
+    expect(workingLoader!.nextElementSibling?.textContent).toBe("Working…");
+    expect(workingLoader!.dataset.loaderTheme).toBe(document.documentElement.dataset.theme);
     await vi.waitFor(() => expect(distanceFromBottom(scroll)).toBeLessThan(8));
 
     // Now user scrolls up while the agent is still working -> must NOT force-scroll back down
