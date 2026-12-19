@@ -3,6 +3,7 @@ import { useDaemon } from "../daemon/context";
 import type { AgentKind } from "../daemon/generated/protocol";
 import { catalogFor, choicesWithCurrent, effortChoices, findChoice } from "../lib/agent-catalog";
 import { groupSelectOptions } from "../lib/select-groups";
+import { LeashLoader } from "./LeashLoader";
 import { INPUT_CLS } from "./primitives";
 
 const LABEL_CLS = "mb-1.5 block text-xs font-medium text-muted-foreground";
@@ -91,7 +92,16 @@ export function ModelEffortPicker(props: {
           </For>
         </Show>
       </select>
-      <Show when={hint()}>{(h) => <p class="mt-1 text-[11px] text-muted-foreground">{h()}</p>}</Show>
+      <Show when={hint()}>
+        {(h) => (
+          <p class="mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            <Show when={catalog().probing && catalog().models.length === 0}>
+              <LeashLoader class="h-4 w-4" />
+            </Show>
+            <span>{h()}</span>
+          </p>
+        )}
+      </Show>
     </div>
   );
   const effortField = (

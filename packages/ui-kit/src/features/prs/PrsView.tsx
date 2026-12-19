@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -95,7 +96,10 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
           <>
             <UiButton variant="secondary" size="sm" disabled={refreshing()} onClick={refreshAll} title="Check every watched PR now">
               {refreshing() ? (
-                "Checking…"
+                <>
+                  <LeashLoader class="h-4 w-4" />
+                  Checking…
+                </>
               ) : (
                 <>
                   <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Refresh
@@ -299,7 +303,10 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                   </ExternalLink>
                   <UiButton size="sm" variant="secondary" disabled={checking()} onClick={checkNow}>
                     {checking() ? (
-                      "Checking…"
+                      <>
+                        <LeashLoader class="h-4 w-4" />
+                        Checking…
+                      </>
                     ) : (
                       <>
                         <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Check now
@@ -357,7 +364,10 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
 
             <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
               <Show when={loading() && comments().length === 0 && history().length === 0}>
-                <div class="text-xs text-muted-foreground">Loading PR details…</div>
+                <div role="status" class="flex items-center gap-2 text-xs text-muted-foreground">
+                  <LeashLoader class="h-5 w-5" />
+                  <span>Loading PR details…</span>
+                </div>
               </Show>
               <Switch>
                 <Match when={tab() === "comments"}>

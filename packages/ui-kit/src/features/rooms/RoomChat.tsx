@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton, type ButtonVariant } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
@@ -598,7 +599,10 @@ function LoadedRoomChat(props: {
                   </div>
                   <UiButton size="lg" disabled={creatingTerm()} onClick={() => void openShell()}>
                     {creatingTerm() ? (
-                      "Opening shell…"
+                      <>
+                        <LeashLoader class="h-5 w-5" />
+                        Opening shell…
+                      </>
                     ) : (
                       <>
                         <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Open shell here

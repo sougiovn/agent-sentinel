@@ -3,6 +3,7 @@ import { setVisibleChatSession, visibleChatSession } from "../../app/chat-focus"
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
+import { LeashLoader } from "../../components/LeashLoader";
 import { Badge, UiButton } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
 import { useDaemon, useSessionDetail } from "../../daemon/context";
@@ -517,8 +518,8 @@ function LoadedSessionChat(props: {
                 </Show>
 
                 <Show when={session().status === "running" && props.detail.elicitations().length === 0}>
-                  <div class="flex items-center gap-2 px-1 text-xs text-status-running">
-                    <span class="h-2 w-2 animate-ping rounded-full bg-status-running" />
+                  <div data-chat-working="" class="flex items-center gap-1.5 px-1 text-xs text-status-running">
+                    <LeashLoader class="h-6 w-6" />
                     <span>Working…</span>
                   </div>
                 </Show>
@@ -662,7 +663,10 @@ function LoadedSessionChat(props: {
                   </div>
                   <UiButton size="lg" disabled={creatingTerm()} onClick={() => void openShell()}>
                     {creatingTerm() ? (
-                      "Opening shell…"
+                      <>
+                        <LeashLoader class="h-5 w-5" />
+                        Opening shell…
+                      </>
                     ) : (
                       <>
                         <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Open shell here

@@ -1,4 +1,5 @@
 import { AgentIcon } from "../../components/AgentIcon";
+import { LeashLoader } from "../../components/LeashLoader";
 import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -261,7 +262,14 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
               Cancel
             </UiButton>
             <UiButton size="lg" class="flex-1 lg:flex-none" disabled={busy()} onClick={() => void save()}>
-              {busy() ? "Saving…" : "Save bot"}
+              {busy() ? (
+                <>
+                  <LeashLoader class="h-5 w-5" />
+                  Saving…
+                </>
+              ) : (
+                "Save bot"
+              )}
             </UiButton>
           </div>
         </Show>

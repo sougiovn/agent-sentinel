@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -86,7 +87,10 @@ export function RepoList(props: { selection: RouteSelection }) {
         actions={
           <UiButton variant="secondary" size="sm" disabled={rescanning()} onClick={rescan}>
             {rescanning() ? (
-              "Scanning…"
+              <>
+                <LeashLoader class="h-4 w-4" />
+                Scanning…
+              </>
             ) : (
               <>
                 <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Rescan

@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -136,7 +137,14 @@ export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: b
       tall
       footer={
         <UiButton size="lg" class="w-full lg:w-auto" disabled={submitting()} onClick={() => void submit()}>
-          {submitting() ? "Creating…" : "Create room"}
+          {submitting() ? (
+            <>
+              <LeashLoader class="h-5 w-5" />
+              Creating…
+            </>
+          ) : (
+            "Create room"
+          )}
         </UiButton>
       }
     >

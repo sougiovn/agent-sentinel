@@ -2,6 +2,7 @@ import { For, Show, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useToasts } from "../../app/toasts";
 import { AgentIcon } from "../../components/AgentIcon";
+import { LeashLoader } from "../../components/LeashLoader";
 import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentDiagnostic, AgentKind, InstallAdapterResult, MultiplexerInfo } from "../../daemon/generated/protocol";
@@ -115,7 +116,10 @@ export function AgentSettingsBlock(props: {
               )}
             </Show>
             <Show when={!props.diag && props.loading}>
-              <span class="text-[11px] text-muted-foreground">Checking…</span>
+              <span class="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <LeashLoader class="h-3.5 w-3.5" />
+                Checking…
+              </span>
             </Show>
           </div>
           <Show
@@ -184,7 +188,14 @@ export function AgentSettingsBlock(props: {
               <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/40 px-3 py-2">
                 <span class="text-[11px] text-muted-foreground">The adapter can be installed with npm/bun.</span>
                 <UiButton size="sm" disabled={installing()} onClick={() => void installAdapter()}>
-                  {installing() ? "Installing…" : "Install adapter"}
+                  {installing() ? (
+                    <>
+                      <LeashLoader class="h-4 w-4" />
+                      Installing…
+                    </>
+                  ) : (
+                    "Install adapter"
+                  )}
                 </UiButton>
               </div>
             </Show>
@@ -292,7 +303,14 @@ function AgentCard(props: { diag: AgentDiagnostic; onInstalled: () => Promise<vo
         <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/40 px-3 py-2">
           <span class="text-[11px] text-muted-foreground">The adapter can be installed with npm/bun.</span>
           <UiButton size="sm" disabled={installing()} onClick={() => void installAdapter()}>
-            {installing() ? "Installing…" : "Install adapter"}
+            {installing() ? (
+              <>
+                <LeashLoader class="h-4 w-4" />
+                Installing…
+              </>
+            ) : (
+              "Install adapter"
+            )}
           </UiButton>
         </div>
       </Show>
@@ -353,7 +371,14 @@ function MuxCard(props: { mux: MultiplexerInfo }) {
         </div>
         <Show when={embeddable()}>
           <UiButton size="sm" variant="outline" disabled={attaching() === ""} onClick={() => void attach()}>
-            {attaching() === "" ? "Attaching…" : "Attach"}
+            {attaching() === "" ? (
+              <>
+                <LeashLoader class="h-4 w-4" />
+                Attaching…
+              </>
+            ) : (
+              "Attach"
+            )}
           </UiButton>
         </Show>
       </div>
@@ -380,7 +405,14 @@ function MuxCard(props: { mux: MultiplexerInfo }) {
                 </div>
                 <Show when={props.mux.supports_embed_attach}>
                   <UiButton size="sm" disabled={attaching() === sess().id} onClick={() => void attach(sess().id)}>
-                    {attaching() === sess().id ? "Attaching…" : "Attach"}
+                    {attaching() === sess().id ? (
+                      <>
+                        <LeashLoader class="h-4 w-4" />
+                        Attaching…
+                      </>
+                    ) : (
+                      "Attach"
+                    )}
                   </UiButton>
                 </Show>
               </div>
@@ -405,12 +437,24 @@ export function AgentDiagnosticsSection() {
           <p class="mt-0.5 text-xs text-muted-foreground">CLI binaries, versions and ACP adapter readiness.</p>
         </div>
         <UiButton variant="outline" size="sm" disabled={loading()} onClick={() => void refresh()}>
-          {loading() ? "Refreshing…" : "Refresh"}
+          {loading() ? (
+            <>
+              <LeashLoader class="h-4 w-4" />
+              Refreshing…
+            </>
+          ) : (
+            "Refresh"
+          )}
         </UiButton>
       </div>
       <Show
         when={!loading() || diagnostics().length > 0}
-        fallback={<div class="rounded-lg border border-border bg-muted/20 p-4 text-xs text-muted-foreground">Probing agent CLIs and ACP adapters…</div>}
+        fallback={
+          <div role="status" class="flex items-center gap-2 rounded-lg border border-border bg-muted/20 p-4 text-xs text-muted-foreground">
+            <LeashLoader class="h-7 w-7" />
+            <span>Probing agent CLIs and ACP adapters…</span>
+          </div>
+        }
       >
         <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
           <For each={diagnostics()} keyed={(d) => d.agent}>
@@ -457,12 +501,24 @@ export function MuxPowerupsSection() {
           <p class="mt-0.5 text-xs text-muted-foreground">Rex, Herdr, hc and tmux sessions, attached as embedded terminals.</p>
         </div>
         <UiButton variant="outline" size="sm" disabled={loading()} onClick={() => void refresh()}>
-          {loading() ? "Refreshing…" : "Refresh"}
+          {loading() ? (
+            <>
+              <LeashLoader class="h-4 w-4" />
+              Refreshing…
+            </>
+          ) : (
+            "Refresh"
+          )}
         </UiButton>
       </div>
       <Show
         when={!loading() || muxes().length > 0}
-        fallback={<div class="rounded-lg border border-border bg-muted/20 p-4 text-xs text-muted-foreground">Scanning multiplexers…</div>}
+        fallback={
+          <div role="status" class="flex items-center gap-2 rounded-lg border border-border bg-muted/20 p-4 text-xs text-muted-foreground">
+            <LeashLoader class="h-7 w-7" />
+            <span>Scanning multiplexers…</span>
+          </div>
+        }
       >
         <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
           <For each={muxes()} keyed={(m) => m.name}>

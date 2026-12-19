@@ -2,6 +2,7 @@ import { Show, createSignal } from "solid-js";
 import { useShellChrome } from "../components/chrome";
 import { RailTooltip } from "../components/RailTooltip";
 import { useDaemon } from "../daemon/context";
+import { LeashLoader } from "../components/LeashLoader";
 import { PhosphorIcon } from "../components/PhosphorIcon";
 import { UiButton } from "../components/primitives";
 
@@ -18,6 +19,7 @@ function useConnectionTone() {
       return {
         pill: "border-status-running/30 bg-status-running/15 text-status-running",
         dot: "bg-status-running",
+        loading: false,
         text: `pid ${pid()}`,
         tooltip: `Connected · pid ${pid()}`,
       };
@@ -26,13 +28,15 @@ function useConnectionTone() {
       return {
         pill: "border-status-error/30 bg-status-error/15 text-status-error",
         dot: "bg-status-error",
+        loading: false,
         text: isDown() ? "daemon down" : "offline",
         tooltip: isDown() ? "Daemon down" : "Offline · reconnecting",
       };
     }
     return {
       pill: "border-border bg-secondary text-muted-foreground",
-      dot: "animate-pulse bg-status-idle",
+      dot: "bg-status-idle",
+      loading: true,
       text: "connecting",
       tooltip: "Connecting to the daemon",
     };
@@ -57,7 +61,12 @@ export function ConnectionBadge(props: { compact?: boolean; class?: string }) {
           props.class ?? "",
         ].join(" ")}
       >
-        <span class={["h-1.5 w-1.5 shrink-0 rounded-full", tone().dot].join(" ")} />
+        <Show
+          when={tone().loading}
+          fallback={<span class={["h-1.5 w-1.5 shrink-0 rounded-full", tone().dot].join(" ")} />}
+        >
+          <LeashLoader class="h-3.5 w-3.5" />
+        </Show>
         <span
           aria-hidden={props.compact ? "true" : undefined}
           class={[
@@ -123,7 +132,14 @@ export function StartDaemonButton(props: { size?: "sm" | "lg"; class?: string })
         disabled={starting()}
         onClick={() => void start()}
       >
-        {starting() ? "Starting…" : "Start daemon"}
+        {starting() ? (
+          <>
+            <LeashLoader class="h-4 w-4" />
+            Starting…
+          </>
+        ) : (
+          "Start daemon"
+        )}
       </UiButton>
     </Show>
   );
@@ -141,7 +157,7 @@ export function OfflineBanner() {
         data-state={down() ? "daemon_down" : "reconnecting"}
         class="pointer-events-auto mx-auto flex items-center gap-2 rounded-full border border-status-error/45 bg-popover/95 py-1 pr-1 pl-3 text-[11px] font-medium text-status-error shadow-lg backdrop-blur-sm"
       >
-        <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-error" />
+        <LeashLoader class="h-4 w-4" />
         <span class="py-1 pr-2">{down() ? "Daemon not running · retrying" : "Reconnecting…"}</span>
         <Show when={down()}>
           <StartDaemonButton class="rounded-full" />
@@ -181,7 +197,12 @@ export function HostSwitcherButton(props: { onClick: () => void; class?: string;
         ].join(" ")}
       >
         <span class="flex w-[38px] shrink-0 items-center justify-center gap-1">
-          <span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? tone().dot : "bg-status-waiting"].join(" ")} />
+          <Show
+            when={isLocal() && tone().loading}
+            fallback={<span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? tone().dot : "bg-status-waiting"].join(" ")} />}
+          >
+            <LeashLoader class="h-3.5 w-3.5" />
+          </Show>
           <PhosphorIcon name="hard-drives" class="h-3.5 w-3.5 opacity-85" />
         </span>
         <span

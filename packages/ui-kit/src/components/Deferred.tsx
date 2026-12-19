@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Loading } from "solid-js";
+import { LeashLoader } from "./LeashLoader";
 
 /**
  * Boundary for a component loaded with `lazy()`: views other than Sessions and Approvals, the
@@ -10,8 +11,13 @@ export function Deferred(props: { children: JSX.Element }) {
   return (
     <Loading
       fallback={
-        <div data-loading="" class="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
-          Loading…
+        <div
+          data-loading=""
+          role="status"
+          class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-xs text-muted-foreground"
+        >
+          <LeashLoader class="h-16 w-16" />
+          <span>Loading…</span>
         </div>
       }
     >

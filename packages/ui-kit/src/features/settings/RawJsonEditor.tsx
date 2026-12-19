@@ -1,6 +1,7 @@
 import hljs from "highlight.js/lib/core";
 import jsonLang from "highlight.js/lib/languages/json";
 import { Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import { LeashLoader } from "../../components/LeashLoader";
 import { UiButton } from "../../components/primitives";
 import type { LeashConfig } from "../../daemon/generated/protocol";
 import { validateConfig } from "./fields";
@@ -188,7 +189,14 @@ export function RawJsonEditor(props: {
             disabled={props.saving || !dirty()}
             onClick={() => void commit(text())}
           >
-            {props.saving ? "Saving…" : "Apply"}
+            {props.saving ? (
+              <>
+                <LeashLoader class="h-4 w-4" />
+                Saving…
+              </>
+            ) : (
+              "Apply"
+            )}
           </UiButton>
         </div>
       </div>

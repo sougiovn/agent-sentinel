@@ -4,6 +4,7 @@ import { useDaemon } from "../daemon/context";
 import type { DirEntryInfo, DirListing } from "../daemon/generated/protocol";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { folderName } from "../lib/format";
+import { LeashLoader } from "./LeashLoader";
 import { Overlay } from "./Overlay";
 import { ListSkeleton } from "./panes";
 import { PhosphorIcon } from "./PhosphorIcon";
@@ -311,7 +312,14 @@ function DirectoryBrowser(props: {
             />
             <div class="flex shrink-0 gap-1.5">
               <UiButton size="sm" disabled={creating() || !(newName() ?? "").trim()} onClick={() => void create()}>
-                {creating() ? "Creating…" : "Create"}
+                {creating() ? (
+                  <>
+                    <LeashLoader class="h-4 w-4" />
+                    Creating…
+                  </>
+                ) : (
+                  "Create"
+                )}
               </UiButton>
               <UiButton variant="ghost" size="sm" disabled={creating()} onClick={() => setNewName(null)}>
                 Cancel

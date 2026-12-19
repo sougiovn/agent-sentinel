@@ -1,5 +1,6 @@
 import { For, Show, createSignal } from "solid-js";
 import { PromptFileChips } from "../../components/PromptFileChips";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import type { LiveRoomBotStream } from "../../daemon/state";
 import type { RoomMemberSummary, RoomMessage } from "../../daemon/generated/protocol";
@@ -223,10 +224,7 @@ export function LiveStreamBubble(props: { stream: LiveRoomBotStream; member: Roo
     <div class="flex justify-start" data-room-live-stream={props.stream.handle}>
       <div class={`max-w-[90%] space-y-1.5 rounded-2xl rounded-bl-sm border bg-card/90 px-3.5 py-2.5 lg:max-w-[75%] ${style().border}`}>
         <div class="flex items-center gap-1.5 text-[11px]">
-          <span class="relative flex h-2 w-2 shrink-0">
-            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-75" />
-            <span class="relative inline-flex h-2 w-2 rounded-full bg-status-running" />
-          </span>
+          <LeashLoader class="h-5 w-5" />
           <span>{props.member?.avatar ?? "🤖"}</span>
           <span class="font-semibold text-foreground">{props.member?.name ?? props.stream.handle}</span>
           <span class={`font-mono font-semibold ${style().text}`}>@{props.stream.handle}</span>

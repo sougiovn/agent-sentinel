@@ -2,6 +2,7 @@ import { Show, createEffect, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
+import { LeashLoader } from "../../components/LeashLoader";
 import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { SessionSummary } from "../../daemon/generated/protocol";
@@ -68,7 +69,14 @@ export function PromoteRoomOverlay(props: { session: SessionSummary | null; onCl
       tall
       footer={
         <UiButton size="lg" class="w-full lg:w-auto" disabled={submitting()} onClick={() => void submit()}>
-          {submitting() ? "Converting…" : "Convert to room"}
+          {submitting() ? (
+            <>
+              <LeashLoader class="h-5 w-5" />
+              Converting…
+            </>
+          ) : (
+            "Convert to room"
+          )}
         </UiButton>
       }
     >

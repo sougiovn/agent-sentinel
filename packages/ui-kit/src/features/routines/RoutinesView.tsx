@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -110,7 +111,10 @@ export function RoutineList(props: { selection: RouteSelection }) {
         actions={
           <UiButton variant="secondary" size="sm" disabled={refreshing()} onClick={refresh} title="Reload routines from disk">
             {refreshing() ? (
-              "Checking…"
+              <>
+                <LeashLoader class="h-4 w-4" />
+                Checking…
+              </>
             ) : (
               <>
                 <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" /> Check
@@ -309,7 +313,10 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                 <>
                   <UiButton size="sm" disabled={!r().valid || running()} onClick={runNow}>
                     {running() ? (
-                      "Running…"
+                      <>
+                        <LeashLoader class="h-4 w-4" />
+                        Running…
+                      </>
                     ) : (
                       <>
                         <PhosphorIcon name="play" class="h-3.5 w-3.5" /> Run now

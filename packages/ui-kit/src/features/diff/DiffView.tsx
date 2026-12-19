@@ -11,6 +11,7 @@ import type {
   SessionSummary,
 } from "../../daemon/generated/protocol";
 import { CopyButton, ExternalLink } from "../../components/links";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -605,7 +606,12 @@ export function DiffView(props: DiffViewProps) {
       <div role="listbox" tabindex={0} aria-label="Changed files" class="scroll-touch min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1.5 outline-none">
         <Show
           when={!loadingSummary() || (summary()?.files.length ?? 0) > 0}
-          fallback={<div class="px-2 py-6 text-center text-xs text-muted-foreground">Loading changed files…</div>}
+          fallback={
+            <div role="status" class="flex flex-col items-center justify-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground">
+              <LeashLoader class="h-8 w-8" />
+              <span>Loading changed files…</span>
+            </div>
+          }
         >
           <Show
             when={files().length > 0}
@@ -712,7 +718,12 @@ export function DiffView(props: DiffViewProps) {
         </Show>
         <Show
           when={!loadingFile() || detail()}
-          fallback={<div class="p-6 text-center text-xs text-muted-foreground">Loading file diff…</div>}
+          fallback={
+            <div role="status" class="flex flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+              <LeashLoader class="h-10 w-10" />
+              <span>Loading file diff…</span>
+            </div>
+          }
         >
           <Show when={detail()}>
             {(d) => (
@@ -806,11 +817,13 @@ export function DiffView(props: DiffViewProps) {
           />
         </Show>
         <UiButton size="sm" variant="outline" disabled={loadingSummary()} onClick={refresh} title="Reload the diff">
-          {bp.isWide() ? (
-            loadingSummary() ? "Loading…" : "Refresh"
-          ) : (
-            <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
-          )}
+          <Show
+            when={loadingSummary()}
+            fallback={bp.isWide() ? "Refresh" : <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />}
+          >
+            <LeashLoader class="h-4 w-4" />
+            <span class={bp.isWide() ? "" : "sr-only"}>Loading…</span>
+          </Show>
         </UiButton>
         <Show when={props.onClose}>
           <UiButton size="sm" variant="ghost" onClick={() => props.onClose?.()}>
@@ -843,7 +856,16 @@ export function DiffView(props: DiffViewProps) {
           listWidth="w-[264px]"
           empty={
             <div class="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-xs text-muted-foreground">
-              {loadingSummary() ? "Loading git diff…" : (summary()?.files.length ?? 0) === 0 ? emptyMessage() : "Select a file"}
+              {loadingSummary() ? (
+                <>
+                  <LeashLoader class="h-10 w-10" />
+                  <span>Loading git diff…</span>
+                </>
+              ) : (summary()?.files.length ?? 0) === 0 ? (
+                emptyMessage()
+              ) : (
+                "Select a file"
+              )}
             </div>
           }
         />

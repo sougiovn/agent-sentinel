@@ -16,6 +16,7 @@ import type { JSX } from "@solidjs/web";
 import { useBreakpoint } from "../hooks/useBreakpoint";
 import { groupSelectOptions } from "../lib/select-groups";
 import { BottomSheet } from "./BottomSheet";
+import { LeashLoader } from "./LeashLoader";
 import { PhosphorIcon } from "./PhosphorIcon";
 
 export interface FilterSelectOption {
@@ -117,7 +118,9 @@ export function FilterSelect(props: {
           ].join(" ")}
           title={currentLabel()}
         >
-          <Show when={props.icon}>{props.icon}</Show>
+          <Show when={props.busy} fallback={<Show when={props.icon}>{props.icon}</Show>}>
+            <LeashLoader class="h-4 w-4" />
+          </Show>
           <span class="truncate">{currentLabel()}</span>
         </span>
       }

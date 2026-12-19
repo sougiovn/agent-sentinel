@@ -2,6 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { AgentIcon } from "../../components/AgentIcon";
+import { LeashLoader } from "../../components/LeashLoader";
 import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
@@ -167,7 +168,14 @@ export function WatchPrOverlay(props: {
               Cancel
             </UiButton>
             <UiButton disabled={submitting()} onClick={submit}>
-              {submitting() ? "Watching…" : "Watch"}
+              {submitting() ? (
+                <>
+                  <LeashLoader class="h-4 w-4" />
+                  Watching…
+                </>
+              ) : (
+                "Watch"
+              )}
             </UiButton>
           </div>
         </div>
@@ -185,7 +193,14 @@ export function WatchPrOverlay(props: {
               class={INPUT_CLS}
             />
             <UiButton size="sm" variant="outline" disabled={loadingMyPrs()} onClick={loadMyPrs}>
-              {loadingMyPrs() ? "Loading…" : "Reload"}
+              {loadingMyPrs() ? (
+                <>
+                  <LeashLoader class="h-4 w-4" />
+                  Loading…
+                </>
+              ) : (
+                "Reload"
+              )}
             </UiButton>
           </div>
           <Show when={myPrsError()}>
@@ -196,7 +211,15 @@ export function WatchPrOverlay(props: {
             )}
           </Show>
           <div class="max-h-56 divide-y divide-border/60 overflow-y-auto rounded-md border border-border bg-background/60">
-            <Show when={!loadingMyPrs()} fallback={<div class="p-3 text-muted-foreground">Fetching your open PRs…</div>}>
+            <Show
+              when={!loadingMyPrs()}
+              fallback={
+                <div role="status" class="flex items-center justify-center gap-2 p-3 text-muted-foreground">
+                  <LeashLoader class="h-6 w-6" />
+                  <span>Fetching your open PRs…</span>
+                </div>
+              }
+            >
               <For each={visibleMyPrs()} keyed={(p) => p.id} fallback={<div class="p-3 text-muted-foreground">No open PRs match.</div>}>
                 {(item) => (
                   <label

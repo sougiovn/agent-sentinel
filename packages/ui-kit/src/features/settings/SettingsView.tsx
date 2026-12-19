@@ -1,5 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, createStore, onCleanup, onSettled, snapshot, untrack } from "solid-js";
 import { AgentIcon } from "../../components/AgentIcon";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -51,14 +52,33 @@ function AgentsTabContent(props: {
         <p class="text-xs text-muted-foreground">
           <Show
             when={diagnostics().length > 0}
-            fallback={loading() ? "Probing local agent CLIs and ACP adapters…" : "CLI commands, ACP adapters and session defaults."}
+            fallback={
+              loading() ? (
+                <span class="inline-flex items-center gap-2">
+                  <LeashLoader class="h-5 w-5" />
+                  Probing local agent CLIs and ACP adapters…
+                </span>
+              ) : (
+                "CLI commands, ACP adapters and session defaults."
+              )
+            }
           >
             {readyCount()} of {diagnostics().length} agents installed locally. Uninstalled agents are collapsed below.
           </Show>
         </p>
         <UiButton variant="outline" size="sm" disabled={loading()} onClick={() => void refresh()}>
-          <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
-          {loading() ? "Checking…" : "Refresh status"}
+          <Show
+            when={loading()}
+            fallback={
+              <>
+                <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
+                Refresh status
+              </>
+            }
+          >
+            <LeashLoader class="h-4 w-4" />
+            Checking…
+          </Show>
         </UiButton>
       </div>
 
@@ -343,7 +363,7 @@ export function SettingsView(props: {
     if (s === "saving") {
       return (
         <span data-settings-status="saving" class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-status-waiting" />
+          <LeashLoader class="h-4 w-4" />
           Saving…
         </span>
       );
@@ -404,7 +424,17 @@ export function SettingsView(props: {
 
   const configFallback = () => (
     <div class="p-3 text-xs text-muted-foreground">
-      <Show when={loadError()} fallback={loading() ? "Loading the daemon's configuration…" : null}>
+      <Show
+        when={loadError()}
+        fallback={
+          loading() ? (
+            <div role="status" class="flex items-center gap-2">
+              <LeashLoader class="h-8 w-8" />
+              <span>Loading the daemon's configuration…</span>
+            </div>
+          ) : null
+        }
+      >
         {(err) => (
           <div class="space-y-2">
             <div class="text-status-error">Could not load the configuration: {err()}</div>
@@ -602,8 +632,18 @@ export function SettingsView(props: {
       disabled={reloading() || saveState() === "saving"}
       onClick={() => void reload()}
     >
-      <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
-      {reloading() ? "Reloading…" : "Reload"}
+      <Show
+        when={reloading()}
+        fallback={
+          <>
+            <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
+            Reload
+          </>
+        }
+      >
+        <LeashLoader class="h-4 w-4" />
+        Reloading…
+      </Show>
     </UiButton>
   );
 

@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { LeashLoader } from "../../components/LeashLoader";
 import type { AgentCommandInfo } from "../../daemon/generated/protocol";
 
 const CLOSE_FALLBACK_MS = 300;
@@ -189,7 +190,12 @@ export function SlashCommandMenu(props: {
               fallback={
                 <div class="px-3 py-3 text-center text-xs text-muted-foreground">
                   {displayed().loading
-                    ? "Loading commands…"
+                    ? (
+                      <span class="inline-flex items-center justify-center gap-2">
+                        <LeashLoader class="h-5 w-5" />
+                        Loading commands…
+                      </span>
+                    )
                     : displayed().failed
                       ? "Couldn't load the agent's commands."
                       : displayed().query

@@ -1,5 +1,6 @@
 import { AgentIcon } from "../../components/AgentIcon";
 import { DirectoryPicker } from "../../components/DirectoryPicker";
+import { LeashLoader } from "../../components/LeashLoader";
 import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
@@ -496,13 +497,11 @@ export function NewSessionOverlay() {
   }
 
   const submitLabel = () =>
-    submitting()
-      ? "Starting…"
-      : mode() === "room"
-        ? "Create bot room"
-        : mode() === "pty_tui"
-          ? "Launch PTY terminal"
-          : "Start ACP session";
+    mode() === "room"
+      ? "Create bot room"
+      : mode() === "pty_tui"
+        ? "Launch PTY terminal"
+        : "Start ACP session";
 
   return (
     <Overlay
@@ -516,7 +515,14 @@ export function NewSessionOverlay() {
       tall
       footer={
         <UiButton size="lg" class="w-full lg:w-auto" disabled={!canSubmit()} onClick={() => void submit()}>
-          {submitLabel()}
+          {submitting() ? (
+            <>
+              <LeashLoader class="h-5 w-5" />
+              Starting…
+            </>
+          ) : (
+            submitLabel()
+          )}
         </UiButton>
       }
     >
@@ -842,7 +848,14 @@ export function NewSessionOverlay() {
               />
               <div class="flex shrink-0 gap-1.5">
                 <UiButton size="sm" disabled={presetBusy() || !presetName()?.trim()} onClick={() => void savePreset()}>
-                  {presetBusy() ? "Saving…" : "Save preset"}
+                  {presetBusy() ? (
+                    <>
+                      <LeashLoader class="h-4 w-4" />
+                      Saving…
+                    </>
+                  ) : (
+                    "Save preset"
+                  )}
                 </UiButton>
                 <UiButton variant="ghost" size="sm" onClick={() => setPresetName(null)}>
                   Cancel

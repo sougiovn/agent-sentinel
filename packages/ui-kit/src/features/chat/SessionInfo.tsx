@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -299,7 +300,16 @@ export function SessionMetadataContent(props: {
                 data-toggle-model-picker="true"
                 class="shrink-0 cursor-pointer touch-manipulation rounded-lg border border-border bg-secondary px-2.5 py-1.5 text-xs font-semibold text-foreground transition-colors hover:bg-accent active:bg-accent disabled:opacity-45"
               >
-                {configBusyId() === model.model()?.id ? "Switching…" : pickerOpen() ? "Done" : "Change"}
+                {configBusyId() === model.model()?.id ? (
+                  <span class="inline-flex items-center gap-1.5">
+                    <LeashLoader class="h-4 w-4" />
+                    Switching…
+                  </span>
+                ) : pickerOpen() ? (
+                  "Done"
+                ) : (
+                  "Change"
+                )}
               </button>
             </Show>
           </div>
@@ -367,7 +377,10 @@ export function SessionMetadataContent(props: {
                 <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                   <span class="font-medium">{opt().name || "Thinking level"}</span>
                   <Show when={configBusyId() === opt().id}>
-                    <span class="font-mono text-[10px] text-action">Updating…</span>
+                    <span class="inline-flex items-center gap-1.5 font-mono text-[10px] text-action">
+                      <LeashLoader class="h-3.5 w-3.5" />
+                      Updating…
+                    </span>
                   </Show>
                 </div>
                 <div class="flex flex-wrap gap-1.5">

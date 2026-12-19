@@ -6,6 +6,7 @@ import { CopyIconButton } from "../../components/links";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
 import { LeashIcon } from "../../components/LeashIcon";
+import { LeashLoader } from "../../components/LeashLoader";
 import type { PromptImage, TimelineItem } from "../../daemon/generated/protocol";
 import { formatTimeShort, sessionStatusVariant, stringifyCompact } from "../../lib/format";
 import { elicitationAnswers, elicitationHeadline } from "../../lib/elicitations";
@@ -279,10 +280,7 @@ function ActivityGroupPill(props: {
             </span>
           }
         >
-          <span class="relative flex h-2.5 w-2.5 shrink-0">
-            <span class="absolute inline-flex h-full w-full animate-ping rounded-full bg-status-running opacity-75" />
-            <span class="relative inline-flex h-2.5 w-2.5 rounded-full bg-status-running" />
-          </span>
+          <LeashLoader class="h-4 w-4" />
         </Show>
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-1.5">

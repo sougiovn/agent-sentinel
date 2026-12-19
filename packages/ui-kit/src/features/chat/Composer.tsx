@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { PromptFileChip } from "../../components/PromptFileChips";
 import { useDaemon } from "../../daemon/context";
@@ -387,7 +388,10 @@ export function Composer(props: {
                   aria-label="Attach image or text file"
                   title="Attach image or text file"
                 >
-                  <Show when={!attachments.attaching()} fallback={<span class="font-mono text-xs">…</span>}>
+                  <Show
+                    when={!attachments.attaching()}
+                    fallback={<LeashLoader class="h-5 w-5 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />}
+                  >
                     <PhosphorIcon name="plus" class="h-6 w-6 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
                   </Show>
                 </button>
@@ -457,7 +461,10 @@ export function Composer(props: {
                       aria-label={turnActive() ? "Queue prompt" : "Send prompt"}
                       title={turnActive() ? "Queue prompt" : "Send prompt"}
                     >
-                      <Show when={!sending()} fallback={<span class="font-mono text-xs">…</span>}>
+                      <Show
+                        when={!sending()}
+                        fallback={<LeashLoader class="h-5 w-5 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />}
+                      >
                         <PhosphorIcon name="arrow-up" class="h-5 w-5 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />
                       </Show>
                     </button>
@@ -474,7 +481,10 @@ export function Composer(props: {
                     aria-label="Stop current turn"
                     title="Stop current turn"
                   >
-                    <Show when={!cancelling()} fallback={<span class="font-mono text-xs">…</span>}>
+                    <Show
+                      when={!cancelling()}
+                      fallback={<LeashLoader class="h-5 w-5 lg:h-4 lg:w-4 pointer-coarse:h-5 pointer-coarse:w-5" />}
+                    >
                       <span class="block h-3.5 w-3.5 rounded-[3px] bg-current lg:h-2.5 lg:w-2.5 pointer-coarse:h-3.5 pointer-coarse:w-3.5" aria-hidden="true" />
                     </Show>
                   </button>

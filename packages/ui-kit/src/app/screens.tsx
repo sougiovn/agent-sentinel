@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { useDaemon } from "../daemon/context";
 import { usePlatform } from "../platform";
 import { LeashIcon } from "../components/LeashIcon";
+import { LeashLoader } from "../components/LeashLoader";
 import { INPUT_CLS, UiButton } from "../components/primitives";
 import { StartDaemonButton } from "./indicators";
 
@@ -47,8 +48,13 @@ export function DaemonGate(props: { children?: JSX.Element }) {
         </div>
       </Match>
       <Match when={daemon.readiness() === "pending"}>
-        <div data-screen="daemon-connecting" class="flex h-full items-center justify-center bg-background text-xs text-muted-foreground">
-          Connecting to the daemon…
+        <div
+          data-screen="daemon-connecting"
+          role="status"
+          class="flex h-full flex-col items-center justify-center gap-3 bg-background text-xs text-muted-foreground"
+        >
+          <LeashLoader class="h-16 w-16" />
+          <span>Connecting to the daemon…</span>
         </div>
       </Match>
     </Switch>
@@ -105,7 +111,10 @@ export function AuthScreen() {
             />
             <Show when={error()}>{(msg) => <p class="text-xs text-status-error">{msg()}</p>}</Show>
             <UiButton type="submit" size="lg" class="w-full" disabled={submitting() || draft().trim().length === 0}>
-              {submitting() ? "Connecting…" : "Connect"}
+              <Show when={submitting()} fallback="Connect">
+                <LeashLoader class="h-5 w-5" />
+                Connecting…
+              </Show>
             </UiButton>
           </CenteredCard>
         </form>

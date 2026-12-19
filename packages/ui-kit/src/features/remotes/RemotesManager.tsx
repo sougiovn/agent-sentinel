@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { ShellView } from "../../app/LeashApp";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { ConnectionBadge, HostSwitcherButton } from "../../app/indicators";
 import { Overlay } from "../../components/Overlay";
@@ -226,7 +227,16 @@ export function RemoteHostForm(props: {
           Cancel
         </UiButton>
         <UiButton type="submit" size="md" disabled={submitting()}>
-          {submitting() ? "Saving…" : editing() ? "Save changes" : "Add host"}
+          {submitting() ? (
+            <>
+              <LeashLoader class="h-4 w-4" />
+              Saving…
+            </>
+          ) : editing() ? (
+            "Save changes"
+          ) : (
+            "Add host"
+          )}
         </UiButton>
       </div>
     </form>
@@ -287,7 +297,14 @@ function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdi
       <div class="flex flex-wrap items-center gap-1.5">
         <Show when={!active()}>
           <UiButton size="sm" disabled={busy()} onClick={() => void props.hosts.use(props.remote)}>
-            {busy() ? "Connecting…" : "Use host"}
+            {busy() ? (
+              <>
+                <LeashLoader class="h-4 w-4" />
+                Connecting…
+              </>
+            ) : (
+              "Use host"
+            )}
           </UiButton>
         </Show>
         <Show
@@ -401,7 +418,14 @@ export function RemotesPanel(props: { hosts?: RemoteHosts; onSwitched?: () => vo
                 </span>
                 <div class="flex items-center gap-1.5">
                   <UiButton size="sm" variant="ghost" disabled={hosts.loading()} onClick={() => void hosts.refresh()}>
-                    {hosts.loading() ? "Refreshing…" : "Refresh"}
+                    {hosts.loading() ? (
+                      <>
+                        <LeashLoader class="h-4 w-4" />
+                        Refreshing…
+                      </>
+                    ) : (
+                      "Refresh"
+                    )}
                   </UiButton>
                   <UiButton size="sm" variant="outline" onClick={() => setForm({ editing: null })}>
                     + Add host

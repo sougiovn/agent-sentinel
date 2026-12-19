@@ -1,6 +1,7 @@
 import { Show, createSignal, onCleanup } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { CopyButton, ExternalLink } from "../../components/links";
+import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -169,7 +170,10 @@ export function CommentCard(props: { prId: string; comment: HumanCommentRow; onU
           </Show>
           <UiButton size="sm" disabled={saving()} onClick={saveDraft}>
             {saving() ? (
-              "Saving…"
+              <>
+                <LeashLoader class="h-4 w-4" />
+                Saving…
+              </>
             ) : saved() ? (
               <>
                 <PhosphorIcon name="check" class="h-3.5 w-3.5" /> Saved

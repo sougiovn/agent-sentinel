@@ -2,6 +2,7 @@ import { Show, createEffect, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
+import { LeashLoader } from "../../components/LeashLoader";
 import { UiButton } from "../../components/primitives";
 import { isNotFound } from "../../daemon/client";
 import { useDaemon } from "../../daemon/context";
@@ -125,7 +126,14 @@ export function DeleteSessionOverlay(props: { session: SessionSummary | null; on
                 Cancel
               </UiButton>
               <UiButton variant="destructive" size="lg" class="flex-1" disabled={deleting()} onClick={() => void confirm()}>
-                {deleting() ? "Deleting…" : "Delete session"}
+                {deleting() ? (
+                  <>
+                    <LeashLoader class="h-5 w-5" />
+                    Deleting…
+                  </>
+                ) : (
+                  "Delete session"
+                )}
               </UiButton>
             </div>
           </div>
@@ -180,7 +188,14 @@ export function DeleteRoomOverlay(props: { room: RoomSummary | null; onClose: ()
                 Cancel
               </UiButton>
               <UiButton variant="destructive" size="lg" class="flex-1" disabled={deleting()} onClick={() => void confirm()}>
-                {deleting() ? "Deleting…" : "Delete room"}
+                {deleting() ? (
+                  <>
+                    <LeashLoader class="h-5 w-5" />
+                    Deleting…
+                  </>
+                ) : (
+                  "Delete room"
+                )}
               </UiButton>
             </div>
           </div>

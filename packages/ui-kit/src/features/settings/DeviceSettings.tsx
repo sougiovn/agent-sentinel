@@ -1,6 +1,7 @@
 import { Show, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useToasts } from "../../app/toasts";
+import { LeashLoader } from "../../components/LeashLoader";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { PushVapidInfo } from "../../daemon/generated/protocol";
@@ -141,7 +142,14 @@ export function PushSettings() {
                       })
                     }
                   >
-                    {busy() ? "Subscribing…" : "Enable push notifications"}
+                    {busy() ? (
+                      <>
+                        <LeashLoader class="h-5 w-5" />
+                        Subscribing…
+                      </>
+                    ) : (
+                      "Enable push notifications"
+                    )}
                   </UiButton>
                 }
               >
