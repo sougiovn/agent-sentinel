@@ -1,5 +1,6 @@
 import type { Platform } from "@leash/ui-kit/platform";
 import { webPush } from "./lib/push";
+import { applyPwaThemeAssets, persistThemeForServiceWorker } from "./lib/pwa-theme";
 
 function normalizeBase(raw: string | undefined): string {
   const trimmed = (raw ?? "/").trim();
@@ -51,6 +52,10 @@ export const platform: Platform = {
     } catch {
       // storage can be unavailable in restricted contexts
     }
+  },
+  setTheme(resolved) {
+    applyPwaThemeAssets(resolved, { base: APP_BASE });
+    void persistThemeForServiceWorker(resolved);
   },
   async openExternal(url) {
     window.open(url, "_blank", "noopener");

@@ -1,6 +1,7 @@
 import { defineConfig, type Plugin } from "vite";
 import solid from "@solidjs/vite-plugin";
 import tailwindcss from "@tailwindcss/vite";
+import { MANIFEST_FILES, buildManifestJson, type ManifestTheme } from "./src/lib/manifest.ts";
 
 function normalizeBasePath(raw?: string): string {
   const trimmed = (raw ?? "/").trim();
@@ -11,58 +12,33 @@ function normalizeBasePath(raw?: string): string {
 
 const basePath = normalizeBasePath(process.env.VITE_BASE_PATH);
 const daemonTarget = process.env.LEASH_DAEMON_URL ?? "http://127.0.0.1:47821";
-
-function buildManifestJson(base: string): string {
-  const manifest = {
-    id: base,
-    name: "Leash",
-    short_name: "Leash",
-    description: "Mobile-first control plane for coding agents, approvals, diffs, and terminals.",
-    start_url: base,
-    scope: base,
-    display: "standalone",
-    orientation: "any",
-    background_color: "#FBF8F3",
-    theme_color: "#FBF8F3",
-    icons: [
-      {
-        src: `${base}icons/icon-192.png`,
-        sizes: "192x192",
-        type: "image/png",
-        purpose: "any maskable",
-      },
-      {
-        src: `${base}icons/icon-512.png`,
-        sizes: "512x512",
-        type: "image/png",
-        purpose: "any maskable",
-      },
-    ],
-  };
-  return JSON.stringify(manifest, null, 2);
-}
+const manifestThemes = Object.keys(MANIFEST_FILES) as ManifestTheme[];
 
 function pwaManifestPlugin(base: string): Plugin {
-  const manifestPath = `${base}manifest.webmanifest`;
   return {
     name: "leash-pwa-manifest",
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const reqPath = (req.url ?? "").split("?")[0];
-        if (reqPath === manifestPath || reqPath === "/manifest.webmanifest") {
-          res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
-          res.end(buildManifestJson(base));
-          return;
+        for (const theme of manifestThemes) {
+          const file = MANIFEST_FILES[theme];
+          if (reqPath === `${base}${file}` || reqPath === `/${file}`) {
+            res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+            res.end(buildManifestJson(base, theme));
+            return;
+          }
         }
         next();
       });
     },
     generateBundle() {
-      this.emitFile({
-        type: "asset",
-        fileName: "manifest.webmanifest",
-        source: buildManifestJson(base),
-      });
+      for (const theme of manifestThemes) {
+        this.emitFile({
+          type: "asset",
+          fileName: MANIFEST_FILES[theme],
+          source: buildManifestJson(base, theme),
+        });
+      }
     },
   };
 }

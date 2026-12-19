@@ -1,6 +1,11 @@
 // Leash Scoped PWA Service Worker
 // Registered with { scope: APP_BASE } so it works at `/` or any subpath.
 
+// Keep these in sync with apps/pwa-ui/src/lib/pwa-theme.ts.
+const THEME_DB_NAME = "leash-pwa";
+const THEME_STORE_NAME = "theme";
+const THEME_RECORD_KEY = "resolved";
+
 self.addEventListener("install", () => {
   self.skipWaiting();
 });
@@ -8,6 +13,48 @@ self.addEventListener("install", () => {
 self.addEventListener("activate", (event) => {
   event.waitUntil(self.clients.claim());
 });
+
+function readTheme() {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === "undefined") {
+        resolve("sable");
+        return;
+      }
+      const open = indexedDB.open(THEME_DB_NAME, 1);
+      open.onupgradeneeded = () => {
+        const db = open.result;
+        if (!db.objectStoreNames.contains(THEME_STORE_NAME)) db.createObjectStore(THEME_STORE_NAME);
+      };
+      open.onerror = () => resolve("sable");
+      open.onblocked = () => resolve("sable");
+      open.onsuccess = () => {
+        const db = open.result;
+        const finish = (theme) => {
+          try {
+            db.close();
+          } catch {
+            // closing a connection can fail if it was already closed
+          }
+          resolve(theme);
+        };
+        try {
+          const req = db.transaction(THEME_STORE_NAME, "readonly").objectStore(THEME_STORE_NAME).get(THEME_RECORD_KEY);
+          req.onsuccess = () => finish(req.result === "black-and-tan" ? "black-and-tan" : "sable");
+          req.onerror = () => finish("sable");
+        } catch {
+          finish("sable");
+        }
+      };
+    } catch {
+      resolve("sable");
+    }
+  });
+}
+
+function notificationIcon(theme) {
+  return `./icons/${theme === "black-and-tan" ? "black-and-tan" : "sable"}/icon-192x192.png`;
+}
 
 self.addEventListener("push", (event) => {
   let payload = {};
@@ -40,12 +87,15 @@ self.addEventListener("push", (event) => {
 
   // iOS 16.4+ Safari Web Push requires ALWAYS calling showNotification inside push waitUntil.
   event.waitUntil(
-    self.registration.showNotification(title, {
-      body,
-      tag,
-      icon: "./icons/icon-192.png",
-      badge: "./icons/icon-192.png",
-      data: { url, session_id },
+    readTheme().then((theme) => {
+      const icon = notificationIcon(theme);
+      return self.registration.showNotification(title, {
+        body,
+        tag,
+        icon,
+        badge: icon,
+        data: { url, session_id },
+      });
     }),
   );
 });
