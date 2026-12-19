@@ -163,6 +163,7 @@ Layout follows the window width, not the app: at 1024 px and wider the shell is 
 | `basePath` | `""` | the build's base path (`VITE_BASE_PATH`) |
 | `setToken()` | absent (the shell supplies the token) | stores or clears the token |
 | `onNavigate()` | `leash://` links from the deep-link plugin (`getCurrent` at start, `onOpenUrl` after), mapped to `#/…` by `appLinkToHash` | messages from `sw.js` when a push notification is tapped |
+| `setTheme()` | `invoke("set_app_theme")` updates the native theme, Dock icon and `.app` bundle icon for the active theme | swaps the `<link rel="manifest">` and apple-touch icons to the resolved theme's files and persists the resolved theme in IndexedDB for `sw.js` notification icons (`src/lib/pwa-theme.ts`) |
 | `openExternal`, `copyText` | opener and clipboard-manager plugins | `window.open`, `navigator.clipboard` |
 | `push` | absent | Web Push through the service worker (`apps/pwa-ui/src/lib/push.ts`) |
 
@@ -170,7 +171,7 @@ Layout follows the window width, not the app: at 1024 px and wider the shell is 
 
 ### `apps/desktop-ui` and `apps/pwa-ui`
 
-Each app is `src/main.tsx` (renders `<LeashUi platform={platform} />`), `src/platform.ts` and `src/index.css`. The PWA adds `src/lib/push.ts` (service worker registration and the browser side of Web Push), `public/sw.js` and a manifest built in `vite.config.ts`; `VITE_BASE_PATH` sets its base path so it can be hosted under a sub-path behind a proxy. Features never go into an app.
+Each app is `src/main.tsx` (renders `<LeashUi platform={platform} />`), `src/platform.ts` and `src/index.css`. The PWA adds `src/lib/push.ts` (service worker registration and the browser side of Web Push), `src/lib/manifest.ts` and `src/lib/pwa-theme.ts` (theme-specific manifests, apple-touch/manifest switching and the IndexedDB theme mirror for notifications), `public/sw.js` and the manifests emitted by `vite.config.ts`; `VITE_BASE_PATH` sets its base path so it can be hosted under a sub-path behind a proxy. Features never go into an app.
 
 **State flow in the UI.** `DaemonProvider` builds a store (`createDaemonStore`) over the connection. On start and on every (re)connect it fetches a snapshot (`refreshAll`: status, sessions, approvals, questions, terminals, PRs, tickets, routines, repos, rooms, bots) and reloads the session and room details that are open. Every `/ws` event goes through `reduceDaemonEvent`, a pure function that patches the state in place and returns effects the event can't express: refetch a list (`prs_changed` and friends, plus status), reload a room, or show a notification. Its `switch` is exhaustive over `DaemonEvent`, so a new Rust event fails `bun run typecheck` until the reducer handles it; at runtime an unknown event is ignored. A refresh replaces whole lists, so an event that arrives while one is in flight would be lost; the store keeps those events and re-applies the idempotent ones (session, approval, question, terminal and room upserts and removals) on top of the response. Streaming deltas aren't replayed, since a refresh doesn't replace timelines. Switching host bumps a generation counter so responses from the previous host are dropped.
 

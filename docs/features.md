@@ -594,7 +594,8 @@ Desktop app:
 
 PWA:
 
-- Serve the built bundle from the daemon: `leash-daemon --listen 127.0.0.1:47821 --static-dir apps/pwa-ui/dist` (or `LEASH_STATIC_DIR`). The daemon serves `index.html` for unknown paths, `sw.js` and the manifest without caching.
+- Serve the built bundle from the daemon: `leash-daemon --listen 127.0.0.1:47821 --static-dir apps/pwa-ui/dist` (or `LEASH_STATIC_DIR`). The daemon serves `index.html` for unknown paths, `sw.js` and the manifests without caching.
+- The manifest and app icons follow the device's active theme: **Sable** (`manifest.webmanifest`, `#FBF8F3` and light icons) or **Black-and-Tan** (`manifest-black-and-tan.webmanifest`, `#111114` and dark icons). `index.html` selects the matching manifest and apple-touch icons while the page loads, and `Platform.setTheme` keeps them in sync whenever the resolved theme changes, including **System** following the OS. Both manifests share the same `id`, `start_url` and `scope` so the app identity is unchanged.
 - Because the daemon only binds loopback, a phone reaches it through something that forwards to that port, such as Tailscale Serve or a reverse proxy.
 - Token handling, in order:
   1. If the page URL has `?token=<token>`, the PWA stores it in `localStorage` under `leash_pwa_token` and removes the parameter from the address bar.
@@ -632,8 +633,9 @@ Open the daemon URL in the phone's browser first. Web Push needs HTTPS and a bro
 
 - iPhone or iPad: in Safari, tap Share, then Add to Home Screen, and open Leash from the home screen. iOS only allows Web Push for installed home-screen apps; in a normal Safari tab, Settings › This device shows this hint.
 - Android: use the browser's install or "Add to Home screen" action. The manifest names the app "Leash" (short name "Leash") and opens it standalone.
+- The app icon and push notification icon match the active theme: Sable in light mode and Black-and-Tan in dark mode.
 
-The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) only handles push notifications and notification clicks. It does not cache anything, so the app does not work offline.
+The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) handles push notifications and notification clicks, using the resolved theme persisted by the platform for its notification icon. It does not cache app assets, so the app does not work offline.
 
 ### Layout
 
@@ -835,7 +837,7 @@ Changes autosave: text, number, list, textarea and JSON fields save when they lo
 
 | Tab | Contents |
 | --- | --- |
-| General | Appearance (client-local theme switcher: **System** default, **Light (Sable)**, **Dark (Black-and-Tan)**, syncing in-app icons, loaders, favicons, the macOS Dock icon, and the `.app` bundle's on-disk icon so it persists after quitting); Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
+| General | Appearance (client-local theme switcher: **System** default, **Light (Sable)**, **Dark (Black-and-Tan)**, syncing in-app icons, loaders, favicons, the PWA manifest and app icon, push notification icons, the macOS Dock icon, and the `.app` bundle's on-disk icon so it persists after quitting); Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
 | Sessions & Presets | Default agent for New Session (`defaultAgent`); full CRUD manager for `sessionPresets` (name, agent, model, effort and permission mode) |
 | Agents | One section per agent combining its CLI/ACP status (with **Install adapter**) and config (command, extra args, ACP adapter override, new-session model and effort); uninstalled agents are truncated by default with a **Configure** toggle |
 | Runtime & Mux | Runtime mode and legacy multiplexer; Spawn & concurrency; **Multiplexer power-ups** (Rex, Herdr, hc, tmux) with **Attach** |
@@ -923,7 +925,7 @@ Settings › This device:
 - **Enable push notifications** asks for the notification permission, subscribes the browser with the daemon's VAPID public key, and registers the subscription with the daemon under a label (iOS PWA, Android PWA or Mobile Web). It is unavailable when the browser doesn't support push (on iOS, until the app is on the home screen) or the daemon reports push as disabled.
 - When subscribed, the card shows "enabled" and offers **Send test push** (reports how many deliveries were sent, failed or pruned) and **Unsubscribe** (removes the subscription from the daemon and the browser).
 - The card shows whether daemon push is ready and how many devices are subscribed.
-- A notification shows the daemon's title and body. Tapping it focuses an open Leash window and opens the session or room, or opens the app at the notification's URL.
+- A notification shows the daemon's title and body with the active theme's app icon. Tapping it focuses an open Leash window and opens the session or room, or opens the app at the notification's URL.
 
 Subscriptions always go to the daemon serving the PWA, even while a remote host is active.
 
