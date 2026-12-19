@@ -138,7 +138,7 @@ Obsidian surfaces with warm bone typography, rich tan interactive accents, and c
 | `accentGold` | `#E6B84C` | "Leash" highlights, active agent tether, badges |
 
 ### Semantic Agent Status Colors
-Status colors communicate live agent state at a glance and should always be paired with an accessible label (never color alone). Session status dots use flat colors without pulse animation:
+Status colors communicate live agent state at a glance and should always be paired with an accessible label (never color alone). Session status dots and the chat's tool-call activity dot use flat colors without pulse animation:
 
 - **Running / Starting (`statusActive`):** `#2563EB` (Light) / `#5B9DFF` (Dark) — Active execution.
 - **Waiting / Approval (`statusWaiting`):** `#C58B1B` (Light) / `#E6B84C` (Dark) — Agent awaiting human-in-the-loop sign-off.
