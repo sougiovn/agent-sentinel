@@ -639,20 +639,20 @@ The service worker (`apps/pwa-ui/public/sw.js`, scope `VITE_BASE_PATH` or `/`) o
 
 **Wide** (1024 px and up): a sidebar on the left and a header bar over the active view.
 
-- Sidebar: the connection badge (green with the daemon PID while the event stream is up, red "offline" or "daemon down" while it isn't), one entry per view with a count badge, and the host switcher at the bottom (amber while a remote host is active; see [Remote hosts](#remote-hosts-in-the-apps)).
-- Header, right to left: **+ New Session**, **+ Shell**, **Terminal (N)** (show or hide the terminal drawer, with the number of open terminals), the command palette button (⌕), and an amber **N Approvals** pill while approvals are pending, which opens the Approvals view.
+- Sidebar: starts with a **Search** trigger (opens the command palette, `Cmd/Ctrl+K`) above **Sessions**, followed by one entry per primary view with its count badge (**Terminals** sits last after **Repos**), then **Settings** and the host switcher at the bottom (amber while a remote host is active; see [Remote hosts](#remote-hosts-in-the-apps)).
+- Header: left-aligned breadcrumb for the active view and open item, plus a contextual right-side action slot that views can populate based on what is open (no fixed global buttons).
 - Sidebar: collapsible to a slim icon rail from the bottom toggle button, the command palette (**Collapse/Expand sidebar**), or `Cmd/Ctrl+/`. The expanded/collapsed state is saved in `localStorage` and restored across restarts.
-- List/detail views (Sessions, PRs, Routines, Repos) show the list and the selected item side by side. The list rail is independently collapsible per view via the centered bump/caret handle on its right border, the command palette (**Collapse/Expand list panel**), or `Cmd/Ctrl+Shift+/`, persisted in `localStorage`. Dragging the right border resizes the list rail between `220 px` and `50%` of the available width (stopping at `220 px` without collapsing; double-click resets to the default width), sharing one saved width in `localStorage` across all views. The diff viewer and the session and room chats have a Chat / Diff / Term switch in their header.
+- List/detail views (Sessions, PRs, Routines, Repos, Terminals) show the list and the selected item side by side. The list rail is independently collapsible per view via the centered bump/caret handle on its right border, the command palette (**Collapse/Expand list panel**), or `Cmd/Ctrl+Shift+/`, persisted in `localStorage`. Dragging the right border resizes the list rail between `220 px` and `50%` of the available width (stopping at `220 px` without collapsing; double-click resets to the default width), sharing one saved width in `localStorage` across all views.
 - Toasts appear in the bottom-right corner.
 
-**Narrow** (below 1024 px): no header bar; each view has its own. Bottom tabs: **Sessions**, **Approvals**, **PRs**, **Tickets** and **More**. More opens a sheet with buttons for the command palette and a new session at the top, then the other views: Routines, Repos, Settings and Hosts. A tab shows its view's count badge; More shows the sum of the views under it.
+**Narrow** (below 1024 px): no header bar; each view has its own. Bottom tabs: **Sessions**, **Approvals**, **PRs**, **Routines** and **More**. More opens a sheet with buttons for the command palette and a new session at the top, then the other views: Repos, Terminals, Settings and Hosts. A tab shows its view's count badge; More shows the sum of the views under it.
 
 - A selected item is pushed over its list, with a back button, a swipe from the left and the system back gesture to close it. The bottom tabs hide while it is open. The list stays mounted, so its scroll position is kept.
 - Tapping the active tab again goes back to its list.
 - Chats switch to Diff and Terminal from their Actions drawer; the floating title pill shows the active segment and the round back button returns to chat.
 - Toasts, the offline banner and the protocol banner float at the top.
 
-Until the daemon's first answer arrives (at launch, or after switching hosts), the lists (Sessions, PRs, Tickets, Routines, Repos) and a deep-linked item show placeholder rows instead of their empty state or "no longer tracked".
+Until the daemon's first answer arrives (at launch, or after switching hosts), the lists (Sessions, PRs, Routines, Repos, Terminals) and a deep-linked item show placeholder rows instead of their empty state or "no longer tracked".
 
 Every agent picker (new session, **+ Watch**, bots) shows each agent's logo: Claude Code, Codex, Antigravity and OpenCode. An agent without a logo gets a round badge with its first letter. The logos come from [lobe-icons](https://github.com/lobehub/lobe-icons) (MIT), in `packages/ui-kit/src/assets/agents/`.
 
@@ -665,6 +665,7 @@ Views and their badges:
 | PRs (⇄) | open human comments | Watched PRs, their human comments and drafts, and their history |
 | Routines (⏱) | invalid routines (red) | Markdown and scripted routines, their tracked items, logs and runs |
 | Repos (▦) | none | Repos and worktrees under the repo roots |
+| Terminals (⌨) | open terminals (muted) | Standalone PTY shells, PTY TUI sessions and attached multiplexers |
 | Settings (⚙) | config error (red) | The daemon config, agent diagnostics, multiplexer power-ups, and this device's token, push and info |
 | Hosts (⌂), narrow only | hosts in error (red) | Local daemon and remote hosts; wide screens reach it from the sidebar's host switcher |
 
@@ -674,12 +675,13 @@ The URL hash follows what is on screen, so a link opens the same place, the brow
 
 | Hash | Opens |
 | --- | --- |
-| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `routines`, `repos`, `settings`, `remotes` |
+| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `routines`, `repos`, `terminals`, `settings`, `remotes` |
 | `#/session/{id}` | A session in the Sessions view (`#/sessions/{id}` also works) |
 | `#/room/{id}` | A room in the Sessions view (`#/rooms/{id}` also works) |
 | `#/prs/{id}` | A PR (its id is `host/owner/repo#n`) |
 | `#/routines/{id}` | A routine |
 | `#/repos/{path}` | A repo, by its path |
+| `#/terminals/{id}` | A terminal in the Terminals view |
 
 Opening an item from a list adds a history entry, so back closes it; picking another item while one is open replaces that entry. Each view remembers its selection while you switch tabs. Notifications use the same links: a toast's **Open Session** or **Open** button, a tapped Web Push while the PWA is open, and the daemon's push URLs.
 
@@ -702,7 +704,7 @@ On wide screens the most recently active session opens automatically when none i
 On **wide screens**, the top header bar shows a left-aligned breadcrumb:
 
 - On Sessions with a session open: `Session > [agent icon] [session name]` followed by an ellipsis (`…`) menu. The session name is truncated at 250 characters and also truncates responsively with ellipsis when the window narrows (full name on hover). Clicking **Edit** in the menu — or double-clicking the session name — turns it into an inline input with the whole title focused and selected so typing immediately replaces it (`Enter` or blur saves, `Escape` cancels). Clicking **Remove** opens the delete confirmation dialog, showing the opt-in worktree removal checkbox only when the session has a Leash-created or agent-created worktree.
-- On Sessions with no session or room open, the breadcrumb is empty; on other top-level views (**Approvals**, **PRs**, **Routines**, **Repos**), the breadcrumb shows that view's name as its root.
+- On Sessions with no session or room open, the breadcrumb is empty; on **Terminals** with a terminal open it shows `Terminals > [terminal icon] [terminal title]`; on other top-level views (**Approvals**, **PRs**, **Routines**, **Repos**, or **Terminals** when none is selected), the breadcrumb shows that view's name as its root.
 - Inside the chat pane, there is no floating title pill or floating Chat / Diff / Term bar: only the round floating actions button (whose ring shows how full the context window is, amber from 70%, red from 90%) sits in the top-right corner, along with any linked PR or ticket chips. Opening the actions right rail provides Workspace switching (**View diff**, **Terminal**, **Back to chat**) together with the full session metadata (context window bar, cost, token breakdown, working directory with Copy, status, agent, runtime, worktree, native ID, last error) and session actions (**+ Add bots**, **Pause/Resume**, **Cleanup worktree**, **Delete session**).
 
 On **narrow screens**, the header floats over the chat as a transparent overlay: a centred, rounded title pill (tap it for the [session info sheet](#session-info-sheet)) with the title, agent and status, and a paused badge, flanked by the round back and actions buttons. Linked PRs and tickets float as chips under it and jump to them. The actions drawer (round button, or swipe left on the chat) offers **View diff**, **Terminal** (a green dot means a shell is attached), **Back to chat** while one of those is open, and the agent's permission modes. The timeline runs behind the header and fades and blurs out at the top, mirroring the composer.
@@ -739,7 +741,7 @@ Diff and Term: Diff shows the [diff viewer](#diff-viewer) for the session's dire
 
 ### New session dialog
 
-Opened from **+ New Session**, the Sessions view's **+ New**, the palette, More, or a worktree's **+ Session**. Modes:
+Opened from the Sessions view's **+ New**, the empty Sessions pane, the palette, More, or a worktree's **+ Session**. Modes:
 
 | Mode | Behaviour |
 | --- | --- |
@@ -794,11 +796,11 @@ Used in a session's or room's Diff, and in the Repos view.
 
 ### Terminals
 
-The terminal drawer on wide screens is a panel under the active view: 35% of the height to start, resizable between 15% and 80% by dragging its top bar. The header's Terminal button, **+ Shell**, the palette, attaching a multiplexer and starting a PTY session open it. It has one tab per terminal with **×** to kill it, **+ Tab** for a new shell, and **Hide**; with none open it offers **+ Launch Shell**.
+The **Terminals** root view (`#/terminals` and `#/terminals/{id}`, last item in the wide left rail after Repos, or under More on narrow screens) manages standalone PTY shells, PTY TUI sessions and attached multiplexers. Opening a shell from a worktree's **+ Shell**, attaching a multiplexer in Settings, starting a PTY TUI session, or running **New shell** from the command palette opens the terminal here.
 
-On narrow screens a terminal opens full screen over the view, with ←, **+** (another shell) and **Kill**, and pills to switch when more than one is open. It closes with ←, a swipe from the left edge or the system back gesture. An extra key row (ESC, TAB, ^C, ↑, ↓, ↵) appears on narrow and touch screens and keeps the keyboard up.
-
-Each terminal is connected to `/ws/terminals/{id}`, sends your keystrokes and its size to the daemon, and keeps 5,000 lines of scrollback. The status bar shows its state, with **Reconnect** once the stream closes. A new shell without a directory starts in the selected session's directory, else `~`. Closing the drawer or the fullscreen view does not stop the shells.
+- **List rail:** shows every open terminal with its running/exited status, title, directory, relative age, linked session badge (when attached to one) and a delete button to kill it, plus a filter box and **+ Shell** button. On wide screens the first terminal opens automatically when none is selected; with none open, the empty pane offers **+ New shell**.
+- **Detail pane:** on wide screens renders the terminal emulator full height beside the list (with `Terminals > [title]` in the topbar breadcrumb). On narrow screens tapping a terminal pushes it full screen with ←, **+** (another shell) and **Kill**, closed by ←, a swipe from the left edge or the system back gesture. An extra key row (ESC, TAB, ^C, ↑, ↓, ↵) appears on narrow and touch screens and keeps the keyboard up.
+- Each terminal is connected to `/ws/terminals/{id}`, sends your keystrokes and its size to the daemon, and keeps 5,000 lines of scrollback. The status bar shows its state, with **Reconnect** once the stream closes. Spawning **+ Shell** (or **New shell** from the command palette) always starts in `$HOME` (`~`). Switching views does not stop running shells. Per-session and per-room terminals remain available directly inside the chat's Terminal segment.
 
 ### Bots and rooms
 
@@ -865,7 +867,7 @@ Cmd+K on macOS, Ctrl+K elsewhere, opens it from anywhere (also while typing), an
 
 | Group | Items |
 | --- | --- |
-| Actions | New session, Open approvals (with the pending count), Refresh PRs and tickets, New shell, Show or Hide terminals |
+| Actions | New session, Open approvals (with the pending count), Refresh PRs and tickets, New shell |
 | Appearance | Switch theme between **System**, **Light (Sable)** and **Dark (Black-and-Tan)** |
 | Views | Go to each view |
 | Sessions | Every session, with agent, directory, branch and status or approval count |
