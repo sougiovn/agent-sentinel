@@ -538,7 +538,7 @@ function SessionRow(props: {
       </Show>
       <button
         type="button"
-        class="block w-full min-w-0 cursor-pointer touch-manipulation rounded-lg px-2.5 pt-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:px-3.5 pointer-coarse:pt-3"
+        class="block w-full min-w-0 cursor-pointer touch-manipulation rounded-lg px-2.5 pt-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:px-3.5 pointer-coarse:pt-3.5"
       >
         <div class="flex min-w-0 flex-col gap-1">
           <div class="flex min-w-0 items-center gap-2">
@@ -556,7 +556,7 @@ function SessionRow(props: {
           <BranchLine branches={props.branches} worktreePath={props.session.worktree_path} />
         </div>
       </Show>
-      <div class="mt-1 flex min-w-0 items-center justify-between gap-2 px-2.5 pb-2 pointer-coarse:px-3.5 pointer-coarse:pb-2.5">
+      <div class="mt-1 flex min-w-0 items-center justify-between gap-2 px-2.5 pb-3 pointer-coarse:px-3.5 pointer-coarse:pb-3.5">
         <div class="flex min-w-0 items-center gap-2.5 text-muted-foreground">
           <Show when={props.prs.length > 0}>
             <PrIndicator prs={props.prs} />
@@ -679,7 +679,7 @@ function RoomRow(props: {
       </Show>
       <button
         type="button"
-        class="block w-full min-w-0 cursor-pointer touch-manipulation rounded-lg px-2.5 pb-1 pt-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:px-3.5 pointer-coarse:pt-3"
+        class="block w-full min-w-0 cursor-pointer touch-manipulation rounded-lg px-2.5 pb-1 pt-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:px-3.5 pointer-coarse:pt-3.5"
       >
         <div class="flex min-w-0 flex-col gap-1">
           <div class="flex min-w-0 items-center gap-2">
@@ -725,7 +725,7 @@ function RoomRow(props: {
           </Show>
         </div>
       </button>
-      <div class="flex min-w-0 items-center justify-end gap-2 px-2.5 pb-2 pointer-coarse:px-3.5 pointer-coarse:pb-2.5">
+      <div class="flex min-w-0 items-center justify-end gap-2 px-2.5 pb-3 pointer-coarse:px-3.5 pointer-coarse:pb-3.5">
         <span data-room-time="" class="shrink-0 text-[11px] text-muted-foreground tabular-nums">
           {formatRelativeTime(props.room.last_message_ts_ms ?? props.room.updated_at_ms)}
         </span>
