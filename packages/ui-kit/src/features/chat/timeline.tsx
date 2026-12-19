@@ -6,9 +6,8 @@ import { CopyIconButton } from "../../components/links";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { Badge, UiButton } from "../../components/primitives";
 import { LeashIcon } from "../../components/LeashIcon";
-import { LeashLoader } from "../../components/LeashLoader";
 import type { PromptImage, TimelineItem } from "../../daemon/generated/protocol";
-import { formatTimeShort, sessionStatusVariant, stringifyCompact } from "../../lib/format";
+import { formatTimeShort, sessionStatusVariant, statusDotClass, stringifyCompact } from "../../lib/format";
 import { elicitationAnswers, elicitationHeadline } from "../../lib/elicitations";
 import { promptImageDataUrl } from "../../lib/image";
 import {
@@ -258,6 +257,12 @@ function ActivityGroupPill(props: {
   onOpen: () => void;
 }) {
   const isRunning = createMemo(() => props.group.runningToolCount > 0 || props.isLiveRunning);
+  const status = createMemo(() =>
+    isRunning() ? "running" : props.group.failedToolCount > 0 ? "error" : "idle",
+  );
+  const statusLabel = createMemo(() =>
+    status() === "running" ? "running" : status() === "error" ? "failed" : "completed",
+  );
   return (
     <button
       type="button"
@@ -267,21 +272,14 @@ function ActivityGroupPill(props: {
       class="flex w-full cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-xl border border-border/70 bg-card/65 px-3 py-2 text-left transition-colors hover:bg-accent/50 active:bg-accent"
     >
       <div class="flex min-w-0 items-center gap-2">
-        <Show
-          when={isRunning()}
-          fallback={
-            <span
-              class={[
-                "flex h-4 w-4 shrink-0 items-center justify-center rounded-full font-mono text-[10px]",
-                props.group.failedToolCount > 0 ? "bg-status-error/15 text-status-error" : "bg-secondary text-muted-foreground",
-              ].join(" ")}
-            >
-              <PhosphorIcon name="wrench" class="h-3 w-3" />
-            </span>
-          }
-        >
-          <LeashLoader class="h-4 w-4" />
-        </Show>
+        <span
+          data-activity-status-dot=""
+          data-activity-status={status()}
+          role="img"
+          aria-label={statusLabel()}
+          title={statusLabel()}
+          class={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass(status())}`}
+        />
         <div class="min-w-0">
           <div class="flex min-w-0 items-center gap-1.5">
             <span class="truncate text-xs font-medium text-foreground/90">{formatActivityGroupSummary(props.group)}</span>
