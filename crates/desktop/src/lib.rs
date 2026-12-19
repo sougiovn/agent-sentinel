@@ -331,3 +331,29 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running Leash desktop");
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn csp_allows_wasm_in_script_src() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid tauri.conf.json");
+        let csp = config["app"]["security"]["csp"]
+            .as_str()
+            .expect("app.security.csp is set");
+        // Tauri adds a script-src directive with hashes for inline scripts (the theme
+        // bootstrap in index.html). An explicit script-src overrides default-src, so
+        // 'wasm-unsafe-eval' must live there for @wterm/ghostty's WebAssembly module.
+        let script_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|directive| directive.starts_with("script-src "))
+            .expect("CSP has an explicit script-src directive");
+        assert!(
+            script_src
+                .split_whitespace()
+                .any(|source| source == "'wasm-unsafe-eval'"),
+            "script-src must allow 'wasm-unsafe-eval', got: {script_src}"
+        );
+    }
+}
