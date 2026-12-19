@@ -575,7 +575,7 @@ Leash has one graphical UI, `packages/ui-kit`, shipped two ways. Both talk to `l
 
 Both apps have the same views and features. What differs is only what the platform provides: the desktop app finds and starts the local daemon and opens `leash://` links from clicked notifications; the PWA stores a token, receives Web Push and installs to the home screen. The layout depends on the window width, not on the app: a phone gets the narrow layout, a wide browser window or a landscape tablet gets the wide one, and so does a desktop window resized below 1024 px wide (its minimum is 960 px).
 
-Typography and icons: the whole UI uses **OpenMono** (SIL OFL 1.1, `packages/ui-kit/src/assets/fonts/`), including code and terminal text, with its ligatures on. UI icons are **Phosphor Regular** SVGs from `@phosphor-icons/core`, inlined by `PhosphorIcon` so they follow the text color and scale with the viewport. Agent logos, the Leash logo and the terminal's key labels stay as artwork/text rather than Phosphor icons.
+Typography and icons: the whole UI uses **OpenMono** (SIL OFL 1.1, `packages/ui-kit/src/assets/fonts/`), including code and terminal text, with its ligatures on. UI icons are **Phosphor Regular** SVGs from `@phosphor-icons/core`, inlined by `PhosphorIcon` so they follow the text color and scale with the viewport. Agent logos, the Leash logo and the terminal's key labels stay as artwork/text rather than Phosphor icons. Loading screens, working rows and busy states use the animated barking Pomeranian SVG loaders in `packages/ui-kit/src/assets/loaders/`, picking Sable in light mode and Black-and-Tan in dark mode with the active theme; list and chat skeletons stay pulse-only without a loader.
 
 ### Connecting to the daemon
 
@@ -714,7 +714,7 @@ Timeline:
 - Your messages show attached images as thumbnails that open in a full-screen lightbox, and attached text files as chips. In the lightbox, pinch or the mouse wheel zooms from 1× to 4×, double-tap toggles 1×/2.5×, and dragging pans a zoomed image within its edges; X, a backdrop click or Escape closes it. "Turn done" lines mark the end of each turn; errors show in red.
 - Prompts Leash sent itself (PR handoff, PR fix, ticket, routine, or a room message forwarded to a bot) sit centered in the chat in a warm gold bubble headed by the Leash icon, **Leash** and the reason (for example `Leash · PR fix`). They're collapsed to two lines: tap the text or the header to expand, and the header to collapse again. Expanded, the text can be selected. Prompts from before Leash recorded the source still look like yours.
 - **↓ Latest** appears when you scroll up; new output keeps the view pinned to the bottom only while you are at the bottom.
-- While the session loads, a skeleton is shown. A failed load shows **Retry**. A session in an error state offers Retry and Delete session.
+- While the session loads, a pulsing timeline skeleton is shown. While a turn is running, the theme-matched bark loader sits to the left of the **Working…** row. A failed load shows **Retry**. A session in an error state offers Retry and Delete session.
 
 An agent-owned [**Tasks** panel](#todos-agent-task-lists) sits as a stacked card tucked behind the composer (matching the composer's width and corner radius on both desktop and mobile) when OpenCode or Antigravity uses its todo tool: it slides smoothly up in collapsed state when tasks appear, glides further up to reveal the full checklist when expanded, and slides back down five seconds after completion. Approvals for the session are pinned above the composer too (see [Approvals](#approvals)). On wide screens approvals keep their full-width bar centred at the width of the timeline, while the composer and its stacked cards float in the centred column (rooms too). The chat scrolls behind the floating composer: its last part fades and blurs into the background, fully invisible by the bottom of the composer, with no solid footer bar cutting it off. The same happens under the floating header at the top.
 
@@ -832,7 +832,7 @@ Changes autosave: text, number, list, textarea and JSON fields save when they lo
 
 | Tab | Contents |
 | --- | --- |
-| General | Appearance (client-local theme switcher: **System** default, **Light (Sable)**, **Dark (Black-and-Tan)**, syncing in-app icons, favicons, and the macOS Dock icon); Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
+| General | Appearance (client-local theme switcher: **System** default, **Light (Sable)**, **Dark (Black-and-Tan)**, syncing in-app icons, loaders, favicons, and the macOS Dock icon); Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
 | Sessions & Presets | Default agent for New Session (`defaultAgent`); full CRUD manager for `sessionPresets` (name, agent, model, effort and permission mode) |
 | Agents | One section per agent combining its CLI/ACP status (with **Install adapter**) and config (command, extra args, ACP adapter override, new-session model and effort); uninstalled agents are truncated by default with a **Configure** toggle |
 | Runtime & Mux | Runtime mode and legacy multiplexer; Spawn & concurrency; **Multiplexer power-ups** (Rex, Herdr, hc, tmux) with **Attach** |
