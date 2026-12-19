@@ -835,7 +835,7 @@ Changes autosave: text, number, list, textarea and JSON fields save when they lo
 
 | Tab | Contents |
 | --- | --- |
-| General | Appearance (client-local theme switcher: **System** default, **Light (Sable)**, **Dark (Black-and-Tan)**, syncing in-app icons, loaders, favicons, and the macOS Dock icon); Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
+| General | Appearance (client-local theme switcher: **System** default, **Light (Sable)**, **Dark (Black-and-Tan)**, syncing in-app icons, loaders, favicons, the macOS Dock icon, and the `.app` bundle's on-disk icon so it persists after quitting); Polling (PR poll interval, at least 30 seconds); Evaluator (agent, model, effort, max budget USD, failed CI log lines) |
 | Sessions & Presets | Default agent for New Session (`defaultAgent`); full CRUD manager for `sessionPresets` (name, agent, model, effort and permission mode) |
 | Agents | One section per agent combining its CLI/ACP status (with **Install adapter**) and config (command, extra args, ACP adapter override, new-session model and effort); uninstalled agents are truncated by default with a **Configure** toggle |
 | Runtime & Mux | Runtime mode and legacy multiplexer; Spawn & concurrency; **Multiplexer power-ups** (Rex, Herdr, hc, tmux) with **Attach** |

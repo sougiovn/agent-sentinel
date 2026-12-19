@@ -108,6 +108,7 @@ Human comments are for you: agents never answer them, and record a proposed repl
 | `leash.db` | SQLite: PRs, seen and pending items, sessions and their timelines, tickets, human comments, rooms, bots, push subscriptions |
 | `leash.sock`, `leash.pid`, `leash.log` | Daemon socket (`0600`), pidfile and log |
 | `daemon-connection.json` | URL and token of the daemon's loopback HTTP/WS listener (`0600`), used by the desktop app |
+| `desktop-theme.json` | Saved desktop app theme preference used on launch and for persisting the macOS `.app` bundle icon |
 | `vapid.json` | Web Push keys (`0600`) |
 | `routines/` | Routine definitions (`ROUTINE.md` or `routine.toml` + `routine.ts`/`routine.js`) |
 | `worktrees/` | Isolated git worktrees for sessions started with worktree isolation |
