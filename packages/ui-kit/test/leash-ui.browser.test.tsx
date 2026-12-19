@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { render } from "@solidjs/web";
 import { flush } from "solid-js";
 import { createDaemonConnection } from "../src/daemon/connection";
-import type { BotProfile, RoomDetail, SessionSummary, TerminalSummary } from "../src/daemon/generated/protocol";
+import type { BotProfile, RoomDetail, RoomSummary, SessionSummary, TerminalSummary } from "../src/daemon/generated/protocol";
 import {
   LIST_RAIL_MIN_WIDTH,
   LIST_RAIL_STORAGE_KEY,
@@ -47,7 +47,7 @@ let dispose: (() => void) | undefined;
 let requests: WorkRequest[];
 let terminals: TerminalSummary[];
 
-function mount() {
+function mount(roomSummary: RoomSummary = ROOM) {
   requests = [];
   terminals = [];
   const platform = fakePlatform();
@@ -61,9 +61,9 @@ function mount() {
         const key = `${req.method} ${req.path}`;
         switch (key) {
           case "GET /api/rooms":
-            return [ROOM];
+            return [roomSummary];
           case "GET /api/rooms/r1":
-            return { room: ROOM, messages: [], approvals: [], elicitations: [] } satisfies RoomDetail;
+            return { room: roomSummary, messages: [], approvals: [], elicitations: [] } satisfies RoomDetail;
           case "GET /api/bots":
             return BOTS;
           case "GET /api/terminals":
@@ -236,10 +236,54 @@ describe("LeashUi", () => {
     expect(location.hash).toBe(`#/prs/${encodeURIComponent("acme/api#7")}`);
   });
 
-  test("opens a room from the sessions list", async () => {
+  test("opens a room from the sessions list and offers Remove via right-click", async () => {
     mount();
+    const row = await find('[data-room-id="r1"]');
+    expect($('[data-room-id="r1"] [aria-label^="Delete room"]')).toBeNull();
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+    flush();
+    const remove = await find("[data-context-menu] [data-context-remove]");
+    expect(remove.textContent).toContain("Remove");
+    expect($('[data-phosphor-icon="trash"]', remove)).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    expect($("[data-context-menu]")).toBeNull();
+
     tap(await find('[data-room-id="r1"] button'));
     await find('[data-room-chat="r1"]');
+  });
+
+  test("room Remove action opens the Delete room confirmation", async () => {
+    mount();
+    const row = await find('[data-room-id="r1"]');
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+    flush();
+    const remove = await find("[data-context-menu] [data-context-remove]");
+    tap(remove);
+    await vi.waitFor(() =>
+      expect([...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Delete room")).toBe(true),
+    );
+  });
+
+  test("paused rooms show a filled pause icon, abbreviated cwd and the overflowing approvals counter", async () => {
+    const paused = room("r1", {
+      title: "Paused room",
+      cwd: "/home/dev/work/auth",
+      paused: true,
+      pending_approvals: 2,
+      max_bot_hops: 6,
+      updated_at_ms: 1,
+    });
+    mount(paused);
+    const row = await find('[data-room-id="r1"]');
+    expect(row.textContent).toContain("~/work/auth");
+    expect($('[data-room-status-slot="paused"] [data-phosphor-icon="pause-fill"]', row)).not.toBeNull();
+    expect($('[data-room-status-slot="dot"]', row)).toBeNull();
+    const badge = $("[data-notification-counter]", row)!;
+    expect(badge.textContent).toBe("2");
+    expect(badge.className).toContain("-top-[5.4px]");
+    expect(badge.className).toContain("-right-[5.4px]");
+    expect($("[data-room-time]", row)).not.toBeNull();
   });
 
   test("opens a session, its diff and a terminal", async () => {

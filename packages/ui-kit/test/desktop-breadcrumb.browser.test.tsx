@@ -312,12 +312,22 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     });
 
     await vi.waitFor(() => expect($('[data-session-chat="s-only"]')).not.toBeNull());
-    const delBtn = await vi.waitFor(() => {
-      const el = $('[data-session-id="s-only"] [aria-label="Delete session Only Session"]');
+    const row = await vi.waitFor(() => {
+      const el = $('[data-session-id="s-only"]');
       expect(el).not.toBeNull();
       return el!;
     });
-    delBtn.click();
+    expect($('[data-session-id="s-only"] [aria-label^="Delete session"]')).toBeNull();
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 30 }));
+    flush();
+    const removeItem = await vi.waitFor(() => {
+      const el = $('[data-context-menu] [data-context-remove]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(removeItem.textContent).toContain("Remove");
+    expect($('[data-phosphor-icon="trash"]', removeItem)).not.toBeNull();
+    removeItem.click();
     flush();
 
     const dialog = await vi.waitFor(() => {

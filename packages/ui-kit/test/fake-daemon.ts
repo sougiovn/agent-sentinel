@@ -95,6 +95,8 @@ export function fakeStatus(protocolVersion: number | null): DaemonStatus {
     pid: 4242,
     version: "test",
     protocol_version: protocolVersion,
+    leash_home: "/home/dev/.config/leash",
+    home: "/home/dev",
     available_agents: [],
   } as unknown as DaemonStatus;
 }

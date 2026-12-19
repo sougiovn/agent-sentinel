@@ -23,6 +23,7 @@ import type { Platform } from "../src/platform";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
 import { FakeWebSocket, fakeConnection, fakePlatform, fakeStatus, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
 import { agentCatalog, approval, room, session } from "./fixtures";
+import { prEntry, repoEntry, routineEntry, routineItemRow, worktree } from "./helpers-work";
 
 // The suite runs once per viewport instance in vitest.config.ts.
 const wide = window.innerWidth >= 1024;
@@ -182,6 +183,225 @@ describe("sessions", () => {
     await vi.waitFor(() =>
       expect($$("[data-session-list] [data-session-id]").map((r) => r.dataset.sessionId)).toEqual(["s2"]),
     );
+  });
+
+  test("renders the refactored row: home-abbreviated cwd, bottom meta, icon counts and link tooltips", async () => {
+    const opened: string[] = [];
+    const s1 = session("s1", {
+      title: "Refactor rail",
+      cwd: "/home/dev/work/app",
+      agent: "opencode",
+      status: "running",
+      worktree_branch: "feat/a",
+      pending_approvals: 0,
+      pending_elicitations: 1,
+      queued_prompts: 2,
+      eval_cost_usd: 1.5,
+      updated_at_ms: Date.now() - 60_000,
+    });
+    const prs = [
+      prEntry("acme/api#7", { session_id: "s1", title: "Fix login", url: "https://github.com/acme/api/pull/7" }),
+      prEntry("acme/api#8", { session_id: "s1", title: "Follow up", url: "https://github.com/acme/api/pull/8" }),
+    ];
+    const routines = [
+      routineEntry("jira", {
+        items: [
+          routineItemRow("jira", "ENG-1", {
+            session_id: "s1",
+            title: "Ticket one",
+            url: "https://tracker.test/browse/ENG-1",
+          }),
+        ],
+      }),
+    ];
+    const repoView = {
+      roots: ["/home/dev/work"],
+      repos: [
+        repoEntry("/home/dev/work/app", [
+          worktree("/home/dev/work/app", { branch: "feat/a", main: true, prs: ["acme/api#7"] }),
+          worktree("/home/dev/work/app-wt", { branch: "feat/b", prs: ["acme/api#8"] }),
+        ]),
+      ],
+    };
+    mount(
+      {
+        sessions: [s1],
+        approvals: [approval("s1", "a1"), approval("s1", "a2")],
+        handle: (req) => {
+          if (req.method === "GET" && req.path === "/api/prs") return prs;
+          if (req.method === "GET" && req.path === "/api/routines") return routines;
+          if (req.method === "GET" && req.path === "/api/repos") return repoView;
+          return undefined;
+        },
+      },
+      { openExternal: async (url) => void opened.push(url) },
+    );
+
+    const row = await vi.waitFor(() => {
+      const el = $('[data-session-id="s1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    await vi.waitFor(() => expect($("[data-pr-indicator]", row)).not.toBeNull());
+
+    expect($("[data-session-count]")?.textContent).toBe("1");
+    expect(row.textContent).toContain("~/work/app");
+    expect(row.textContent).not.toContain("/home/dev/work/app");
+    expect(row.querySelector(".animate-pulse")).toBeNull();
+    expect($('[data-session-id="s1"] [aria-label^="Delete session"]')).toBeNull();
+
+    const badge = $("[data-notification-counter]", row)!;
+    expect(badge.textContent).toBe("3");
+    expect(badge.getAttribute("aria-label")).toBe("2 approvals · 1 question");
+    expect(badge.className).toContain("-top-[5.4px]");
+    expect(badge.className).toContain("-right-[5.4px]");
+
+    const dot = $('[data-session-status-slot="dot"]', row)!;
+    expect(dot.className).toContain("bg-status-active");
+
+    const more = $("[data-branch-more]", row)!;
+    expect(more.textContent).toBe("+1");
+    more.focus();
+    flush();
+    const branchTip = await vi.waitFor(() => {
+      const tip = $$("[data-hover-tip]").find((el) => el.textContent?.includes("feat/b"));
+      expect(tip).toBeDefined();
+      return tip!;
+    });
+    expect(branchTip.textContent).toContain("feat/a");
+    more.blur();
+    flush();
+
+    const footer = row.lastElementChild as HTMLElement;
+    expect($("[data-pr-indicator]", footer)?.textContent).toBe("2");
+    expect($("[data-queued-indicator]", footer)?.textContent).toBe("2");
+    expect($("[data-ticket-indicator]", footer)?.textContent).toBe("1");
+    expect($("[data-session-cost]", footer)?.textContent).toBe("$1.50");
+    expect($("[data-session-time]", footer)).not.toBeNull();
+
+    $("[data-pr-indicator]", footer)!.click();
+    flush();
+    const prTip = await vi.waitFor(() => {
+      const tip = $$("[data-hover-tip]").find((el) => el.textContent?.includes("Pull requests (2)"));
+      expect(tip).toBeDefined();
+      return tip!;
+    });
+    expect(prTip.textContent).toContain("Fix login");
+    expect(prTip.textContent).toContain("Follow up");
+    ($('a[href="https://github.com/acme/api/pull/7"]', prTip) as HTMLAnchorElement).click();
+    flush();
+    expect(opened).toEqual(["https://github.com/acme/api/pull/7"]);
+
+    $("[data-ticket-indicator]", footer)!.click();
+    flush();
+    const ticketTip = await vi.waitFor(() => {
+      const tip = $$("[data-hover-tip]").find((el) => el.textContent?.includes("Tickets (1)"));
+      expect(tip).toBeDefined();
+      return tip!;
+    });
+    expect(ticketTip.textContent).toContain("ENG-1");
+    expect($('a[href="https://tracker.test/browse/ENG-1"]', ticketTip)).not.toBeNull();
+  });
+
+  test("uses flat status colors, filled pause icon and warning-circle error without last_error text", async () => {
+    const sessions = [
+      session("s-idle", { title: "Idle", cwd: "/work/a", status: "idle", updated_at_ms: 50 }),
+      session("s-run", { title: "Run", cwd: "/work/a", status: "running", updated_at_ms: 40 }),
+      session("s-wait", { title: "Wait", cwd: "/work/a", status: "waiting_approval", updated_at_ms: 30 }),
+      session("s-pause", { title: "Pause", cwd: "/work/a", status: "running", paused: true, updated_at_ms: 20 }),
+      session("s-err", { title: "Err", cwd: "/work/a", status: "error", last_error: "secret last error text", updated_at_ms: 10 }),
+    ];
+    mount({ sessions });
+    await vi.waitFor(() => expect($$("[data-session-list] [data-session-id]")).toHaveLength(5));
+    expect($("[data-session-list] .animate-pulse")).toBeNull();
+    expect($('[data-session-id="s-idle"] [data-session-status-slot="dot"]')?.className).toContain("bg-status-idle");
+    expect($('[data-session-id="s-run"] [data-session-status-slot="dot"]')?.className).toContain("bg-status-active");
+    expect($('[data-session-id="s-wait"] [data-session-status-slot="dot"]')?.className).toContain("bg-status-waiting");
+
+    const paused = $('[data-session-id="s-pause"]')!;
+    expect($('[data-session-status-slot="paused"] [data-phosphor-icon="pause-fill"]', paused)).not.toBeNull();
+    expect($('[data-session-status-slot="dot"]', paused)).toBeNull();
+
+    const error = $('[data-session-id="s-err"]')!;
+    expect($('[data-session-status-slot="error"] [data-phosphor-icon="warning-circle"]', error)).not.toBeNull();
+    expect(error.textContent).not.toContain("secret last error text");
+  });
+
+  test("hides routine-owned sessions from the rail and from the header count", async () => {
+    const normal = session("normal", { title: "Normal", cwd: "/work/a", updated_at_ms: 10 });
+    const routineSession = session("routine-s", { title: "Nightly", cwd: "/work/a", status: "running", updated_at_ms: 20 });
+    const routine = routineEntry("nightly", { session_id: "routine-s" });
+    mount({
+      sessions: [normal, routineSession],
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/routines") return [routine];
+        return undefined;
+      },
+    });
+    await vi.waitFor(() => expect($('[data-session-id="normal"]')).not.toBeNull());
+    expect($('[data-session-id="routine-s"]')).toBeNull();
+    expect($("[data-session-count]")?.textContent).toBe("1");
+  });
+
+  test("idle sessions with unread updates turn green until opened", async () => {
+    mount({
+      sessions: [
+        session("s-a", { title: "Selected", cwd: "/work/a", status: "idle", updated_at_ms: 300 }),
+        session("s-b", { title: "Other", cwd: "/work/a", status: "idle", updated_at_ms: 100 }),
+      ],
+    });
+    await vi.waitFor(() => expect($('[data-session-id="s-b"]')).not.toBeNull());
+    flush();
+    await vi.waitFor(() => {
+      const stored = JSON.parse(localStorage.getItem("leash_session_read") ?? "{}") as Record<string, number>;
+      expect(stored["local:s-b"]).toBe(100);
+    });
+    const ws = await openStream();
+    ws.emit({
+      type: "session_updated",
+      session: session("s-b", { title: "Other", cwd: "/work/a", status: "idle", updated_at_ms: 400 }),
+    });
+    flush();
+    await vi.waitFor(() => expect($('[data-session-id="s-b"]')?.dataset.sessionUnread).toBe("true"));
+    expect($('[data-session-id="s-b"] [data-session-status-slot="dot"]')?.className).toContain("bg-status-unread");
+
+    $('[data-session-id="s-b"] button')!.click();
+    flush();
+    await vi.waitFor(() => expect($('[data-session-id="s-b"]')?.dataset.sessionUnread).toBeUndefined());
+    expect($('[data-session-id="s-b"] [data-session-status-slot="dot"]')?.className).toContain("bg-status-idle");
+  });
+
+  test("right-click opens the Remove menu and Escape closes it", async () => {
+    mount({ sessions: [session("s1", { title: "Only", cwd: "/work/a" })] });
+    const row = await vi.waitFor(() => {
+      const el = $('[data-session-id="s1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 24, clientY: 24 }));
+    flush();
+    expect($("[data-context-menu]")).not.toBeNull();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    expect($("[data-context-menu]")).toBeNull();
+  });
+
+  test("long-press opens the Remove menu on touch", async () => {
+    mount({ sessions: [session("s1", { title: "Touch", cwd: "/work/a" })] });
+    const row = await vi.waitFor(() => {
+      const el = $('[data-session-id="s1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    row.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", pointerId: 1, clientX: 20, clientY: 20 }),
+    );
+    await vi.waitFor(() => expect($("[data-context-menu]")).not.toBeNull(), { timeout: 1500 });
+    row.dispatchEvent(
+      new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", pointerId: 1, clientX: 20, clientY: 20 }),
+    );
+    flush();
+    expect($("[data-context-menu] [data-context-remove]")?.textContent).toContain("Remove");
   });
 
   test(wide ? "selecting a session shows its chat beside the list" : "selecting a session pushes its chat", async () => {

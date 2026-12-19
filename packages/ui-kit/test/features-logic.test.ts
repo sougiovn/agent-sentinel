@@ -1,7 +1,14 @@
 import { describe, expect, test } from "vitest";
-import type { PrListEntry, RoutineItemRow } from "../src/daemon/generated/protocol";
+import type { PrListEntry, RepoView, RoutineItemRow, RoutineListEntry } from "../src/daemon/generated/protocol";
 import { approvalChoices } from "../src/features/approvals/choices";
-import { firstSessionId, groupSessions, isSessionDone, linksBySession } from "../src/features/sessions/grouping";
+import {
+  firstSessionId,
+  groupSessions,
+  isSessionDone,
+  linksBySession,
+  routineSessionIds,
+  sessionBranches,
+} from "../src/features/sessions/grouping";
 import { room, session } from "./fixtures";
 
 const opt = (option_id: string, kind: string) => ({ option_id, name: option_id, kind });
@@ -68,5 +75,53 @@ describe("groupSessions", () => {
       groupSessions({ sessions, links: linksBySession([], []), query }).groups.flatMap((g) => g.items.map((i) => i.key));
     expect(ids("login")).toEqual(["session:b", "session:a"]);
     expect(ids("CODEX")).toEqual(["session:b"]);
+  });
+
+  test("hides routine-owned sessions from the rail and exposes their ids", () => {
+    const routine = {
+      id: "nightly",
+      session_id: "routine-main",
+      recent_runs: [{ id: 1, session_id: "routine-run", session_ids: ["routine-run", "routine-extra"] }],
+    } as unknown as RoutineListEntry;
+    expect([...routineSessionIds([routine])].sort()).toEqual(["routine-extra", "routine-main", "routine-run"]);
+    const sessions = [
+      session("normal", { title: "Normal", updated_at_ms: 1 }),
+      session("routine-main", { title: "Routine", updated_at_ms: 5 }),
+      session("routine-run", { title: "Routine run", status: "exited", updated_at_ms: 6 }),
+    ];
+    const grouped = groupSessions({
+      sessions,
+      links: linksBySession([], []),
+      routines: [routine],
+    });
+    expect(grouped.groups.flatMap((g) => g.items.map((i) => i.key))).toEqual(["session:normal"]);
+    expect(grouped.done).toEqual([]);
+  });
+
+  test("collects branches from the session worktree and worktrees linked by its PRs", () => {
+    const prs = [
+      { id: "o/r#1", session_id: "a" },
+      { id: "o/r#2", session_id: "a" },
+    ] as PrListEntry[];
+    const repoView = {
+      roots: ["/work"],
+      repos: [
+        {
+          path: "/work/repo",
+          root: "/work",
+          worktrees: [
+            { path: "/work/repo/.wt/a", branch: "feat/a", main: false, locked: false, prunable: false, prs: ["o/r#1"], items: [] },
+            { path: "/work/repo/.wt/b", branch: "feat/b", main: false, locked: false, prunable: false, prs: ["o/r#2"], items: [] },
+            { path: "/work/repo/.wt/other", branch: "feat/other", main: false, locked: false, prunable: false, prs: ["o/r#9"], items: [] },
+          ],
+        },
+      ],
+    } as unknown as RepoView;
+    expect(sessionBranches(session("a", { worktree_branch: "feat/current", worktree_path: "/work/repo/.wt/b" }), prs, repoView)).toEqual([
+      "feat/current",
+      "feat/a",
+      "feat/b",
+    ]);
+    expect(sessionBranches(session("a", { worktree_branch: "feat/current" }), [], repoView)).toEqual(["feat/current"]);
   });
 });

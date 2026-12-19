@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  abbreviateHome,
   agentShortName,
   contextUsagePercent,
   formatCost,
@@ -7,6 +8,7 @@ import {
   formatUsd,
   sessionStatusLabel,
   sessionStatusVariant,
+  statusDotClass,
 } from "../../src/lib/format";
 
 describe("usage formatting helpers", () => {
@@ -76,5 +78,26 @@ describe("usage formatting helpers", () => {
     expect(agentShortName("claude")).toBe("claude");
     expect(agentShortName("opencode")).toBe("opencode");
     expect(agentShortName("custom")).toBe("custom");
+  });
+
+  test("status dots use flat colors: blue running, amber waiting, gray idle, green unread", () => {
+    expect(statusDotClass("running")).toBe("bg-status-active");
+    expect(statusDotClass("starting")).toBe("bg-status-active");
+    expect(statusDotClass("waiting_approval")).toBe("bg-status-waiting");
+    expect(statusDotClass("idle")).toBe("bg-status-idle");
+    expect(statusDotClass("idle", true)).toBe("bg-status-unread");
+    expect(statusDotClass("error")).toBe("bg-status-error");
+    expect(statusDotClass("exited")).toBe("bg-status-idle");
+    for (const status of ["running", "starting", "waiting_approval", "idle", "error", "exited"] as const) {
+      expect(statusDotClass(status)).not.toContain("animate-pulse");
+    }
+  });
+
+  test("abbreviates paths under the host home directory", () => {
+    expect(abbreviateHome("/home/dev/work/app", "/home/dev")).toBe("~/work/app");
+    expect(abbreviateHome("/home/dev", "/home/dev/")).toBe("~");
+    expect(abbreviateHome("/home/devil/app", "/home/dev")).toBe("/home/devil/app");
+    expect(abbreviateHome("/work/alpha", "/home/dev")).toBe("/work/alpha");
+    expect(abbreviateHome("/home/dev/app", "")).toBe("/home/dev/app");
   });
 });
