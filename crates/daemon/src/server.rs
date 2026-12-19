@@ -2050,15 +2050,25 @@ async fn list_terminals(
     Json(state.terminals.list().await).into_response()
 }
 
+fn resolve_terminal_cwd(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        expand_home("~")
+    } else {
+        expand_home(trimmed)
+    }
+}
+
 async fn create_terminal(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<TokenQuery>,
-    Json(req): Json<CreateTerminalRequest>,
+    Json(mut req): Json<CreateTerminalRequest>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
+    req.cwd = resolve_terminal_cwd(&req.cwd);
     match state.terminals.spawn(req).await {
         Ok(term) => (StatusCode::CREATED, Json(term)).into_response(),
         Err(err) => (
@@ -2812,5 +2822,15 @@ mod tests {
         assert!(!normal.front);
         let retry: PromptRequest = serde_json::from_str(r#"{"text":"hi","front":true}"#).unwrap();
         assert!(retry.front);
+    }
+
+    #[test]
+    fn resolve_terminal_cwd_expands_home_and_defaults_empty_to_home() {
+        let home = std::env::var("HOME").unwrap_or_else(|_| "~".to_string());
+        assert_eq!(resolve_terminal_cwd("~"), home);
+        assert_eq!(resolve_terminal_cwd(""), home);
+        assert_eq!(resolve_terminal_cwd("   "), home);
+        assert_eq!(resolve_terminal_cwd("~/projects"), format!("{home}/projects"));
+        assert_eq!(resolve_terminal_cwd("/tmp"), "/tmp");
     }
 }
