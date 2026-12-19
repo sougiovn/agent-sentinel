@@ -1,3 +1,4 @@
+import pauseFill from "@phosphor-icons/core/assets/fill/pause-fill.svg?raw";
 import arrowDown from "@phosphor-icons/core/assets/regular/arrow-down.svg?raw";
 import arrowLeft from "@phosphor-icons/core/assets/regular/arrow-left.svg?raw";
 import arrowRight from "@phosphor-icons/core/assets/regular/arrow-right.svg?raw";
@@ -43,7 +44,9 @@ import slidersHorizontal from "@phosphor-icons/core/assets/regular/sliders-horiz
 import sparkle from "@phosphor-icons/core/assets/regular/sparkle.svg?raw";
 import sun from "@phosphor-icons/core/assets/regular/sun.svg?raw";
 import terminalWindow from "@phosphor-icons/core/assets/regular/terminal-window.svg?raw";
+import ticket from "@phosphor-icons/core/assets/regular/ticket.svg?raw";
 import trash from "@phosphor-icons/core/assets/regular/trash.svg?raw";
+import warningCircle from "@phosphor-icons/core/assets/regular/warning-circle.svg?raw";
 import wrench from "@phosphor-icons/core/assets/regular/wrench.svg?raw";
 import x from "@phosphor-icons/core/assets/regular/x.svg?raw";
 
@@ -82,6 +85,7 @@ const ICONS = {
   list,
   "magnifying-glass": magnifyingGlass,
   moon,
+  "pause-fill": pauseFill,
   "pencil-simple": pencilSimple,
   play,
   plus,
@@ -94,7 +98,9 @@ const ICONS = {
   sparkle,
   sun,
   "terminal-window": terminalWindow,
+  ticket,
   trash,
+  "warning-circle": warningCircle,
   wrench,
   x,
 } as const;

@@ -78,6 +78,8 @@
   --accent-gold: #c59b27;
   --accent-gold-soft: #f5e9c6;
   --status-running: #2d7a4d;
+  --status-active: #2563eb;
+  --status-unread: #2d7a4d;
   --status-waiting: #c58b1b;
   --status-error: #b83a2d;
   --status-idle: #8c7564;
@@ -120,6 +122,8 @@
   --accent-gold: #e6b84c;
   --accent-gold-soft: #2e2616;
   --status-running: #4cc38a;
+  --status-active: #5b9dff;
+  --status-unread: #4cc38a;
   --status-waiting: #e6b84c;
   --status-error: #e55d4f;
   --status-idle: #7e766c;
@@ -153,6 +157,8 @@
   --color-accent-gold: var(--accent-gold);
   --color-accent-gold-soft: var(--accent-gold-soft);
   --color-status-running: var(--status-running);
+  --color-status-active: var(--status-active);
+  --color-status-unread: var(--status-unread);
   --color-status-waiting: var(--status-waiting);
   --color-status-error: var(--status-error);
   --color-status-idle: var(--status-idle);

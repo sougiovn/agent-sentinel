@@ -1,4 +1,11 @@
-import type { PrListEntry, RoomSummary, RoutineItemRow, RoutineListEntry, SessionSummary } from "../../daemon/generated/protocol";
+import type {
+  PrListEntry,
+  RepoView,
+  RoomSummary,
+  RoutineItemRow,
+  RoutineListEntry,
+  SessionSummary,
+} from "../../daemon/generated/protocol";
 import { folderName } from "../../lib/format";
 
 export type SessionListItem =
@@ -47,6 +54,42 @@ export function linksBySession(
   return { prs: prsMap, items: itemsMap };
 }
 
+/** Session ids created and owned by routines; those live in the Routines view, not this rail. */
+export function routineSessionIds(routines: RoutineListEntry[] = []): Set<string> {
+  const ids = new Set<string>();
+  for (const routine of routines) {
+    if (routine.session_id) ids.add(routine.session_id);
+    for (const run of routine.recent_runs ?? []) {
+      if (run.session_id) ids.add(run.session_id);
+      for (const id of run.session_ids ?? []) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+/** Branch names known for a session: its worktree branch, plus branches of worktrees with its PRs. */
+export function sessionBranches(
+  session: SessionSummary,
+  prs: PrListEntry[],
+  repoView: RepoView | null | undefined,
+): string[] {
+  const branches: string[] = [];
+  const add = (branch: string | null | undefined) => {
+    if (branch && !branches.includes(branch)) branches.push(branch);
+  };
+  add(session.worktree_branch);
+  const prIds = new Set(prs.map((pr) => pr.id));
+  for (const repo of repoView?.repos ?? []) {
+    for (const worktree of repo.worktrees) {
+      if (!worktree.branch) continue;
+      const samePath = Boolean(session.worktree_path && worktree.path === session.worktree_path);
+      const linkedPr = worktree.prs.some((id) => prIds.has(id));
+      if (samePath || linkedPr) add(worktree.branch);
+    }
+  }
+  return branches;
+}
+
 /** Exited, or its work is over: every linked routine item is done and no watched PR is left. */
 export function isSessionDone(session: SessionSummary, links: SessionLinks): boolean {
   if (session.status === "exited") return true;
@@ -81,12 +124,15 @@ export function groupSessions(input: {
   sessions: SessionSummary[];
   rooms?: RoomSummary[];
   links: SessionLinks;
+  routines?: RoutineListEntry[];
   query?: string;
 }): GroupedSessions {
   const query = input.query ?? "";
   const done: SessionSummary[] = [];
   const items: SessionListItem[] = [];
+  const routineIds = routineSessionIds(input.routines);
   for (const session of input.sessions) {
+    if (routineIds.has(session.id)) continue;
     if (!sessionMatches(session, query)) continue;
     if (isSessionDone(session, input.links)) done.push(session);
     else items.push({ kind: "session", key: `session:${session.id}`, updatedAt: session.updated_at_ms, session });

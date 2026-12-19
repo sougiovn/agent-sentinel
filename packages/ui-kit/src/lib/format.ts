@@ -46,13 +46,17 @@ export function sessionStatusLabel(status: SessionStatus | string | null | undef
   }
 }
 
-export function statusDotClass(status: SessionStatus | string | null | undefined): string {
+export function statusDotClass(
+  status: SessionStatus | string | null | undefined,
+  unread = false,
+): string {
+  if (unread && (!status || status === "idle")) return "bg-status-unread";
   switch (status) {
     case "running":
     case "starting":
-      return "bg-status-running animate-pulse";
+      return "bg-status-active";
     case "waiting_approval":
-      return "bg-status-waiting animate-pulse";
+      return "bg-status-waiting";
     case "idle":
       return "bg-status-idle";
     case "error":
@@ -60,6 +64,16 @@ export function statusDotClass(status: SessionStatus | string | null | undefined
     default:
       return "bg-status-idle";
   }
+}
+
+/** Replaces a leading home directory with `~`, keeping paths outside home absolute. */
+export function abbreviateHome(path: string, home: string | null | undefined): string {
+  if (!path || !home) return path;
+  const root = home.replace(/\/+$/, "");
+  if (!root) return path;
+  if (path === root) return "~";
+  if (path.startsWith(`${root}/`)) return `~${path.slice(root.length)}`;
+  return path;
 }
 
 export function formatRelativeTime(tsMs: number | null | undefined): string {
