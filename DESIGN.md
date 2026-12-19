@@ -219,7 +219,7 @@ The canonical row pattern for session and room listings across Leash. Reference 
 
 **Row chrome**
 - Rows are borderless on `canvas` — no per-card border, background or radius. The selected row uses `bg-accent` with rounded corners; hover uses a subtle muted tint; pressed uses `accent`.
-- Rows in a group are separated by a 1px `border` hairline inset from the rail edges (20px each side, from rail padding plus row inset), never full rail width. Folder group headings use Inter (`font-sans`), semibold, uppercase, tracked; the group count is tabular.
+- Every adjacent pair of rows in a group is separated by a 1px `border` hairline inset from the rail edges (20px each side, from rail padding plus row inset), never full rail width; the first row has no top divider. Folder group headings use Inter (`font-sans`), semibold, uppercase, tracked; the group count is tabular.
 - Each row has a title line, a cwd line, an optional branch line, and a bottom footer line:
   1. **Title line:** `AgentIcon` (14px desktop / 16px touch, tooltip with full agent name) + status slot + title (12px semibold desktop / 14px touch; falls back to folder name). Room rows omit the agent icon.
   2. **cwd line:** mono 11px, abbreviated under the host's `$HOME` to `~/…` (`DaemonStatus.home` via `abbreviateHome`).

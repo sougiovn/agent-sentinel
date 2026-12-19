@@ -409,7 +409,13 @@ function rowHandlers(select: () => void, openMenu: (x: number, y: number) => voi
 }
 
 function RowDivider() {
-  return <div class="pointer-events-none absolute inset-x-2.5 top-0 z-[1] border-t border-border/80" aria-hidden="true" />;
+  return (
+    <div
+      data-row-divider=""
+      class="pointer-events-none absolute inset-x-2.5 top-0 z-[1] border-t border-border/80"
+      aria-hidden="true"
+    />
+  );
 }
 
 function NotificationBadge(props: { count: number; label: string; selected: boolean }) {
@@ -468,7 +474,7 @@ function SessionRow(props: {
   approvals: number;
   elicitations: number;
   unread: boolean;
-  divided: boolean;
+  divided: () => boolean;
   selected: boolean;
   onSelect: () => void;
   openMenu: (x: number, y: number) => void;
@@ -497,7 +503,7 @@ function SessionRow(props: {
       ].join(" ")}
       {...handlers}
     >
-      <Show when={props.divided}>
+      <Show when={props.divided()}>
         <RowDivider />
       </Show>
       <Show when={notificationCount() > 0}>
@@ -598,7 +604,7 @@ function RoomRow(props: {
   home: string;
   approvals: number;
   elicitations: number;
-  divided: boolean;
+  divided: () => boolean;
   selected: boolean;
   onSelect: () => void;
   openMenu: (x: number, y: number) => void;
@@ -637,7 +643,7 @@ function RoomRow(props: {
       ].join(" ")}
       {...handlers}
     >
-      <Show when={props.divided}>
+      <Show when={props.divided()}>
         <RowDivider />
       </Show>
       <Show when={notificationCount() > 0}>
@@ -812,7 +818,7 @@ export function SessionList() {
     else setDeleteRoomId(target.id);
   };
 
-  const sessionRow = (session: () => SessionSummary, divided: boolean) => {
+  const sessionRow = (session: () => SessionSummary, divided: () => boolean) => {
     const linkedPrs = () => links().prs.get(session().id) ?? [];
     return (
       <SessionRow
@@ -832,7 +838,7 @@ export function SessionList() {
     );
   };
 
-  const item = (entry: () => SessionListItem, divided: boolean) => (
+  const item = (entry: () => SessionListItem, divided: () => boolean) => (
     <Switch>
       <Match when={entry().kind === "session" ? (entry() as Extract<SessionListItem, { kind: "session" }>).session : null}>
         {(session) => sessionRow(session, divided)}
@@ -932,7 +938,7 @@ export function SessionList() {
                   <span class="shrink-0 text-[11px] text-muted-foreground">{group().items.length}</span>
                 </div>
                 <For each={group().items} keyed={(i) => i.key}>
-                  {(entry, index) => item(entry, index() > 0)}
+                  {(entry, index) => item(entry, () => index() > 0)}
                 </For>
               </section>
             )}
@@ -955,7 +961,7 @@ export function SessionList() {
               <Show when={doneOpen()}>
                 <div class="opacity-80">
                   <For each={grouped().done} keyed={(x) => x.id}>
-                    {(session, index) => sessionRow(session, index() > 0)}
+                    {(session, index) => sessionRow(session, () => index() > 0)}
                   </For>
                 </div>
               </Show>
