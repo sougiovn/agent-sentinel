@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { DaemonStatus, RepoView } from "../src/daemon/generated/protocol";
+import type { DaemonStatus, RepoView, RoomSummary } from "../src/daemon/generated/protocol";
 import {
   allApprovals,
   applyRoomDetail,
@@ -85,6 +85,23 @@ describe("daemon state", () => {
     expect(pendingApprovalCount(s)).toBe(2);
     s.sessions = [session("a", { pending_approvals: 3 })];
     expect(pendingApprovalCount(s)).toBe(3);
+  });
+
+  test("snapshot drops sessions that back room members", () => {
+    const s = initialDaemonState();
+    applySnapshot(s, {
+      status: { pid: 1 } as DaemonStatus,
+      sessions: [session("bot"), session("solo")],
+      approvals: [],
+      elicitations: [],
+      terminals: [],
+      prs: [],
+      routines: [],
+      repoView: {} as RepoView,
+      rooms: [room("r", { members: [{ session_id: "bot" } as RoomSummary["members"][number]] })],
+      bots: [],
+    });
+    expect(s.sessions.map((x) => x.id)).toEqual(["solo"]);
   });
 
   test("reset clears everything for a host switch", () => {

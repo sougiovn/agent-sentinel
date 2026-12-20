@@ -111,16 +111,28 @@ export function groupElicitations(list: PendingElicitation[]): Record<string, Pe
   return bySession;
 }
 
+/** True when the session backs a room member, which lives in its room instead of the session list. */
+export function isRoomMemberSession(s: Pick<DaemonState, "rooms">, sessionId: string): boolean {
+  return s.rooms.some((room) => room.members.some((m) => m.session_id === sessionId));
+}
+
+/** Drops any listed session a room owns; member sessions belong in the room, not the session list. */
+export function hideRoomMemberSessions(s: DaemonState, room: RoomSummary): void {
+  if (room.members.length === 0) return;
+  const ids = new Set(room.members.map((m) => m.session_id));
+  s.sessions = s.sessions.filter((x) => !ids.has(x.id));
+}
+
 export function applySnapshot(s: DaemonState, snap: DaemonSnapshot): void {
   s.status = snap.status;
-  s.sessions = snap.sessions;
+  s.rooms = snap.rooms;
+  s.sessions = snap.sessions.filter((x) => !isRoomMemberSession(s, x.id));
   s.approvals = groupApprovals(snap.approvals);
   s.elicitations = groupElicitations(snap.elicitations);
   s.terminals = snap.terminals;
   s.prs = snap.prs;
   s.routines = snap.routines;
   s.repoView = snap.repoView;
-  s.rooms = snap.rooms;
   s.bots = snap.bots;
   s.loaded = true;
 }
@@ -171,6 +183,7 @@ export function upsertRoom(s: DaemonState, room: RoomSummary): void {
   else s.rooms.unshift(room);
   const detail = s.roomDetails[room.id];
   if (detail) detail.room = room;
+  hideRoomMemberSessions(s, room);
 }
 
 export function removeRoom(s: DaemonState, roomId: string): void {

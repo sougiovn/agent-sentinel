@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { DaemonEvent, RoomDetail, SessionTodos, TimelineItem } from "../src/daemon/generated/protocol";
+import type { DaemonEvent, RoomDetail, RoomSummary, SessionTodos, TimelineItem } from "../src/daemon/generated/protocol";
 import { isReplayable, reduceDaemonEvent } from "../src/daemon/reducer";
 import { initialDaemonState, type DaemonState } from "../src/daemon/state";
 import { approval, room, roomMessage, session, terminal } from "./fixtures";
@@ -354,6 +354,25 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
     expect(detail.room.handoff_paused).toEqual(pause);
   },
 };
+
+describe("room member sessions stay out of the session list", () => {
+  const member = { session_id: "bot" } as RoomSummary["members"][number];
+
+  test("session_updated for a working room bot does not list it, while other sessions still update", () => {
+    const s = initialDaemonState();
+    s.rooms = [room("r1", { members: [member] })];
+    reduceDaemonEvent(s, { type: "session_updated", session: session("bot", { status: "running" }) });
+    reduceDaemonEvent(s, { type: "session_updated", session: session("solo", { status: "running" }) });
+    expect(s.sessions.map((x) => x.id)).toEqual(["solo"]);
+  });
+
+  test("room_updated removes a member session that was already listed", () => {
+    const s = initialDaemonState();
+    s.sessions = [session("bot"), session("solo")];
+    reduceDaemonEvent(s, { type: "room_updated", room: room("r1", { members: [member] }) });
+    expect(s.sessions.map((x) => x.id)).toEqual(["solo"]);
+  });
+});
 
 describe("reduceDaemonEvent", () => {
   for (const [type, run] of Object.entries(cases)) test(type, run);

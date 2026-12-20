@@ -1,5 +1,6 @@
 import type { DaemonEvent } from "./generated/protocol";
 import {
+  isRoomMemberSession,
   removeRoom,
   removeSession,
   removeTerminal,
@@ -61,7 +62,8 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
       return [];
 
     case "session_updated":
-      upsertSession(s, ev.session);
+      // Room member sessions update while their bot works, but stay out of the session list.
+      if (!isRoomMemberSession(s, ev.session.id)) upsertSession(s, ev.session);
       return [];
 
     case "session_removed":
