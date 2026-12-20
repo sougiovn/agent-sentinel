@@ -391,23 +391,32 @@ describe("composer controls", () => {
     expect(getComputedStyle(header).zIndex).toBe("20");
     expect(getComputedStyle($("[data-header-fade]", content)!).pointerEvents).toBe("none");
 
-    // The floating actions trigger stays tappable on both viewports.
-    const drawer = $("[data-session-drawer-trigger='true']", chat)!;
-    const d = drawer.getBoundingClientRect();
-    expect(Math.abs(d.width - d.height)).toBeLessThan(1);
-    expect(drawer.contains(document.elementFromPoint((d.left + d.right) / 2, (d.top + d.bottom) / 2))).toBe(true);
-
     if (wide) {
       // Desktop removes both the floating center title pill and the floating Chat/Diff/Term pill.
       expect($("[data-session-title-trigger]", chat)).toBeNull();
       expect($("[data-segment-tab]", chat)).toBeNull();
-      // Opening the right rail exposes both Workspace navigation and session metadata.
-      drawer.click();
+      // The actions button lives in the topbar, with context usage shown beside it.
+      expect($('[data-session-drawer-trigger="true"]', chat)).toBeNull();
+      const trigger = $("[data-chat-actions-trigger]")!;
+      expect(trigger.closest("[data-shell-header-actions]")).not.toBeNull();
+      expect($("[data-chat-context]")?.textContent?.trim()).toBe("42%");
+      // Opening the inline right rail exposes both Workspace navigation and session metadata.
+      trigger.click();
       flush();
-      await vi.waitFor(() => expect($("[data-session-actions-drawer='true']")).not.toBeNull());
-      expect($('[data-drawer-action="diff"]')).not.toBeNull();
-      expect($("[data-session-metadata-sheet='true']")).not.toBeNull();
+      const panel = await vi.waitFor(() => {
+        const el = $("[data-chat-actions-panel]", chat);
+        expect(el).not.toBeNull();
+        return el!;
+      });
+      expect($('[role="dialog"]')).toBeNull();
+      expect($('[data-drawer-action="diff"]', panel)).not.toBeNull();
+      expect($("[data-session-metadata-sheet='true']", panel)).not.toBeNull();
     } else {
+      // Narrow screens keep the floating round actions trigger, tappable and square.
+      const drawer = $("[data-session-drawer-trigger='true']", chat)!;
+      const d = drawer.getBoundingClientRect();
+      expect(Math.abs(d.width - d.height)).toBeLessThan(1);
+      expect(drawer.contains(document.elementFromPoint((d.left + d.right) / 2, (d.top + d.bottom) / 2))).toBe(true);
       const pill = $("[data-session-title-trigger]", chat)!;
       const pillRect = pill.getBoundingClientRect();
       expect(parseFloat(getComputedStyle(pill).borderTopLeftRadius)).toBeGreaterThan(pillRect.height / 2 - 1);

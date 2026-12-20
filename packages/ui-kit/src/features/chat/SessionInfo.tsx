@@ -5,7 +5,7 @@ import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { SessionConfigOptionInfo, SessionSummary } from "../../daemon/generated/protocol";
+import type { SessionConfigOptionInfo, SessionSummary, SessionUsage } from "../../daemon/generated/protocol";
 import { upsertSession } from "../../daemon/state";
 import { usePlatform } from "../../platform";
 import { useFeatures } from "../context";
@@ -159,6 +159,112 @@ function TokenCell(props: { label: string; value: number | null | undefined; cla
   );
 }
 
+function meterClass(p: number): "red" | "amber" | "plain" {
+  return p >= 90 ? "red" : p >= 70 ? "amber" : "plain";
+}
+
+/** Context window usage and token breakdown, shared by session/room panels and the topbar overlay. */
+export function ContextUsageStats(props: {
+  usage: SessionUsage | null | undefined;
+  evalCostUsd?: number;
+  evalCount?: number;
+}) {
+  const usage = () => props.usage ?? null;
+  const percent = createMemo(() => contextUsagePercent(usage()));
+  const hasBreakdown = createMemo(() => {
+    const u = usage();
+    return Boolean(
+      u &&
+        (u.input_tokens != null ||
+          u.output_tokens != null ||
+          u.cached_read_tokens != null ||
+          u.cached_write_tokens != null ||
+          u.thought_tokens != null ||
+          u.total_tokens != null),
+    );
+  });
+  return (
+    <div data-context-usage-stats="" class="space-y-1.5 rounded-xl border border-border bg-background p-3">
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <span class="font-medium text-muted-foreground">Context window</span>
+        <Show when={percent() !== null ? percent() : null} keyed fallback={<span class="font-mono text-muted-foreground">—</span>}>
+          {(p: number) => (
+            <span
+              class={[
+                "font-mono font-semibold",
+                { red: "text-status-error", amber: "text-status-waiting", plain: "text-foreground" }[meterClass(p)],
+              ].join(" ")}
+            >
+              {p >= 10 ? `${Math.round(p)}%` : `${p.toFixed(1)}%`}
+            </span>
+          )}
+        </Show>
+      </div>
+      <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
+        <div
+          class={[
+            "h-full rounded-full transition-[width,background-color] duration-300 ease-out",
+            { red: "bg-status-error", amber: "bg-status-waiting", plain: "bg-action" }[meterClass(percent() ?? 0)],
+          ].join(" ")}
+          style={{ width: `${percent() ?? 0}%` }}
+        />
+      </div>
+      <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <Show
+          when={usage()?.context_used != null && (usage()?.context_size ?? 0) > 0}
+          fallback={<span>Waiting for agent context metrics</span>}
+        >
+          <span class="font-mono">
+            {formatTokenCount(usage()?.context_used)} / {formatTokenCount(usage()?.context_size)} tokens
+          </span>
+        </Show>
+        <Show when={usage()?.cost_amount != null || (props.evalCostUsd ?? 0) > 0}>
+          <span class="font-mono text-status-running" title={`${props.evalCount ?? 0} evaluations`}>
+            {usage()?.cost_amount != null
+              ? formatCost(usage()?.cost_amount, usage()?.cost_currency)
+              : formatCost(props.evalCostUsd ?? 0, "USD")}
+          </span>
+        </Show>
+      </div>
+      <Show when={hasBreakdown()}>
+        <div class="grid grid-cols-3 gap-1.5 border-t border-border/70 pt-2.5">
+          <TokenCell label="Input" value={usage()?.input_tokens} />
+          <TokenCell label="Output" value={usage()?.output_tokens} />
+          <TokenCell label="Total" value={usage()?.total_tokens} />
+          <TokenCell label="Cache read" value={usage()?.cached_read_tokens} class="text-status-running" />
+          <TokenCell label="Cache write" value={usage()?.cached_write_tokens} class="text-status-waiting" />
+          <TokenCell label="Reasoning" value={usage()?.thought_tokens} class="text-foreground" />
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+/** Overlay opened from the topbar context ring, showing context and token statistics. */
+export function ContextUsageOverlay(props: {
+  session: SessionSummary;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Overlay
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title="Context usage"
+      description={props.session.title || folderName(props.session.cwd)}
+      size="sm"
+    >
+      <div data-context-usage-overlay="" class="pb-2">
+        <ContextUsageStats
+          usage={props.session.usage ?? null}
+          evalCostUsd={props.session.eval_cost_usd}
+          evalCount={props.session.eval_count}
+        />
+      </div>
+    </Overlay>
+  );
+}
+
 /**
  * Context and token usage, metadata, optional title/model controls, and session actions.
  * Rendered inside `SessionInfoOverlay` on narrow screens and inside the actions right rail on desktop.
@@ -190,21 +296,6 @@ export function SessionMetadataContent(props: {
     return Boolean(next) && next !== props.session.title;
   };
   const model = sessionModel(() => props.session);
-  const usage = () => props.session.usage ?? null;
-  const percent = createMemo(() => contextUsagePercent(usage()));
-  const hasBreakdown = createMemo(() => {
-    const u = usage();
-    return Boolean(
-      u &&
-        (u.input_tokens != null ||
-          u.output_tokens != null ||
-          u.cached_read_tokens != null ||
-          u.cached_write_tokens != null ||
-          u.thought_tokens != null ||
-          u.total_tokens != null),
-    );
-  });
-  const meterClass = (p: number) => (p >= 90 ? "red" : p >= 70 ? "amber" : "plain");
 
   async function selectConfig(configId: string, value: string, closePicker = false) {
     if ((await controls.selectConfig(configId, value)) && closePicker) setPickerOpen(false);
@@ -420,59 +511,11 @@ export function SessionMetadataContent(props: {
         </div>
       </Show>
 
-      <div class="space-y-1.5 rounded-xl border border-border bg-background p-3">
-        <div class="flex items-center justify-between gap-2 text-xs">
-          <span class="font-medium text-muted-foreground">Context window</span>
-          <Show when={percent() !== null ? percent() : null} keyed fallback={<span class="font-mono text-muted-foreground">—</span>}>
-            {(p: number) => (
-              <span
-                class={[
-                  "font-mono font-semibold",
-                  { red: "text-status-error", amber: "text-status-waiting", plain: "text-foreground" }[meterClass(p)],
-                ].join(" ")}
-              >
-                {p >= 10 ? `${Math.round(p)}%` : `${p.toFixed(1)}%`}
-              </span>
-            )}
-          </Show>
-        </div>
-        <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
-          <div
-            class={[
-              "h-full rounded-full transition-[width,background-color] duration-300 ease-out",
-              { red: "bg-status-error", amber: "bg-status-waiting", plain: "bg-action" }[meterClass(percent() ?? 0)],
-            ].join(" ")}
-            style={{ width: `${percent() ?? 0}%` }}
-          />
-        </div>
-        <div class="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <Show
-            when={usage()?.context_used != null && (usage()?.context_size ?? 0) > 0}
-            fallback={<span>Waiting for agent context metrics</span>}
-          >
-            <span class="font-mono">
-              {formatTokenCount(usage()?.context_used)} / {formatTokenCount(usage()?.context_size)} tokens
-            </span>
-          </Show>
-          <Show when={usage()?.cost_amount != null || props.session.eval_cost_usd > 0}>
-            <span class="font-mono text-status-running" title={`${props.session.eval_count} evaluations`}>
-              {usage()?.cost_amount != null
-                ? formatCost(usage()?.cost_amount, usage()?.cost_currency)
-                : formatCost(props.session.eval_cost_usd, "USD")}
-            </span>
-          </Show>
-        </div>
-        <Show when={hasBreakdown()}>
-          <div class="grid grid-cols-3 gap-1.5 border-t border-border/70 pt-2.5">
-            <TokenCell label="Input" value={usage()?.input_tokens} />
-            <TokenCell label="Output" value={usage()?.output_tokens} />
-            <TokenCell label="Total" value={usage()?.total_tokens} />
-            <TokenCell label="Cache read" value={usage()?.cached_read_tokens} class="text-status-running" />
-            <TokenCell label="Cache write" value={usage()?.cached_write_tokens} class="text-status-waiting" />
-            <TokenCell label="Reasoning" value={usage()?.thought_tokens} class="text-foreground" />
-          </div>
-        </Show>
-      </div>
+      <ContextUsageStats
+        usage={props.session.usage ?? null}
+        evalCostUsd={props.session.eval_cost_usd}
+        evalCount={props.session.eval_count}
+      />
 
       <div class="space-y-2 rounded-xl border border-border bg-background p-3 text-xs">
         <div>

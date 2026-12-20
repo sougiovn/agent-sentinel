@@ -6,6 +6,7 @@ import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton, type ButtonVariant } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
+import { useHeaderActions } from "../../components/chrome";
 import { useDaemon, useRoomDetail } from "../../daemon/context";
 import type {
   PendingApproval,
@@ -23,6 +24,12 @@ import { botColorStyle } from "../../lib/mentions";
 import { approvalChoices, type ApprovalTone } from "../approvals/choices";
 import { useOpenBotsManager } from "../bots/controller";
 import type { ChatSegment } from "../chat/SessionChat";
+import {
+  CHAT_ACTIONS_INLINE_MIN_WIDTH,
+  ChatActionsPanel,
+  ChatTopbarActions,
+  useElementWidth,
+} from "../chat/ChatActions";
 import { DrawerTriggerButton } from "../chat/SessionInfo";
 import { ChatTimelineSkeleton, ImageLightbox } from "../chat/timeline";
 import { useFeatures } from "../context";
@@ -30,7 +37,14 @@ import { ElicitationCard } from "../elicitations/ElicitationCard";
 import { AttachToProjectOverlay, CreateProjectOverlay, ProjectPill } from "../projects/ProjectDialogs";
 import { DeleteRoomOverlay } from "../sessions/DeleteSessionOverlay";
 import { RoomComposer } from "./RoomComposer";
-import { HopPicker, RoomInfoOverlay, roomTitle, useRoomActions } from "./RoomInfo";
+import {
+  HopPicker,
+  RoomContextUsageOverlay,
+  RoomInfoOverlay,
+  aggregateRoomUsage,
+  roomTitle,
+  useRoomActions,
+} from "./RoomInfo";
 import { LiveStreamBubble, RoomMessageBubble } from "./RoomMessageBubble";
 
 const SEGMENTS: Array<{ id: ChatSegment; label: string }> = [
@@ -59,6 +73,182 @@ function BackButton(props: { onClick: () => void; label: string }) {
     >
       <PhosphorIcon name="arrow-left" class="h-5 w-5" />
     </button>
+  );
+}
+
+function RoomActionsContent(props: {
+  room: RoomSummary;
+  segment: ChatSegment;
+  activeTerminalId: string | null;
+  busy: boolean;
+  actions: ReturnType<typeof useRoomActions>;
+  onSelectSegment: (next: ChatSegment) => void;
+  onClose: () => void;
+  onProjectDialog: (dialog: "create" | "attach") => void;
+  onOpenInfo: (add?: boolean) => void;
+  onOpenBotsManager: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <div data-room-actions-content="" class="space-y-5">
+      <div>
+        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
+        <Show
+          when={props.room.project_id}
+          fallback={
+            <div class="space-y-1.5">
+              <button
+                type="button"
+                data-room-project-action="create"
+                onClick={() => {
+                  props.onClose();
+                  props.onProjectDialog("create");
+                }}
+                class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+              >
+                <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
+              </button>
+              <button
+                type="button"
+                data-room-project-action="attach"
+                onClick={() => {
+                  props.onClose();
+                  props.onProjectDialog("attach");
+                }}
+                class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+              >
+                <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
+              </button>
+            </div>
+          }
+        >
+          {(pid) => <ProjectPill projectId={pid()} />}
+        </Show>
+      </div>
+      <div>
+        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
+        <div class="space-y-1.5">
+          <For each={SEGMENTS}>
+            {(seg) => (
+              <Show when={seg.id !== "chat" || props.segment !== "chat"}>
+                <button
+                  type="button"
+                  data-drawer-action={seg.id}
+                  onClick={() => {
+                    props.onSelectSegment(seg.id);
+                    props.onClose();
+                  }}
+                  class={[
+                    "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
+                    props.segment === seg.id && seg.id !== "chat"
+                      ? "border-action/50 bg-action/10"
+                      : "border-border/80 bg-background hover:bg-accent active:bg-accent",
+                  ].join(" ")}
+                >
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
+                      <PhosphorIcon
+                        name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
+                        class="h-4 w-4"
+                      />
+                    </span>
+                    <div class="min-w-0">
+                      <div class="text-xs font-semibold text-foreground">
+                        {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
+                      </div>
+                      <div class="truncate text-[11px] text-muted-foreground">
+                        {seg.id === "chat"
+                          ? "Return to the group chat"
+                          : seg.id === "diff"
+                            ? "Inspect the folder's changes"
+                            : props.activeTerminalId
+                              ? "Live shell attached"
+                              : "Open an interactive shell"}
+                      </div>
+                    </div>
+                  </div>
+                  <Show
+                    when={props.segment === seg.id && seg.id !== "chat"}
+                    fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
+                  >
+                    <Badge variant="success">Open</Badge>
+                  </Show>
+                </button>
+              </Show>
+            )}
+          </For>
+        </div>
+      </div>
+
+      <div>
+        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Max bot-to-bot hops</div>
+        <HopPicker
+          room={props.room}
+          busy={props.actions.busy()}
+          onPick={(n) => void props.actions.update({ max_bot_hops: n })}
+        />
+      </div>
+
+      <div class="space-y-2">
+        <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Room controls</div>
+        <Show when={props.busy}>
+          <UiButton
+            variant="destructive"
+            size="lg"
+            class="w-full"
+            disabled={props.actions.busy()}
+            onClick={() => {
+              props.onClose();
+              void props.actions.stop();
+            }}
+          >
+            Stop all active bots
+          </UiButton>
+        </Show>
+        <UiButton
+          variant="secondary"
+          size="lg"
+          class="w-full"
+          onClick={() => {
+            props.onClose();
+            props.onOpenInfo(true);
+          }}
+        >
+          + Add / manage room bots
+        </UiButton>
+        <UiButton
+          variant="outline"
+          size="lg"
+          class="w-full"
+          onClick={() => {
+            props.onClose();
+            props.onOpenBotsManager();
+          }}
+        >
+          Edit bot personas
+        </UiButton>
+        <UiButton
+          variant="secondary"
+          size="lg"
+          class="w-full"
+          disabled={props.actions.busy()}
+          onClick={() => void props.actions.update({ paused: !props.room.paused })}
+        >
+          {props.room.paused ? "Resume room" : "Pause room"}
+        </UiButton>
+        <UiButton
+          variant="destructive"
+          size="lg"
+          class="w-full"
+          onClick={() => {
+            props.onClose();
+            props.onDelete();
+          }}
+        >
+          Delete room
+        </UiButton>
+      </div>
+    </div>
   );
 }
 
@@ -116,7 +306,8 @@ function RoomApprovalCard(props: { roomId: string; approval: PendingApproval; me
 
 /**
  * A room's group chat with its diff and terminal one tap away; reads everything from the store.
- * Wide screens get the Chat/Diff/Term tabs in the header, narrow ones the actions drawer.
+ * Matches session chat: wide screens have no floating title/segment pills (diff and terminal
+ * live in the actions drawer); narrow screens keep the floating header and actions drawer.
  */
 export function RoomChat(props: {
   roomId: string;
@@ -126,30 +317,37 @@ export function RoomChat(props: {
   onSegmentChange?: (segment: ChatSegment) => void;
 }) {
   const room = useRoomDetail(() => props.roomId);
+  const bp = useBreakpoint();
   return (
     <Show
       when={room.room()}
       fallback={
         <div data-room-chat={props.roomId} class="relative flex h-full min-h-0 flex-col bg-background">
-          <header
-            class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2.5 pb-1"
-            style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
-          >
-            <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
-              <Show when={props.onBack}>
-                <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
-              </Show>
-            </div>
-            <div class="flex min-w-0 flex-1 justify-center">
-              <div class="flex h-[52px] w-full max-w-md items-center justify-center rounded-full border border-border bg-card/95 px-4 shadow-2xl backdrop-blur-sm">
-                <span class="text-sm font-semibold text-muted-foreground">Room</span>
+          <Show when={!bp.isWide()}>
+            <header
+              class="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center gap-2 px-2.5 pb-1"
+              style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
+            >
+              <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+                <Show when={props.onBack}>
+                  <BackButton onClick={() => props.onBack?.()} label="Back to sessions" />
+                </Show>
               </div>
-            </div>
-            <div class="h-[52px] w-[52px] shrink-0" />
-          </header>
+              <div class="flex min-w-0 flex-1 justify-center">
+                <div class="flex h-[52px] w-full max-w-md items-center justify-center rounded-full border border-border bg-card/95 px-4 shadow-2xl backdrop-blur-sm">
+                  <span class="text-sm font-semibold text-muted-foreground">Room</span>
+                </div>
+              </div>
+              <div class="h-[52px] w-[52px] shrink-0" />
+            </header>
+          </Show>
           <div
             class="flex-1 px-3 pb-3"
-            style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 4.5rem)" }}
+            style={{
+              "padding-top": bp.isWide()
+                ? "1rem"
+                : "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 4.5rem)",
+            }}
           >
             <ChatTimelineSkeleton />
           </div>
@@ -181,6 +379,7 @@ function LoadedRoomChat(props: {
   const [termMounted, setTermMounted] = createSignal(false);
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [infoAdd, setInfoAdd] = createSignal(false);
+  const [contextOpen, setContextOpen] = createSignal(false);
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [projectDialog, setProjectDialog] = createSignal<"create" | "attach" | null>(null);
@@ -190,10 +389,15 @@ function LoadedRoomChat(props: {
   const [localTerminalId, setLocalTerminalId] = createSignal<string | null>(null);
   const [dockHeight, setDockHeight] = createSignal(0);
   const [headerHeight, setHeaderHeight] = createSignal(0);
+  const [rootEl, setRootEl] = createSignal<HTMLDivElement | null>(null);
   let dockEl: HTMLDivElement | undefined;
   let headerEl: HTMLElement | undefined;
 
   const room = () => props.room;
+  const roomUsage = createMemo(() => aggregateRoomUsage(room()));
+  const chatWidth = useElementWidth(rootEl);
+  const inlineActions = () =>
+    bp.isWide() && (chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
   const messages = createMemo(() => props.detail.detail()?.messages ?? []);
   const approvals = createMemo(() => {
     const memberSessions = new Set(room().members.map((m) => m.session_id));
@@ -253,6 +457,15 @@ function LoadedRoomChat(props: {
     trigger: scrollSignature,
   });
 
+  useHeaderActions(() => (
+    <ChatTopbarActions
+      open={drawerOpen()}
+      onToggle={() => setDrawerOpen((open) => !open)}
+      usage={roomUsage()}
+      onOpenContext={() => setContextOpen(true)}
+    />
+  ));
+
   onSettled(() => {
     if (!dockEl || typeof ResizeObserver === "undefined") return;
     const measure = () => setDockHeight(Math.ceil(dockEl!.getBoundingClientRect().height));
@@ -300,7 +513,13 @@ function LoadedRoomChat(props: {
     room().active_handle ? "bg-status-running animate-pulse" : room().paused ? "bg-status-waiting" : "bg-status-idle";
 
   return (
-    <div data-room-chat={room().id} class="relative flex h-full min-h-0 flex-col bg-background">
+    <div
+      ref={setRootEl}
+      data-room-chat={room().id}
+      data-actions-open={drawerOpen() && inlineActions() ? "true" : undefined}
+      class="relative flex h-full min-h-0 bg-background"
+    >
+      <div data-chat-main="" class="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <header
         ref={headerEl}
         data-room-header=""
@@ -308,81 +527,61 @@ function LoadedRoomChat(props: {
         style={{ "padding-top": "calc(env(safe-area-inset-top, 0px) + var(--safe-top-extra, 0px) + 0.5rem)" }}
       >
         <div class="flex items-stretch gap-2">
-          <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
-            <Show when={props.onBack || segment() !== "chat"}>
-              <BackButton
-                onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
-                label={segment() === "chat" ? "Back to sessions" : "Back to room"}
-              />
+          <Show when={!bp.isWide()}>
+            <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+              <Show when={props.onBack || segment() !== "chat"}>
+                <BackButton
+                  onClick={() => (segment() !== "chat" ? selectSegment("chat") : props.onBack?.())}
+                  label={segment() === "chat" ? "Back to sessions" : "Back to chat"}
+                />
+              </Show>
+            </div>
+          </Show>
+
+          <div class="flex min-w-0 flex-1 justify-center">
+            <Show when={!bp.isWide()}>
+              <button
+                type="button"
+                onClick={() => openInfo()}
+                data-room-title-trigger=""
+                aria-label="Open room members and settings"
+                class="pointer-events-auto flex h-[52px] w-full max-w-md min-w-0 cursor-pointer touch-manipulation flex-col items-center justify-center rounded-full border border-border bg-card/95 px-4 text-center shadow-2xl backdrop-blur-sm transition-colors hover:bg-card active:bg-accent"
+              >
+                <div class="flex max-w-full min-w-0 items-center justify-center gap-1.5">
+                  <span class={`h-2 w-2 shrink-0 rounded-full ${statusDot()}`} />
+                  <h1 class="truncate text-sm font-semibold text-foreground">{roomTitle(room())}</h1>
+                  <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
+                </div>
+                <div class="mt-0.5 flex max-w-full min-w-0 items-center justify-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+                  <Show when={segment() !== "chat"}>
+                    <span class="shrink-0 font-medium text-foreground">{segment() === "diff" ? "Diff" : "Terminal"}</span>
+                    <span class="shrink-0">·</span>
+                  </Show>
+                  <span class="shrink-0">
+                    {room().members.length} bot{room().members.length === 1 ? "" : "s"}
+                  </span>
+                  <span class="shrink-0">·</span>
+                  <Show when={room().active_handle} fallback={<span class="truncate">{room().paused ? "paused" : "serial"}</span>}>
+                    {(h) => <span class="truncate font-mono text-status-running">@{h()} running</span>}
+                  </Show>
+                  <Show when={room().worktree_branch}>
+                    {(branch) => (
+                      <span class="hidden truncate font-mono text-action lg:inline">
+                        · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
+                      </span>
+                    )}
+                  </Show>
+                </div>
+              </button>
             </Show>
           </div>
 
-          <div class="flex min-w-0 flex-1 justify-center">
-            <button
-              type="button"
-              onClick={() => openInfo()}
-              data-room-title-trigger=""
-              aria-label="Open room members and settings"
-              class="pointer-events-auto flex h-[52px] w-full max-w-md min-w-0 cursor-pointer touch-manipulation flex-col items-center justify-center rounded-full border border-border bg-card/95 px-4 text-center shadow-2xl backdrop-blur-sm transition-colors hover:bg-card active:bg-accent"
-            >
-              <div class="flex max-w-full min-w-0 items-center justify-center gap-1.5">
-                <span class={`h-2 w-2 shrink-0 rounded-full ${statusDot()}`} />
-                <h1 class="truncate text-sm font-semibold text-foreground">{roomTitle(room())}</h1>
-                <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 text-muted-foreground" />
-              </div>
-              <div class="mt-0.5 flex max-w-full min-w-0 items-center justify-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
-                <Show when={!bp.isWide() && segment() !== "chat"}>
-                  <span class="shrink-0 font-medium text-foreground">{segment() === "diff" ? "Diff" : "Terminal"}</span>
-                  <span class="shrink-0">·</span>
-                </Show>
-                <span class="shrink-0">
-                  {room().members.length} bot{room().members.length === 1 ? "" : "s"}
-                </span>
-                <span class="shrink-0">·</span>
-                <Show when={room().active_handle} fallback={<span class="truncate">{room().paused ? "paused" : "serial"}</span>}>
-                  {(h) => <span class="truncate font-mono text-status-running">@{h()} running</span>}
-                </Show>
-                <Show when={room().worktree_branch}>
-                  {(branch) => (
-                    <span class="hidden truncate font-mono text-action lg:inline">
-                      · <PhosphorIcon name="git-branch" class="inline h-3 w-3" /> {branch()}
-                    </span>
-                  )}
-                </Show>
-              </div>
-            </button>
-          </div>
-
-          <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
-            <DrawerTriggerButton percent={null} onClick={() => setDrawerOpen(true)} />
-          </div>
+          <Show when={!bp.isWide()}>
+            <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+              <DrawerTriggerButton percent={null} onClick={() => setDrawerOpen(true)} />
+            </div>
+          </Show>
         </div>
-
-        <Show when={bp.isWide()}>
-          <div
-            role="tablist"
-            aria-label="Room pane"
-            class="pointer-events-auto mx-auto inline-flex items-center rounded-full border border-border bg-card/95 p-0.5 shadow-lg backdrop-blur-sm"
-          >
-            <For each={SEGMENTS}>
-              {(seg) => (
-                <button
-                  type="button"
-                  role="tab"
-                  data-segment-tab={seg.id}
-                  aria-selected={segment() === seg.id ? "true" : "false"}
-                  onClick={() => selectSegment(seg.id)}
-                  class={[
-                    "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors",
-                    segment() === seg.id ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-                  ].join(" ")}
-                >
-                  {seg.label}
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
       </header>
 
       <div
@@ -445,6 +644,7 @@ function LoadedRoomChat(props: {
                       <RoomMessageBubble
                         message={msg()}
                         member={msg().sender_handle ? (memberByHandle().get(msg().sender_handle!) ?? null) : null}
+                        members={room().members}
                         replyTarget={msg().reply_to_msg_id ? (messageById().get(msg().reply_to_msg_id!) ?? null) : null}
                         multiBot={multiBot()}
                         onReply={setReplyTo}
@@ -454,7 +654,13 @@ function LoadedRoomChat(props: {
                     )}
                   </For>
                   <Show when={stream()}>
-                    {(s) => <LiveStreamBubble stream={s()} member={memberByHandle().get(s().handle) ?? null} />}
+                    {(s) => (
+                      <LiveStreamBubble
+                        stream={s()}
+                        member={memberByHandle().get(s().handle) ?? null}
+                        members={room().members}
+                      />
+                    )}
                   </Show>
                 </Show>
 
@@ -644,167 +850,51 @@ function LoadedRoomChat(props: {
           <div class="absolute inset-0 bg-gradient-to-b from-background via-background/80 to-transparent" />
         </div>
       </div>
+      </div>
+
+      <Show when={drawerOpen() && inlineActions()}>
+        <ChatActionsPanel hostWidth={chatWidth} title={roomTitle(room())} eyebrow="Actions" onClose={() => setDrawerOpen(false)}>
+          <RoomActionsContent
+            room={room()}
+            segment={segment()}
+            activeTerminalId={activeTerminalId()}
+            busy={busy()}
+            actions={actions}
+            onSelectSegment={selectSegment}
+            onClose={() => setDrawerOpen(false)}
+            onProjectDialog={setProjectDialog}
+            onOpenInfo={openInfo}
+            onOpenBotsManager={openBotsManager}
+            onDelete={() => setDeleteOpen(true)}
+          />
+        </ChatActionsPanel>
+      </Show>
 
       <ImageLightbox url={lightboxUrl()} onClose={() => setLightboxUrl(null)} />
 
       <RoomInfoOverlay room={room()} open={infoOpen()} onOpenChange={setInfoOpen} addOpen={infoAdd()} />
 
-      <SideDrawer open={drawerOpen()} onOpenChange={setDrawerOpen} title="Room actions" description={roomTitle(room())}>
-        <div data-room-actions-drawer="" class="space-y-5 pb-3">
-          <div>
-            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
-            <Show
-              when={room().project_id}
-              fallback={
-                <div class="space-y-1.5">
-                  <button
-                    type="button"
-                    data-room-project-action="create"
-                    onClick={() => {
-                      setDrawerOpen(false);
-                      setProjectDialog("create");
-                    }}
-                    class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
-                  >
-                    <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
-                  </button>
-                  <button
-                    type="button"
-                    data-room-project-action="attach"
-                    onClick={() => {
-                      setDrawerOpen(false);
-                      setProjectDialog("attach");
-                    }}
-                    class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
-                  >
-                    <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
-                  </button>
-                </div>
-              }
-            >
-              {(pid) => <ProjectPill projectId={pid()} />}
-            </Show>
-          </div>
-          <div>
-            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
-            <div class="space-y-1.5">
-              <For each={SEGMENTS}>
-                {(seg) => (
-                  <Show when={seg.id !== "chat" || segment() !== "chat"}>
-                    <button
-                      type="button"
-                      data-drawer-action={seg.id}
-                      onClick={() => {
-                        selectSegment(seg.id);
-                        setDrawerOpen(false);
-                      }}
-                      class={[
-                        "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
-                        segment() === seg.id && seg.id !== "chat"
-                          ? "border-action/50 bg-action/10"
-                          : "border-border/80 bg-background hover:bg-accent active:bg-accent",
-                      ].join(" ")}
-                    >
-                      <div class="flex min-w-0 items-center gap-2.5">
-                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
-                          <PhosphorIcon
-                            name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
-                            class="h-4 w-4"
-                          />
-                        </span>
-                        <div class="min-w-0">
-                          <div class="text-xs font-semibold text-foreground">
-                            {seg.id === "chat" ? "Back to room" : seg.id === "diff" ? "View diff" : "Terminal"}
-                          </div>
-                          <div class="truncate text-[11px] text-muted-foreground">
-                            {seg.id === "chat"
-                              ? "Return to the group chat"
-                              : seg.id === "diff"
-                                ? "Inspect the folder's changes"
-                                : activeTerminalId()
-                                  ? "Live shell attached"
-                                  : "Open an interactive shell"}
-                          </div>
-                        </div>
-                      </div>
-                      <Show
-                        when={segment() === seg.id && seg.id !== "chat"}
-                        fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
-                      >
-                        <Badge variant="success">Open</Badge>
-                      </Show>
-                    </button>
-                  </Show>
-                )}
-              </For>
-            </div>
-          </div>
+      <RoomContextUsageOverlay room={room()} open={contextOpen()} onOpenChange={setContextOpen} />
 
-          <div>
-            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Max bot-to-bot hops</div>
-            <HopPicker room={room()} busy={actions.busy()} onPick={(n) => void actions.update({ max_bot_hops: n })} />
-          </div>
-
-          <div class="space-y-2">
-            <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Room controls</div>
-            <Show when={busy()}>
-              <UiButton
-                variant="destructive"
-                size="lg"
-                class="w-full"
-                disabled={actions.busy()}
-                onClick={() => {
-                  setDrawerOpen(false);
-                  void actions.stop();
-                }}
-              >
-                Stop all active bots
-              </UiButton>
-            </Show>
-            <UiButton
-              variant="secondary"
-              size="lg"
-              class="w-full"
-              onClick={() => {
-                setDrawerOpen(false);
-                openInfo(true);
-              }}
-            >
-              + Add / manage room bots
-            </UiButton>
-            <UiButton
-              variant="outline"
-              size="lg"
-              class="w-full"
-              onClick={() => {
-                setDrawerOpen(false);
-                openBotsManager();
-              }}
-            >
-              Edit bot personas
-            </UiButton>
-            <UiButton
-              variant="secondary"
-              size="lg"
-              class="w-full"
-              disabled={actions.busy()}
-              onClick={() => void actions.update({ paused: !room().paused })}
-            >
-              {room().paused ? "Resume room" : "Pause room"}
-            </UiButton>
-            <UiButton
-              variant="destructive"
-              size="lg"
-              class="w-full"
-              onClick={() => {
-                setDrawerOpen(false);
-                setDeleteOpen(true);
-              }}
-            >
-              Delete room
-            </UiButton>
-          </div>
-        </div>
+      <SideDrawer
+        open={drawerOpen() && !inlineActions()}
+        onOpenChange={setDrawerOpen}
+        title="Room actions"
+        description={roomTitle(room())}
+      >
+        <RoomActionsContent
+          room={room()}
+          segment={segment()}
+          activeTerminalId={activeTerminalId()}
+          busy={busy()}
+          actions={actions}
+          onSelectSegment={selectSegment}
+          onClose={() => setDrawerOpen(false)}
+          onProjectDialog={setProjectDialog}
+          onOpenInfo={openInfo}
+          onOpenBotsManager={openBotsManager}
+          onDelete={() => setDeleteOpen(true)}
+        />
       </SideDrawer>
 
       <DeleteRoomOverlay room={deleteOpen() ? room() : null} onClose={() => setDeleteOpen(false)} />

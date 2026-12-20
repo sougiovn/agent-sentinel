@@ -153,6 +153,8 @@ describe("chat auto-scroll", () => {
     expect(workingLoader).not.toBeNull();
     expect(workingLoader!.nextElementSibling?.textContent).toBe("Working…");
     expect(workingLoader!.dataset.loaderTheme).toBe(document.documentElement.dataset.theme);
+    expect(working.className).toContain("text-foreground/75");
+    expect(working.className).not.toContain("text-status-running");
     await vi.waitFor(() => expect(distanceFromBottom(scroll)).toBeLessThan(8));
 
     // Now user scrolls up while the agent is still working -> must NOT force-scroll back down

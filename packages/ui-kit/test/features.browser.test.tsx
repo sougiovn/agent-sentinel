@@ -1648,7 +1648,7 @@ describe("todo strip", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect($("[data-toast]")).toBeNull();
 
-    tap($('[data-session-drawer-trigger="true"]', chat)!);
+    tap($("[data-chat-actions-trigger]")!);
     const diffBtn = await vi.waitFor(() => {
       const el = $('[data-drawer-action="diff"]');
       expect(el).not.toBeNull();

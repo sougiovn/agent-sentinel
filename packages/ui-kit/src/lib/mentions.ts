@@ -68,6 +68,45 @@ export function ensureMentionPrefix(text: string, handle: string): string {
   return trimmedStart.length > 0 ? `@${clean} ${trimmedStart}` : `@${clean} `;
 }
 
+export interface MentionTextPart {
+  text: string;
+  /** Lowercased handle when this part is a known mention. */
+  handle?: string;
+}
+
+// Mirrors `parse_mentions` in crates/daemon/src/rooms.rs: code spans don't count, an `@` after a
+// word character is an email, and a handle is at most 24 characters.
+const MENTION_TEXT = /(^|[^a-zA-Z0-9_.])@([a-zA-Z][a-zA-Z0-9_-]{0,23})/g;
+
+/**
+ * Splits plain text into plain runs and known `@handle` mentions (case-insensitive).
+ * Emails and unknown handles stay untouched; markdown code tokens are handled separately.
+ */
+export function splitMentionText(text: string, handles: Iterable<string>): MentionTextPart[] {
+  const valid = new Set<string>();
+  for (const handle of handles) {
+    const clean = handle.trim().replace(/^@+/, "").toLowerCase();
+    if (clean) valid.add(clean);
+  }
+  if (valid.size === 0) return [{ text }];
+  const parts: MentionTextPart[] = [];
+  let last = 0;
+  for (const match of text.matchAll(MENTION_TEXT)) {
+    const prefix = match[1] ?? "";
+    const handle = match[2]!;
+    const lower = handle.toLowerCase();
+    if (!valid.has(lower)) continue;
+    const start = match.index! + prefix.length;
+    const end = start + 1 + handle.length;
+    if (start > last) parts.push({ text: text.slice(last, start) });
+    parts.push({ text: text.slice(start, end), handle: lower });
+    last = end;
+  }
+  if (parts.length === 0) return [{ text }];
+  if (last < text.length) parts.push({ text: text.slice(last) });
+  return parts;
+}
+
 export const BOT_COLOR_CLASSES: Record<
   string,
   { badge: string; border: string; text: string; chip: string; dot: string }

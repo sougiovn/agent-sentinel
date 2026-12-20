@@ -26,10 +26,24 @@ import { useFeatures } from "../context";
 import { PromoteRoomOverlay } from "../rooms/PromoteRoomOverlay";
 import { AttachToProjectOverlay, CreateProjectOverlay, ProjectPill } from "../projects/ProjectDialogs";
 import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
+import { useHeaderActions } from "../../components/chrome";
 import { Composer } from "./Composer";
 import { QueuedMessages } from "./QueuedMessages";
 import { attachDrawerSwipe } from "./drawer-swipe";
-import { DrawerTriggerButton, PermissionModePicker, SessionInfoOverlay, SessionMetadataContent, sessionModel } from "./SessionInfo";
+import {
+  CHAT_ACTIONS_INLINE_MIN_WIDTH,
+  ChatActionsPanel,
+  ChatTopbarActions,
+  useElementWidth,
+} from "./ChatActions";
+import {
+  ContextUsageOverlay,
+  DrawerTriggerButton,
+  PermissionModePicker,
+  SessionInfoOverlay,
+  SessionMetadataContent,
+  sessionModel,
+} from "./SessionInfo";
 import { modeName } from "../../lib/agent-modes";
 import { useSessionControls } from "./useSessionControls";
 import { ChatTimelineSkeleton, ImageLightbox, StepsOverlay, TimelineEntries } from "./timeline";
@@ -123,6 +137,136 @@ function BackButton(props: { onClick: () => void; label: string }) {
   );
 }
 
+function SessionActionsContent(props: {
+  session: SessionSummary;
+  segment: ChatSegment;
+  activeTerminalId: string | null;
+  onSelectSegment: (next: ChatSegment) => void;
+  onClose: () => void;
+  onProjectDialog: (dialog: "create" | "attach") => void;
+  onDelete: () => void;
+  onPromote: () => void;
+}) {
+  const bp = useBreakpoint();
+  return (
+    <div class="space-y-5" data-session-actions-content="true">
+      <div>
+        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
+        <Show
+          when={props.session.project_id}
+          fallback={
+            <div class="space-y-1.5">
+              <button
+                type="button"
+                data-session-project-action="create"
+                onClick={() => {
+                  props.onClose();
+                  props.onProjectDialog("create");
+                }}
+                class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+              >
+                <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
+              </button>
+              <button
+                type="button"
+                data-session-project-action="attach"
+                onClick={() => {
+                  props.onClose();
+                  props.onProjectDialog("attach");
+                }}
+                class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+              >
+                <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
+              </button>
+            </div>
+          }
+        >
+          {(pid) => <ProjectPill projectId={pid()} />}
+        </Show>
+      </div>
+      <div>
+        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
+        <div class="space-y-1.5">
+          <For each={SEGMENTS}>
+            {(seg) => (
+              <Show when={seg.id !== "chat" || props.segment !== "chat"}>
+                <button
+                  type="button"
+                  data-drawer-action={seg.id}
+                  onClick={() => {
+                    props.onSelectSegment(seg.id);
+                    props.onClose();
+                  }}
+                  class={[
+                    "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
+                    props.segment === seg.id && seg.id !== "chat"
+                      ? "border-action/50 bg-action/10"
+                      : "border-border/80 bg-background hover:bg-accent active:bg-accent",
+                  ].join(" ")}
+                >
+                  <div class="flex min-w-0 items-center gap-2.5">
+                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
+                      <PhosphorIcon
+                        name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
+                        class="h-4 w-4"
+                      />
+                    </span>
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                        {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
+                        <Show when={seg.id === "term" && props.activeTerminalId}>
+                          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-running" title="Shell running" />
+                        </Show>
+                      </div>
+                      <div class="truncate text-[11px] text-muted-foreground">
+                        {seg.id === "chat"
+                          ? "Return to the agent conversation"
+                          : seg.id === "diff"
+                            ? "Inspect git changes & PR diff"
+                            : props.activeTerminalId
+                              ? "Live shell attached"
+                              : "Open an interactive shell"}
+                      </div>
+                    </div>
+                  </div>
+                  <Show
+                    when={props.segment === seg.id && seg.id !== "chat"}
+                    fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
+                  >
+                    <Badge variant="success">Open</Badge>
+                  </Show>
+                </button>
+              </Show>
+            )}
+          </For>
+        </div>
+      </div>
+      <Show
+        when={bp.isWide()}
+        fallback={
+          <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Permission mode</div>
+            <PermissionModePicker session={props.session} />
+          </div>
+        }
+      >
+        <SessionMetadataContent
+          session={props.session}
+          onDelete={() => {
+            props.onClose();
+            props.onDelete();
+          }}
+          onPromote={() => {
+            props.onClose();
+            props.onPromote();
+          }}
+          onClose={() => props.onClose()}
+        />
+      </Show>
+    </div>
+  );
+}
+
 function LoadedSessionChat(props: {
   session: SessionSummary;
   detail: ReturnType<typeof useSessionDetail>;
@@ -140,6 +284,7 @@ function LoadedSessionChat(props: {
   const [diffTick, setDiffTick] = createSignal(0);
   const [termMounted, setTermMounted] = createSignal(false);
   const [infoOpen, setInfoOpen] = createSignal(false);
+  const [contextOpen, setContextOpen] = createSignal(false);
   const [actionsOpen, setActionsOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [promoteOpen, setPromoteOpen] = createSignal(false);
@@ -155,7 +300,7 @@ function LoadedSessionChat(props: {
   const [dockHeight, setDockHeight] = createSignal(0);
   const [headerHeight, setHeaderHeight] = createSignal(0);
 
-  let rootEl: HTMLDivElement | undefined;
+  const [rootEl, setRootEl] = createSignal<HTMLDivElement | null>(null);
   let dockEl: HTMLDivElement | undefined;
   let headerEl: HTMLElement | undefined;
   let cancelDrawerSwipe: (() => void) | undefined;
@@ -169,6 +314,9 @@ function LoadedSessionChat(props: {
   const model = sessionModel(session);
   const controls = useSessionControls(session);
   const contextPercent = createMemo(() => contextUsagePercent(session().usage ?? null));
+  const chatWidth = useElementWidth(rootEl);
+  const inlineActions = () =>
+    bp.isWide() && (chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
   const entries = createMemo(() => groupTimelineItems(props.detail.timeline()));
   const commandNames = createMemo(
     () => session().available_commands?.map((command) => command.name) ?? [],
@@ -297,9 +445,19 @@ function LoadedSessionChat(props: {
     trigger: scrollSignature,
   });
 
+  useHeaderActions(() => (
+    <ChatTopbarActions
+      open={actionsOpen()}
+      onToggle={() => setActionsOpen((open) => !open)}
+      usage={session().usage ?? null}
+      onOpenContext={() => setContextOpen(true)}
+    />
+  ));
+
   onSettled(() => {
-    if (!rootEl) return;
-    const swipe = attachDrawerSwipe(rootEl, {
+    const root = rootEl();
+    if (!root) return;
+    const swipe = attachDrawerSwipe(root, {
       enabled: () =>
         !actionsOpen() && !infoOpen() && !deleteOpen() && openGroupId() === null && lightboxUrl() === null,
       onProgress: (progress, settling) => setDrawerDrag({ progress, settling }),
@@ -351,7 +509,13 @@ function LoadedSessionChat(props: {
     segment() === id ? "relative flex h-full w-full min-h-0 min-w-0 max-w-full flex-1 flex-col overflow-hidden" : "hidden";
 
   return (
-    <div ref={rootEl} data-session-chat={session().id} class="relative flex h-full min-h-0 flex-col bg-background">
+    <div
+      ref={setRootEl}
+      data-session-chat={session().id}
+      data-actions-open={actionsOpen() && inlineActions() ? "true" : undefined}
+      class="relative flex h-full min-h-0 bg-background"
+    >
+      <div data-chat-main="" class="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <header
         ref={headerEl}
         data-session-header=""
@@ -400,9 +564,11 @@ function LoadedSessionChat(props: {
             </Show>
           </div>
 
-          <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
-            <DrawerTriggerButton percent={contextPercent()} onClick={() => setActionsOpen(true)} />
-          </div>
+          <Show when={!bp.isWide()}>
+            <div class="pointer-events-auto h-[52px] w-[52px] shrink-0">
+              <DrawerTriggerButton percent={contextPercent()} onClick={() => setActionsOpen(true)} />
+            </div>
+          </Show>
         </div>
 
         <Show when={linkedPrs().length > 0 || linkedItems().length > 0}>
@@ -521,7 +687,7 @@ function LoadedSessionChat(props: {
                 </Show>
 
                 <Show when={session().status === "running" && props.detail.elicitations().length === 0}>
-                  <div data-chat-working="" class="flex items-center gap-1.5 px-1 text-xs text-status-running">
+                  <div data-chat-working="" class="flex items-center gap-1.5 px-1 text-xs text-foreground/75">
                     <LeashLoader class="h-6 w-6" />
                     <span>Working…</span>
                   </div>
@@ -700,6 +866,22 @@ function LoadedSessionChat(props: {
           <div class="absolute inset-0 bg-gradient-to-b from-background via-background/80 to-transparent" />
         </div>
       </div>
+      </div>
+
+      <Show when={actionsOpen() && inlineActions()}>
+        <ChatActionsPanel hostWidth={chatWidth} title={title()} eyebrow="Actions" onClose={() => setActionsOpen(false)}>
+          <SessionActionsContent
+            session={session()}
+            segment={segment()}
+            activeTerminalId={activeTerminalId()}
+            onSelectSegment={selectSegment}
+            onClose={() => setActionsOpen(false)}
+            onProjectDialog={setProjectDialog}
+            onDelete={() => setDeleteOpen(true)}
+            onPromote={() => setPromoteOpen(true)}
+          />
+        </ChatActionsPanel>
+      </Show>
 
       <ImageLightbox url={lightboxUrl()} onClose={() => setLightboxUrl(null)} />
 
@@ -711,8 +893,10 @@ function LoadedSessionChat(props: {
         onPromote={() => setPromoteOpen(true)}
       />
 
+      <ContextUsageOverlay session={session()} open={contextOpen()} onOpenChange={setContextOpen} />
+
       <SideDrawer
-        open={actionsOpen()}
+        open={actionsOpen() && !inlineActions()}
         onOpenChange={(open) => {
           setActionsOpen(open);
           if (!open) cancelDrawerSwipe?.();
@@ -722,121 +906,16 @@ function LoadedSessionChat(props: {
         dragOpenProgress={drawerDrag().progress}
         dragOpenSettling={drawerDrag().settling}
       >
-        <div class="space-y-5 pb-3" data-session-actions-drawer="true">
-          <div>
-            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
-            <Show
-              when={session().project_id}
-              fallback={
-                <div class="space-y-1.5">
-                  <button
-                    type="button"
-                    data-session-project-action="create"
-                    onClick={() => {
-                      setActionsOpen(false);
-                      setProjectDialog("create");
-                    }}
-                    class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
-                  >
-                    <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
-                  </button>
-                  <button
-                    type="button"
-                    data-session-project-action="attach"
-                    onClick={() => {
-                      setActionsOpen(false);
-                      setProjectDialog("attach");
-                    }}
-                    class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
-                  >
-                    <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
-                  </button>
-                </div>
-              }
-            >
-              {(pid) => <ProjectPill projectId={pid()} />}
-            </Show>
-          </div>
-          <div>
-            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
-            <div class="space-y-1.5">
-              <For each={SEGMENTS}>
-                {(seg) => (
-                  <Show when={seg.id !== "chat" || segment() !== "chat"}>
-                    <button
-                      type="button"
-                      data-drawer-action={seg.id}
-                      onClick={() => {
-                        selectSegment(seg.id);
-                        setActionsOpen(false);
-                      }}
-                      class={[
-                        "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
-                        segment() === seg.id && seg.id !== "chat"
-                          ? "border-action/50 bg-action/10"
-                          : "border-border/80 bg-background hover:bg-accent active:bg-accent",
-                      ].join(" ")}
-                    >
-                      <div class="flex min-w-0 items-center gap-2.5">
-                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
-                          <PhosphorIcon
-                            name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
-                            class="h-4 w-4"
-                          />
-                        </span>
-                        <div class="min-w-0">
-                          <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                            {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
-                            <Show when={seg.id === "term" && activeTerminalId()}>
-                              <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-running" title="Shell running" />
-                            </Show>
-                          </div>
-                          <div class="truncate text-[11px] text-muted-foreground">
-                            {seg.id === "chat"
-                              ? "Return to the agent conversation"
-                              : seg.id === "diff"
-                                ? "Inspect git changes & PR diff"
-                                : activeTerminalId()
-                                  ? "Live shell attached"
-                                  : "Open an interactive shell"}
-                          </div>
-                        </div>
-                      </div>
-                      <Show
-                        when={segment() === seg.id && seg.id !== "chat"}
-                        fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
-                      >
-                        <Badge variant="success">Open</Badge>
-                      </Show>
-                    </button>
-                  </Show>
-                )}
-              </For>
-            </div>
-          </div>
-          <Show
-            when={bp.isWide()}
-            fallback={
-              <div>
-                <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Permission mode</div>
-                <PermissionModePicker session={session()} />
-              </div>
-            }
-          >
-            <SessionMetadataContent
-              session={session()}
-              onDelete={() => {
-                setActionsOpen(false);
-                setDeleteOpen(true);
-              }}
-              onPromote={() => {
-                setActionsOpen(false);
-                setPromoteOpen(true);
-              }}
-              onClose={() => setActionsOpen(false)}
-            />
-          </Show>
-        </div>
+        <SessionActionsContent
+          session={session()}
+          segment={segment()}
+          activeTerminalId={activeTerminalId()}
+          onSelectSegment={selectSegment}
+          onClose={() => setActionsOpen(false)}
+          onProjectDialog={setProjectDialog}
+          onDelete={() => setDeleteOpen(true)}
+          onPromote={() => setPromoteOpen(true)}
+        />
       </SideDrawer>
 
       <DeleteSessionOverlay session={deleteOpen() ? session() : null} onClose={() => setDeleteOpen(false)} />

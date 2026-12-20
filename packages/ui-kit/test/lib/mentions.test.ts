@@ -3,6 +3,7 @@ import {
   applyMentionAutocomplete,
   ensureMentionPrefix,
   findActiveMentionToken,
+  splitMentionText,
 } from "../../src/lib/mentions";
 
 describe("room mention autocomplete and swipe-to-reply helpers", () => {
@@ -25,5 +26,15 @@ describe("room mention autocomplete and swipe-to-reply helpers", () => {
     expect(ensureMentionPrefix("fix tests", "rust")).toBe("@rust fix tests");
     expect(ensureMentionPrefix("@rust fix tests", "rust")).toBe("@rust fix tests");
     expect(ensureMentionPrefix("please @RUST check", "rust")).toBe("please @RUST check");
+  });
+
+  test("splits known mention handles case-insensitively and ignores emails and unknown handles", () => {
+    expect(splitMentionText("hi @Architect, a@rust.dev @nobody @rust!", ["architect", "rust"])).toEqual([
+      { text: "hi " },
+      { text: "@Architect", handle: "architect" },
+      { text: ", a@rust.dev @nobody " },
+      { text: "@rust", handle: "rust" },
+      { text: "!" },
+    ]);
   });
 });

@@ -4,12 +4,12 @@ import { flush } from "solid-js";
 import "../../../apps/desktop-ui/src/index.css";
 import { LeashApp, type ShellView } from "../src/app/LeashApp";
 import { useHeaderActions } from "../src/components/chrome";
-import type { SessionSummary } from "../src/daemon/generated/protocol";
+import type { RoomSummary, SessionSummary } from "../src/daemon/generated/protocol";
 import { MAX_BREADCRUMB_TITLE_CHARS, truncateSessionName } from "../src/features/HeaderBreadcrumb";
 import { LeashUi } from "../src/features/LeashUi";
 import { TerminalEngineContext } from "../src/features/terminal/engine";
 import { FakeWebSocket, fakeConnection, fakePlatform, type FakeDaemonOptions, type FakeRequest } from "./fake-daemon";
-import { session, terminal } from "./fixtures";
+import { room, session, terminal } from "./fixtures";
 import { fakeEngines } from "./helpers-diff-terminal";
 
 const wide = window.innerWidth >= 1024;
@@ -177,6 +177,96 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     expect(sent("PATCH", "/api/sessions/s-edit")).toHaveLength(1);
   });
 
+  test("room breadcrumb shows Session > [room icon] [name] and renames/removes like a session", async () => {
+    if (!wide) return;
+    let current: RoomSummary = room("r-edit", { title: "Original Room", cwd: "/work/room" });
+    history.replaceState(null, "", "#/room/r-edit");
+    mount({
+      handle: (req) => {
+        if (req.method === "GET" && req.path === "/api/rooms") return [current];
+        if (req.method === "GET" && req.path === "/api/rooms/r-edit") {
+          return { room: current, messages: [], approvals: [], elicitations: [] };
+        }
+        if (req.method === "PATCH" && req.path === "/api/rooms/r-edit") {
+          const { title } = req.body as { title: string };
+          current = { ...current, title };
+          return current;
+        }
+        if (req.method === "DELETE" && req.path === "/api/rooms/r-edit") return { deleted: true };
+        return undefined;
+      },
+    });
+
+    const nameEl = await vi.waitFor(() => {
+      const el = $('[data-header-breadcrumb="room"] [data-breadcrumb-room-name]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(nameEl.textContent).toBe("Original Room");
+    expect($('[data-header-breadcrumb="room"] [data-phosphor-icon="chats-circle"]')).not.toBeNull();
+    expect($('[data-header-breadcrumb="room"] [data-breadcrumb-root="sessions"]')?.textContent).toBe("Session");
+
+    // Ellipsis menu -> Edit -> focused, fully selected inline input.
+    $('[data-header-breadcrumb="room"] [data-breadcrumb-menu-trigger]')!.click();
+    flush();
+    const editItem = await vi.waitFor(() => {
+      const el = $("[data-breadcrumb-menu-edit]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    editItem.click();
+    flush();
+    const input = await vi.waitFor(() => {
+      const el = $("[data-breadcrumb-title-input]") as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      expect(document.activeElement).toBe(el);
+      expect(el!.selectionStart).toBe(0);
+      expect(el!.selectionEnd).toBe("Original Room".length);
+      return el!;
+    });
+    expect(input.getAttribute("aria-label")).toBe("Room name");
+    typeInto(input, "Renamed Room");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    flush();
+
+    await vi.waitFor(() => expect(sent("PATCH", "/api/rooms/r-edit")).toHaveLength(1));
+    expect(sent("PATCH", "/api/rooms/r-edit")[0]!.body).toEqual({ title: "Renamed Room" });
+    await vi.waitFor(() => expect($("[data-breadcrumb-room-name]")?.textContent).toBe("Renamed Room"));
+
+    // Double-click also opens the inline input; Escape cancels without another PATCH.
+    $("[data-breadcrumb-room-name]")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    const input2 = await vi.waitFor(() => {
+      const el = $("[data-breadcrumb-title-input]") as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    typeInto(input2, "Discarded Draft");
+    input2.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    flush();
+    await vi.waitFor(() => expect($("[data-breadcrumb-room-name]")?.textContent).toBe("Renamed Room"));
+    expect(sent("PATCH", "/api/rooms/r-edit")).toHaveLength(1);
+
+    // Ellipsis menu -> Remove opens the room delete confirmation.
+    $('[data-header-breadcrumb="room"] [data-breadcrumb-menu-trigger]')!.click();
+    flush();
+    const removeItem = await vi.waitFor(() => {
+      const el = $("[data-breadcrumb-menu-remove]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    removeItem.click();
+    flush();
+    const modal = await vi.waitFor(() => {
+      const el = $('[data-delete-room="r-edit"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    [...modal.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Delete room")!.click();
+    flush();
+    await vi.waitFor(() => expect(sent("DELETE", "/api/rooms/r-edit")).toHaveLength(1));
+  });
+
   test("ellipsis menu Remove confirms deletion and only shows worktree opt-in when a worktree exists", async () => {
     if (!wide) return;
     const noWt = session("s-nowt", { title: "No Worktree", agent: "codex", cwd: "/work/app", worktree_path: null });
@@ -247,7 +337,7 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     await vi.waitFor(() => expect(sent("DELETE", "/api/sessions/s-wt")).toHaveLength(1));
   });
 
-  test("right rail opened by actions floating button displays full session metadata on desktop", async () => {
+  test("topbar actions button opens inline actions rail with full session metadata on desktop", async () => {
     if (!wide) return;
     const s = session("s-meta", {
       title: "Metadata Session",
@@ -276,22 +366,111 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     expect($("[data-session-title-trigger]", chat)).toBeNull();
     expect($("[data-segment-tab]", chat)).toBeNull();
     expect($("[data-composer-context]", chat)).toBeNull();
-
-    // Actions floating button opens right rail with Workspace + Metadata
-    $('[data-session-drawer-trigger="true"]', chat)!.click();
-    flush();
-    const drawer = await vi.waitFor(() => {
-      const el = $('[data-session-actions-drawer="true"]');
+    // Desktop moves the actions trigger to the right side of the topbar, with a
+    // muted context ring + token count + percentage beside it.
+    expect($('[data-session-drawer-trigger="true"]', chat)).toBeNull();
+    const trigger = await vi.waitFor(() => {
+      const el = $('[data-shell-header-actions] [data-chat-actions-trigger]');
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(drawer.textContent).toContain("View diff");
-    expect(drawer.textContent).toContain("Terminal");
-    expect(drawer.textContent).toContain("Context window");
-    expect(drawer.textContent).toContain("25%");
-    expect(drawer.textContent).toContain("/work/my-repo");
-    expect(drawer.textContent).toContain("feat/rail");
-    expect(drawer.textContent).toContain("Pause session");
+    const context = $("[data-shell-header-actions] [data-chat-context]")!;
+    expect(context.textContent?.trim()).toBe("25%");
+    expect(context.className).toContain("text-muted-foreground");
+    expect(trigger.closest("[data-shell-header-actions]")).not.toBeNull();
+
+    // Clicking the context ring opens an overlay with the token statistics.
+    context.click();
+    flush();
+    const contextOverlay = await vi.waitFor(() => {
+      const el = $("[data-context-usage-overlay]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(contextOverlay.textContent).toContain("50.0k / 200k tokens");
+    expect(contextOverlay.textContent).toContain("Input");
+    expect(contextOverlay.textContent).toContain("12.0k");
+    expect(contextOverlay.textContent).toContain("Cache read");
+    expect(contextOverlay.textContent).toContain("Reasoning");
+    $('[data-overlay="dialog"] button[aria-label="Close"]')!.click();
+    flush();
+    await vi.waitFor(() => expect($("[data-context-usage-overlay]")).toBeNull());
+
+    // Toggling opens an inline side panel inside the chat (not an overlay dialog).
+    trigger.click();
+    flush();
+    const panel = await vi.waitFor(() => {
+      const el = $("[data-chat-actions-panel]", chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect($('[role="dialog"]')).toBeNull();
+    const main = $("[data-chat-main]", chat)!;
+    expect(panel.getBoundingClientRect().left).toBeGreaterThanOrEqual(main.getBoundingClientRect().right - 2);
+    expect(panel.textContent).toContain("View diff");
+    expect(panel.textContent).toContain("Terminal");
+    expect($("[data-session-metadata-sheet='true']", panel)?.textContent).toContain("Context window");
+    expect(panel.textContent).toContain("25%");
+    expect(panel.textContent).toContain("/work/my-repo");
+    expect(panel.textContent).toContain("feat/rail");
+    expect(panel.textContent).toContain("Pause session");
+
+    // Closing from the panel header and reopening works; the topbar button reflects state.
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    $("[data-chat-actions-close]", panel)!.click();
+    flush();
+    await vi.waitFor(() => expect($("[data-chat-actions-panel]", chat)).toBeNull());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    flush();
+    await vi.waitFor(() => expect($("[data-chat-actions-panel]", chat)).not.toBeNull());
+  });
+
+  test("desktop actions rail resizes like the project node panel and persists its width", async () => {
+    if (!wide) return;
+    localStorage.removeItem("leash_chat_actions_panel_width");
+    const s = session("s-resize", { title: "Resize Me", agent: "claude", cwd: "/work/app" });
+    history.replaceState(null, "", "#/session/s-resize");
+    mount({ sessions: [s] });
+    const chat = await vi.waitFor(() => {
+      const el = $('[data-session-chat="s-resize"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    $("[data-chat-actions-trigger]")!.click();
+    flush();
+    const panel = await vi.waitFor(() => {
+      const el = $("[data-chat-actions-panel]", chat);
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const handle = $("[data-chat-actions-resize]", panel)!;
+    const startWidth = parseFloat(panel.style.width);
+    expect(startWidth).toBeGreaterThan(0);
+
+    const drag = (dx: number) => {
+      handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: 500 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: 500 + dx }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: 500 + dx }));
+      flush();
+    };
+    drag(-60);
+    const widened = parseFloat(panel.style.width);
+    expect(widened).toBeGreaterThan(startWidth);
+    expect(Number(localStorage.getItem("leash_chat_actions_panel_width"))).toBe(widened);
+
+    handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    expect(parseFloat(panel.style.width)).toBe(startWidth);
+    expect(localStorage.getItem("leash_chat_actions_panel_width")).toBeNull();
+
+    handle.focus();
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    flush();
+    expect(parseFloat(panel.style.width)).toBeGreaterThan(startWidth);
+    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    await vi.waitFor(() => expect($("[data-chat-actions-panel]", chat)).toBeNull());
   });
 
   test("deleting the open session from the session list overlays the full window and returns cleanly to empty state", async () => {

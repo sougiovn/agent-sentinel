@@ -65,7 +65,12 @@ function FileLinkChip(props: {
   );
 }
 
-function InlineRuns(props: { tokens: InlineToken[]; commands?: string[] }) {
+function InlineRuns(props: {
+  tokens: InlineToken[];
+  commands?: string[];
+  mentionHandles?: readonly string[];
+  mentionClass?: (handle: string) => string | undefined;
+}) {
   const openExternal = useOpenExternal();
   return (
     <For each={props.tokens}>
@@ -78,17 +83,17 @@ function InlineRuns(props: { tokens: InlineToken[]; commands?: string[] }) {
           </Match>
           <Match when={tok.type === "bold"}>
             <strong class="font-semibold text-foreground">
-              <InlineRuns tokens={tok.type === "bold" ? tok.children : []} commands={props.commands} />
+              <InlineRuns tokens={tok.type === "bold" ? tok.children : []} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
             </strong>
           </Match>
           <Match when={tok.type === "italic"}>
             <em class="italic">
-              <InlineRuns tokens={tok.type === "italic" ? tok.children : []} commands={props.commands} />
+              <InlineRuns tokens={tok.type === "italic" ? tok.children : []} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
             </em>
           </Match>
           <Match when={tok.type === "strike"}>
             <del class="line-through text-muted-foreground">
-              <InlineRuns tokens={tok.type === "strike" ? tok.children : []} commands={props.commands} />
+              <InlineRuns tokens={tok.type === "strike" ? tok.children : []} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
             </del>
           </Match>
           <Match when={tok.type === "link"}>
@@ -109,7 +114,7 @@ function InlineRuns(props: { tokens: InlineToken[]; commands?: string[] }) {
                 tok.type === "link" && tok.isRawUrl ? "break-all" : "break-words",
               ].join(" ")}
             >
-              <InlineRuns tokens={tok.type === "link" ? tok.children : []} />
+              <InlineRuns tokens={tok.type === "link" ? tok.children : []} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
             </a>
           </Match>
           <Match when={tok.type === "file_link"}>
@@ -120,7 +125,12 @@ function InlineRuns(props: { tokens: InlineToken[]; commands?: string[] }) {
             />
           </Match>
           <Match when={tok.type === "text"}>
-            <CommandMentions text={tok.type === "text" ? tok.text : ""} commands={props.commands ?? []} />
+            <CommandMentions
+              text={tok.type === "text" ? tok.text : ""}
+              commands={props.commands ?? []}
+              mentionHandles={props.mentionHandles}
+              mentionClass={props.mentionClass}
+            />
           </Match>
         </Switch>
       )}
@@ -163,7 +173,13 @@ function CodeBlock(props: { lang: string; code: string }) {
   );
 }
 
-export function MarkdownText(props: { text: string; class?: string; commands?: string[] }) {
+export function MarkdownText(props: {
+  text: string;
+  class?: string;
+  commands?: string[];
+  mentionHandles?: readonly string[];
+  mentionClass?: (handle: string) => string | undefined;
+}) {
   const blocks = createMemo(() => parseMarkdown(props.text));
 
   return (
@@ -188,12 +204,12 @@ export function MarkdownText(props: { text: string; class?: string; commands?: s
                       : "text-sm pt-0.5",
                 ].join(" ")}
               >
-                <InlineRuns tokens={block.type === "heading" ? block.tokens : []} commands={props.commands} />
+                <InlineRuns tokens={block.type === "heading" ? block.tokens : []} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
               </div>
             </Match>
             <Match when={block.type === "blockquote"}>
               <blockquote class="border-l-2 border-border-strong pl-3 text-muted-foreground whitespace-pre-wrap">
-                <InlineRuns tokens={block.type === "blockquote" ? block.tokens : []} commands={props.commands} />
+                <InlineRuns tokens={block.type === "blockquote" ? block.tokens : []} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
               </blockquote>
             </Match>
             <Match when={block.type === "table"}>
@@ -204,7 +220,7 @@ export function MarkdownText(props: { text: string; class?: string; commands?: s
                       <For each={block.type === "table" ? block.headers : []}>
                         {(cell) => (
                           <th class="border-b border-border px-2.5 py-1.5 font-semibold">
-                            <InlineRuns tokens={cell} commands={props.commands} />
+                            <InlineRuns tokens={cell} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
                           </th>
                         )}
                       </For>
@@ -217,7 +233,7 @@ export function MarkdownText(props: { text: string; class?: string; commands?: s
                           <For each={row}>
                             {(cell) => (
                               <td class="px-2.5 py-1.5 align-top">
-                                <InlineRuns tokens={cell} commands={props.commands} />
+                                <InlineRuns tokens={cell} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
                               </td>
                             )}
                           </For>
@@ -237,7 +253,7 @@ export function MarkdownText(props: { text: string; class?: string; commands?: s
                   <For each={block.items}>
                     {(item) => (
                       <li>
-                        <InlineRuns tokens={item} commands={props.commands} />
+                        <InlineRuns tokens={item} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
                       </li>
                     )}
                   </For>
@@ -247,7 +263,7 @@ export function MarkdownText(props: { text: string; class?: string; commands?: s
                   <For each={block.type === "list" ? block.items : []}>
                     {(item) => (
                       <li>
-                        <InlineRuns tokens={item} commands={props.commands} />
+                        <InlineRuns tokens={item} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
                       </li>
                     )}
                   </For>
@@ -256,7 +272,7 @@ export function MarkdownText(props: { text: string; class?: string; commands?: s
             </Match>
             <Match when={block.type === "paragraph"}>
               <p class="whitespace-pre-wrap">
-                <InlineRuns tokens={block.type === "paragraph" ? block.tokens : []} commands={props.commands} />
+                <InlineRuns tokens={block.type === "paragraph" ? block.tokens : []} commands={props.commands} mentionHandles={props.mentionHandles} mentionClass={props.mentionClass} />
               </p>
             </Match>
           </Switch>

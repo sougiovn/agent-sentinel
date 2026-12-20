@@ -5,11 +5,11 @@ import { Overlay } from "../../components/Overlay";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
-import type { RoomMemberSummary, RoomSummary, UpdateRoomRequest } from "../../daemon/generated/protocol";
+import type { RoomMemberSummary, RoomSummary, SessionUsage, UpdateRoomRequest } from "../../daemon/generated/protocol";
 import { upsertRoom } from "../../daemon/state";
 import { modeOption } from "../../lib/agent-modes";
 import { agentShortName, folderName } from "../../lib/format";
-import { AgentModeChoices } from "../chat/SessionInfo";
+import { AgentModeChoices, ContextUsageStats } from "../chat/SessionInfo";
 import { botColorStyle } from "../../lib/mentions";
 import { useOpenBotsManager } from "../bots/controller";
 
@@ -21,6 +21,33 @@ function message(err: unknown): string {
 
 export function roomTitle(room: Pick<RoomSummary, "title" | "cwd">): string {
   return room.title || folderName(room.cwd);
+}
+
+/** Sums the room members' reported usage into one room-level context/token summary. */
+export function aggregateRoomUsage(room: Pick<RoomSummary, "members">): SessionUsage | null {
+  const usages = room.members
+    .map((member) => member.usage)
+    .filter((usage): usage is SessionUsage => usage != null);
+  if (usages.length === 0) return null;
+  const total = (pick: (usage: SessionUsage) => number | null | undefined): number | undefined => {
+    const values = usages.map(pick).filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    return values.length > 0 ? values.reduce((sum, value) => sum + value, 0) : undefined;
+  };
+  const withCost = usages.filter((usage) => usage.cost_amount != null);
+  const currency = withCost[0]?.cost_currency ?? null;
+  const sameCurrency = withCost.every((usage) => (usage.cost_currency ?? null) === currency);
+  return {
+    context_used: total((usage) => usage.context_used),
+    context_size: total((usage) => usage.context_size),
+    cost_amount: withCost.length > 0 && sameCurrency ? total((usage) => usage.cost_amount) : undefined,
+    cost_currency: withCost.length > 0 && sameCurrency ? currency : undefined,
+    input_tokens: total((usage) => usage.input_tokens),
+    output_tokens: total((usage) => usage.output_tokens),
+    total_tokens: total((usage) => usage.total_tokens),
+    thought_tokens: total((usage) => usage.thought_tokens),
+    cached_read_tokens: total((usage) => usage.cached_read_tokens),
+    cached_write_tokens: total((usage) => usage.cached_write_tokens),
+  };
 }
 
 /** Room PATCH that keeps the store in step with the answer. */
@@ -351,6 +378,65 @@ export function RoomInfoOverlay(props: {
               </div>
             )}
           </Show>
+        </div>
+      </div>
+    </Overlay>
+  );
+}
+
+/** Overlay opened from the topbar context ring: room total plus each bot's token stats. */
+export function RoomContextUsageOverlay(props: {
+  room: RoomSummary;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const roomUsage = () => aggregateRoomUsage(props.room);
+  return (
+    <Overlay
+      open={props.open}
+      onOpenChange={props.onOpenChange}
+      title="Context usage"
+      description={roomTitle(props.room)}
+      size="md"
+      tall
+    >
+      <div data-room-context-usage-overlay="" class="space-y-4 pb-2">
+        <div class="space-y-1.5">
+          <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Room total</div>
+          <Show
+            when={roomUsage()}
+            fallback={
+              <div class="rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground">
+                Waiting for agent context metrics
+              </div>
+            }
+          >
+            {(usage) => <ContextUsageStats usage={usage()} />}
+          </Show>
+        </div>
+        <div class="space-y-2">
+          <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Bots</div>
+          <For each={props.room.members} keyed={(member) => member.handle}>
+            {(member) => (
+              <div data-room-context-member={member().handle} class="space-y-1.5">
+                <div class="flex min-w-0 items-center gap-1.5 text-xs">
+                  <span>{member().avatar}</span>
+                  <span class="truncate font-semibold text-foreground">{member().name}</span>
+                  <span class="shrink-0 font-mono text-muted-foreground">@{member().handle}</span>
+                </div>
+                <Show
+                  when={member().usage}
+                  fallback={
+                    <div class="rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground">
+                      No usage reported yet
+                    </div>
+                  }
+                >
+                  {(usage) => <ContextUsageStats usage={usage()} />}
+                </Show>
+              </div>
+            )}
+          </For>
         </div>
       </div>
     </Overlay>

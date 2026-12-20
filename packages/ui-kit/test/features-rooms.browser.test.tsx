@@ -11,7 +11,21 @@ import { createBotsManagerController } from "../src/features/bots/controller";
 import { roomsSlot } from "../src/features/rooms/RoomDetailPane";
 import { sessionsShellView } from "../src/features/sessions/SessionsView";
 import { room, roomMessage, session } from "./fixtures";
-import { $, $$, button, mountAdmin, openStream, sent, tap, typeInto, useAdminTestEnv, waitFor, wide, type Routes } from "./helpers-admin";
+import {
+  $,
+  $$,
+  button,
+  findButton,
+  mountAdmin,
+  openStream,
+  sent,
+  tap,
+  typeInto,
+  useAdminTestEnv,
+  waitFor,
+  wide,
+  type Routes,
+} from "./helpers-admin";
 
 useAdminTestEnv();
 
@@ -95,14 +109,79 @@ describe("room chat", () => {
     mountRoom(roomWith(), [botMessage("m1", "architect", "Hello from the architect")]);
     await roomInput();
     await waitFor(() => expect($('[data-room-message="m1"]')?.textContent).toContain("Hello from the architect"));
-    expect($('[data-room-chat="r1"] h1')?.textContent).toBe("Auth room");
     if (wide()) {
-      expect($('[data-room-chat="r1"] [data-segment-tab="diff"]')).not.toBeNull();
+      expect($('[data-room-chat="r1"] h1')).toBeNull();
+      expect($('[data-room-chat="r1"] [data-room-title-trigger]')).toBeNull();
+      expect($('[data-room-chat="r1"] [data-segment-tab]')).toBeNull();
       expect($('[data-room-chat="r1"] [aria-label="Back to sessions"]')).toBeNull();
+      expect($('[data-room-chat="r1"] [data-session-drawer-trigger="true"]')).toBeNull();
+      expect($("[data-shell-header-actions] [data-chat-actions-trigger]")).not.toBeNull();
+      expect($("[data-chat-context]")).toBeNull();
     } else {
+      expect($('[data-room-chat="r1"] h1')?.textContent).toBe("Auth room");
       expect($('[data-room-chat="r1"] [data-segment-tab]')).toBeNull();
       expect($('[data-room-chat="r1"] [aria-label="Back to sessions"]')).not.toBeNull();
     }
+  });
+
+  test("mentions in room messages are styled inline with bot colors instead of listed below", async () => {
+    const message: RoomMessage = {
+      ...roomMessage("r1", "m1", "human"),
+      text: "Ask @architect and @RUST please — @nobody a@rust.dev `@rust`",
+      mentions: ["architect", "rust"],
+    };
+    mountRoom(roomWith(), [message]);
+    const bubble = await waitFor(() => {
+      const el = $('[data-room-message="m1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const architect = $('[data-room-mention="architect"]', bubble)!;
+    expect(architect.textContent).toBe("@architect");
+    expect(architect.className).toContain("bg-sky-500/15");
+    const rust = $('[data-room-mention="rust"]', bubble)!;
+    expect(rust.textContent).toBe("@RUST");
+    expect(rust.className).toContain("bg-amber-500/15");
+    expect($$("[data-room-mention]", bubble)).toHaveLength(2);
+    expect(bubble.querySelector("code")?.textContent).toBe("@rust");
+    expect($('[data-room-mention="nobody"]', bubble)).toBeNull();
+    expect(bubble.textContent).not.toContain("→ @");
+  });
+
+  test("wide room topbar aggregates bot usage in the context ring and opens token stats", async () => {
+    if (!wide()) return;
+    const members = [
+      member("architect", {
+        usage: { context_used: 30_000, context_size: 100_000, input_tokens: 5_000, output_tokens: 1_000, total_tokens: 6_000 },
+      }),
+      member("rust", {
+        usage: { context_used: 50_000, context_size: 100_000, input_tokens: 8_000, output_tokens: 2_000, total_tokens: 10_000 },
+      }),
+    ];
+    mountRoom(roomWith({ members }));
+    await roomInput();
+    const context = await waitFor(() => {
+      const el = $("[data-shell-header-actions] [data-chat-context]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(context.textContent?.trim()).toBe("40%");
+    tap(context);
+    const overlay = await waitFor(() => {
+      const el = $("[data-room-context-usage-overlay]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(overlay.textContent).toContain("80.0k / 200k tokens");
+    expect(overlay.textContent).toContain("40%");
+    expect(overlay.textContent).toContain("13.0k");
+    expect(overlay.textContent).toContain("Input");
+    const architect = $('[data-room-context-member="architect"]', overlay)!;
+    expect(architect.textContent).toContain("30.0k / 100k tokens");
+    expect(architect.textContent).toContain("30%");
+    const rust = $('[data-room-context-member="rust"]', overlay)!;
+    expect(rust.textContent).toContain("50.0k / 100k tokens");
+    expect(rust.textContent).toContain("50%");
   });
 
   test("deleting the whole room message restores the centered one-line composer", async () => {
@@ -156,7 +235,6 @@ describe("room chat", () => {
     const panel = $('[data-segment-panel="chat"]', content)!;
     const scroll = panel.querySelector(".scroll-touch") as HTMLElement;
     const fade = $("[data-header-fade]", content)!;
-    const pill = $("[data-room-title-trigger]", chat)!;
 
     const headerHeight = await waitFor(() => {
       const h = parseFloat(getComputedStyle(content).getPropertyValue("--chat-header-height"));
@@ -165,13 +243,18 @@ describe("room chat", () => {
     });
 
     const chatRect = chat.getBoundingClientRect();
-    const pillRect = pill.getBoundingClientRect();
     const scrollRect = scroll.getBoundingClientRect();
 
     expect(getComputedStyle(header).position).toBe("absolute");
     expect(getComputedStyle(header).backgroundColor).toBe("rgba(0, 0, 0, 0)");
     expect(Math.abs(header.getBoundingClientRect().height - headerHeight)).toBeLessThan(1);
-    expect(Math.abs((pillRect.left + pillRect.right) / 2 - (chatRect.left + chatRect.right) / 2)).toBeLessThan(2);
+    if (wide()) {
+      expect($("[data-room-title-trigger]", chat)).toBeNull();
+      expect($("[data-segment-tab]", chat)).toBeNull();
+    } else {
+      const pillRect = $("[data-room-title-trigger]", chat)!.getBoundingClientRect();
+      expect(Math.abs((pillRect.left + pillRect.right) / 2 - (chatRect.left + chatRect.right) / 2)).toBeLessThan(2);
+    }
     expect(scrollRect.top).toBeCloseTo(chatRect.top, 0);
     expect(parseFloat(getComputedStyle(scroll).paddingTop)).toBeGreaterThan(headerHeight);
     expect(fade.getBoundingClientRect().height).toBeCloseTo(headerHeight, 0);
@@ -296,6 +379,9 @@ describe("room chat", () => {
       return el!;
     });
     expect(live.textContent).toContain("working…");
+    const workingLabel = [...live.querySelectorAll("span")].find((span) => span.textContent === "working…");
+    expect(workingLabel?.className).toContain("text-foreground/75");
+    expect(workingLabel?.className).not.toContain("text-status-running");
     expect(live.querySelector("[data-leash-loader]")).not.toBeNull();
     // The finished reply replaces the live bubble.
     ws.emit({ type: "room_message_added", room_id: "r1", message: botMessage("m9", "rust", "Done: fixed the lifetimes") });
@@ -352,14 +438,21 @@ describe("room chat", () => {
   test("the room info lists the members and adds a bot", async () => {
     const { requests } = mountRoom();
     await roomInput();
-    tap($('[data-room-chat="r1"] [data-room-title-trigger]')!);
+    if (wide()) {
+      tap($("[data-chat-actions-trigger]")!);
+      expect($('[data-room-chat="r1"] [data-chat-actions-panel]')).not.toBeNull();
+      expect($('[role="dialog"]')).toBeNull();
+      tap(await findButton("+ Add / manage room bots"));
+    } else {
+      tap($('[data-room-chat="r1"] [data-room-title-trigger]')!);
+    }
     const info = await waitFor(() => {
       const el = $('[data-room-info="r1"]');
       expect(el).not.toBeNull();
       return el!;
     });
     expect($$("[data-room-member]", info).map((el) => el.dataset.roomMember)).toEqual(["architect", "rust"]);
-    tap(button("+ Add bot", info));
+    if (!wide()) tap(button("+ Add bot", info));
     const add = await waitFor(() => {
       const el = $('[data-add-bot="bot-reviewer"]', info);
       expect(el).not.toBeNull();

@@ -174,7 +174,7 @@ export function DeleteRoomOverlay(props: { room: RoomSummary | null; onClose: ()
     >
       <Show when={props.room}>
         {(rm) => (
-          <div class="space-y-4 pb-2">
+          <div data-delete-room={rm().id} class="space-y-4 pb-2">
             <div class="space-y-1 rounded-xl border border-border bg-background p-3">
               <div class="break-words text-sm font-semibold text-foreground">{rm().title || folderName(rm().cwd)}</div>
               <div class="break-all font-mono text-[11px] text-muted-foreground">{rm().cwd}</div>

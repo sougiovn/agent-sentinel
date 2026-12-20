@@ -21,6 +21,7 @@ export function senderLabel(msg: Pick<RoomMessage, "sender_handle" | "sender_nam
 export function RoomMessageBubble(props: {
   message: RoomMessage;
   member: RoomMemberSummary | null;
+  members: RoomMemberSummary[];
   replyTarget: RoomMessage | null;
   multiBot: boolean;
   onReply: (msg: RoomMessage) => void;
@@ -41,6 +42,12 @@ export function RoomMessageBubble(props: {
 
   const human = () => props.message.sender_kind === "human";
   const style = () => botColorStyle(props.member?.color);
+  const mentionHandles = () => props.members.map((member) => member.handle);
+  const mentionClass = (handle: string) => {
+    const member = props.members.find((m) => m.handle.toLowerCase() === handle.toLowerCase());
+    if (!member) return undefined;
+    return [botColorStyle(member.color).chip, "rounded px-1 py-0.5 font-medium"].join(" ");
+  };
 
   function onTouchStart(e: TouchEvent) {
     if (e.touches.length !== 1) return;
@@ -196,19 +203,11 @@ export function RoomMessageBubble(props: {
 
           <Show when={props.message.text.trim().length > 0}>
             <div class="break-words text-sm leading-relaxed">
-              <MarkdownText text={props.message.text} />
-            </div>
-          </Show>
-
-          <Show when={props.message.mentions.length > 0}>
-            <div class="flex flex-wrap items-center gap-1 pt-0.5">
-              <For each={props.message.mentions}>
-                {(handle) => (
-                  <span class="rounded-md border border-accent-gold/40 bg-accent-gold-soft/70 px-1.5 py-0.5 font-mono text-[10px] text-action">
-                    → @{handle}
-                  </span>
-                )}
-              </For>
+              <MarkdownText
+                text={props.message.text}
+                mentionHandles={mentionHandles()}
+                mentionClass={mentionClass}
+              />
             </div>
           </Show>
         </div>
@@ -218,8 +217,18 @@ export function RoomMessageBubble(props: {
 }
 
 /** The active bot's reply while it streams, before it lands as a message. */
-export function LiveStreamBubble(props: { stream: LiveRoomBotStream; member: RoomMemberSummary | null }) {
+export function LiveStreamBubble(props: {
+  stream: LiveRoomBotStream;
+  member: RoomMemberSummary | null;
+  members: RoomMemberSummary[];
+}) {
   const style = () => botColorStyle(props.member?.color);
+  const mentionHandles = () => props.members.map((member) => member.handle);
+  const mentionClass = (handle: string) => {
+    const member = props.members.find((m) => m.handle.toLowerCase() === handle.toLowerCase());
+    if (!member) return undefined;
+    return [botColorStyle(member.color).chip, "rounded px-1 py-0.5 font-medium"].join(" ");
+  };
   return (
     <div class="flex justify-start" data-room-live-stream={props.stream.handle}>
       <div class={`max-w-[90%] space-y-1.5 rounded-2xl rounded-bl-sm border bg-card/90 px-3.5 py-2.5 lg:max-w-[75%] ${style().border}`}>
@@ -228,7 +237,7 @@ export function LiveStreamBubble(props: { stream: LiveRoomBotStream; member: Roo
           <span>{props.member?.avatar ?? "🤖"}</span>
           <span class="font-semibold text-foreground">{props.member?.name ?? props.stream.handle}</span>
           <span class={`font-mono font-semibold ${style().text}`}>@{props.stream.handle}</span>
-          <span class="text-status-running">working…</span>
+          <span class="text-foreground/75">working…</span>
         </div>
         <Show when={props.stream.latestToolTitle}>
           {(tool) => (
@@ -239,7 +248,11 @@ export function LiveStreamBubble(props: { stream: LiveRoomBotStream; member: Roo
         </Show>
         <Show when={props.stream.text.trim().length > 0}>
           <div class="break-words text-sm leading-relaxed">
-            <MarkdownText text={props.stream.text} />
+            <MarkdownText
+              text={props.stream.text}
+              mentionHandles={mentionHandles()}
+              mentionClass={mentionClass}
+            />
           </div>
         </Show>
       </div>

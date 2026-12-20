@@ -292,7 +292,7 @@ describe("LeashUi", () => {
     tap(await find('[data-session-id="s1"] button'));
     await find('[data-session-chat="s1"]');
 
-    tap(await find('[data-session-chat="s1"] [data-session-drawer-trigger]'));
+    tap(await find(wide() ? "[data-chat-actions-trigger]" : '[data-session-chat="s1"] [data-session-drawer-trigger]'));
     tap(await find('[data-drawer-action="diff"]'));
     await find('[data-session-chat="s1"] [data-diff-view]');
     await vi.waitFor(() => expect(requests.some((r) => r.path === "/api/sessions/s1/diff")).toBe(true));
