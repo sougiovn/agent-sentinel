@@ -10,6 +10,8 @@ import type {
   MyPr,
   PrEventRow,
   PrListEntry,
+  ProjectDetail,
+  ProjectSummary,
   RepoEntry,
   RepoView,
   RoutineItemRow,
@@ -21,6 +23,7 @@ import type {
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
 import type { FeatureSlots } from "../src/features/context";
 import { LeashFeatures } from "../src/features/LeashFeatures";
+import { projectsShellView } from "../src/features/projects/view";
 import { prsShellView } from "../src/features/prs/view";
 import { reposShellView } from "../src/features/repos/view";
 import { routinesShellView } from "../src/features/routines/view";
@@ -42,6 +45,8 @@ export interface WorkRequest {
 export interface WorkData {
   sessions?: SessionSummary[];
   prs?: PrListEntry[];
+  projects?: ProjectSummary[];
+  projectDetails?: Record<string, ProjectDetail>;
   routines?: RoutineListEntry[];
   repoView?: RepoView;
   myPrs?: MyPr[];
@@ -75,11 +80,28 @@ export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch
     const custom = await data.handle?.(req);
     if (custom !== undefined) return custom instanceof Response ? custom : json(custom);
     if (req.method === "GET") {
+      const projectMatch = /^\/api\/projects\/([^/]+)$/.exec(req.path);
+      if (projectMatch) {
+        const id = decodeURIComponent(projectMatch[1]!);
+        const detail =
+          data.projectDetails?.[id] ??
+          (() => {
+            const summary = data.projects?.find((p) => p.id === id);
+            return summary ? { project: summary, sessions: [], rooms: [], prs: [], repos: [], attention: [] } : null;
+          })();
+        return detail ? json(detail) : json({ error: "project not found" }, 404);
+      }
+      const detachPreview = /^\/api\/projects\/([^/]+)\/detach-preview$/.exec(req.path);
+      if (detachPreview) {
+        return json({ can_detach: true, reason: null, affected_prs: [] });
+      }
       switch (req.path) {
         case "/api/status":
           return json({ ...fakeStatus(PROTOCOL_VERSION), ...data.status });
         case "/api/prs":
           return json(data.prs ?? []);
+        case "/api/projects":
+          return json(data.projects ?? []);
         case "/api/prs/my":
           return json(data.myPrs ?? []);
         case "/api/pr-comments":
@@ -94,6 +116,70 @@ export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch
           return json(data.config ?? {});
       }
     }
+    if (req.path === "/api/prs/resume" && req.method === "POST") {
+      const body = req.body as { pr_id?: string; session_id?: string | null };
+      const pr = data.prs?.find((p) => p.id === body.pr_id);
+      if (pr) {
+        pr.watch_paused = false;
+        pr.pr_lifecycle = "open";
+        return json({ ok: true, pr_id: pr.id, session_id: pr.session_id, pr });
+      }
+      return json({ error: "PR not found" }, 404);
+    }
+    if (req.path === "/api/prs" && req.method === "DELETE") {
+      const pr = data.prs?.find((p) => p.id === query.pr);
+      if (pr) {
+        pr.watch_paused = true;
+        return json({ ok: true, paused: true, pr_id: pr.id });
+      }
+      return json({ ok: true, paused: false, pr_id: query.pr });
+    }
+    const projectMatch = /^\/api\/projects\/([^/]+)$/.exec(req.path);
+    if (projectMatch && req.method === "PATCH") {
+      const id = decodeURIComponent(projectMatch[1]!);
+      const body = (req.body ?? {}) as Partial<ProjectSummary>;
+      const detail = data.projectDetails?.[id];
+      const summary = data.projects?.find((p) => p.id === id);
+      if (summary) Object.assign(summary, body, { updated_at: Date.now() });
+      if (detail) Object.assign(detail.project, body, { updated_at: Date.now() });
+      if (detail) return json(detail);
+      if (summary) return json({ project: summary, sessions: [], rooms: [], prs: [], repos: [], attention: [] });
+      return json({ error: "project not found" }, 404);
+    }
+    if (req.path === "/api/projects" && req.method === "POST") {
+      const body = (req.body ?? {}) as { title?: string; description?: string | null };
+      const id = `project-${(data.projects?.length ?? 0) + 1}`;
+      const now = Date.now();
+      const summary = {
+        id,
+        title: body.title?.trim() || "Untitled project",
+        description: body.description ?? "",
+        status: "open",
+        session_count: 0,
+        active_session_count: 0,
+        pr_open_count: 0,
+        pr_merged_count: 0,
+        pr_closed_count: 0,
+        repo_count: 0,
+        attention_count: 0,
+        created_at: now,
+        updated_at: now,
+      } as ProjectSummary;
+      const detail = { project: summary, sessions: [], rooms: [], prs: [], repos: [], attention: [] } as ProjectDetail;
+      data.projects = [...(data.projects ?? []), summary];
+      data.projectDetails = { ...(data.projectDetails ?? {}), [id]: detail };
+      return json(detail, 201);
+    }
+    const attachMatch = /^\/api\/projects\/([^/]+)\/(attach|detach)$/.exec(req.path);
+    if (attachMatch && req.method === "POST") {
+      const id = decodeURIComponent(attachMatch[1]!);
+      const detail = data.projectDetails?.[id];
+      if (!detail) return json({ error: "project not found" }, 404);
+      if (attachMatch[2] === "attach" && (req.body as { reopen_project?: boolean })?.reopen_project) {
+        detail.project.status = "open";
+      }
+      return json(detail);
+    }
     return base(input, init);
   }) as typeof fetch;
 }
@@ -104,7 +190,7 @@ const slots: FeatureSlots = {
 };
 
 function WorkShell() {
-  const views = [sessionsShellView(), prsShellView(), routinesShellView(), reposShellView()];
+  const views = [sessionsShellView(), projectsShellView(), prsShellView(), routinesShellView(), reposShellView()];
   return createComponent(LeashShell, { views });
 }
 

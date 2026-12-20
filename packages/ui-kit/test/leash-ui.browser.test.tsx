@@ -120,6 +120,7 @@ async function go(viewId: string) {
 
 const MAIN_VIEW_MARKERS: Array<[string, string]> = [
   ["sessions", '[data-session-id="s1"]'],
+  ["projects", '[data-view-root="projects"]'],
   ["approvals", '[data-view-root="approvals"]'],
   ["prs", '[data-view-root="prs"]'],
   ["routines", '[data-view-root="routines"]'],

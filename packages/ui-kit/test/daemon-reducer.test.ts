@@ -211,6 +211,14 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
     expect(reduceDaemonEvent(initialDaemonState(), { type: "prs_changed" })).toEqual([
       { type: "refresh", target: "prs" },
       { type: "refresh", target: "status" },
+      { type: "refresh", target: "projects" },
+    ]);
+  },
+
+  projects_changed() {
+    const s = initialDaemonState();
+    expect(reduceDaemonEvent(s, { type: "projects_changed" })).toEqual([
+      { type: "refresh", target: "projects" },
     ]);
   },
 

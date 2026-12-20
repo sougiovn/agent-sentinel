@@ -161,8 +161,8 @@ describe("prs view", () => {
     expect(pane.textContent).toContain("not watched");
   });
 
-  test("check now and unwatch call the daemon with the PR", async () => {
-    const data = { sessions: SESSIONS, prs: [...PRS] };
+  test("check now, pause watching and resume call the daemon with the PR", async () => {
+    const data = { sessions: SESSIONS, prs: PRS.map((p) => ({ ...p })) };
     h.mount(data, { hash: prHash(API_12) });
     const pane = await detailFor(API_12);
     await vi.waitFor(() => expect(button("Check now", pane).disabled).toBe(false));
@@ -171,13 +171,42 @@ describe("prs view", () => {
     await vi.waitFor(() => expect(h.sent("POST", "/api/prs/check")).toHaveLength(1));
     expect(h.sent("POST", "/api/prs/check")[0]!.query).toEqual({ pr: API_12 });
 
-    data.prs = PRS.filter((p) => p.id !== API_12);
-    tap(button("Unwatch", pane));
+    tap(button("Pause watching", pane));
     await vi.waitFor(() => expect(h.sent("DELETE", "/api/prs")).toHaveLength(1));
     expect(h.sent("DELETE", "/api/prs")[0]!.query).toEqual({ pr: API_12 });
-    await vi.waitFor(() => expect($("[data-pr-detail]")).toBeNull());
-    expect(location.hash).toBe("#/prs");
-    await vi.waitFor(() => expect(rowFor(API_12)).toBeNull());
+    await vi.waitFor(() => expect(pane.textContent).toContain("Paused"));
+    expect(pane.textContent).toContain("Last known status");
+    await vi.waitFor(() => expect(button("Resume", pane)).not.toBeNull());
+
+    tap(button("Resume", pane));
+    await vi.waitFor(() => expect(h.sent("POST", "/api/prs/resume")).toHaveLength(1));
+    expect(h.sent("POST", "/api/prs/resume")[0]!.body).toEqual({ pr_id: API_12 });
+    await vi.waitFor(() => expect(button("Pause watching", pane)).not.toBeNull());
+  });
+
+  test("scope pills filter PRs by lifecycle and watch state", async () => {
+    const data = {
+      sessions: SESSIONS,
+      prs: [
+        prEntry(API_12, { title: "Active", pr_lifecycle: "open", watch_paused: false }),
+        prEntry(API_7, { title: "Paused", pr_lifecycle: "open", watch_paused: true }),
+        prEntry(WEB_3, { title: "Merged", pr_lifecycle: "merged", watch_paused: true }),
+      ],
+    };
+    h.mount(data, { hash: "#/prs" });
+    await vi.waitFor(() => expect($$("[data-pr-list] [data-pr-id]")).toHaveLength(1));
+    expect($$("[data-pr-list] [data-pr-id]").map((r) => r.dataset.prId)).toEqual([API_12]);
+
+    tap($('[data-pr-scope="paused"]')!);
+    await vi.waitFor(() => expect($$("[data-pr-list] [data-pr-id]").map((r) => r.dataset.prId)).toEqual([API_7]));
+    expect(rowFor(API_7)!.textContent).toContain("Paused");
+
+    tap($('[data-pr-scope="closed"]')!);
+    await vi.waitFor(() => expect($$("[data-pr-list] [data-pr-id]").map((r) => r.dataset.prId)).toEqual([WEB_3]));
+    expect(rowFor(WEB_3)!.textContent).toContain("Merged");
+
+    tap($('[data-pr-scope="all"]')!);
+    await vi.waitFor(() => expect($$("[data-pr-list] [data-pr-id]")).toHaveLength(3));
   });
 
   test("refresh reports a cooldown", async () => {

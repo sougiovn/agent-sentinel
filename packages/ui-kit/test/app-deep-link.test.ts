@@ -14,6 +14,8 @@ describe("parseDeepLink", () => {
     expect(parseDeepLink("#/more/settings?x=1")).toEqual({ kind: "view", view: "more", rest: ["settings"] });
     // A bare "sessions" is the list, not a session.
     expect(parseDeepLink("#/sessions")).toEqual({ kind: "view", view: "sessions", rest: [] });
+    expect(parseDeepLink("#/projects")).toEqual({ kind: "view", view: "projects", rest: [] });
+    expect(parseDeepLink("#/projects/p%201")).toEqual({ kind: "view", view: "projects", rest: ["p 1"] });
   });
 
   test("external URLs and empty input", () => {
@@ -48,6 +50,11 @@ describe("appLinkToHash", () => {
       kind: "view",
       view: "prs",
       rest: ["o/r#1"],
+    });
+    expect(parseDeepLink(appLinkToHash("leash://projects/p-42"))).toEqual({
+      kind: "view",
+      view: "projects",
+      rest: ["p-42"],
     });
   });
 

@@ -2,6 +2,14 @@ import type {
   AgentKind,
   AgentModelCatalog,
   PendingApproval,
+  PrListEntry,
+  ProjectAttentionItem,
+  ProjectDetail,
+  ProjectPrNode,
+  ProjectRepoSummary,
+  ProjectRoomNode,
+  ProjectSessionNode,
+  ProjectSummary,
   RoomMessage,
   RoomSummary,
   SessionSummary,
@@ -55,4 +63,94 @@ export function room(id: string, extra: Partial<RoomSummary> = {}): RoomSummary 
 
 export function roomMessage(roomId: string, id: string, senderKind: RoomMessage["sender_kind"]): RoomMessage {
   return { room_id: roomId, id, seq: 1, sender_kind: senderKind, mentions: [], text: id, hop_count: 0, ts_ms: 0 } as RoomMessage;
+}
+
+export function projectSummary(id: string, extra: Partial<ProjectSummary> = {}): ProjectSummary {
+  return {
+    id,
+    title: `Project ${id}`,
+    description: "",
+    status: "open",
+    session_count: 0,
+    active_session_count: 0,
+    pr_open_count: 0,
+    pr_merged_count: 0,
+    pr_closed_count: 0,
+    repo_count: 0,
+    attention_count: 0,
+    created_at: 0,
+    updated_at: 0,
+    ...extra,
+  } as ProjectSummary;
+}
+
+export function projectDetail(project: ProjectSummary, extra: Partial<ProjectDetail> = {}): ProjectDetail {
+  return { project, sessions: [], rooms: [], prs: [], repos: [], attention: [], ...extra };
+}
+
+export function projectSessionNode(sessionId: string, extra: Partial<ProjectSessionNode> = {}): ProjectSessionNode {
+  return {
+    session_id: sessionId,
+    agent: "claude",
+    title: sessionId,
+    cwd: "/work/api",
+    worktree_path: null,
+    worktree_branch: null,
+    status: "idle",
+    project_origin: "attached",
+    archived_at: null,
+    repo_keys: [],
+    created_at: 0,
+    updated_at: 0,
+    ...extra,
+  } as ProjectSessionNode;
+}
+
+export function projectRoomNode(roomId: string, extra: Partial<ProjectRoomNode> = {}): ProjectRoomNode {
+  return {
+    room_id: roomId,
+    name: roomId,
+    cwd: "/work/api",
+    member_count: 2,
+    project_origin: "attached",
+    archived_at: null,
+    repo_keys: [],
+    created_at: 0,
+    updated_at: 0,
+    ...extra,
+  } as ProjectRoomNode;
+}
+
+export function projectPrNode(pr: PrListEntry, extra: Partial<ProjectPrNode> = {}): ProjectPrNode {
+  return { pr, session_ids: [], repo_key: "github.com/acme/api", ...extra } as ProjectPrNode;
+}
+
+export function projectRepo(repoKey: string, extra: Partial<ProjectRepoSummary> = {}): ProjectRepoSummary {
+  return {
+    repo_key: repoKey,
+    label: repoKey,
+    local_paths: [],
+    session_ids: [],
+    room_ids: [],
+    pr_ids: [],
+    ...extra,
+  } as ProjectRepoSummary;
+}
+
+export function attentionItem(
+  kind: ProjectAttentionItem["kind"],
+  id: string,
+  extra: Partial<ProjectAttentionItem> = {},
+): ProjectAttentionItem {
+  return {
+    kind,
+    id,
+    title: `Attention ${id}`,
+    detail: null,
+    session_id: null,
+    room_id: null,
+    pr_id: null,
+    created_at: 0,
+    ...extra,
+  } as ProjectAttentionItem;
 }
