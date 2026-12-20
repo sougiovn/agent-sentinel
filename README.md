@@ -4,8 +4,8 @@ A background daemon that runs and watches AI coding agents (Claude Code, Codex, 
 
 Leash talks to agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP), so it owns their sessions: it starts them, resumes them, queues prompts and holds their permission requests until you answer. You follow and steer them from:
 
-- the **desktop app** (Tauri, macOS and Linux) and the **PWA** (served by the daemon, for phones and for a daemon on a server you reach over Tailscale). They are the same UI: sessions and multi-bot rooms, approvals, agent task lists, PRs and human comment drafts, routines, repos and worktrees, a diff viewer, embedded terminals, settings and remote hosts, laid out for a wide window or a phone;
-- the **`leash` CLI**, which agents use to hand off PRs.
+- the **desktop app** (Tauri, macOS and Linux) and the **PWA** (served by the daemon, for phones and for a daemon on a server you reach over Tailscale). They are the same UI: sessions and multi-bot rooms, approvals, agent task lists, PRs and human comment drafts, local projects with an interactive graph, routines, repos and worktrees, a diff viewer, embedded terminals, settings and remote hosts, laid out for a wide window or a phone;
+- the **`leash` CLI**, which agents use to hand off PRs and organize work in projects.
 
 The daemon keeps running when the app is closed, so agents and pollers don't stop with the window.
 
@@ -63,8 +63,9 @@ Notifications: the daemon sends macOS notifications as Leash (its name and icon;
 
 ```sh
 leash start                 # start the daemon in the background
-leash watch <pr>...         # from inside an agent session: hand off PRs
-leash list | status | check [<pr>] | unwatch <pr> | reload | stop | restart
+leash watch <pr>...         # from inside an agent session: hand off PRs (links to the session's Project)
+leash list [--scope active|paused|closed|all] | status | check [<pr>] | unwatch <pr> (pause) | resume <pr> | reload | stop | restart
+leash project list | create <title> | show [<id>] | update <id> | attach <id> | detach <id>
 leash comments <pr>         # human comments on a PR and the agent's drafts
 leash draft <pr> <item> --summary … --change … --reply …   # from inside an agent session
 leash routines [run <id> | check | install [<id>] | dismiss <routine> <key>]
@@ -72,7 +73,7 @@ leash repos | agents | mux | remotes | diff [<dir>]
 leash --host <remote-id|url> <command>                    # run against a remote daemon
 ```
 
-`watch` detects the agent from `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID` and uses the current directory as the place to resume in. Override with `--agent`, `--session` and `--cwd`. Activity that already exists when a PR is registered counts as seen; pass `--include-existing` to evaluate it. The full CLI reference is in [docs/features.md](docs/features.md#cli-reference).
+`watch` detects the agent from `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID` and uses the current directory as the place to resume in. Override with `--agent`, `--session` and `--cwd`. Activity that already exists when a PR is registered counts as seen; pass `--include-existing` to evaluate it. Projects group sessions, rooms and PRs (including paused, merged and closed history) with a consolidated attention panel and graph; `leash project show` without an id uses the current session's project, and `leash project detach` always previews the PRs that will lose their project link first. The full CLI reference is in [docs/features.md](docs/features.md#cli-reference).
 
 Bash completion: `leash completion bash > ~/.local/share/bash-completion/completions/leash`.
 
@@ -96,7 +97,7 @@ Run the daemon on a machine that stays on, put `tailscale serve` in front of it,
 3. **Evaluate** the new batch in a throwaway ACP session on `evaluator.agent` (with configured `evaluator.model`, `evaluator.effort`, and optional `evaluator.maxBudgetUsd` cap). Merge conflicts skip the evaluator. On an error nothing is marked seen and the next poll retries.
 4. **Queue** flagged items per agent session, one fix at a time per session, at most `spawn.maxConcurrent` sessions at once.
 5. **Deliver** the fix prompt to the session over ACP. If the agent isn't running, Leash starts its adapter and resumes the session (`session/load`) in the session's directory. The conversation, tool calls and permission requests show up live in the desktop app and the PWA.
-6. **Clean up**: merged or closed PRs stop being watched.
+6. **Retain**: merged or closed PRs stop being polled but stay in history and in any Project they belong to (`leash unwatch` pauses a watcher the same way). Sessions and rooms in a Project are archived rather than deleted when stopped, while keeping their group history.
 
 Human comments are for you: agents never answer them, and record a proposed reply with `leash draft` instead.
 
@@ -105,7 +106,7 @@ Human comments are for you: agents never answer them, and record a proposed repl
 | File | Purpose |
 | --- | --- |
 | `config.json` | Settings, created with defaults on first start. Edit it in the app's Settings view or by hand, then `leash reload`. |
-| `leash.db` | SQLite: PRs, seen and pending items, sessions and their timelines, tickets, human comments, rooms, bots, push subscriptions |
+| `leash.db` | SQLite: PRs (with lifecycle and pause state), seen and pending items, sessions and their timelines, projects, human comments, rooms, bots, push subscriptions |
 | `leash.sock`, `leash.pid`, `leash.log` | Daemon socket (`0600`), pidfile and log |
 | `daemon-connection.json` | URL and token of the daemon's loopback HTTP/WS listener (`0600`), used by the desktop app |
 | `desktop-theme.json` | Saved desktop app theme preference used on launch and for persisting the macOS `.app` bundle icon |

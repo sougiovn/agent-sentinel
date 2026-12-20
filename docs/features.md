@@ -12,6 +12,7 @@ This page describes what Leash does today and how each part behaves. The [README
 - [Queueing and delivery](#queueing-and-delivery)
 - [PR statuses](#pr-statuses)
 - [Closed and merged PRs](#closed-and-merged-prs)
+- [Projects (local-first)](#projects-local-first)
 - [Routines](#routines)
 - [Agent sessions (ACP)](#agent-sessions-acp)
 - [Multi-agent rooms and bots](#multi-agent-rooms-and-bots)
@@ -49,7 +50,7 @@ Everything Leash stores lives in `$LEASH_HOME`, by default `~/.config/leash` (se
 3. Anything new is batched per PR and sent to one headless `claude -p` call, the evaluator, which decides whether the agent needs to act.
 4. Flagged items go into a queue per session. When the session isn't busy, Leash renders them into one prompt and sends it to the session's ACP agent, starting the agent if it isn't running.
    - For human comments, the prompt tells the agent to record a draft reply with `leash draft` instead of answering on GitHub.
-5. When the PR is closed or merged, Leash deletes everything it stored about it.
+5. When the PR is closed or merged, Leash keeps the PR and its history, records its terminal lifecycle (`merged` or `closed`) and pauses its watcher instead of deleting it. Paused, merged and closed PRs remain visible in the PRs history and in any [Project](#projects-local-first) they belong to.
 
 Code map: `crates/daemon/src/engine.rs` (steps 1, 3 to 5), `crates/core/src/github.rs` (step 2), `crates/core/src/evaluator.rs` (step 3), `crates/daemon/src/acp.rs` (step 4).
 
@@ -65,12 +66,13 @@ leash watch <pr> [<pr>...] [--agent claude|codex|agy|opencode] [--session <id>] 
   - With `--agent` (`claude`/`claude-code`, `codex`, `agy`/`antigravity`, `opencode`): the session comes from `--session`, else the first of `$LEASH_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID`, `$CODEX_THREAD_ID`.
   - `--session` overrides the detected session. If neither can be determined, `watch` exits with an error.
   - The current directory, or `--cwd`, becomes the session's directory.
-- **The session ID is Leash's, and the conversation carries over.** The ID becomes the Leash session that owns the PR, and is also recorded as the agent's native session id. The first delivery asks the adapter to `session/load` it in that directory, so the agent continues the conversation you ran `watch` from. If the adapter doesn't know the id, Leash starts a new ACP session instead. Close the terminal session before the first fix arrives, or two processes work on the same conversation.
+- **The session ID is Leash's, and the conversation carries over.** The ID becomes the Leash session that owns the PR, and is also recorded as the agent's native session id. If the detected id already matches an existing non-archived Leash session (as `session_id`), or matches an existing session's `(agent, native_session_id)`, Leash resolves to that Leash session instead of creating a duplicate; that is how agents started by Leash keep feeding the same session. The first delivery asks the adapter to `session/load` it in that directory, so the agent continues the conversation you ran `watch` from. If the adapter doesn't know the id, Leash starts a new ACP session instead. Close the terminal session before the first fix arrives, or two processes work on the same conversation.
+- **Projects:** when the owning session belongs to a Project (directly or as a member of a room in that Project), Leash automatically associates the PR with that Project, including PRs already linked to the session before the Project existed. PRs can belong to several Projects and sessions; they are associated through `session_prs`.
 - **Baseline:** comments, reviews, checks and a current merge conflict that exist at registration are marked seen, so only later activity triggers anything. Human comments already on the PR are recorded (see [Human comments](#human-comments-and-drafts)). The PR's status starts as `no_changes` with the reason "Baseline recorded". With `--include-existing`, nothing is marked seen and the PR is checked immediately.
-- **Re-registering** a PR that's already watched replaces its owner (agent, session, directory), and items already queued for it move to the new session. A session that no longer owns a PR, ticket or routine is removed, unless you started it by hand.
-- **Rejected:** PRs that are closed or merged at registration time, PRs `gh` can't read, and references that don't parse. Each PR in a multi-PR `watch` is reported separately (`✓` or `✗`), and the command exits non-zero if any failed.
+- **Re-registering** a PR that's already watched replaces its owner (agent, session, directory), and items already queued for it move to the new session. A session that no longer owns a PR, ticket or routine is removed, unless you started it by hand (or it belongs to a Project, in which case stopping it archives it).
+- **Rejected:** PRs that are closed or merged at registration time (checked live with `gh`, never from cached state), PRs `gh` can't read, and references that don't parse. Each PR in a multi-PR `watch` is reported separately (`✓` or `✗`), and the command exits non-zero if any failed. If a previously closed/merged PR was reopened on GitHub, `watch` accepts it again and clears its terminal state.
 - **Starts the daemon:** if it isn't running, `watch` starts it first (local daemon only).
-- **Routine events:** watching a PR emits `pr.watched` (and merging/closing emits `pr.merged` / `pr.closed`), so scripted routines subscribed to those events (such as the Jira example in [docs/routines.md](routines.md)) can link the PR to a tracked item and transition ticket status.
+- **Routine events:** watching a PR emits `pr.watched` (and merging/closing emits `pr.merged` / `pr.closed`, once per transition), so scripted routines subscribed to those events (such as the Jira example in [docs/routines.md](routines.md)) can link the PR to a tracked item and transition ticket status.
 
 ### Watching with a new session
 
@@ -175,7 +177,58 @@ PR history (`GET /api/pr-history`) keeps the newest 50 events per PR: `registere
 
 ## Closed and merged PRs
 
-When a poll finds a PR in `CLOSED` or `MERGED` state, Leash deletes the PR row and, through cascading deletes, its seen items, queued items, human comments and history. The owning session is removed if it no longer owns a PR, ticket or routine and wasn't started by hand. The PR is no longer polled. Draft PRs keep being watched. `leash unwatch <pr>` deletes a PR the same way.
+PRs are no longer deleted when they close or merge. A PR row tracks three separate things: its GitHub lifecycle (`pr_lifecycle`: `open`, `merged` or `closed`, plus `closed_at`), whether its watcher is active (`watch_paused`), and its last poll/fix status (`last_status`).
+
+- **Polling:** only PRs with `pr_lifecycle = open` and `watch_paused = 0` are polled. Draft PRs keep being watched.
+- **Terminal transitions:** when a poll finds `CLOSED` or `MERGED`, Leash records the lifecycle and `closed_at`, sets `watch_paused = 1`, clears pending items and keeps the PR, its history, comments and `session_prs` links. `pr.merged` / `pr.closed` are emitted only when the lifecycle transitions out of `open`, and `prs_changed` plus `projects_changed` are emitted. The owning session is not removed by a terminal transition.
+- **Pausing (`leash unwatch <pr>`, `DELETE /api/prs`):** pauses the watcher (`watch_paused = 1`) and clears pending items while preserving the PR, its lifecycle, last known status and history. The response reports `{ "ok": true, "paused": true, "pr_id": … }`; it is a pause, not a delete. This is also what happens when a session or room in a Project is archived.
+- **Resuming (`leash resume <pr>`, `POST /api/prs/resume`):** resumes a paused watcher using its current session (if not archived) or an explicitly given `session_id`. `watch` and `resume` always check the PR's live state on GitHub, never only the cached DB state:
+  - `CLOSED`/`MERGED`: sync the terminal lifecycle and `watch_paused = 1`, and refuse with a clear error (`PR is MERGED/CLOSED and cannot be resumed`).
+  - `OPEN` (including a PR that was closed and later reopened on GitHub): set `pr_lifecycle = open`, `watch_paused = 0`, clear `closed_at`, re-baseline unless `--include-existing`, update the active watcher (`prs.session_id`) and add the session link in `session_prs` without dropping older links.
+- **Listing:** `GET /api/prs` and `leash list` default to `scope=active` (open and not paused). `?scope=paused|closed|all` (and `leash list --scope …` or `--all`) exposes paused watchers and retained merged/closed PRs. Each entry carries `pr_lifecycle`, `watch_paused` and `closed_at`. Merged/closed PRs are retained history and cannot be resumed while terminal; a reopened PR becomes resumable again after the live GitHub check.
+
+## Projects (local-first)
+
+Projects (`crates/daemon/src/projects.rs`) are local groups above sessions. They do not replace Sessions, PRs, Routines or Repos; they add a consolidated view of related work. v1 is local-first: there are no local tickets and no ticket or worktree-reporting CLI commands (third-party links are reserved for a later phase).
+
+### Model
+
+- The `projects` table stores `id`, `title`, `description`, `status`, `created_at` and `updated_at`. Status is `open`, `completed` or `canceled`; there is no physical delete in v1.
+- Completing or canceling a Project does not stop any active session or room; they keep running and can still surface attention items.
+- A session or room belongs to at most one Project; rooms count as one session (`session_count` includes rooms). `sessions` and `rooms` carry `project_id`, `project_origin` and `archived_at`.
+- `project_origin` is `created` for a session/room created inside a Project, or `attached` for an existing one associated with it.
+  - `created` members are exclusive and cannot be detached.
+  - `attached` members can be detached (rollback). Detach always consults `GET /api/projects/{id}/detach-preview` first; it returns `can_detach`, a `reason` when false, and `affected_prs`: the PRs linked to that session (or the room's members) through `session_prs` that have no other remaining session/room in the same Project. `POST /api/projects/{id}/detach` refuses `created` members. Detaching does not stop the session or its PR watcher; only its link to the Project (and the affected PRs' link to it) goes away.
+- **Creating from an existing session/room:** `POST /api/projects` accepts `from_session_id` or `from_room_id`. The member joins as `attached`, and PRs already linked to the session/room are included automatically in the Project.
+- **Reopen guard:** creating a session/room in, or attaching to, a `completed`/`canceled` Project requires confirmation to reopen it to `open`. The API accepts `reopen_project: true` on `POST /api/sessions`, `POST /api/rooms` and `POST /api/projects/{id}/attach`; without it the daemon returns `409 Conflict` with `{ "error": "project_not_open", "project_id": …, "status": … }`. The CLI flag is `--reopen`; the apps show a confirmation dialog.
+- **Promoting to a room:** `POST /api/sessions/{id}/promote-room` transfers the session's `project_id` and `project_origin` to the new room and clears them from the member session so the Project does not count it twice.
+- **Archiving on delete:** stopping a session (`DELETE /api/sessions/{id}`) or deleting a room (`DELETE /api/rooms/{id}`) that belongs to a Project archives it (`archived_at`) rather than hard-deleting it. Archived members disappear from the active Sessions/rooms lists (and room-member sessions from the session list), keep their timeline/member history, are shown as read-only historical nodes in the Project, block mutating endpoints (`prompt`, config, approvals, elicitations, promote, room messages/members, attach) with `409 Conflict` ("archived"), and have their active PR watchers paused (`watch_paused = 1`) with pending items cleared. Sessions/rooms outside a Project keep hard delete. `prune_orphan_sessions` never removes sessions with `project_id`, `archived_at`, or membership in a Project room.
+- **Associating PRs:** `session_prs` is the M:N source of truth between sessions and PRs (backfilled from `prs.session_id` during Migration 21), while `prs.session_id` remains the single active watcher owner per PR to avoid duplicate deliveries. A Project's PRs are the union of `session_prs` for all of its sessions and room members (archived ones included), across all lifecycles (`open`, `merged`, `closed`) and paused states.
+- **Repositories:** discovered automatically in `ProjectDetail` and `ProjectSummary` from every session and room in the Project (active and archived; `cwd` and `worktree_path` resolved to a git remote, falling back to a local path) plus each PR's `host/owner/repo`. They are deduplicated under a canonical `host/owner/repo` key. Worktrees are details on session nodes rather than separate nodes; there is no worktree-report command.
+- **Attention panel:** `attention_count` on summaries and `attention` items on detail aggregate pending approvals and agent questions (elicitations) from active sessions/rooms in the Project, plus unresolved human PR comments (`open` and `drafted`, since drafts still need the user to post them) on the Project's `open` PRs. Archived sessions/rooms and merged/closed PRs are excluded. Completed/canceled Projects still show attention items while their active sessions need the user.
+
+### API and CLI
+
+| Method | Route | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/projects` | List `ProjectSummary` (optional `?status=open\|completed\|canceled`) |
+| `POST` | `/api/projects` | Create a project (`title`, `description`, optional `from_session_id` / `from_room_id`) |
+| `GET` | `/api/projects/{id}` | Full `ProjectDetail`: summary, sessions/rooms (with archived flags, worktrees and repo keys), PRs with lifecycle/pause and session links, repos, attention items |
+| `PATCH` | `/api/projects/{id}` | Update `title`, `description` or `status` |
+| `POST` | `/api/projects/{id}/attach` | Attach an existing session or room (`session_id` or `room_id`, optional `reopen_project`) |
+| `GET` | `/api/projects/{id}/detach-preview` | Preview `can_detach`, `reason` and PRs that will lose their Project link |
+| `POST` | `/api/projects/{id}/detach` | Detach an `attached` session or room |
+
+`leash project` mirrors these (`list`, `create`, `show`, `update`, `attach`, `detach`). `leash project show` without an id resolves the current session from `$LEASH_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID` or `$CODEX_THREAD_ID` and prints its Project, or a clear error when the session is not in one. `leash project detach` always calls the preview first; when `affected_prs` is non-empty it prints them and refuses to proceed without `--yes`, and `attach` reports `project_not_open` with a reminder to pass `--reopen`. Other Project changes arrive over `/ws` as `projects_changed`, which means "refetch".
+
+### Interactive graph in the apps
+
+The Projects view is lazy-loaded (`packages/ui-kit/src/features/projects/`). The list filters by `open` / `completed` / `canceled`, shows an attention-count badge and session, PR and repo counts, and placeholder rows (`ListSkeleton`) until state has loaded.
+
+- **Detail header and summary:** inline title/description editing, status selector, counts for Sessions (including rooms), PRs by lifecycle and Repos, **+ New session**, **+ New room** and **Associate existing**.
+- **Attention panel:** clickable cards for pending approvals, agent questions and human PR comments (`open`/`drafted`) in the Project, refreshed on `approval_*`, `elicitation_*`, `prs_changed`, `projects_changed` and `session_updated` events.
+- **Interactive graph:** a lightweight hierarchical SVG graph whose nodes are `Project` (root), `Session` (agent icon; rooms marked as multi-agent; archived nodes muted/historical), `PR` (`open`/`merged`/`closed` plus a `Paused` badge) and `Repo`; edges are `Project → Session/Room`, `Session/Room → PR`, `Session/Room → Repo` and `PR → Repo`. It supports pan/zoom by mouse and touch, layering, and collapse/grouping for large Projects. Clicking a node opens a contextual detail panel in an inline resizable right-hand column inside the Project detail on wide screens (drag its left edge to resize, double-click or press `0`/`Backspace` to reset, width persisted in `localStorage`), falling back to a side drawer when the detail pane is too narrow and a bottom sheet on phones, with live status, worktree/branch on sessions, and direct actions (open chat, diff, resume PR, detach with confirmation). A keyboard-navigable **Graph / Grouped list** toggle offers the same information on phones and to keyboard users.
+- **Integrations:** Session and Room menus offer **Create Project from here** and **Associate to Project**; detaching opens a confirmation listing the PRs from the preview, and creating/attaching into a `completed`/`canceled` Project asks before reopening it. Deep links `#/projects`, `#/projects/{id}` and `leash://projects/{id}` open the view or project.
 
 ## Routines
 
@@ -334,7 +387,7 @@ A bot is a reusable persona: handle (slug), display name, avatar, colour, agent,
 
 - A room has a title (default `Room · <directory name>`), a directory, members, and a hop limit (`max_bot_hops`, default 6, 1 to 50).
 - Adding a bot makes it a member with its own handle (the bot's slug, or `slug-2`, `slug-3` … when it's taken in that room) and its own session in the room's directory, with the bot's agent, model, effort and permission mode. The session isn't started until the bot is first mentioned.
-- Removing a member stops and deletes its session; deleting a room stops and deletes all of them. Member sessions are hidden from the session list unless `include_room_members=true` is passed.
+- Removing a member stops and deletes its session; deleting a room outside a Project stops and deletes it and all of them. Deleting a room that belongs to a [Project](#projects-local-first) archives the room and its bot sessions instead, keeping their history and pausing their PR watchers. Member sessions are hidden from the session list unless `include_room_members=true` is passed.
 - A paused room keeps messages but wakes no bot until it is unpaused.
 
 ### Mentions and routing
@@ -363,7 +416,7 @@ The bot's streamed reply is posted to the room when its turn ends. A turn that e
 
 ### Promoting a session to a room
 
-`POST /api/sessions/{id}/promote-room` turns a standalone session into a room. Its user and agent messages are imported as room history, and the session joins as the first member, already caught up, under a bot for its agent (created if needed, handle = the agent name, or `existing_bot_handle`). Other bots can be added in the same request. Promoting a session that is already a room member returns that room.
+`POST /api/sessions/{id}/promote-room` turns a standalone session into a room. Its user and agent messages are imported as room history, and the session joins as the first member, already caught up, under a bot for its agent (created if needed, handle = the agent name, or `existing_bot_handle`). Other bots can be added in the same request. Promoting a session that is already a room member returns that room. If the session belonged to a Project, the room takes over its Project membership and origin without double-counting it.
 
 ## Worktree isolation
 
@@ -512,7 +565,8 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 | Remote hosts | `GET`/`POST /api/remotes`, `DELETE /api/remotes/{id}`, `POST /api/remotes/{id}/connect`, `POST /api/remotes/{id}/disconnect`, `GET /api/remotes/{id}/token` |
 | Git | `GET /api/sessions/{id}/diff`, `GET /api/sessions/{id}/diff/file`, `GET /api/git/diff?cwd=…`, `GET /api/git/diff/file?cwd=…&path=…`, `POST /api/git/stage`, `POST /api/git/unstage` (diff routes take `scope` and `base`) |
 | Terminals | `GET`/`POST /api/terminals`, `GET`/`DELETE /api/terminals/{id}`, `GET /api/terminals/{id}/snapshot`, `POST /api/terminals/{id}/resize` |
-| PRs and comments | `GET`/`DELETE /api/prs` (`DELETE` takes `?pr=`), `POST /api/prs/watch`, `GET /api/prs/my`, `POST /api/prs/check` (optional `?pr=`), `POST /api/prs/refresh`, `GET /api/pr-history?pr=…`, `GET /api/pr-comments?pr=…`, `POST /api/pr-draft`, `POST /api/pr-resolve-comment?pr=…` |
+| PRs and comments | `GET /api/prs` (`?scope=active\|paused\|closed\|all`, default `active`), `DELETE /api/prs?pr=…` (pauses the watcher), `POST /api/prs/watch`, `POST /api/prs/resume`, `GET /api/prs/my`, `POST /api/prs/check` (optional `?pr=`), `POST /api/prs/refresh`, `GET /api/pr-history?pr=…`, `GET /api/pr-comments?pr=…`, `POST /api/pr-draft`, `POST /api/pr-resolve-comment?pr=…` |
+| Projects | `GET`/`POST /api/projects`, `GET`/`PATCH /api/projects/{id}`, `POST /api/projects/{id}/attach`, `GET /api/projects/{id}/detach-preview` (`?session_id=` or `?room_id=`), `POST /api/projects/{id}/detach` |
 | Routines | `GET /api/routines`, `POST /api/routines/{id}/run`, `POST /api/routines/{id}/items/{key}/dismiss` |
 | Repos | `GET /api/repos` |
 | Filesystem | `GET /api/fs/dirs?path=…`, `POST /api/fs/dirs` |
@@ -522,7 +576,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 - `PUT /api/config` validates and saves the whole config, then applies it.
 - `GET /api/fs/dirs?path=…` lists a directory for the New Session folder browser: home when `path` is empty, otherwise an absolute path or `~`-relative; it returns the canonical path, its parent, home, and its immediate subdirectories with `hidden` and `git` flags (at most 1000, with `truncated`). `POST /api/fs/dirs` with `{ "path": "…" }` creates one directory under an existing parent and returns `{ ok: true, path }`. Both use the daemon's own permissions and the usual token auth.
 - `POST /api/hook` with `{session_id, signal}` sets a known session's stored state (`busy`, `exit`, anything else counts as idle). Leash doesn't install agent hooks that call it; it backs `leash hook`.
-- `GET /ws` sends a `hello` event, then every daemon event as one JSON text frame with a `type` tag: session, timeline, delta, approval, queue, terminal, room and notification events, plus `prs_changed`, `tickets_changed`, `routines_changed` and `bots_changed`, which mean "fetch again". A client that falls behind skips events, so it should refetch after reconnecting. [architecture.md](architecture.md) lists every event. The client may send `{"type":"client_state","focused":true|false}` to say whether its window is focused (see the [focus rule](#notifications)); anything else it sends is ignored.
+- `GET /ws` sends a `hello` event, then every daemon event as one JSON text frame with a `type` tag: session, timeline, delta, approval, queue, terminal, room and notification events, plus `prs_changed`, `projects_changed`, `tickets_changed`, `routines_changed` and `bots_changed`, which mean "fetch again". A client that falls behind skips events, so it should refetch after reconnecting. [architecture.md](architecture.md) lists every event. The client may send `{"type":"client_state","focused":true|false}` to say whether its window is focused (see the [focus rule](#notifications)); anything else it sends is ignored.
 
 ## CLI reference
 
@@ -541,9 +595,16 @@ Global options go before the command (`leash --host dev status`):
 | `leash restart` | Stop the daemon and start it again (local only) |
 | `leash status [--json]` | PID, home directory, runtime, sessions, terminals, PRs, routines, config error |
 | `leash reload` | Re-read `config.json` |
-| `leash watch <pr>... [--agent …] [--session <id>] [--cwd <dir>] [--include-existing]` | Hand off PRs (see [Handing off PRs](#handing-off-prs)) |
-| `leash unwatch <pr>` | Stop watching a PR and delete its data |
-| `leash list [--json]` | Watched PRs: ID, agent, status, open human comments, reason |
+| `leash watch <pr>... [--agent …] [--session <id>] [--cwd <dir>] [--include-existing]` | Hand off PRs (see [Handing off PRs](#handing-off-prs)); resolves the Leash session and associates its Project |
+| `leash unwatch <pr>` | Pause watching a PR, keeping its history, last known status and Project links |
+| `leash resume <pr> [--session <id>] [--include-existing]` | Resume a paused PR watcher after checking the PR's live GitHub state |
+| `leash list [--scope active\|paused\|closed\|all] [--all] [--json]` | PRs: ID, agent, lifecycle/paused state, status, open human comments, reason (default `active`) |
+| `leash project list [--status open\|completed\|canceled] [--json]` | Local projects with status, session/PR/repo counts and attention count |
+| `leash project create <title> [--description <text>] [--from-session <id> \| --from-room <id>]` | Create a project, optionally attached from an existing session or room |
+| `leash project show [<id>] [--json]` | Project summary, sessions/rooms, PRs with lifecycle and pause state, repos and attention items; without `<id>`, uses the current session's Project |
+| `leash project update <id> [--title <text>] [--description <text>] [--status open\|completed\|canceled]` | Update a project's title, description or status |
+| `leash project attach <id> [--session <id> \| --room <id>] [--reopen]` | Attach an existing session or room (defaults to the current session); `--reopen` reopens a `completed`/`canceled` project |
+| `leash project detach <id> [--session <id> \| --room <id>] [--yes]` | Always reads the detach preview first; prints affected PRs and refuses without `--yes` when PRs would lose their link to the Project |
 | `leash check [<pr>]` | Poll one PR, or all of them, now, then deliver queued fixes |
 | `leash comments <pr> [--json]` | The PR's human comments: item ID, state, author, first line |
 | `leash draft <pr> <item-id> [--summary …] [--change …] [--reply …]` | Record a draft for a human comment. Run by agents; see [Human comments](#human-comments-and-drafts) |
@@ -664,7 +725,8 @@ Views and their badges:
 | --- | --- | --- |
 | Sessions (◈) | none | Sessions and rooms, with the open session's chat |
 | Approvals (✓) | pending approvals and questions | Permission requests and agent questions across all sessions |
-| PRs (⇄) | open human comments | Watched PRs, their human comments and drafts, and their history |
+| PRs (⇄) | open human comments | Watched and retained PRs across lifecycles, their human comments and drafts, and their history |
+| Projects (◫) | attention count (amber) | Local projects: summary, attention panel, interactive graph/grouped list, sessions, PRs and repos |
 | Routines (⏱) | invalid routines (red) | Markdown and scripted routines, their tracked items, logs and runs |
 | Repos (▦) | none | Repos and worktrees under the repo roots |
 | Terminals (⌨) | open terminals (muted) | Standalone PTY shells, PTY TUI sessions and attached multiplexers |
@@ -677,10 +739,11 @@ The URL hash follows what is on screen, so a link opens the same place, the brow
 
 | Hash | Opens |
 | --- | --- |
-| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `routines`, `repos`, `terminals`, `settings`, `remotes` |
+| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `projects`, `routines`, `repos`, `terminals`, `settings`, `remotes` |
 | `#/session/{id}` | A session in the Sessions view (`#/sessions/{id}` also works) |
 | `#/room/{id}` | A room in the Sessions view (`#/rooms/{id}` also works) |
 | `#/prs/{id}` | A PR (its id is `host/owner/repo#n`) |
+| `#/projects/{id}` | A Project in the Projects view |
 | `#/routines/{id}` | A routine |
 | `#/repos/{path}` | A repo, by its path |
 | `#/terminals/{id}` | A terminal in the Terminals view |
@@ -698,7 +761,7 @@ The list, newest activity first, grouped by working directory (folder name as th
 - Session row: the agent's logo (its name on hover), a flat status slot (amber for awaiting approval, gray for idle with no new messages, green for idle with unread messages, blue for running/starting, a filled gray pause icon when paused, a red `warning-circle` icon on error, and a gray `pencil-simple` icon when the session has a draft prompt — non-whitespace draft text or pending attachments — no pulse animation and no last-error text), the title, the cwd abbreviated under the host's `$HOME` (`~/…`), and the worktree branch with a `+N` badge when linked worktrees add more branches (hovering/focusing `+N` lists them). Pending approvals and questions sum into an amber notification badge that overflows the top-right corner (tooltip breaks the count down). The bottom line shows linked PRs, queued prompts and linked tickets as muted icon + count indicators on the left (PR and ticket indicators open tooltips listing their PRs/tickets as links; queued is count-only) and evaluator spend + relative time on the right, always on the bottom line. A session is green-unread when it is idle and its latest update is newer than the last view recorded for it (`leash_session_read` in local storage); opening it marks it read.
 - Room row: borderless with the same inset dividers, a flat status dot or filled pause icon (replaced by the gray draft pencil while the room composer has a draft), title, abbreviated cwd, last-message preview, room chips (bot count, running bot, "handoff paused", member chips), an approvals badge overflowing the top-right corner, time on the bottom line, and the same right-click / long-press **Remove** menu.
 - Rows have no visible delete button: right-clicking (or long-pressing on touch) opens a menu with a single **Remove** item with a trash icon. It opens the same delete confirmation as before.
-- Deleting a session stops its agent and deletes it with its history. When it has an isolated worktree you can tick **Also remove isolated git worktree** (best effort; the session is deleted either way). Deleting a room stops its bots and deletes it and its log; the bots themselves are kept.
+- Deleting a session stops its agent and deletes it with its history. When it has an isolated worktree you can tick **Also remove isolated git worktree** (best effort; the session is deleted either way). Deleting a room stops its bots and deletes it and its log; the bots themselves are kept. When the session or room belongs to a [Project](#projects-local-first), Leash archives it instead of deleting: it leaves the active list, its PR watchers pause, and its history stays as a read-only node in the Project.
 
 On wide screens the most recently active session opens automatically when none is selected. With nothing to show, the detail pane offers **+ New agent session**.
 
@@ -766,9 +829,9 @@ The buttons are exactly the options the agent offered, under the agent's own nam
 
 ### PRs view
 
-The list groups watched PRs by repository, newest number first. Each entry shows the number, title, status, merge conflict, open human comment count, paused, agent, evaluator cost and when it was last checked. The header shows the count and total evaluator spend, **↻ Refresh** (polls every watched PR and ticket; a cooldown shows the retry delay) and **+ Watch**. The search box below it filters the list as you type, ignoring case, by title, repo (`owner/repo`), PR number (`#12`) or full id (`github.com/owner/repo#12`); repos with no match are hidden, and "No PRs match" shows when nothing does.
+The list groups PRs by repository, newest number first, with a scope switch for **Active** (the default: open and watching), **Paused**, **Closed** (merged/closed history) and **All**. Each entry shows the number, title, status, merge conflict, open human comment count, paused/lifecycle badge, agent, evaluator cost and when it was last checked. The header shows the count and total evaluator spend, **↻ Refresh** (polls every watched PR; a cooldown shows the retry delay) and **+ Watch**. The search box below it filters the list as you type, ignoring case, by title, repo (`owner/repo`), PR number (`#12`) or full id (`github.com/owner/repo#12`); repos with no match are hidden, and "No PRs match" shows when nothing does.
 
-- Detail: **Open on GitHub ↗**, **Check now** (this PR only) and **Unwatch**; status, merge conflict, open comments, paused; the session and ticket chips; agent, base branch, evaluator cost and runs, last check, and the last reason.
+- Detail: **Open on GitHub ↗**, **Check now** (this PR only), **Pause watching** (for active watchers) and **Resume** (for paused open PRs); status, merge conflict, open comments, paused; the session and ticket chips; agent, base branch, evaluator cost and runs, last check, and the last reason. Paused PRs show a **Paused** badge with their last known status; merged/closed PRs stay in history and are not resumable unless reopened on GitHub.
 - **Comments** tab: the human review comments Leash tracks, with **Show resolved**. Each shows author, kind, file and line, a GitHub link and its state, and three fields: draft summary, change made and draft reply. **Save draft**, **Copy reply** (paste it on GitHub yourself) and **Mark resolved** / **Reopen**. Leash never posts these replies. See [Human comments](#human-comments-and-drafts).
 - **History** tab: the events logged for the PR with their JSON detail.
 - **+ Watch** opens a dialog: pick from your open GitHub PRs (with a filter; watched ones are marked) and/or paste PR URLs or refs separated by commas or newlines. Choose an existing session or a new one, the agent (buttons with each agent's logo; an existing session fixes it to that session's agent), the working directory, the model and effort (pickers from the agent's [model catalog](#model-effort-and-other-options); switching agent resets them), and two checkboxes: include existing comments and checks, and start the agent now. Defaults come from `newWatch` (Claude Code); for another agent the form starts blank and that agent's configured defaults apply. Results are listed per PR; the dialog closes only if every PR succeeded, and opens the first PR watched.
@@ -1019,10 +1082,12 @@ Database tables (`crates/core/src/db.rs`, versioned migrations in `meta.schema_v
 
 | Table | Holds |
 | --- | --- |
-| `prs` | One row per watched PR: URL, title, agent, session, directory, registration and last check time, status, reason, mergeable state, base branch, evaluator cost |
+| `prs` | One row per PR, retained after close/merge: URL, title, agent, active watcher session, directory, registration and last check time, poll/fix status, reason, mergeable state, base branch, evaluator cost, GitHub lifecycle (`pr_lifecycle`, `closed_at`) and `watch_paused` |
+| `projects` | Local project: title, description, `status` (`open`/`completed`/`canceled`), timestamps |
 | `seen_items` | Item IDs already handled, per PR |
 | `pending_items` | Flagged items waiting for delivery, with the evaluator's reason |
-| `sessions` | Per session: agent, runtime, directory, title and who gave it (`title_source`), state, paused, the agent's permission mode (`mode`; `permission_mode` is no longer used), model, effort, native ACP session id, worktree, whether you started it by hand, usage, config options, evaluator cost, last error |
+| `sessions` | Per session: agent, runtime, directory, title and who gave it (`title_source`), state, paused, the agent's permission mode (`mode`; `permission_mode` is no longer used), model, effort, native ACP session id, worktree, whether you started it by hand, usage, config options, evaluator cost, last error, Project link (`project_id`, `project_origin`) and `archived_at` |
+| `session_prs` | M:N links between sessions and PRs (the source of truth for a Project's PRs) |
 | `acp_events` | Each session's timeline |
 | `approvals` | Permission requests and how they were answered |
 | `events` | Per-PR history, trimmed to the newest 50 |
@@ -1031,7 +1096,7 @@ Database tables (`crates/core/src/db.rs`, versioned migrations in `meta.schema_v
 | `routine_runs` | The newest 20 runs per routine, including trigger, sessions and captured console logs |
 | `routine_kv` | Per-routine persistent JSON key-value store (`ctx.kv`) |
 | `routine_items` | Tracked items created by scripted routines (`ctx.items`; legacy `tickets` rows are copied here under `jira-tickets`) |
-| `bots`, `rooms`, `room_members`, `room_messages` | Bots, rooms, members with their session and read position, and room history |
+| `bots`, `rooms`, `room_members`, `room_messages` | Bots, rooms (with Project link and `archived_at`), members with their session and read position, and room history |
 | `push_subscriptions` | Web Push subscriptions |
 | `terminals` | Reserved; terminals aren't persisted yet |
 
@@ -1039,7 +1104,7 @@ The database is open for inspection, for example `sqlite3 ~/.config/leash/leash.
 
 ## Agent skill
 
-`skills/leash/SKILL.md` is built into the `leash` binary. It tells agents when to hand off a PR, the `watch`, `unwatch`, `list`, `check`, `comments`, `draft` and `status` syntax, how their identity is detected, what to expect when Leash sends them feedback, and how to record a draft for each human comment. `leash skill install` writes it to `~/.claude/skills/leash/`, `~/.codex/skills/leash/`, `~/.config/opencode/skills/leash/` and `~/.gemini/config/skills/leash/`; `leash skill show` prints it.
+`skills/leash/SKILL.md` is built into the `leash` binary. It tells agents when to hand off a PR, the `watch`, `unwatch`, `resume`, `list`, `project`, `check`, `comments`, `draft` and `status` syntax, how their identity is detected, what to expect when Leash sends them feedback, how to record a draft for each human comment, and the Projects rules (automatic Project association on `watch`, `unwatch` as a pause, never detaching with `--yes` without user confirmation, and confirming before `--reopen` on completed/canceled Projects). `leash skill install` writes it to `~/.claude/skills/leash/`, `~/.codex/skills/leash/`, `~/.config/opencode/skills/leash/` and `~/.gemini/config/skills/leash/`; `leash skill show` prints it.
 
 ## Known limits
 
@@ -1047,6 +1112,7 @@ The database is open for inspection, for example `sqlite3 ~/.config/leash/leash.
 - **No "agent finished" signal for PRs:** a PR stays `fix_running` after the agent's turn ends, until a later poll finds new activity.
 - **Background sessions ask for permission:** PR, ticket and routine sessions start in `ask` mode, so they wait at their first tool request until you answer or change the mode.
 - **Human comments:** deleted comments aren't dropped and edits don't update the stored body.
+- **Projects (v1):** local-first only — no local tickets and no ticket or worktree-reporting CLI commands (third-party links are planned for a later phase), and Projects cannot be physically deleted.
 - **Jira:** a ticket whose session failed to start stays `spawn_failed`; it isn't retried. Deleting its row (with the daemon stopped) is the only way to have Leash pick it up again. A ticket whose PR was closed unmerged isn't moved to review again by a new hand-off.
 - **Routines:** `routines.overlap` and `spawn.maxConcurrent` don't apply to routines, a manual run isn't refused while the previous run is busy, and a run that failed to start is tried again on every tick for the rest of the day.
 - **Rooms:** turns are always serial; the room's `concurrency_mode` and a bot's `can_edit` are stored but not enforced.
