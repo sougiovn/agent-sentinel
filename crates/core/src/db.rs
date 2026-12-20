@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use leash_protocol::{
     ActivityItem, AgentCommandInfo, AgentKind, AgentModelCatalog, BotProfile, DraftRequest,
-    ElicitationAction, HumanCommentRow, PendingApproval, PrEventRow, PrListEntry, PrRow, PromptFile,
+    ElicitationAction, HumanCommentRow, PendingApproval, PrEventRow, PrLifecycle, PrListEntry,
+    PrRow, PrScope, ProjectDetachPreview, ProjectOrigin, ProjectPrNode, ProjectStatus, PromptFile,
     PromptImage, RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineItemRow, RoutineRunRow,
     RuntimeKind, SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TimelineItem,
     TitleSource,
@@ -370,6 +371,46 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE sessions ADD COLUMN available_commands_json TEXT;
     "#,
+    // 21 — Local-first Projects: project membership, archived sessions/rooms, PR lifecycle and
+    // the session↔PR join table (the source of truth for a Project's PRs).
+    r#"
+    CREATE TABLE projects (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    ALTER TABLE sessions ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+    ALTER TABLE sessions ADD COLUMN project_origin TEXT;
+    ALTER TABLE sessions ADD COLUMN archived_at INTEGER;
+
+    ALTER TABLE rooms ADD COLUMN project_id TEXT REFERENCES projects(id) ON DELETE SET NULL;
+    ALTER TABLE rooms ADD COLUMN project_origin TEXT;
+    ALTER TABLE rooms ADD COLUMN archived_at INTEGER;
+
+    ALTER TABLE prs ADD COLUMN pr_lifecycle TEXT NOT NULL DEFAULT 'open';
+    ALTER TABLE prs ADD COLUMN watch_paused INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE prs ADD COLUMN closed_at INTEGER;
+
+    CREATE TABLE session_prs (
+      session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+      pr_id TEXT NOT NULL REFERENCES prs(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (session_id, pr_id)
+    );
+
+    INSERT OR IGNORE INTO session_prs (session_id, pr_id, created_at)
+    SELECT p.session_id, p.id, p.registered_at
+    FROM prs p
+    INNER JOIN sessions s ON s.session_id = p.session_id;
+
+    CREATE INDEX session_prs_pr ON session_prs(pr_id);
+    CREATE INDEX sessions_project ON sessions(project_id);
+    CREATE INDEX rooms_project ON rooms(project_id);
+    "#,
 ];
 
 #[derive(Debug, Clone)]
@@ -384,6 +425,19 @@ pub struct RoomDbRow {
     pub paused: bool,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    pub project_id: Option<String>,
+    pub project_origin: Option<ProjectOrigin>,
+    pub archived_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ProjectDbRow {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub status: ProjectStatus,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -813,8 +867,10 @@ impl Store {
               s.config_options_json,
               s.title_source,
               s.manual,
-              s.available_commands_json
+              s.available_commands_json,
+              s.project_id, s.project_origin, s.archived_at
             FROM sessions s
+            WHERE s.archived_at IS NULL
             ORDER BY COALESCE(s.updated_at, s.created_at, 0) DESC, s.session_id ASC
             "#,
         )?;
@@ -840,7 +896,8 @@ impl Store {
               s.config_options_json,
               s.title_source,
               s.manual,
-              s.available_commands_json
+              s.available_commands_json,
+              s.project_id, s.project_origin, s.archived_at
             FROM sessions s
             WHERE s.session_id = ?1
             "#,
@@ -984,7 +1041,8 @@ impl Store {
             .optional()?;
         if existing.is_some() {
             tx.execute(
-                "UPDATE prs SET agent = ?2, session_id = ?3, cwd = ?4 WHERE id = ?1",
+                "UPDATE prs SET agent = ?2, session_id = ?3, cwd = ?4,
+                    pr_lifecycle = 'open', watch_paused = 0, closed_at = NULL WHERE id = ?1",
                 params![id, agent.as_str(), session_id, cwd],
             )?;
             tx.execute(
@@ -1015,50 +1073,30 @@ impl Store {
             "#,
             params![session_id, agent.as_str(), cwd, model, effort, now_ms, pr_title_for_id(id)],
         )?;
+        tx.execute(
+            "INSERT OR IGNORE INTO session_prs (session_id, pr_id, created_at) VALUES (?1, ?2, ?3)",
+            params![session_id, id, now_ms],
+        )?;
         prune_orphan_sessions(&tx)?;
         tx.commit()?;
         Ok(existing.is_none())
     }
 
     pub fn list_prs(&self) -> Result<Vec<PrListEntry>> {
+        self.list_prs_by_scope(PrScope::All)
+    }
+
+    pub fn list_prs_by_scope(&self, scope: PrScope) -> Result<Vec<PrListEntry>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            r#"
-            SELECT
-              p.id, p.url, p.agent, p.session_id, p.cwd, p.registered_at, p.last_checked_at,
-              p.last_status, p.last_reason, p.title, p.mergeable, p.base_ref,
-              p.eval_cost_usd, p.eval_count,
-              (SELECT COUNT(*) FROM human_comments h
-               WHERE h.pr_id = p.id AND h.gh_resolved = 0 AND h.resolved_at IS NULL),
-              s.state, COALESCE(s.paused, 0)
-            FROM prs p
-            LEFT JOIN sessions s ON s.session_id = p.session_id
-            ORDER BY p.registered_at ASC
-            "#,
-        )?;
-        let rows = stmt.query_map([], |r| {
-            Ok(PrListEntry {
-                pr: PrRow {
-                    id: r.get(0)?,
-                    url: r.get(1)?,
-                    agent: r.get(2)?,
-                    session_id: r.get(3)?,
-                    cwd: r.get(4)?,
-                    registered_at: r.get(5)?,
-                    last_checked_at: r.get(6)?,
-                    last_status: r.get(7)?,
-                    last_reason: r.get(8)?,
-                    title: r.get(9)?,
-                    mergeable: r.get(10)?,
-                    base_ref: r.get(11)?,
-                    eval_cost_usd: r.get(12)?,
-                    eval_count: r.get(13)?,
-                },
-                human_open: r.get(14)?,
-                session_status: r.get(15)?,
-                session_paused: r.get::<_, i64>(16)? != 0,
-            })
-        })?;
+        let filter = match scope {
+            PrScope::Active => " WHERE p.pr_lifecycle = 'open' AND p.watch_paused = 0",
+            PrScope::Paused => " WHERE p.pr_lifecycle = 'open' AND p.watch_paused = 1",
+            PrScope::Closed => " WHERE p.pr_lifecycle <> 'open'",
+            PrScope::All => "",
+        };
+        let sql = format!("{PR_LIST_SELECT}{filter} ORDER BY p.registered_at ASC, p.id ASC");
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map([], map_pr_list_entry)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
@@ -1066,36 +1104,340 @@ impl Store {
         Ok(out)
     }
 
+    pub fn list_active_watched_prs(&self) -> Result<Vec<PrListEntry>> {
+        self.list_prs_by_scope(PrScope::Active)
+    }
+
     pub fn get_pr(&self, id: &str) -> Result<Option<PrRow>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
             r#"
             SELECT id, url, agent, session_id, cwd, registered_at, last_checked_at,
-                   last_status, last_reason, title, mergeable, base_ref, eval_cost_usd, eval_count
+                   last_status, last_reason, title, mergeable, base_ref, eval_cost_usd, eval_count,
+                   pr_lifecycle, watch_paused, closed_at
             FROM prs WHERE id = ?1
             "#,
             params![id],
-            |r| {
-                Ok(PrRow {
-                    id: r.get(0)?,
-                    url: r.get(1)?,
-                    agent: r.get(2)?,
-                    session_id: r.get(3)?,
-                    cwd: r.get(4)?,
-                    registered_at: r.get(5)?,
-                    last_checked_at: r.get(6)?,
-                    last_status: r.get(7)?,
-                    last_reason: r.get(8)?,
-                    title: r.get(9)?,
-                    mergeable: r.get(10)?,
-                    base_ref: r.get(11)?,
-                    eval_cost_usd: r.get(12)?,
-                    eval_count: r.get(13)?,
-                })
-            },
+            map_pr_row,
         )
         .optional()
         .map_err(Into::into)
+    }
+
+    pub fn pause_pr_watch(&self, pr_id: &str) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE prs SET watch_paused = 1 WHERE id = ?1",
+            params![pr_id],
+        )?;
+        tx.execute(
+            "DELETE FROM pending_items WHERE pr_id = ?1",
+            params![pr_id],
+        )?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// Marks a PR as merged/closed, pauses its watcher and clears pending deliveries.
+    /// Returns whether it transitioned from `open` (so callers emit terminal events once).
+    pub fn mark_pr_terminal(
+        &self,
+        pr_id: &str,
+        lifecycle: PrLifecycle,
+        closed_at: i64,
+    ) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let prev: Option<String> = tx
+            .query_row(
+                "SELECT pr_lifecycle FROM prs WHERE id = ?1",
+                params![pr_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(prev) = prev else {
+            return Ok(false);
+        };
+        let transitioned = prev == PrLifecycle::Open.as_str();
+        tx.execute(
+            r#"
+            UPDATE prs
+            SET pr_lifecycle = ?2,
+                closed_at = COALESCE(closed_at, ?3),
+                watch_paused = 1
+            WHERE id = ?1
+            "#,
+            params![pr_id, lifecycle.as_str(), closed_at],
+        )?;
+        tx.execute(
+            "DELETE FROM pending_items WHERE pr_id = ?1",
+            params![pr_id],
+        )?;
+        tx.commit()?;
+        Ok(transitioned)
+    }
+
+    /// Resumes a paused PR watcher on behalf of `session_id` (the new active owner). Records the
+    /// session↔PR link without dropping older historical links.
+    pub fn resume_pr_watch(&self, pr_id: &str, session_id: &str) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let now = current_time_ms();
+        let n = tx.execute(
+            r#"
+            UPDATE prs
+            SET pr_lifecycle = 'open',
+                watch_paused = 0,
+                closed_at = NULL,
+                session_id = ?2
+            WHERE id = ?1
+            "#,
+            params![pr_id, session_id],
+        )?;
+        tx.execute(
+            r#"
+            INSERT OR IGNORE INTO session_prs (session_id, pr_id, created_at)
+            SELECT ?1, ?2, ?3
+            WHERE EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)
+              AND EXISTS (SELECT 1 FROM prs WHERE id = ?2)
+            "#,
+            params![session_id, pr_id, now],
+        )?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// Pauses every active watcher owned by `session_id` and clears its pending deliveries.
+    pub fn pause_prs_for_session(&self, session_id: &str) -> Result<usize> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let n = tx.execute(
+            r#"
+            UPDATE prs
+            SET watch_paused = 1
+            WHERE session_id = ?1 AND pr_lifecycle = 'open' AND watch_paused = 0
+            "#,
+            params![session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM pending_items WHERE pr_id IN (SELECT id FROM prs WHERE session_id = ?1)",
+            params![session_id],
+        )?;
+        tx.commit()?;
+        Ok(n)
+    }
+
+    pub fn link_session_pr(&self, session_id: &str, pr_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT OR IGNORE INTO session_prs (session_id, pr_id, created_at)
+            SELECT ?1, ?2, ?3
+            WHERE EXISTS (SELECT 1 FROM sessions WHERE session_id = ?1)
+              AND EXISTS (SELECT 1 FROM prs WHERE id = ?2)
+            "#,
+            params![session_id, pr_id, current_time_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_session_ids_for_pr(&self, pr_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT session_id FROM session_prs WHERE pr_id = ?1 ORDER BY created_at ASC, session_id ASC",
+        )?;
+        let rows = stmt.query_map(params![pr_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// PRs linked to any session in the project (directly or through a project room), including
+    /// archived sessions. Session ids list every project session that ever touched the PR.
+    pub fn list_prs_for_project(&self, project_id: &str) -> Result<Vec<ProjectPrNode>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT DISTINCT p.id, p.registered_at
+            FROM prs p
+            JOIN session_prs sp ON sp.pr_id = p.id
+            JOIN sessions s ON s.session_id = sp.session_id
+            LEFT JOIN room_members rm ON rm.session_id = sp.session_id
+            LEFT JOIN rooms r ON r.id = rm.room_id
+            WHERE s.project_id = ?1 OR r.project_id = ?1
+            ORDER BY p.registered_at ASC, p.id ASC
+            "#,
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![project_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut out = Vec::with_capacity(ids.len());
+        for pr_id in ids {
+            let Some(entry) = query_pr_list_entry(&conn, &pr_id)? else {
+                continue;
+            };
+            let mut sess_stmt = conn.prepare(
+                r#"
+                SELECT DISTINCT sp.session_id
+                FROM session_prs sp
+                JOIN sessions s ON s.session_id = sp.session_id
+                LEFT JOIN room_members rm ON rm.session_id = sp.session_id
+                LEFT JOIN rooms r ON r.id = rm.room_id
+                WHERE sp.pr_id = ?1 AND (s.project_id = ?2 OR r.project_id = ?2)
+                ORDER BY sp.session_id ASC
+                "#,
+            )?;
+            let session_ids: Vec<String> = sess_stmt
+                .query_map(params![pr_id, project_id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            out.push(ProjectPrNode {
+                repo_key: pr_repo_key(&entry.pr.id),
+                pr: entry,
+                session_ids,
+            });
+        }
+        Ok(out)
+    }
+
+    /// PRs that would lose their link with the project if `session_id` were detached.
+    pub fn detach_preview_for_session(
+        &self,
+        project_id: &str,
+        session_id: &str,
+    ) -> Result<ProjectDetachPreview> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT project_id, project_origin FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((member_project, origin)) = row else {
+            return Ok(ProjectDetachPreview {
+                can_detach: false,
+                reason: Some("session not found".into()),
+                affected_prs: Vec::new(),
+            });
+        };
+        if member_project.as_deref() != Some(project_id) {
+            return Ok(ProjectDetachPreview {
+                can_detach: false,
+                reason: Some("session is not part of this project".into()),
+                affected_prs: Vec::new(),
+            });
+        }
+        if origin.as_deref().and_then(ProjectOrigin::from_str) != Some(ProjectOrigin::Attached) {
+            return Ok(ProjectDetachPreview {
+                can_detach: false,
+                reason: Some("sessions created in a project cannot be detached".into()),
+                affected_prs: Vec::new(),
+            });
+        }
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT DISTINCT p.id
+            FROM session_prs sp
+            JOIN prs p ON p.id = sp.pr_id
+            WHERE sp.session_id = ?2
+              AND NOT EXISTS (
+                SELECT 1 FROM session_prs o
+                JOIN sessions os ON os.session_id = o.session_id
+                LEFT JOIN room_members orm ON orm.session_id = o.session_id
+                LEFT JOIN rooms oroom ON oroom.id = orm.room_id
+                WHERE o.pr_id = sp.pr_id
+                  AND o.session_id <> ?2
+                  AND (os.project_id = ?1 OR oroom.project_id = ?1)
+              )
+            ORDER BY p.registered_at ASC, p.id ASC
+            "#,
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![project_id, session_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut affected_prs = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(entry) = query_pr_list_entry(&conn, &id)? {
+                affected_prs.push(entry);
+            }
+        }
+        Ok(ProjectDetachPreview {
+            can_detach: true,
+            reason: None,
+            affected_prs,
+        })
+    }
+
+    /// PRs that would lose their link with the project if `room_id` were detached.
+    pub fn detach_preview_for_room(
+        &self,
+        project_id: &str,
+        room_id: &str,
+    ) -> Result<ProjectDetachPreview> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT project_id, project_origin FROM rooms WHERE id = ?1",
+                params![room_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((member_project, origin)) = row else {
+            return Ok(ProjectDetachPreview {
+                can_detach: false,
+                reason: Some("room not found".into()),
+                affected_prs: Vec::new(),
+            });
+        };
+        if member_project.as_deref() != Some(project_id) {
+            return Ok(ProjectDetachPreview {
+                can_detach: false,
+                reason: Some("room is not part of this project".into()),
+                affected_prs: Vec::new(),
+            });
+        }
+        if origin.as_deref().and_then(ProjectOrigin::from_str) != Some(ProjectOrigin::Attached) {
+            return Ok(ProjectDetachPreview {
+                can_detach: false,
+                reason: Some("rooms created in a project cannot be detached".into()),
+                affected_prs: Vec::new(),
+            });
+        }
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT DISTINCT p.id
+            FROM session_prs sp
+            JOIN room_members trm ON trm.session_id = sp.session_id AND trm.room_id = ?2
+            JOIN prs p ON p.id = sp.pr_id
+            WHERE NOT EXISTS (
+              SELECT 1 FROM session_prs o
+              JOIN sessions os ON os.session_id = o.session_id
+              LEFT JOIN room_members orm ON orm.session_id = o.session_id
+              LEFT JOIN rooms oroom ON oroom.id = orm.room_id
+              WHERE o.pr_id = sp.pr_id
+                AND o.session_id NOT IN (SELECT session_id FROM room_members WHERE room_id = ?2)
+                AND (os.project_id = ?1 OR oroom.project_id = ?1)
+            )
+            ORDER BY p.registered_at ASC, p.id ASC
+            "#,
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map(params![project_id, room_id], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut affected_prs = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(entry) = query_pr_list_entry(&conn, &id)? {
+                affected_prs.push(entry);
+            }
+        }
+        Ok(ProjectDetachPreview {
+            can_detach: true,
+            reason: None,
+            affected_prs,
+        })
     }
 
     pub fn delete_pr(&self, id: &str) -> Result<bool> {
@@ -1843,6 +2185,443 @@ impl Store {
         }
         Ok(out)
     }
+
+    // --------------------------------------------------------
+    // Projects (v1 Local-first)
+    // --------------------------------------------------------
+
+    pub fn create_project(
+        &self,
+        id: &str,
+        title: &str,
+        description: Option<&str>,
+        now_ms: i64,
+    ) -> Result<ProjectDbRow> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, title, description, status, created_at, updated_at)
+             VALUES (?1, ?2, ?3, 'open', ?4, ?4)",
+            params![id, title, description.unwrap_or(""), now_ms],
+        )?;
+        conn.query_row(
+            "SELECT id, title, description, status, created_at, updated_at
+             FROM projects WHERE id = ?1",
+            params![id],
+            map_project_row,
+        )
+        .map_err(Into::into)
+    }
+
+    pub fn get_project(&self, id: &str) -> Result<Option<ProjectDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, title, description, status, created_at, updated_at
+             FROM projects WHERE id = ?1",
+            params![id],
+            map_project_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn list_projects(&self, status_filter: Option<ProjectStatus>) -> Result<Vec<ProjectDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = Vec::new();
+        if let Some(status) = status_filter {
+            let mut stmt = conn.prepare(
+                "SELECT id, title, description, status, created_at, updated_at
+                 FROM projects WHERE status = ?1
+                 ORDER BY updated_at DESC, id ASC",
+            )?;
+            let rows = stmt.query_map(params![status.as_str()], map_project_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, title, description, status, created_at, updated_at
+                 FROM projects ORDER BY updated_at DESC, id ASC",
+            )?;
+            let rows = stmt.query_map([], map_project_row)?;
+            for row in rows {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn update_project(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        description: Option<&str>,
+        status: Option<ProjectStatus>,
+        now_ms: i64,
+    ) -> Result<Option<ProjectDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            r#"
+            UPDATE projects
+            SET title = COALESCE(?2, title),
+                description = COALESCE(?3, description),
+                status = COALESCE(?4, status),
+                updated_at = ?5
+            WHERE id = ?1
+            "#,
+            params![id, title, description, status.map(ProjectStatus::as_str), now_ms],
+        )?;
+        if n == 0 {
+            return Ok(None);
+        }
+        conn.query_row(
+            "SELECT id, title, description, status, created_at, updated_at
+             FROM projects WHERE id = ?1",
+            params![id],
+            map_project_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn set_session_project(
+        &self,
+        session_id: &str,
+        project_id: Option<&str>,
+        origin: Option<ProjectOrigin>,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let origin = if project_id.is_some() {
+            origin.map(ProjectOrigin::as_str)
+        } else {
+            None
+        };
+        let n = conn.execute(
+            "UPDATE sessions SET project_id = ?2, project_origin = ?3, updated_at = ?4
+             WHERE session_id = ?1",
+            params![session_id, project_id, origin, now_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn set_room_project(
+        &self,
+        room_id: &str,
+        project_id: Option<&str>,
+        origin: Option<ProjectOrigin>,
+        now_ms: i64,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let origin = if project_id.is_some() {
+            origin.map(ProjectOrigin::as_str)
+        } else {
+            None
+        };
+        let n = conn.execute(
+            "UPDATE rooms SET project_id = ?2, project_origin = ?3, updated_at = ?4
+             WHERE id = ?1",
+            params![room_id, project_id, origin, now_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn attach_session_to_project(
+        &self,
+        session_id: &str,
+        project_id: &str,
+        origin: ProjectOrigin,
+        now_ms: i64,
+    ) -> Result<bool> {
+        self.set_session_project(session_id, Some(project_id), Some(origin), now_ms)
+    }
+
+    pub fn attach_room_to_project(
+        &self,
+        room_id: &str,
+        project_id: &str,
+        origin: ProjectOrigin,
+        now_ms: i64,
+    ) -> Result<bool> {
+        self.set_room_project(room_id, Some(project_id), Some(origin), now_ms)
+    }
+
+    pub fn detach_session_from_project(&self, session_id: &str, now_ms: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE sessions
+             SET project_id = NULL, project_origin = NULL, updated_at = ?2
+             WHERE session_id = ?1 AND project_origin = 'attached'",
+            params![session_id, now_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn detach_room_from_project(&self, room_id: &str, now_ms: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE rooms
+             SET project_id = NULL, project_origin = NULL, updated_at = ?2
+             WHERE id = ?1 AND project_origin = 'attached'",
+            params![room_id, now_ms],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// The project a session belongs to: its direct `sessions.project_id`, otherwise the
+    /// project of the room it is a member of.
+    pub fn project_of_session(&self, session_id: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let direct: Option<Option<String>> = conn
+            .query_row(
+                "SELECT project_id FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(Some(project_id)) = direct {
+            return Ok(Some(project_id));
+        }
+        let via_room: Option<String> = conn
+            .query_row(
+                r#"
+                SELECT r.project_id
+                FROM room_members rm
+                JOIN rooms r ON r.id = rm.room_id
+                WHERE rm.session_id = ?1 AND r.project_id IS NOT NULL
+                LIMIT 1
+                "#,
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(via_room)
+    }
+
+    /// Resolves an agent-native session id (or an exact Leash session id) to an active,
+    /// non-archived Leash session.
+    pub fn resolve_session_by_native(
+        &self,
+        agent: AgentKind,
+        native_id: &str,
+    ) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let exact: Option<String> = conn
+            .query_row(
+                "SELECT session_id FROM sessions WHERE session_id = ?1 AND archived_at IS NULL LIMIT 1",
+                params![native_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        conn.query_row(
+            r#"
+            SELECT session_id FROM sessions
+            WHERE agent = ?1 AND native_session_id = ?2 AND archived_at IS NULL
+            ORDER BY COALESCE(updated_at, created_at, 0) DESC, session_id ASC
+            LIMIT 1
+            "#,
+            params![agent.as_str(), native_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// Moves the promoted session's project link onto its new room so the room counts once.
+    pub fn transfer_session_project_to_room(
+        &self,
+        session_id: &str,
+        room_id: &str,
+    ) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let row: Option<(Option<String>, Option<String>)> = tx
+            .query_row(
+                "SELECT project_id, project_origin FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((project_id, origin)) = row else {
+            return Ok(false);
+        };
+        let transferred = project_id.is_some();
+        tx.execute(
+            "UPDATE rooms SET project_id = ?2, project_origin = ?3 WHERE id = ?1",
+            params![room_id, project_id, origin],
+        )?;
+        if transferred {
+            tx.execute(
+                "UPDATE sessions SET project_id = NULL, project_origin = NULL WHERE session_id = ?1",
+                params![session_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(transferred)
+    }
+
+    /// Archives a session inside a project: pauses its active PR watchers, clears pending
+    /// deliveries and marks the session exited instead of deleting its history.
+    pub fn archive_session(&self, session_id: &str) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let now = current_time_ms();
+        tx.execute(
+            "UPDATE prs SET watch_paused = 1
+             WHERE session_id = ?1 AND pr_lifecycle = 'open' AND watch_paused = 0",
+            params![session_id],
+        )?;
+        tx.execute(
+            "DELETE FROM pending_items WHERE pr_id IN (SELECT id FROM prs WHERE session_id = ?1)",
+            params![session_id],
+        )?;
+        tx.execute(
+            r#"
+            UPDATE sessions
+            SET archived_at = COALESCE(archived_at, ?2),
+                state = 'exited',
+                agent_running = 0,
+                updated_at = ?2
+            WHERE session_id = ?1
+            "#,
+            params![session_id, now],
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    /// Archives a room and all its member sessions, pausing their active PR watchers.
+    pub fn archive_room(&self, room_id: &str) -> Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM rooms WHERE id = ?1",
+                params![room_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+        let now = current_time_ms();
+        let member_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT session_id FROM room_members WHERE room_id = ?1")?;
+            let rows = stmt.query_map(params![room_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.execute(
+            "UPDATE rooms SET archived_at = COALESCE(archived_at, ?2), updated_at = ?2 WHERE id = ?1",
+            params![room_id, now],
+        )?;
+        for session_id in member_ids {
+            tx.execute(
+                "UPDATE prs SET watch_paused = 1
+                 WHERE session_id = ?1 AND pr_lifecycle = 'open' AND watch_paused = 0",
+                params![session_id],
+            )?;
+            tx.execute(
+                "DELETE FROM pending_items WHERE pr_id IN (SELECT id FROM prs WHERE session_id = ?1)",
+                params![session_id],
+            )?;
+            tx.execute(
+                r#"
+                UPDATE sessions
+                SET archived_at = COALESCE(archived_at, ?2),
+                    state = 'exited',
+                    agent_running = 0,
+                    updated_at = ?2
+                WHERE session_id = ?1
+                "#,
+                params![session_id, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    pub fn is_session_archived(&self, session_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let archived: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT archived_at FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(archived.flatten().is_some())
+    }
+
+    pub fn is_room_archived(&self, room_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let archived: Option<Option<i64>> = conn
+            .query_row(
+                "SELECT archived_at FROM rooms WHERE id = ?1",
+                params![room_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(archived.flatten().is_some())
+    }
+
+    /// Every session in the project (directly or as a room member), archived included.
+    pub fn list_project_sessions(&self, project_id: &str) -> Result<Vec<SessionSummary>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT
+              s.session_id, s.agent, s.runtime_kind, s.cwd, s.title, s.state,
+              s.paused, s.mode, s.model, s.effort, s.native_session_id,
+              s.worktree_path, s.worktree_branch,
+              s.eval_cost_usd, s.eval_count, s.created_at, s.updated_at, s.last_error,
+              (SELECT COUNT(*) FROM approvals a WHERE a.session_id = s.session_id AND a.resolved_at IS NULL),
+              s.usage_json,
+              s.config_options_json,
+              s.title_source,
+              s.manual,
+              s.available_commands_json,
+              s.project_id, s.project_origin, s.archived_at
+            FROM sessions s
+            WHERE s.project_id = ?1
+               OR s.session_id IN (
+                 SELECT rm.session_id FROM room_members rm
+                 JOIN rooms r ON r.id = rm.room_id
+                 WHERE r.project_id = ?1
+               )
+            ORDER BY COALESCE(s.updated_at, s.created_at, 0) DESC, s.session_id ASC
+            "#,
+        )?;
+        let rows = stmt.query_map(params![project_id], map_session_summary)?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+}
+
+fn map_project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectDbRow> {
+    let status_s: String = r.get(3)?;
+    Ok(ProjectDbRow {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        description: r.get(2)?,
+        status: ProjectStatus::from_str_loose(&status_s),
+        created_at: r.get(4)?,
+        updated_at: r.get(5)?,
+    })
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
@@ -1872,13 +2651,107 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn current_time_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn pr_repo_key(pr_id: &str) -> String {
+    pr_id
+        .split_once('#')
+        .map(|(repo, _)| repo.to_string())
+        .unwrap_or_else(|| pr_id.to_string())
+}
+
+const PR_LIST_SELECT: &str = r#"
+SELECT
+  p.id, p.url, p.agent, p.session_id, p.cwd, p.registered_at, p.last_checked_at,
+  p.last_status, p.last_reason, p.title, p.mergeable, p.base_ref,
+  p.eval_cost_usd, p.eval_count,
+  (SELECT COUNT(*) FROM human_comments h
+   WHERE h.pr_id = p.id AND h.gh_resolved = 0 AND h.resolved_at IS NULL),
+  s.state, COALESCE(s.paused, 0),
+  p.pr_lifecycle, p.watch_paused, p.closed_at
+FROM prs p
+LEFT JOIN sessions s ON s.session_id = p.session_id
+"#;
+
+fn map_pr_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PrRow> {
+    let lifecycle: String = r.get(14)?;
+    Ok(PrRow {
+        id: r.get(0)?,
+        url: r.get(1)?,
+        agent: r.get(2)?,
+        session_id: r.get(3)?,
+        cwd: r.get(4)?,
+        registered_at: r.get(5)?,
+        last_checked_at: r.get(6)?,
+        last_status: r.get(7)?,
+        last_reason: r.get(8)?,
+        title: r.get(9)?,
+        mergeable: r.get(10)?,
+        base_ref: r.get(11)?,
+        eval_cost_usd: r.get(12)?,
+        eval_count: r.get(13)?,
+        pr_lifecycle: PrLifecycle::from_str_loose(&lifecycle),
+        watch_paused: r.get::<_, i64>(15)? != 0,
+        closed_at: r.get(16)?,
+    })
+}
+
+fn map_pr_list_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<PrListEntry> {
+    let lifecycle: String = r.get(17)?;
+    let session_paused = r.get::<_, i64>(16)? != 0;
+    Ok(PrListEntry {
+        pr: PrRow {
+            id: r.get(0)?,
+            url: r.get(1)?,
+            agent: r.get(2)?,
+            session_id: r.get(3)?,
+            cwd: r.get(4)?,
+            registered_at: r.get(5)?,
+            last_checked_at: r.get(6)?,
+            last_status: r.get(7)?,
+            last_reason: r.get(8)?,
+            title: r.get(9)?,
+            mergeable: r.get(10)?,
+            base_ref: r.get(11)?,
+            eval_cost_usd: r.get(12)?,
+            eval_count: r.get(13)?,
+            pr_lifecycle: PrLifecycle::from_str_loose(&lifecycle),
+            watch_paused: r.get::<_, i64>(18)? != 0,
+            closed_at: r.get(19)?,
+        },
+        human_open: r.get(14)?,
+        session_status: r.get(15)?,
+        session_paused,
+    })
+}
+
+fn query_pr_list_entry(conn: &Connection, id: &str) -> Result<Option<PrListEntry>> {
+    let sql = format!("{PR_LIST_SELECT} WHERE p.id = ?1");
+    conn.query_row(&sql, params![id], map_pr_list_entry)
+        .optional()
+        .map_err(Into::into)
+}
+
 fn prune_orphan_sessions(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute(
         r#"
         DELETE FROM sessions
         WHERE manual = 0
+          AND project_id IS NULL
+          AND archived_at IS NULL
+          AND session_id NOT IN (
+            SELECT rm.session_id FROM room_members rm
+            JOIN rooms r ON r.id = rm.room_id
+            WHERE r.project_id IS NOT NULL
+          )
           AND session_id NOT IN (
             SELECT session_id FROM prs
+            WHERE pr_lifecycle = 'open' AND watch_paused = 0
             UNION SELECT session_id FROM routines WHERE session_id IS NOT NULL
             UNION SELECT session_id FROM routine_items WHERE session_id IS NOT NULL
             UNION SELECT session_id FROM room_members
@@ -1931,6 +2804,12 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         .as_deref()
         .and_then(|raw| serde_json::from_str::<Vec<AgentCommandInfo>>(raw).ok())
         .unwrap_or_default();
+    let project_id: Option<String> = r.get(24)?;
+    let project_origin: Option<String> = r.get(25)?;
+    let project_origin = project_origin
+        .as_deref()
+        .and_then(ProjectOrigin::from_str);
+    let archived_at: Option<i64> = r.get(26)?;
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
     let status = match state_str.as_str() {
@@ -1971,6 +2850,9 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         usage,
         config_options,
         available_commands,
+        project_id,
+        project_origin,
+        archived_at,
     })
 }
 
@@ -2171,11 +3053,26 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, title, cwd, worktree_path, worktree_branch, concurrency_mode,
-                    max_bot_hops, paused, created_at, updated_at
-             FROM rooms ORDER BY updated_at DESC",
+                    max_bot_hops, paused, created_at, updated_at,
+                    project_id, project_origin, archived_at
+             FROM rooms WHERE archived_at IS NULL ORDER BY updated_at DESC",
         )?;
         let rows = stmt
             .query_map([], map_room_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_project_rooms(&self, project_id: &str) -> Result<Vec<RoomDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, cwd, worktree_path, worktree_branch, concurrency_mode,
+                    max_bot_hops, paused, created_at, updated_at,
+                    project_id, project_origin, archived_at
+             FROM rooms WHERE project_id = ?1 ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![project_id], map_room_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -2184,7 +3081,8 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT id, title, cwd, worktree_path, worktree_branch, concurrency_mode,
-                    max_bot_hops, paused, created_at, updated_at
+                    max_bot_hops, paused, created_at, updated_at,
+                    project_id, project_origin, archived_at
              FROM rooms WHERE id = ?1",
         )?;
         Ok(stmt.query_row(params![id], map_room_row).optional()?)
@@ -2195,8 +3093,9 @@ impl Store {
         conn.execute(
             "INSERT INTO rooms (
                 id, title, cwd, worktree_path, worktree_branch, concurrency_mode,
-                max_bot_hops, paused, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                max_bot_hops, paused, created_at, updated_at,
+                project_id, project_origin, archived_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 cwd = excluded.cwd,
@@ -2205,7 +3104,10 @@ impl Store {
                 concurrency_mode = excluded.concurrency_mode,
                 max_bot_hops = excluded.max_bot_hops,
                 paused = excluded.paused,
-                updated_at = excluded.updated_at",
+                updated_at = excluded.updated_at,
+                project_id = COALESCE(excluded.project_id, rooms.project_id),
+                project_origin = COALESCE(excluded.project_origin, rooms.project_origin),
+                archived_at = COALESCE(excluded.archived_at, rooms.archived_at)",
             params![
                 room.id,
                 room.title,
@@ -2217,6 +3119,9 @@ impl Store {
                 if room.paused { 1 } else { 0 },
                 room.created_at_ms,
                 room.updated_at_ms,
+                room.project_id,
+                room.project_origin.map(ProjectOrigin::as_str),
+                room.archived_at,
             ],
         )?;
         Ok(())
@@ -2484,6 +3389,7 @@ fn map_bot_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotProfile> {
 fn map_room_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoomDbRow> {
     let conc_s: String = r.get(5)?;
     let max_hops: i64 = r.get(6)?;
+    let origin_s: Option<String> = r.get(11)?;
     Ok(RoomDbRow {
         id: r.get(0)?,
         title: r.get(1)?,
@@ -2495,6 +3401,9 @@ fn map_room_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoomDbRow> {
         paused: r.get::<_, i64>(7)? != 0,
         created_at_ms: r.get(8)?,
         updated_at_ms: r.get(9)?,
+        project_id: r.get(10)?,
+        project_origin: origin_s.as_deref().and_then(ProjectOrigin::from_str),
+        archived_at: r.get(12)?,
     })
 }
 
@@ -2566,7 +3475,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -2851,7 +3760,7 @@ mod tests {
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
 
         let bot = BotProfile {
             id: "bot-1".into(),
@@ -2905,6 +3814,9 @@ mod tests {
             paused: false,
             created_at_ms: 1000,
             updated_at_ms: 1000,
+            project_id: None,
+            project_origin: None,
+            archived_at: None,
         };
         store.upsert_room(&room).unwrap();
         store
@@ -3108,7 +4020,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
 
         let migrated = store
             .get_routine_item("jira-tickets", "ENG-42")
@@ -3200,7 +4112,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 20);
+        assert_eq!(store.schema_version().unwrap(), 21);
         assert!(
             store
                 .get_session("s1")
@@ -3231,5 +4143,542 @@ mod tests {
             store.get_session("s1").unwrap().unwrap().available_commands,
             commands
         );
+    }
+
+    fn seed_session(store: &Store, id: &str, agent: AgentKind, manual: bool) {
+        store
+            .upsert_session(
+                id,
+                agent,
+                RuntimeKind::Acp,
+                "/tmp/repo",
+                Some(id),
+                None,
+                None,
+                None,
+                None,
+                None,
+                manual,
+                1000,
+            )
+            .unwrap();
+    }
+
+    fn seed_pr(store: &Store, id: &str, session_id: &str, now_ms: i64) {
+        store
+            .upsert_pr(
+                id,
+                &format!("https://github.com/acme/web/pull/{}", &id[id.len().saturating_sub(1)..]),
+                AgentKind::Claude,
+                session_id,
+                "/tmp/repo",
+                now_ms,
+                None,
+                None,
+            )
+            .unwrap();
+    }
+
+    fn seed_room(store: &Store, id: &str, project_id: Option<&str>, origin: Option<ProjectOrigin>) {
+        store
+            .upsert_room(&RoomDbRow {
+                id: id.into(),
+                title: id.into(),
+                cwd: "/tmp/repo".into(),
+                worktree_path: None,
+                worktree_branch: None,
+                concurrency_mode: RoomConcurrencyMode::Serial,
+                max_bot_hops: 6,
+                paused: false,
+                created_at_ms: 1000,
+                updated_at_ms: 1000,
+                project_id: project_id.map(str::to_string),
+                project_origin: origin,
+                archived_at: None,
+            })
+            .unwrap();
+    }
+
+    fn add_member(store: &Store, room_id: &str, session_id: &str) {
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT OR IGNORE INTO bots (id, slug, name, agent, created_at, updated_at)
+                 VALUES ('bot-1', 'bot-1', 'Bot', 'claude', 1000, 1000)",
+                [],
+            )
+            .unwrap();
+        store
+            .add_room_member(&RoomMemberDbRow {
+                room_id: room_id.into(),
+                bot_id: "bot-1".into(),
+                handle: format!("handle-{session_id}"),
+                session_id: session_id.into(),
+                last_seen_seq: 0,
+                joined_at_ms: 1000,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn migration_21_upgrades_v20_with_orphan_pr_backfill() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for sql in &MIGRATIONS[..20] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', '20')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (session_id, agent, cwd) VALUES ('s1', 'claude', '/tmp');
+             INSERT INTO prs (id, url, agent, session_id, cwd, registered_at) VALUES
+               ('github.com/acme/web#1', 'https://github.com/acme/web/pull/1', 'claude', 's1', '/tmp', 1000),
+               ('github.com/acme/web#2', 'https://github.com/acme/web/pull/2', 'claude', 'ghost-session', '/tmp', 2000);",
+        )
+        .unwrap();
+
+        let store = Store::init(conn).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 21);
+
+        // The valid PR is backfilled; the orphan is ignored without violating the FK.
+        assert_eq!(
+            store
+                .list_session_ids_for_pr("github.com/acme/web#1")
+                .unwrap(),
+            vec!["s1".to_string()]
+        );
+        assert!(
+            store
+                .list_session_ids_for_pr("github.com/acme/web#2")
+                .unwrap()
+                .is_empty()
+        );
+        let upgraded = store.get_pr("github.com/acme/web#1").unwrap().unwrap();
+        assert_eq!(upgraded.pr_lifecycle, PrLifecycle::Open);
+        assert!(!upgraded.watch_paused);
+        assert_eq!(upgraded.closed_at, None);
+
+        // New tables/columns are usable after upgrade.
+        let project = store
+            .create_project("p1", "Upgrade", Some("desc"), 3000)
+            .unwrap();
+        assert_eq!(project.status, ProjectStatus::Open);
+    }
+
+    #[test]
+    fn project_of_session_covers_direct_and_room_members_and_transfer() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .create_project("p1", "One", None, 100)
+            .unwrap();
+        store
+            .create_project("p2", "Two", Some("second"), 200)
+            .unwrap();
+
+        seed_session(&store, "s-direct", AgentKind::Claude, true);
+        seed_session(&store, "s-bot", AgentKind::Agy, false);
+        seed_room(&store, "r1", None, None);
+        add_member(&store, "r1", "s-bot");
+
+        assert_eq!(store.project_of_session("s-direct").unwrap(), None);
+        store
+            .attach_session_to_project("s-direct", "p1", ProjectOrigin::Created, 300)
+            .unwrap();
+        assert_eq!(
+            store.project_of_session("s-direct").unwrap().as_deref(),
+            Some("p1")
+        );
+        // `created` sessions cannot be detached.
+        assert!(!store.detach_session_from_project("s-direct", 400).unwrap());
+        assert_eq!(
+            store.project_of_session("s-direct").unwrap().as_deref(),
+            Some("p1")
+        );
+
+        // Room membership resolves through rooms.project_id.
+        assert_eq!(store.project_of_session("s-bot").unwrap(), None);
+        store
+            .attach_room_to_project("r1", "p2", ProjectOrigin::Attached, 300)
+            .unwrap();
+        assert_eq!(
+            store.project_of_session("s-bot").unwrap().as_deref(),
+            Some("p2")
+        );
+
+        // `attached` sessions can be detached.
+        seed_session(&store, "s-attached", AgentKind::Codex, true);
+        store
+            .attach_session_to_project("s-attached", "p1", ProjectOrigin::Attached, 300)
+            .unwrap();
+        assert_eq!(
+            store.project_of_session("s-attached").unwrap().as_deref(),
+            Some("p1")
+        );
+        assert!(store.detach_session_from_project("s-attached", 400).unwrap());
+        assert_eq!(store.project_of_session("s-attached").unwrap(), None);
+
+        // `attached` rooms can be detached too.
+        assert!(store.detach_room_from_project("r1", 400).unwrap());
+        assert_eq!(store.project_of_session("s-bot").unwrap(), None);
+
+        // Promote-to-room moves the link from session to room.
+        store
+            .attach_session_to_project("s-direct", "p2", ProjectOrigin::Created, 500)
+            .unwrap();
+        seed_room(&store, "r2", None, None);
+        assert!(store.transfer_session_project_to_room("s-direct", "r2").unwrap());
+        let room = store.get_room("r2").unwrap().unwrap();
+        assert_eq!(room.project_id.as_deref(), Some("p2"));
+        assert_eq!(room.project_origin, Some(ProjectOrigin::Created));
+        assert_eq!(store.project_of_session("s-direct").unwrap(), None);
+        add_member(&store, "r2", "s-direct");
+        assert_eq!(
+            store.project_of_session("s-direct").unwrap().as_deref(),
+            Some("p2")
+        );
+
+        // Project CRUD/filtering
+        store
+            .update_project("p1", Some("Renamed"), Some(""), Some(ProjectStatus::Completed), 600)
+            .unwrap()
+            .unwrap();
+        let updated = store.get_project("p1").unwrap().unwrap();
+        assert_eq!(updated.title, "Renamed");
+        assert_eq!(updated.description, "");
+        assert_eq!(updated.status, ProjectStatus::Completed);
+        assert_eq!(
+            store
+                .list_projects(Some(ProjectStatus::Completed))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .list_projects(Some(ProjectStatus::Open))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(store.list_projects(None).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn resolve_session_by_native_matches_active_non_archived_sessions() {
+        let store = Store::open_in_memory().unwrap();
+        seed_session(&store, "s1", AgentKind::Claude, true);
+        store
+            .update_session_runtime_state("s1", "idle", false, Some("native-1"), None, 2000)
+            .unwrap();
+
+        assert_eq!(
+            store
+                .resolve_session_by_native(AgentKind::Claude, "native-1")
+                .unwrap()
+                .as_deref(),
+            Some("s1")
+        );
+        assert_eq!(
+            store
+                .resolve_session_by_native(AgentKind::Claude, "s1")
+                .unwrap()
+                .as_deref(),
+            Some("s1")
+        );
+        assert_eq!(
+            store
+                .resolve_session_by_native(AgentKind::Codex, "native-1")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store
+                .resolve_session_by_native(AgentKind::Claude, "missing")
+                .unwrap(),
+            None
+        );
+
+        store.archive_session("s1").unwrap();
+        assert_eq!(
+            store
+                .resolve_session_by_native(AgentKind::Claude, "native-1")
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            store.resolve_session_by_native(AgentKind::Claude, "s1").unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn pr_lifecycle_scopes_pause_terminal_and_resume() {
+        let store = Store::open_in_memory().unwrap();
+        seed_session(&store, "s1", AgentKind::Claude, true);
+        seed_session(&store, "s2", AgentKind::Claude, true);
+        seed_pr(&store, "github.com/acme/web#1", "s1", 1000);
+        seed_pr(&store, "github.com/acme/web#2", "s2", 1001);
+
+        let p1 = store.get_pr("github.com/acme/web#1").unwrap().unwrap();
+        assert_eq!(p1.pr_lifecycle, PrLifecycle::Open);
+        assert!(!p1.watch_paused);
+        assert_eq!(p1.closed_at, None);
+        assert_eq!(
+            store
+                .list_session_ids_for_pr("github.com/acme/web#1")
+                .unwrap(),
+            vec!["s1".to_string()]
+        );
+
+        // Pause keeps the row but moves it out of the active scope.
+        assert!(store.pause_pr_watch("github.com/acme/web#2").unwrap());
+        let ids = |scope: PrScope| -> Vec<String> {
+            store
+                .list_prs_by_scope(scope)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.pr.id)
+                .collect()
+        };
+        assert_eq!(ids(PrScope::Active), vec!["github.com/acme/web#1"]);
+        assert_eq!(ids(PrScope::Paused), vec!["github.com/acme/web#2"]);
+        assert!(ids(PrScope::Closed).is_empty());
+        assert_eq!(ids(PrScope::All).len(), 2);
+        assert_eq!(store.list_active_watched_prs().unwrap().len(), 1);
+
+        // Terminal transition reports true only on the first transition.
+        assert!(
+            store
+                .mark_pr_terminal("github.com/acme/web#1", PrLifecycle::Merged, 5000)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .mark_pr_terminal("github.com/acme/web#1", PrLifecycle::Merged, 6000)
+                .unwrap()
+        );
+        let p1 = store.get_pr("github.com/acme/web#1").unwrap().unwrap();
+        assert_eq!(p1.pr_lifecycle, PrLifecycle::Merged);
+        assert!(p1.watch_paused);
+        assert_eq!(p1.closed_at, Some(5000));
+        assert!(ids(PrScope::Active).is_empty());
+        assert_eq!(ids(PrScope::Closed), vec!["github.com/acme/web#1"]);
+        assert_eq!(ids(PrScope::Paused), vec!["github.com/acme/web#2"]);
+
+        // Resuming an `open` PR unpauses it, clears closed_at and re-bases the active owner
+        // while preserving both historical session links.
+        assert!(store.pause_pr_watch("github.com/acme/web#2").unwrap());
+        assert!(
+            store
+                .resume_pr_watch("github.com/acme/web#2", "s1")
+                .unwrap()
+        );
+        let p2 = store.get_pr("github.com/acme/web#2").unwrap().unwrap();
+        assert_eq!(p2.pr_lifecycle, PrLifecycle::Open);
+        assert!(!p2.watch_paused);
+        assert_eq!(p2.closed_at, None);
+        assert_eq!(p2.session_id, "s1");
+        let mut links = store
+            .list_session_ids_for_pr("github.com/acme/web#2")
+            .unwrap();
+        links.sort();
+        assert_eq!(links, vec!["s1".to_string(), "s2".to_string()]);
+
+        // Pausing for a session clears pending deliveries of its active PRs.
+        seed_pr(&store, "github.com/acme/web#3", "s2", 1002);
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO pending_items (pr_id, item_id, session_id, payload, reason, created_at)
+                 VALUES ('github.com/acme/web#3', 'i1', 's2', '{}', 'review', 1000)",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(store.pause_prs_for_session("s2").unwrap(), 1);
+        let p3 = store.get_pr("github.com/acme/web#3").unwrap().unwrap();
+        assert!(p3.watch_paused);
+        assert!(store.pending_for_session("s2").unwrap().is_empty());
+    }
+
+    #[test]
+    fn detach_preview_reports_only_prs_without_another_project_session() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_project("p1", "Project", None, 100).unwrap();
+        seed_session(&store, "s1", AgentKind::Claude, true);
+        seed_session(&store, "s2", AgentKind::Claude, true);
+        seed_session(&store, "s3", AgentKind::Claude, true);
+        store
+            .attach_session_to_project("s1", "p1", ProjectOrigin::Attached, 200)
+            .unwrap();
+        store
+            .attach_session_to_project("s2", "p1", ProjectOrigin::Attached, 200)
+            .unwrap();
+        store
+            .attach_session_to_project("s3", "p1", ProjectOrigin::Attached, 200)
+            .unwrap();
+
+        seed_pr(&store, "github.com/acme/web#1", "s1", 300); // only s1
+        seed_pr(&store, "github.com/acme/web#2", "s1", 301); // s1 + s2
+        store
+            .link_session_pr("s2", "github.com/acme/web#2")
+            .unwrap();
+        seed_pr(&store, "github.com/acme/web#3", "s3", 302); // only s3
+
+        // Single-session PRs are affected; shared ones are not.
+        let preview = store.detach_preview_for_session("p1", "s1").unwrap();
+        assert!(preview.can_detach);
+        assert_eq!(
+            preview
+                .affected_prs
+                .iter()
+                .map(|e| e.pr.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["github.com/acme/web#1"]
+        );
+        // s2 only touches a PR shared with s1, so detaching s2 affects nothing.
+        let preview = store.detach_preview_for_session("p1", "s2").unwrap();
+        assert!(preview.can_detach);
+        assert!(preview.affected_prs.is_empty());
+        let preview = store.detach_preview_for_session("p1", "s3").unwrap();
+        assert_eq!(
+            preview
+                .affected_prs
+                .iter()
+                .map(|e| e.pr.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["github.com/acme/web#3"]
+        );
+
+        // `created` sessions cannot be detached.
+        store
+            .set_session_project("s3", Some("p1"), Some(ProjectOrigin::Created), 400)
+            .unwrap();
+        let preview = store.detach_preview_for_session("p1", "s3").unwrap();
+        assert!(!preview.can_detach);
+        assert!(preview.reason.is_some());
+        assert!(preview.affected_prs.is_empty());
+
+        // Room preview: PRs touched only by the room's members are affected; a PR also linked
+        // to a session outside the room in the same project is preserved.
+        seed_session(&store, "sb1", AgentKind::Agy, false);
+        seed_session(&store, "sb2", AgentKind::Agy, false);
+        seed_room(&store, "r1", Some("p1"), Some(ProjectOrigin::Attached));
+        add_member(&store, "r1", "sb1");
+        add_member(&store, "r1", "sb2");
+        seed_pr(&store, "github.com/acme/web#4", "sb1", 500);
+        seed_pr(&store, "github.com/acme/web#5", "sb2", 501);
+        store
+            .link_session_pr("s1", "github.com/acme/web#5")
+            .unwrap();
+
+        let preview = store.detach_preview_for_room("p1", "r1").unwrap();
+        assert!(preview.can_detach);
+        assert_eq!(
+            preview
+                .affected_prs
+                .iter()
+                .map(|e| e.pr.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["github.com/acme/web#4"]
+        );
+    }
+
+    #[test]
+    fn archive_session_and_room_pause_watchers_and_block_pruning() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_project("p1", "Project", None, 100).unwrap();
+
+        // Direct project session (created): no active PR, pruned only if not protected.
+        seed_session(&store, "s-proj", AgentKind::Claude, false);
+        store
+            .attach_session_to_project("s-proj", "p1", ProjectOrigin::Created, 200)
+            .unwrap();
+
+        // Archived session with an active PR watcher.
+        seed_session(&store, "s-archive", AgentKind::Claude, false);
+        store
+            .attach_session_to_project("s-archive", "p1", ProjectOrigin::Created, 200)
+            .unwrap();
+        seed_pr(&store, "github.com/acme/web#1", "s-archive", 300);
+        assert!(store.archive_session("s-archive").unwrap());
+        assert!(store.is_session_archived("s-archive").unwrap());
+        let archived = store.get_session("s-archive").unwrap().unwrap();
+        assert_eq!(archived.status, SessionStatus::Exited);
+        assert!(archived.archived_at.is_some());
+        assert!(store.get_pr("github.com/acme/web#1").unwrap().unwrap().watch_paused);
+
+        // Archived sessions disappear from default lists but stay in project detail.
+        assert!(
+            store
+                .list_sessions()
+                .unwrap()
+                .iter()
+                .all(|s| s.id != "s-archive")
+        );
+        assert!(
+            store
+                .list_project_sessions("p1")
+                .unwrap()
+                .iter()
+                .any(|s| s.id == "s-archive")
+        );
+
+        // Room with a member session watching a PR.
+        seed_room(&store, "r1", Some("p1"), Some(ProjectOrigin::Created));
+        seed_session(&store, "s-bot", AgentKind::Agy, false);
+        add_member(&store, "r1", "s-bot");
+        seed_pr(&store, "github.com/acme/web#2", "s-bot", 400);
+        assert!(store.archive_room("r1").unwrap());
+        assert!(store.is_room_archived("r1").unwrap());
+        let room = store.get_room("r1").unwrap().unwrap();
+        assert!(room.archived_at.is_some());
+        assert!(store.is_session_archived("s-bot").unwrap());
+        assert!(store.get_pr("github.com/acme/web#2").unwrap().unwrap().watch_paused);
+        assert!(store.list_rooms().unwrap().iter().all(|r| r.id != "r1"));
+        assert_eq!(store.list_project_rooms("p1").unwrap().len(), 1);
+        // Membership in a project room still protects the session and resolves its project.
+        assert_eq!(
+            store.project_of_session("s-bot").unwrap().as_deref(),
+            Some("p1")
+        );
+
+        // Orphan non-project session whose only PR was paused (cascade from unwatch) is pruned.
+        seed_session(&store, "s-orphan-paused", AgentKind::Claude, false);
+        seed_pr(&store, "github.com/acme/web#3", "s-orphan-paused", 500);
+        store.pause_pr_watch("github.com/acme/web#3").unwrap();
+
+        // Orphan non-project session with an active PR watcher survives.
+        seed_session(&store, "s-orphan-active", AgentKind::Claude, false);
+        seed_pr(&store, "github.com/acme/web#4", "s-orphan-active", 501);
+
+        // Trigger prune via a no-op delete_pr.
+        assert!(!store.delete_pr("github.com/acme/web#999").unwrap());
+
+        assert!(store.get_session("s-orphan-paused").unwrap().is_none());
+        assert!(store.get_session("s-orphan-active").unwrap().is_some());
+        assert!(store.get_session("s-proj").unwrap().is_some());
+        assert!(store.get_session("s-archive").unwrap().is_some());
+        assert!(store.get_session("s-bot").unwrap().is_some());
+
+        // Once the watcher's PR becomes terminal/paused, the orphan is pruned on the next pass.
+        assert!(
+            store
+                .mark_pr_terminal("github.com/acme/web#4", PrLifecycle::Closed, 9000)
+                .unwrap()
+        );
+        assert!(!store.delete_pr("github.com/acme/web#999").unwrap());
+        // Its PR is now terminal/paused, so it no longer protects the session.
+        assert!(store.get_session("s-orphan-active").unwrap().is_none());
     }
 }

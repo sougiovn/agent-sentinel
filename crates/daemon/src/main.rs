@@ -5,6 +5,7 @@ mod engine;
 mod mux;
 mod notify;
 mod agent_skills;
+mod projects;
 mod pty;
 mod push;
 mod remotes;
@@ -14,6 +15,9 @@ mod server;
 mod todos;
 mod tool_images;
 mod traits;
+
+#[cfg(test)]
+mod ws2_tests;
 
 use std::net::SocketAddr;
 use std::io::IsTerminal;

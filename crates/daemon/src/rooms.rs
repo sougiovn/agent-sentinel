@@ -8,11 +8,11 @@ use leash_core::bots::{discover_bot_spec_files, normalize_bot_handle};
 use leash_core::db::{RoomDbRow, RoomMemberDbRow, Store};
 use leash_protocol::{
     AddRoomMemberRequest, AgentKind, BotProfile, CreateBotRequest, CreateRoomRequest, DaemonEvent,
-    DeltaKind, PendingApproval, PendingElicitation, PromoteSessionToRoomRequest, PromptSource,
-    RoomConcurrencyMode, RoomDetail, RoomHandoffPause, RoomMemberSummary, RoomMessage,
-    RoomSenderKind, RoomSummary, SendRoomMessageRequest, SendRoomMessageResult, SessionStatus,
-    SessionSummary, SyncBotFilesRequest, SyncBotFilesResult, TimelineItem, UpdateBotRequest,
-    UpdateRoomRequest,
+    DeltaKind, PendingApproval, PendingElicitation, ProjectOrigin, PromoteSessionToRoomRequest,
+    PromptSource, RoomConcurrencyMode, RoomDetail, RoomHandoffPause, RoomMemberSummary,
+    RoomMessage, RoomSenderKind, RoomSummary, SendRoomMessageRequest, SendRoomMessageResult,
+    SessionStatus, SessionSummary, SyncBotFilesRequest, SyncBotFilesResult, TimelineItem,
+    UpdateBotRequest, UpdateRoomRequest,
 };
 use tokio::sync::{Mutex, broadcast};
 use tracing::{info, warn};
@@ -624,12 +624,32 @@ impl RoomManager {
         }))
     }
 
+    fn ensure_room_active(&self, room_id: &str) -> Result<RoomDbRow> {
+        let row = self
+            .store
+            .get_room(room_id)?
+            .ok_or_else(|| anyhow!("room '{room_id}' not found"))?;
+        if row.archived_at.is_some() || self.store.is_room_archived(room_id)? {
+            bail!("room '{room_id}' is archived");
+        }
+        Ok(row)
+    }
+
     pub async fn create_room(&self, req: CreateRoomRequest) -> Result<RoomSummary> {
         let cwd = req.cwd.trim().to_string();
         if cwd.is_empty() {
             bail!("cwd is required");
         }
         let now = now_ms();
+        let project_id = req
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_string);
+        if let Some(ref pid) = project_id {
+            crate::projects::ensure_project_for_write(&self.store, pid, req.reopen_project, now)?;
+        }
         let room_id = Uuid::new_v4().to_string();
         let dir_name = PathBuf::from(&cwd)
             .file_name()
@@ -652,6 +672,9 @@ impl RoomManager {
             paused: false,
             created_at_ms: now,
             updated_at_ms: now,
+            project_id: project_id.clone(),
+            project_origin: project_id.as_ref().map(|_| ProjectOrigin::Created),
+            archived_at: None,
         };
         self.store.upsert_room(&row)?;
 
@@ -660,14 +683,14 @@ impl RoomManager {
         }
 
         let summary = self.emit_room_updated(&room_id).await?;
+        if project_id.is_some() {
+            crate::projects::emit_projects_changed(&self.events);
+        }
         Ok(summary)
     }
 
     pub async fn update_room(&self, room_id: &str, req: UpdateRoomRequest) -> Result<RoomSummary> {
-        let mut row = self
-            .store
-            .get_room(room_id)?
-            .ok_or_else(|| anyhow!("room '{room_id}' not found"))?;
+        let mut row = self.ensure_room_active(room_id)?;
         if let Some(title) = req.title
             && !title.trim().is_empty()
         {
@@ -692,6 +715,34 @@ impl RoomManager {
     }
 
     pub async fn delete_room(&self, room_id: &str) -> Result<bool> {
+        let Some(room) = self.store.get_room(room_id)? else {
+            return Ok(false);
+        };
+        if room.project_id.is_some() {
+            if room.archived_at.is_some() {
+                return Ok(true);
+            }
+            let members = self.store.list_room_members(room_id)?;
+            {
+                let mut rt = self.runtime.lock().await;
+                rt.remove(room_id);
+            }
+            for member in &members {
+                let _ = self.agents.cancel_turn(&member.session_id).await;
+            }
+            for member in &members {
+                let _ = self.agents.stop_session(&member.session_id).await;
+            }
+            let archived = self.store.archive_room(room_id)?;
+            if archived {
+                let _ = self.events.send(DaemonEvent::RoomRemoved {
+                    room_id: room_id.to_string(),
+                });
+                let _ = self.events.send(DaemonEvent::PrsChanged);
+                let _ = self.events.send(DaemonEvent::ProjectsChanged);
+            }
+            return Ok(archived);
+        }
         let members = self.store.list_room_members(room_id)?;
         {
             let mut rt = self.runtime.lock().await;
@@ -714,10 +765,7 @@ impl RoomManager {
         room_id: &str,
         req: AddRoomMemberRequest,
     ) -> Result<RoomSummary> {
-        let row = self
-            .store
-            .get_room(room_id)?
-            .ok_or_else(|| anyhow!("room '{room_id}' not found"))?;
+        let row = self.ensure_room_active(room_id)?;
         self.add_member_internal(&row, &req.bot_id, req.handle.as_deref())
             .await?;
         self.store.touch_room(room_id, now_ms())?;
@@ -791,6 +839,7 @@ impl RoomManager {
     }
 
     pub async fn remove_member(&self, room_id: &str, handle: &str) -> Result<RoomSummary> {
+        self.ensure_room_active(room_id)?;
         let handle = handle.trim().trim_start_matches('@').to_ascii_lowercase();
         let removed = self
             .store
@@ -826,6 +875,9 @@ impl RoomManager {
         session_id: &str,
         req: PromoteSessionToRoomRequest,
     ) -> Result<RoomSummary> {
+        if self.store.is_session_archived(session_id)? {
+            bail!("session '{session_id}' is archived");
+        }
         if let Some(existing_member) = self.store.get_room_member_by_session(session_id)? {
             return self.emit_room_updated(&existing_member.room_id).await;
         }
@@ -884,6 +936,9 @@ impl RoomManager {
             paused: sess.paused,
             created_at_ms: sess.created_at_ms,
             updated_at_ms: now,
+            project_id: None,
+            project_origin: None,
+            archived_at: None,
         };
         self.store.upsert_room(&room_row)?;
 
@@ -949,11 +1004,25 @@ impl RoomManager {
             joined_at_ms: now,
         })?;
 
+        let transferred =
+            self.store
+                .transfer_session_project_to_room(session_id, &room_id)?;
+        if transferred {
+            let _ = self
+                .agents
+                .set_session_project(session_id, None, None, now)
+                .await;
+        }
+
         for bot_id in req.additional_bot_ids {
             self.add_member_internal(&room_row, &bot_id, None).await?;
         }
 
-        self.emit_room_updated(&room_id).await
+        let summary = self.emit_room_updated(&room_id).await?;
+        if transferred {
+            crate::projects::emit_projects_changed(&self.events);
+        }
+        Ok(summary)
     }
 
     // --------------------------------------------------------
@@ -965,10 +1034,7 @@ impl RoomManager {
         room_id: &str,
         req: SendRoomMessageRequest,
     ) -> Result<SendRoomMessageResult> {
-        let room = self
-            .store
-            .get_room(room_id)?
-            .ok_or_else(|| anyhow!("room '{room_id}' not found"))?;
+        let room = self.ensure_room_active(room_id)?;
         if req.text.trim().is_empty() && req.images.is_empty() && req.files.is_empty() {
             bail!("message text, an image, or a file is required");
         }
@@ -1066,6 +1132,7 @@ impl RoomManager {
 
     /// Stops all running bot turns in the room and clears pending serial handoffs.
     pub async fn stop_room(&self, room_id: &str) -> Result<RoomSummary> {
+        self.ensure_room_active(room_id)?;
         let members = self.store.list_room_members(room_id)?;
         let active_session = {
             let mut rt = self.runtime.lock().await;
@@ -1086,6 +1153,7 @@ impl RoomManager {
 
     /// Resumes bot-to-bot handoffs that were paused by `max_bot_hops`, resetting hop count to 0.
     pub async fn continue_handoff(&self, room_id: &str) -> Result<RoomSummary> {
+        self.ensure_room_active(room_id)?;
         let paused = {
             let mut rt = self.runtime.lock().await;
             let state = rt.entry(room_id.to_string()).or_default();
@@ -1115,7 +1183,7 @@ impl RoomManager {
             let Ok(Some(room)) = self.store.get_room(room_id) else {
                 return;
             };
-            if room.paused {
+            if room.archived_at.is_some() || room.paused {
                 return;
             }
 
@@ -1503,8 +1571,7 @@ impl RoomManager {
             }
         } else if let Some(err_msg) = active.last_error
             && !cancelled
-        {
-            if let Ok(sys_msg) = self.store.append_room_message(
+            && let Ok(sys_msg) = self.store.append_room_message(
                 &room.id,
                 &Uuid::new_v4().to_string(),
                 RoomSenderKind::System,
@@ -1518,12 +1585,12 @@ impl RoomManager {
                 &[],
                 active.hop_count,
                 ts_ms,
-            ) {
-                let _ = self.events.send(DaemonEvent::RoomMessageAdded {
-                    room_id: room.id.clone(),
-                    message: sys_msg,
-                });
-            }
+            )
+        {
+            let _ = self.events.send(DaemonEvent::RoomMessageAdded {
+                room_id: room.id.clone(),
+                message: sys_msg,
+            });
         }
 
         // Advance serial queue for the next bot in line.
@@ -1531,7 +1598,7 @@ impl RoomManager {
         let _ = self.emit_room_updated(&room.id).await;
     }
 
-    async fn emit_room_updated(&self, room_id: &str) -> Result<RoomSummary> {
+    pub async fn emit_room_updated(&self, room_id: &str) -> Result<RoomSummary> {
         let row = self
             .store
             .get_room(room_id)?
@@ -1642,6 +1709,9 @@ impl RoomManager {
             pending_approvals,
             created_at_ms: row.created_at_ms,
             updated_at_ms: row.updated_at_ms,
+            project_id: row.project_id.clone(),
+            project_origin: row.project_origin,
+            archived_at: row.archived_at,
         })
     }
 }
@@ -1920,7 +1990,7 @@ mod tests {
             "rust",
             0,
             &roster,
-            &[m1.clone()],
+            std::slice::from_ref(&m1),
             &m2,
             Some(&m1),
             16_000,
@@ -2001,6 +2071,8 @@ mod tests {
                 max_bot_hops: 1,
                 isolate_worktree: false,
                 worktree_branch: None,
+                project_id: None,
+                reopen_project: None,
             })
             .await
             .unwrap();

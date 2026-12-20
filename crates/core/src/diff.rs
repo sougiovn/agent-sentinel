@@ -196,12 +196,12 @@ pub async fn diff_summary(
 
                 let (mut additions, deletions, binary) =
                     stats.get(&path).copied().unwrap_or((0, 0, false));
-                if status == "untracked" && additions == 0 {
-                    if let Ok(content) = std::fs::read(Path::new(cwd).join(&path))
-                        && !content.contains(&0)
-                    {
-                        additions = String::from_utf8_lossy(&content).lines().count() as u32;
-                    }
+                if status == "untracked"
+                    && additions == 0
+                    && let Ok(content) = std::fs::read(Path::new(cwd).join(&path))
+                    && !content.contains(&0)
+                {
+                    additions = String::from_utf8_lossy(&content).lines().count() as u32;
                 }
 
                 files.push(DiffFileSummary {

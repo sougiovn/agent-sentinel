@@ -18,13 +18,16 @@ use leash_core::pr_ref::parse_pr_ref;
 use leash_core::worktrees::{create_isolated_worktree, expand_home, remove_isolated_worktree};
 use leash_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
-    CreateDirectoryRequest, CreateRoomRequest, CreateSessionRequest, CreateTerminalRequest,
-    DaemonEvent, DaemonStatus, DiffScope, DraftRequest, EventsClientMsg, PromoteSessionToRoomRequest,
-    PromptFile, PromptImage, PromptRequest, PromptSource, PushSubscribeRequest, PushUnsubscribeRequest,
-    RemoteHostConfig, RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest,
-    ResolveElicitationRequest, RuntimeKind, SendRoomMessageRequest, SetSessionConfigOptionRequest,
+    CreateDirectoryRequest, CreateProjectRequest, CreateRoomRequest, CreateSessionRequest,
+    CreateTerminalRequest, DaemonEvent, DaemonStatus, DiffScope, DraftRequest, EventsClientMsg,
+    PrScope, ProjectAttachRequest, ProjectDetail, ProjectDetachRequest, ProjectOrigin,
+    ProjectStatus, PromoteSessionToRoomRequest, PromptFile, PromptImage,
+    PromptRequest, PromptSource, PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig,
+    RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest, ResolveElicitationRequest,
+    ResumePrRequest, RuntimeKind, SendRoomMessageRequest, SetSessionConfigOptionRequest,
     StageFileRequest, SyncBotFilesRequest, TerminalClientMsg, TerminalServerMsg,
-    UpdateAgentConfigRequest, UpdateBotRequest, UpdateRoomRequest, WatchPrRequest,
+    UpdateAgentConfigRequest, UpdateBotRequest, UpdateProjectRequest, UpdateRoomRequest,
+    WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -83,6 +86,25 @@ pub struct PrQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ListPrsQuery {
+    token: Option<String>,
+    scope: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListProjectsQuery {
+    token: Option<String>,
+    status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectDetachQuery {
+    token: Option<String>,
+    session_id: Option<String>,
+    room_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct OptionalPrQuery {
     token: Option<String>,
     pr: Option<String>,
@@ -138,6 +160,7 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+#[allow(clippy::result_large_err)]
 fn check_auth(
     state: &AppState,
     headers: &HeaderMap,
@@ -162,6 +185,92 @@ fn check_auth(
         Json(serde_json::json!({ "error": "unauthorized" })),
     )
         .into_response())
+}
+
+fn mutation_error_response(err: impl std::fmt::Display) -> Response {
+    let message = err.to_string();
+    let status = if message.to_ascii_lowercase().contains("archived") {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (
+        status,
+        Json(serde_json::json!({ "error": message })),
+    )
+        .into_response()
+}
+
+fn project_error_response(err: &anyhow::Error) -> Response {
+    use crate::projects::ProjectAccessError;
+    if let Some(access) = err.downcast_ref::<ProjectAccessError>() {
+        return match access {
+            ProjectAccessError::NotFound(id) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": "project not found",
+                    "project_id": id,
+                })),
+            )
+                .into_response(),
+            ProjectAccessError::NotOpen { project_id, status } => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({
+                    "error": "project_not_open",
+                    "project_id": project_id,
+                    "status": status.as_str(),
+                })),
+            )
+                .into_response(),
+        };
+    }
+    mutation_error_response(err)
+}
+
+fn project_detail_response(status: StatusCode, detail: &ProjectDetail) -> Response {
+    let mut value = serde_json::to_value(detail).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(obj) = value.as_object_mut()
+        && let Ok(summary) = serde_json::to_value(&detail.project)
+        && let Some(summary_obj) = summary.as_object()
+    {
+        for (key, field) in summary_obj {
+            obj.entry(key.clone()).or_insert_with(|| field.clone());
+        }
+    }
+    (status, Json(value)).into_response()
+}
+
+async fn assign_session_project(
+    state: &AppState,
+    session_id: &str,
+    project_id: Option<&str>,
+    origin: Option<ProjectOrigin>,
+    now: i64,
+) {
+    let _ = state
+        .engine
+        .store
+        .set_session_project(session_id, project_id, origin, now);
+    let _ = state
+        .agents
+        .set_session_project(session_id, project_id, origin, now)
+        .await;
+}
+
+async fn project_detail_or_error(state: &AppState, project_id: &str, status: StatusCode) -> Response {
+    match crate::projects::detail(&state.engine.store, state.agents.as_ref(), project_id).await {
+        Ok(Some(detail)) => project_detail_response(status, &detail),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "project not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -279,6 +388,7 @@ pub fn build_router(state: AppState) -> Router {
         // PR Watcher, Human Comments & Drafts
         .route("/api/prs", get(list_prs).delete(unwatch_pr))
         .route("/api/prs/watch", post(watch_prs))
+        .route("/api/prs/resume", post(resume_pr))
         .route("/api/prs/my", get(list_my_prs))
         .route("/api/prs/check", post(check_prs))
         .route("/api/prs/refresh", post(refresh_all))
@@ -293,6 +403,12 @@ pub fn build_router(state: AppState) -> Router {
             "/api/routines/{id}/items/{key}/dismiss",
             post(dismiss_routine_item),
         )
+        // Projects (v1 Local-first)
+        .route("/api/projects", get(list_projects).post(create_project))
+        .route("/api/projects/{id}", get(get_project).patch(update_project))
+        .route("/api/projects/{id}/attach", post(attach_project))
+        .route("/api/projects/{id}/detach-preview", get(project_detach_preview))
+        .route("/api/projects/{id}/detach", post(detach_project))
         // Repos & Worktrees
         .route("/api/repos", get(list_repos))
         .route("/api/fs/dirs", get(list_dirs).post(create_dir))
@@ -635,6 +751,23 @@ async fn create_session(
         return resp;
     }
     req.cwd = expand_home(&req.cwd);
+    let now = now_ms();
+    let project_id = req
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string);
+    if let Some(ref pid) = project_id
+        && let Err(err) = crate::projects::ensure_project_for_write(
+            &state.engine.store,
+            pid,
+            req.reopen_project,
+            now,
+        )
+    {
+        return project_error_response(&err);
+    }
 
     let (effective_cwd, wt_path, wt_branch) = if req.isolate_worktree {
         let wt_root = state.engine.leash_home.join("worktrees");
@@ -700,7 +833,26 @@ async fn create_session(
         )
         .await
     {
-        Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
+        Ok(mut session) => {
+            if let Some(ref pid) = project_id {
+                assign_session_project(
+                    &state,
+                    &session.id,
+                    Some(pid),
+                    Some(ProjectOrigin::Created),
+                    now,
+                )
+                .await;
+                if let Some(updated) = state.agents.get_session(&session.id).await {
+                    session = updated.session;
+                } else {
+                    session.project_id = Some(pid.clone());
+                    session.project_origin = Some(ProjectOrigin::Created);
+                }
+                let _ = state.events.send(DaemonEvent::ProjectsChanged);
+            }
+            (StatusCode::CREATED, Json(session)).into_response()
+        }
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),
@@ -732,11 +884,7 @@ async fn set_session_config_option(
         .await
     {
         Ok(summary) => Json(summary).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -753,11 +901,18 @@ async fn refresh_session_commands(
     }
     match state.agents.refresh_commands(&id).await {
         Ok(summary) => Json(summary).into_response(),
-        Err(err) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => {
+            let message = err.to_string();
+            if message.to_ascii_lowercase().contains("archived") {
+                mutation_error_response(err)
+            } else {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": message })),
+                )
+                    .into_response()
+            }
+        }
     }
 }
 
@@ -769,6 +924,9 @@ async fn cleanup_session_worktree(
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
+    }
+    if state.engine.store.is_session_archived(&id).unwrap_or(false) {
+        return mutation_error_response(format!("session '{id}' is archived"));
     }
     let Some(detail) = state.agents.get_session(&id).await else {
         return (
@@ -1248,8 +1406,24 @@ async fn stop_session(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
+    let will_archive = state.engine.store.is_session_archived(&id).unwrap_or(false)
+        || state
+            .engine
+            .store
+            .project_of_session(&id)
+            .ok()
+            .flatten()
+            .is_some();
     match state.agents.stop_session(&id).await {
-        Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Ok(existed) => {
+            let archived = existed && will_archive;
+            Json(serde_json::json!({
+                "ok": existed,
+                "removed": existed && !archived,
+                "archived": archived,
+            }))
+            .into_response()
+        }
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),
@@ -1543,11 +1717,7 @@ async fn send_prompt(
     };
     match send_res {
         Ok(result) => Json(result).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1562,11 +1732,7 @@ async fn remove_queued_prompt(
     }
     match state.agents.remove_queued_prompt(&id, &queue_id).await {
         Ok(removed) => Json(serde_json::json!({ "ok": true, "removed": removed })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1581,11 +1747,7 @@ async fn clear_prompt_queue(
     }
     match state.agents.clear_prompt_queue(&id).await {
         Ok(cleared) => Json(serde_json::json!({ "ok": true, "cleared": cleared })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1600,11 +1762,7 @@ async fn drain_prompt_queue(
     }
     match state.agents.drain_prompt_queue(&id).await {
         Ok(started) => Json(serde_json::json!({ "ok": true, "started": started })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1619,11 +1777,7 @@ async fn cancel_turn(
     }
     match state.agents.cancel_turn(&id).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1656,11 +1810,7 @@ async fn rename_session(
             Json(serde_json::json!({ "error": format!("session not found: {id}") })),
         )
             .into_response(),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1676,11 +1826,7 @@ async fn pause_session(
     }
     match state.agents.set_paused(&id, body.paused).await {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1700,11 +1846,7 @@ async fn resolve_approval(
         .await
     {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1724,11 +1866,7 @@ async fn resolve_elicitation(
         .await
     {
         Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -1737,12 +1875,27 @@ async fn resolve_elicitation(
 async fn list_prs(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
+    Query(q): Query<ListPrsQuery>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    match state.engine.store.list_prs() {
+    let scope = match q.scope.as_deref() {
+        None | Some("") => PrScope::Active,
+        Some(raw) => match PrScope::from_str(raw) {
+            Some(scope) => scope,
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": format!("unknown PR scope `{raw}`; use active, paused, closed or all")
+                    })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    match state.engine.store.list_prs_by_scope(scope) {
         Ok(prs) => Json(prs).into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1765,6 +1918,38 @@ async fn watch_prs(
     Json(state.engine.watch_prs(req).await).into_response()
 }
 
+async fn resume_pr(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<ResumePrRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.resume_pr(req).await {
+        Ok(entry) => Json(serde_json::json!({
+            "ok": true,
+            "pr_id": entry.pr.id,
+            "session_id": entry.pr.session_id,
+            "pr": entry,
+        }))
+        .into_response(),
+        Err(err) => {
+            let message = err.to_string();
+            if message.to_ascii_lowercase().contains("not found") {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": message })),
+                )
+                    .into_response()
+            } else {
+                mutation_error_response(err)
+            }
+        }
+    }
+}
+
 async fn unwatch_pr(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1776,11 +1961,13 @@ async fn unwatch_pr(
     let pr_id = parse_pr_ref(&q.pr, "github.com")
         .map(|r| r.id())
         .unwrap_or(q.pr);
-    match state.engine.store.delete_pr(&pr_id) {
-        Ok(removed) => {
-            let _ = state.events.send(DaemonEvent::PrsChanged);
-            Json(serde_json::json!({ "removed": removed })).into_response()
-        }
+    match state.engine.unwatch_pr(&pr_id).await {
+        Ok(paused) => Json(serde_json::json!({
+            "ok": true,
+            "paused": paused,
+            "pr_id": pr_id,
+        }))
+        .into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),
@@ -1939,6 +2126,516 @@ async fn resolve_comment(
             Json(serde_json::json!({ "error": err.to_string() })),
         )
             .into_response(),
+    }
+}
+
+// ---- Projects ----
+
+async fn list_projects(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<ListProjectsQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let status = match q.status.as_deref() {
+        None | Some("") => None,
+        Some(raw) => match ProjectStatus::from_str(raw) {
+            Some(s) => Some(s),
+            None => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": format!("unknown project status `{raw}`; use open, completed or canceled")
+                    })),
+                )
+                    .into_response();
+            }
+        },
+    };
+    match crate::projects::list_summaries(
+        &state.engine.store,
+        state.agents.as_ref(),
+        status,
+    )
+    .await
+    {
+        Ok(projects) => Json(projects).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn create_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<CreateProjectRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let title = req.title.trim();
+    if title.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "project title is required" })),
+        )
+            .into_response();
+    }
+    let from_session = req
+        .from_session_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let from_room = req
+        .from_room_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if from_session.is_some() && from_room.is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "provide at most one of from_session_id or from_room_id"
+            })),
+        )
+            .into_response();
+    }
+
+    if let Some(ref sid) = from_session {
+        let session = match state.engine.store.get_session(sid) {
+            Ok(Some(session)) => session,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "session not found" })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        };
+        if session.archived_at.is_some() {
+            return mutation_error_response(format!("session '{sid}' is archived"));
+        }
+        if session.project_id.is_some()
+            || state
+                .engine
+                .store
+                .project_of_session(sid)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "session already belongs to a project" })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(ref rid) = from_room {
+        let room = match state.engine.store.get_room(rid) {
+            Ok(Some(room)) => room,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "room not found" })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        };
+        if room.archived_at.is_some() {
+            return mutation_error_response(format!("room '{rid}' is archived"));
+        }
+        if room.project_id.is_some() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "room already belongs to a project" })),
+            )
+                .into_response();
+        }
+    }
+
+    let now = now_ms();
+    let id = uuid::Uuid::new_v4().to_string();
+    let description = req.description.unwrap_or_default();
+    if let Err(err) =
+        state
+            .engine
+            .store
+            .create_project(&id, title, Some(&description), now)
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+
+    if let Some(ref sid) = from_session {
+        assign_session_project(
+            &state,
+            sid,
+            Some(&id),
+            Some(ProjectOrigin::Attached),
+            now,
+        )
+        .await;
+    } else if let Some(ref rid) = from_room {
+        let _ = state
+            .engine
+            .store
+            .attach_room_to_project(rid, &id, ProjectOrigin::Attached, now);
+        let _ = state.rooms.emit_room_updated(rid).await;
+    }
+    let _ = state.events.send(DaemonEvent::ProjectsChanged);
+    project_detail_or_error(&state, &id, StatusCode::CREATED).await
+}
+
+async fn get_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    project_detail_or_error(&state, &id, StatusCode::OK).await
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<UpdateProjectRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let title = match req.title {
+        Some(raw) => {
+            let trimmed = raw.trim().to_string();
+            if trimmed.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "project title is required" })),
+                )
+                    .into_response();
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    let now = now_ms();
+    match state.engine.store.update_project(
+        &id,
+        title.as_deref(),
+        req.description.as_deref(),
+        req.status,
+        now,
+    ) {
+        Ok(Some(_)) => {
+            let _ = state.events.send(DaemonEvent::ProjectsChanged);
+            project_detail_or_error(&state, &id, StatusCode::OK).await
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "project not found" })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn attach_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<ProjectAttachRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    let session_id = req
+        .session_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let room_id = req
+        .room_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if session_id.is_some() == room_id.is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "provide exactly one of session_id or room_id"
+            })),
+        )
+            .into_response();
+    }
+    let now = now_ms();
+    if let Some(ref sid) = session_id {
+        let session = match state.engine.store.get_session(sid) {
+            Ok(Some(session)) => session,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "session not found" })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        };
+        if session.archived_at.is_some() {
+            return mutation_error_response(format!("session '{sid}' is archived"));
+        }
+        if session.project_id.is_some()
+            || state
+                .engine
+                .store
+                .project_of_session(sid)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "session already belongs to a project" })),
+            )
+                .into_response();
+        }
+    } else if let Some(ref rid) = room_id {
+        let room = match state.engine.store.get_room(rid) {
+            Ok(Some(room)) => room,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "room not found" })),
+                )
+                    .into_response();
+            }
+            Err(err) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                )
+                    .into_response();
+            }
+        };
+        if room.archived_at.is_some() {
+            return mutation_error_response(format!("room '{rid}' is archived"));
+        }
+        if room.project_id.is_some() {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "room already belongs to a project" })),
+            )
+                .into_response();
+        }
+    }
+
+    if let Err(err) = crate::projects::ensure_project_for_write(
+        &state.engine.store,
+        &id,
+        req.reopen_project,
+        now,
+    ) {
+        return project_error_response(&err);
+    }
+
+    if let Some(ref sid) = session_id {
+        assign_session_project(
+            &state,
+            sid,
+            Some(&id),
+            Some(ProjectOrigin::Attached),
+            now,
+        )
+        .await;
+    } else if let Some(ref rid) = room_id {
+        let _ = state
+            .engine
+            .store
+            .attach_room_to_project(rid, &id, ProjectOrigin::Attached, now);
+        let _ = state.rooms.emit_room_updated(rid).await;
+    }
+    let _ = state.events.send(DaemonEvent::ProjectsChanged);
+    project_detail_or_error(&state, &id, StatusCode::OK).await
+}
+
+async fn project_detach_preview(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<ProjectDetachQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.store.get_project(&id) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "project not found" })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    }
+    let session_id = q
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let room_id = q
+        .room_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let preview = match crate::projects::validate_detach_preview(
+        &state.engine.store,
+        &id,
+        session_id,
+        room_id,
+    ) {
+        Ok(preview) => preview,
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    if !preview.can_detach {
+        let reason = preview
+            .reason
+            .clone()
+            .unwrap_or_else(|| "cannot detach".into());
+        let status = if reason.contains("not found") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        return (
+            status,
+            Json(serde_json::json!({
+                "error": reason,
+                "can_detach": false,
+                "reason": preview.reason,
+                "affected_prs": preview.affected_prs,
+            })),
+        )
+            .into_response();
+    }
+    Json(preview).into_response()
+}
+
+async fn detach_project(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<ProjectDetachRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.engine.store.get_project(&id) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "project not found" })),
+            )
+                .into_response();
+        }
+        Err(err) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.to_string() })),
+            )
+                .into_response();
+        }
+    }
+    let session_id = req
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let room_id = req
+        .room_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let now = now_ms();
+    match crate::projects::detach_from_project(
+        &state.engine.store,
+        &id,
+        session_id,
+        room_id,
+        now,
+    ) {
+        Ok(detached) => {
+            if detached {
+                if let Some(sid) = session_id {
+                    assign_session_project(&state, sid, None, None, now).await;
+                } else if let Some(rid) = room_id {
+                    let _ = state.rooms.emit_room_updated(rid).await;
+                }
+                let _ = state.events.send(DaemonEvent::ProjectsChanged);
+            }
+            project_detail_or_error(&state, &id, StatusCode::OK).await
+        }
+        Err(err) => {
+            let message = err.to_string();
+            let status = if message.contains("not found") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (
+                status,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -2505,11 +3202,7 @@ async fn create_room(
     }
     match state.rooms.create_room(req).await {
         Ok(room) => (StatusCode::CREATED, Json(room)).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => project_error_response(&err),
     }
 }
 
@@ -2525,11 +3218,7 @@ async fn update_room(
     }
     match state.rooms.update_room(&id, req).await {
         Ok(room) => Json(room).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -2542,8 +3231,23 @@ async fn delete_room(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
+    let will_archive = state
+        .engine
+        .store
+        .get_room(&id)
+        .ok()
+        .flatten()
+        .is_some_and(|room| room.project_id.is_some());
     match state.rooms.delete_room(&id).await {
-        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
+        Ok(succeeded) => {
+            let archived = succeeded && will_archive;
+            Json(serde_json::json!({
+                "ok": succeeded,
+                "deleted": succeeded && !archived,
+                "archived": archived,
+            }))
+            .into_response()
+        }
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": err.to_string() })),
@@ -2564,11 +3268,7 @@ async fn add_room_member(
     }
     match state.rooms.add_member(&id, req).await {
         Ok(room) => Json(room).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -2583,11 +3283,7 @@ async fn remove_room_member(
     }
     match state.rooms.remove_member(&id, &handle).await {
         Ok(room) => Json(room).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -2623,11 +3319,7 @@ async fn send_room_message(
     };
     match state.rooms.send_human_message(&id, req).await {
         Ok(res) => Json(res).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -2642,11 +3334,7 @@ async fn stop_room(
     }
     match state.rooms.stop_room(&id).await {
         Ok(room) => Json(room).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -2661,11 +3349,7 @@ async fn continue_room_handoff(
     }
     match state.rooms.continue_handoff(&id).await {
         Ok(room) => Json(room).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 
@@ -2681,11 +3365,7 @@ async fn promote_session_to_room(
     }
     match state.rooms.promote_session_to_room(&id, req).await {
         Ok(room) => (StatusCode::CREATED, Json(room)).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response(),
+        Err(err) => mutation_error_response(err),
     }
 }
 

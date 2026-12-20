@@ -8,4 +8,4 @@ export type CreateSessionRequest = { agent: AgentKind, cwd: string, title?: stri
 /**
  * The agent's own permission mode (an ACP `mode` option value); `None` keeps its default.
  */
-mode?: string | null, model?: string | null, effort?: string | null, isolate_worktree?: boolean, worktree_branch?: string | null, };
+mode?: string | null, model?: string | null, effort?: string | null, isolate_worktree?: boolean, worktree_branch?: string | null, project_id?: string | null, reopen_project?: boolean | null, };

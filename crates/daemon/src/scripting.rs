@@ -741,6 +741,9 @@ mod tests {
                 usage: None,
                 config_options: Vec::new(),
                 available_commands: Vec::new(),
+                project_id: None,
+                project_origin: None,
+                archived_at: None,
             };
             list.push(s.clone());
             Ok(s)

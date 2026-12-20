@@ -291,6 +291,7 @@ pub struct RoutineDef {
 }
 
 #[derive(Debug, Clone)]
+#[allow(clippy::large_enum_variant)]
 pub enum RoutineScan {
     Valid(RoutineDef),
     Invalid {

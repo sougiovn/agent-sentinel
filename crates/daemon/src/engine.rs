@@ -21,9 +21,9 @@ use leash_core::routines::{
 };
 use leash_core::worktrees::build_repo_view;
 use leash_protocol::{
-    ActivityItem, AgentKind, DaemonEvent, ItemKind, MyPr, PrListEntry, PromptSource,
-    RefreshResult, RepoView, RoutineKind, RoutineListEntry, RoutinesStatusInfo, RunRoutineResult,
-    SessionStatus, SessionSummary, WatchPrRequest, WatchPrResult,
+    ActivityItem, AgentKind, DaemonEvent, ItemKind, MyPr, PrLifecycle, PrListEntry, PromptSource,
+    RefreshResult, RepoView, ResumePrRequest, RoutineKind, RoutineListEntry, RoutinesStatusInfo,
+    RunRoutineResult, SessionStatus, SessionSummary, WatchPrRequest, WatchPrResult,
 };
 use tokio::sync::{Mutex, RwLock, broadcast};
 use tracing::{info, warn};
@@ -223,6 +223,8 @@ impl LeashEngine {
     pub async fn watch_prs(self: &Arc<Self>, req: WatchPrRequest) -> Vec<WatchPrResult> {
         let mut results = Vec::new();
         let mut watched_events: Vec<serde_json::Value> = Vec::new();
+        let mut touched_project = false;
+        let mut terminal_changed = false;
         {
             let _guard = self.poll_lock.lock().await;
             let now = now_ms();
@@ -244,160 +246,321 @@ impl LeashEngine {
 
                 let state = match self.gh.pr_state(&parsed).await {
                     Ok(s) => s,
-                Err(e) => {
-                    results.push(WatchPrResult {
-                        input,
-                        ok: false,
-                        pr_id: Some(parsed.id()),
-                        session_id: None,
-                        error: Some(e.to_string()),
-                    });
-                    continue;
-                }
-            };
-            if state == "CLOSED" || state == "MERGED" {
-                results.push(WatchPrResult {
-                    input,
-                    ok: false,
-                    pr_id: Some(parsed.id()),
-                    session_id: None,
-                    error: Some(format!("PR is already {state}")),
-                });
-                continue;
-            }
-
-            let sid = req
-                .session_id
-                .clone()
-                .unwrap_or_else(|| Uuid::new_v4().to_string());
-            let pr_id = parsed.id();
-            let pr_url = parsed.url();
-
-            let is_new = match self.store.upsert_pr(
-                &pr_id,
-                &pr_url,
-                req.agent,
-                &sid,
-                &req.cwd,
-                now,
-                req.model.as_deref(),
-                req.effort.as_deref(),
-            ) {
-                Ok(n) => n,
-                Err(e) => {
+                    Err(e) => {
+                        results.push(WatchPrResult {
+                            input,
+                            ok: false,
+                            pr_id: Some(parsed.id()),
+                            session_id: None,
+                            error: Some(e.to_string()),
+                        });
+                        continue;
+                    }
+                };
+                if state == "CLOSED" || state == "MERGED" {
+                    let pr_id = parsed.id();
+                    if self.store.get_pr(&pr_id).ok().flatten().is_some() {
+                        let lifecycle = if state == "MERGED" {
+                            PrLifecycle::Merged
+                        } else {
+                            PrLifecycle::Closed
+                        };
+                        if self
+                            .store
+                            .mark_pr_terminal(&pr_id, lifecycle, now)
+                            .unwrap_or(false)
+                        {
+                            terminal_changed = true;
+                        }
+                    }
                     results.push(WatchPrResult {
                         input,
                         ok: false,
                         pr_id: Some(pr_id),
-                        session_id: Some(sid),
-                        error: Some(e.to_string()),
+                        session_id: None,
+                        error: Some(format!("PR is already {state}")),
                     });
                     continue;
                 }
-            };
 
-            let _ = self.store.add_pr_event(
-                &pr_id,
-                if is_new { "registered" } else { "reassigned" },
-                Some(serde_json::json!({ "agent": req.agent.as_str(), "sessionId": sid })),
-                now,
-            );
+                // Resolve the incoming id (often an agent-native session id) to an active
+                // Leash session before associating the PR with it.
+                let sid = match req.session_id.clone() {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        match self.store.resolve_session_by_native(req.agent, &raw) {
+                            Ok(Some(resolved)) => resolved,
+                            _ => raw,
+                        }
+                    }
+                    _ => Uuid::new_v4().to_string(),
+                };
+                let pr_id = parsed.id();
+                let pr_url = parsed.url();
 
-            if !req.include_existing {
-                if let Ok(activity) = self.gh.fetch_activity(&parsed).await {
-                    let all = normalize_activity(&activity);
-                    let _ = self.store.set_pr_meta(
-                        &pr_id,
-                        Some(&activity.view.title),
-                        activity.view.mergeable.as_deref(),
-                        activity.view.base_ref_name.as_deref(),
-                    );
-                    let _ = self.store.mark_seen(&pr_id, &all);
-                    let opts = self.filter_options(&parsed.host).await;
-                    let humans = human_items(&all, &opts);
-                    let resolved = resolved_inline_ids(&activity);
-                    let _ = self.store.sync_human_comments(&pr_id, &humans, &resolved, now);
+                let is_new = match self.store.upsert_pr(
+                    &pr_id,
+                    &pr_url,
+                    req.agent,
+                    &sid,
+                    &req.cwd,
+                    now,
+                    req.model.as_deref(),
+                    req.effort.as_deref(),
+                ) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        results.push(WatchPrResult {
+                            input,
+                            ok: false,
+                            pr_id: Some(pr_id),
+                            session_id: Some(sid),
+                            error: Some(e.to_string()),
+                        });
+                        continue;
+                    }
+                };
+                if self.store.project_of_session(&sid).ok().flatten().is_some() {
+                    touched_project = true;
                 }
-                let _ = self
-                    .store
-                    .set_pr_status(&pr_id, "no_changes", Some("Baseline recorded"), Some(now));
-            } else {
-                let _ = self.check_single_pr_locked(&pr_id).await;
-            }
 
-            if req.start_now {
-                let pr_row = self.store.get_pr(&pr_id).ok().flatten();
-                let title = pr_row
-                    .as_ref()
-                    .and_then(|r| r.title.clone())
+                let _ = self.store.add_pr_event(
+                    &pr_id,
+                    if is_new { "registered" } else { "reassigned" },
+                    Some(serde_json::json!({ "agent": req.agent.as_str(), "sessionId": sid })),
+                    now,
+                );
+
+                if !req.include_existing {
+                    if let Ok(activity) = self.gh.fetch_activity(&parsed).await {
+                        let all = normalize_activity(&activity);
+                        let _ = self.store.set_pr_meta(
+                            &pr_id,
+                            Some(&activity.view.title),
+                            activity.view.mergeable.as_deref(),
+                            activity.view.base_ref_name.as_deref(),
+                        );
+                        let _ = self.store.mark_seen(&pr_id, &all);
+                        let opts = self.filter_options(&parsed.host).await;
+                        let humans = human_items(&all, &opts);
+                        let resolved = resolved_inline_ids(&activity);
+                        let _ = self
+                            .store
+                            .sync_human_comments(&pr_id, &humans, &resolved, now);
+                    }
+                    let _ = self.store.set_pr_status(
+                        &pr_id,
+                        "no_changes",
+                        Some("Baseline recorded"),
+                        Some(now),
+                    );
+                } else {
+                    let _ = self.check_single_pr_locked(&pr_id).await;
+                }
+
+                if req.start_now {
+                    let pr_row = self.store.get_pr(&pr_id).ok().flatten();
+                    let title = pr_row
+                        .as_ref()
+                        .and_then(|r| r.title.clone())
+                        .unwrap_or_else(|| pr_id.clone());
+                    let intro = self
+                        .config
+                        .read()
+                        .await
+                        .intro_prompt_template
+                        .replace("{{prUrl}}", &pr_url)
+                        .replace("{{title}}", &title)
+                        .replace("{{repo}}", &format!("{}/{}", parsed.owner, parsed.repo))
+                        .replace("{{number}}", &parsed.number.to_string())
+                        .replace("{{cwd}}", &req.cwd);
+
+                    let _ = self
+                        .agents
+                        .create_session(
+                            Some(sid.clone()),
+                            req.agent,
+                            req.cwd.clone(),
+                            Some(format!("{}#{}", parsed.repo, parsed.number)),
+                            req.mode.clone(),
+                            req.model.clone(),
+                            req.effort.clone(),
+                            None,
+                            None,
+                            false,
+                        )
+                        .await;
+                    let _ = self
+                        .agents
+                        .send_prompt(&sid, intro, Vec::new(), Vec::new(), PromptSource::PrHandoff)
+                        .await;
+                    let _ = self
+                        .store
+                        .add_pr_event(&pr_id, "session_started", None, now_ms());
+                }
+
+                let pr_title = self
+                    .store
+                    .get_pr(&pr_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|r| r.title)
                     .unwrap_or_else(|| pr_id.clone());
-                let intro = self
-                    .config
-                    .read()
-                    .await
-                    .intro_prompt_template
-                    .replace("{{prUrl}}", &pr_url)
-                    .replace("{{title}}", &title)
-                    .replace("{{repo}}", &format!("{}/{}", parsed.owner, parsed.repo))
-                    .replace("{{number}}", &parsed.number.to_string())
-                    .replace("{{cwd}}", &req.cwd);
+                watched_events.push(serde_json::json!({
+                    "pr_id": pr_id,
+                    "url": pr_url,
+                    "title": pr_title,
+                    "repo": format!("{}/{}", parsed.owner, parsed.repo),
+                    "number": parsed.number,
+                    "session_id": sid,
+                    "cwd": req.cwd,
+                }));
 
-                let _ = self
-                    .agents
-                    .create_session(
-                        Some(sid.clone()),
-                        req.agent,
-                        req.cwd.clone(),
-                        Some(format!("{}#{}", parsed.repo, parsed.number)),
-                        req.mode.clone(),
-                        req.model.clone(),
-                        req.effort.clone(),
-                        None,
-                        None,
-                        false,
-                    )
-                    .await;
-                let _ = self
-                    .agents
-                    .send_prompt(&sid, intro, Vec::new(), Vec::new(), PromptSource::PrHandoff)
-                    .await;
-                let _ = self
-                    .store
-                    .add_pr_event(&pr_id, "session_started", None, now_ms());
-            }
-
-            let pr_title = self
-                .store
-                .get_pr(&pr_id)
-                .ok()
-                .flatten()
-                .and_then(|r| r.title)
-                .unwrap_or_else(|| pr_id.clone());
-            watched_events.push(serde_json::json!({
-                "pr_id": pr_id,
-                "url": pr_url,
-                "title": pr_title,
-                "repo": format!("{}/{}", parsed.owner, parsed.repo),
-                "number": parsed.number,
-                "session_id": sid,
-                "cwd": req.cwd,
-            }));
-
-            results.push(WatchPrResult {
-                input,
-                ok: true,
-                pr_id: Some(pr_id),
-                session_id: Some(sid),
-                error: None,
-            });
+                results.push(WatchPrResult {
+                    input,
+                    ok: true,
+                    pr_id: Some(pr_id),
+                    session_id: Some(sid),
+                    error: None,
+                });
             }
         }
 
         let _ = self.events.send(DaemonEvent::PrsChanged);
+        if touched_project || terminal_changed {
+            let _ = self.events.send(DaemonEvent::ProjectsChanged);
+        }
         for payload in watched_events {
             self.dispatch_event("pr.watched", "leash", payload).await;
         }
         results
+    }
+
+    /// Pauses a PR watcher, keeping its last known status and historical links.
+    pub async fn unwatch_pr(&self, pr_id: &str) -> Result<bool> {
+        let parsed_id = parse_pr_ref(pr_id, "github.com")
+            .map(|r| r.id())
+            .unwrap_or_else(|_| pr_id.to_string());
+        let paused = self.store.pause_pr_watch(&parsed_id)?;
+        if paused {
+            let _ = self.events.send(DaemonEvent::PrsChanged);
+            let _ = self.events.send(DaemonEvent::ProjectsChanged);
+        }
+        Ok(paused)
+    }
+
+    /// Resumes a paused PR watcher after checking live GitHub state, optionally re-baselining
+    /// existing activity so only future activity triggers fixes.
+    pub async fn resume_pr(self: &Arc<Self>, req: ResumePrRequest) -> Result<PrListEntry> {
+        let pr_id = parse_pr_ref(&req.pr_id, "github.com")
+            .map(|r| r.id())
+            .unwrap_or_else(|_| req.pr_id.trim().to_string());
+        let pr = self
+            .store
+            .get_pr(&pr_id)?
+            .ok_or_else(|| anyhow::anyhow!("PR not found: {pr_id}"))?;
+        let parsed = parse_pr_ref(&pr.id, "github.com")?;
+        let pr_agent = AgentKind::from_str_loose(&pr.agent).unwrap_or(AgentKind::Claude);
+
+        let session_id = match req.session_id.clone().filter(|s| !s.trim().is_empty()) {
+            Some(raw) => {
+                let resolved = match self.store.resolve_session_by_native(pr_agent, &raw)? {
+                    Some(id) => id,
+                    None => {
+                        if let Some(session) = self.store.get_session(&raw)? {
+                            if session.archived_at.is_some() {
+                                anyhow::bail!("session '{raw}' is archived");
+                            }
+                            raw.clone()
+                        } else {
+                            anyhow::bail!("session not found: {raw}");
+                        }
+                    }
+                };
+                if self.store.is_session_archived(&resolved)? {
+                    anyhow::bail!("session '{resolved}' is archived");
+                }
+                resolved
+            }
+            None => {
+                let existing = self
+                    .store
+                    .get_session(&pr.session_id)?
+                    .ok_or_else(|| anyhow::anyhow!("session not found: {}", pr.session_id))?;
+                if existing.archived_at.is_some() {
+                    anyhow::bail!("session '{}' is archived", pr.session_id);
+                }
+                pr.session_id.clone()
+            }
+        };
+
+        let mut pending_event: Option<(String, serde_json::Value)> = None;
+        {
+            let _guard = self.poll_lock.lock().await;
+            let now = now_ms();
+            let state = self.gh.pr_state(&parsed).await?;
+            if state == "CLOSED" || state == "MERGED" {
+                let lifecycle = if state == "MERGED" {
+                    PrLifecycle::Merged
+                } else {
+                    PrLifecycle::Closed
+                };
+                let _ = self.store.mark_pr_terminal(&pr.id, lifecycle, now);
+                let _ = self.events.send(DaemonEvent::PrsChanged);
+                let _ = self.events.send(DaemonEvent::ProjectsChanged);
+                anyhow::bail!("PR is {state} and cannot be resumed");
+            }
+            if state != "OPEN" {
+                anyhow::bail!("PR is in unexpected GitHub state {state}");
+            }
+
+            if !self.store.resume_pr_watch(&pr.id, &session_id)? {
+                anyhow::bail!("PR not found: {pr_id}");
+            }
+            let _ = self.store.add_pr_event(
+                &pr.id,
+                "resumed",
+                Some(serde_json::json!({ "sessionId": session_id })),
+                now,
+            );
+
+            if req.include_existing == Some(true) {
+                pending_event = self.check_single_pr_locked(&pr.id).await?;
+            } else if let Ok(activity) = self.gh.fetch_activity(&parsed).await {
+                let all = normalize_activity(&activity);
+                let _ = self.store.set_pr_meta(
+                    &pr.id,
+                    Some(&activity.view.title),
+                    activity.view.mergeable.as_deref(),
+                    activity.view.base_ref_name.as_deref(),
+                );
+                let _ = self.store.mark_seen(&pr.id, &all);
+                let opts = self.filter_options(&parsed.host).await;
+                let humans = human_items(&all, &opts);
+                let resolved = resolved_inline_ids(&activity);
+                let _ = self
+                    .store
+                    .sync_human_comments(&pr.id, &humans, &resolved, now);
+                let _ = self.store.set_pr_status(
+                    &pr.id,
+                    "no_changes",
+                    Some("Baseline recorded"),
+                    Some(now),
+                );
+            }
+        }
+
+        let _ = self.events.send(DaemonEvent::PrsChanged);
+        let _ = self.events.send(DaemonEvent::ProjectsChanged);
+        if let Some((ev_type, payload)) = pending_event {
+            self.dispatch_event(&ev_type, "leash", payload).await;
+        }
+        let entry = self
+            .store
+            .list_prs()?
+            .into_iter()
+            .find(|p| p.pr.id == pr.id)
+            .ok_or_else(|| anyhow::anyhow!("PR not found after resume: {pr_id}"))?;
+        Ok(entry)
     }
 
     pub async fn list_my_prs(&self) -> Result<Vec<MyPr>> {
@@ -424,6 +587,7 @@ impl LeashEngine {
             };
             let _ = self.events.send(DaemonEvent::PrsChanged);
             if let Some((ev_type, payload)) = pr_event {
+                let _ = self.events.send(DaemonEvent::ProjectsChanged);
                 self.dispatch_event(&ev_type, "leash", payload).await;
             }
             return Ok(vec![pr_id]);
@@ -473,7 +637,7 @@ impl LeashEngine {
         let (checked, pr_events) = {
             let _guard = self.poll_lock.lock().await;
             self.bookkeeping.write().await.in_progress = true;
-            let prs = self.store.list_prs()?;
+            let prs = self.store.list_active_watched_prs()?;
             let mut checked = Vec::new();
             let mut pr_events = Vec::new();
             for entry in prs {
@@ -487,6 +651,7 @@ impl LeashEngine {
             (checked, pr_events)
         };
         let _ = self.events.send(DaemonEvent::PrsChanged);
+        let _ = self.events.send(DaemonEvent::ProjectsChanged);
         for (ev_type, payload) in pr_events {
             self.dispatch_event(&ev_type, "leash", payload).await;
         }
@@ -541,9 +706,19 @@ impl LeashEngine {
             }
         };
 
-        // Closed / merged cleanup; emit `pr.merged` or `pr.closed` for subscribed routines.
+        // Closed / merged PRs are retained; emit `pr.merged` / `pr.closed` only on the
+        // first `open` → terminal transition.
         if activity.view.state == "CLOSED" || activity.view.state == "MERGED" {
             let merged = activity.view.state == "MERGED";
+            let lifecycle = if merged {
+                PrLifecycle::Merged
+            } else {
+                PrLifecycle::Closed
+            };
+            let transitioned = self.store.mark_pr_terminal(pr_id, lifecycle, now)?;
+            if !transitioned {
+                return Ok(None);
+            }
             let event_type = if merged { "pr.merged" } else { "pr.closed" }.to_string();
             let payload = serde_json::json!({
                 "pr_id": pr_id,
@@ -552,7 +727,6 @@ impl LeashEngine {
                 "session_id": pr.session_id,
                 "cwd": pr.cwd,
             });
-            let _ = self.store.delete_pr(pr_id);
             return Ok(Some((event_type, payload)));
         }
 
@@ -810,7 +984,9 @@ impl LeashEngine {
                     warn!(session = %sid, %err, "failed delivering queued PR fix");
                     let _ = self.store.clear_pending(&sid);
                     for p in &pending {
-                        let _ = self.store.unmark_seen(&p.pr_id, &[p.item.id.clone()]);
+                        let _ = self
+                            .store
+                            .unmark_seen(&p.pr_id, std::slice::from_ref(&p.item.id));
                     }
                     for pr_id in &pr_ids {
                         let _ = self.store.set_pr_status(
@@ -1431,11 +1607,7 @@ impl ScriptHost for EngineScriptHost {
     }
 
     async fn unwatch_pr(&self, pr_id: &str) -> Result<bool> {
-        let removed = self.engine.store.delete_pr(pr_id)?;
-        if removed {
-            let _ = self.engine.events.send(DaemonEvent::PrsChanged);
-        }
-        Ok(removed)
+        self.engine.unwatch_pr(pr_id).await
     }
 
     async fn list_prs(&self) -> Result<Vec<PrListEntry>> {
@@ -1563,5 +1735,407 @@ export async function onEvent(event: any, ctx: any) {
         assert!(runs[0].logs.iter().any(|l| l.contains("INC-99")));
 
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    use leash_core::db::Store;
+    use leash_protocol::{ProjectOrigin, ResumePrRequest, RuntimeKind};
+
+    fn write_fake_gh(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let script = dir.join("gh");
+        let state = dir.join("gh-state");
+        std::fs::write(&state, "OPEN").unwrap();
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+DIR=$(dirname "$0")
+case " $* " in
+  *" user "*) echo "leash-user"; exit 0;;
+esac
+if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
+  STATEVAL=$(cat "$DIR/gh-state")
+  printf '{"state":"%s","title":"Test PR","body":"","headRefOid":"abc","mergeable":"MERGEABLE","baseRefName":"main","statusCheckRollup":[]}\n' "$STATEVAL"
+  exit 0
+fi
+if [ "$1" = "api" ]; then
+  if [ "$2" = "graphql" ]; then
+    echo '{"data":{"repository":null}}'
+  else
+    echo '[[]]'
+  fi
+  exit 0
+fi
+echo '{}'
+"#,
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        (script, state)
+    }
+
+    fn set_gh_state(path: &std::path::Path, state: &str) {
+        std::fs::write(path, state).unwrap();
+    }
+
+    fn test_engine(store: Store, script: std::path::PathBuf) -> Arc<LeashEngine> {
+        let home =
+            std::env::temp_dir().join(format!("leash-engine-pr-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let config = Arc::new(RwLock::new(LeashConfig::default()));
+        let config_error = Arc::new(RwLock::new(None));
+        let (events, _) = broadcast::channel(256);
+        let agents: Arc<dyn AgentRuntime> = Arc::new(AcpRuntimeManager::new(
+            store.clone(),
+            Arc::clone(&config),
+            events.clone(),
+        ));
+        let mut engine = LeashEngine::new(
+            home,
+            store,
+            config,
+            config_error,
+            agents,
+            events,
+        );
+        engine.gh = GhCli::with_bin(script.display().to_string());
+        Arc::new(engine)
+    }
+
+    fn drain_events(rx: &mut broadcast::Receiver<DaemonEvent>) -> Vec<DaemonEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+
+    fn seed_session(store: &Store, id: &str, cwd: &str) {
+        store
+            .upsert_session(
+                id,
+                AgentKind::Claude,
+                RuntimeKind::Acp,
+                cwd,
+                Some(id),
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                1000,
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn watch_prs_resolves_native_session_id_and_emits_events() {
+        let dir = std::env::temp_dir().join(format!("leash-fake-gh-watch-{}", uuid::Uuid::new_v4()));
+        let (script, _state) = write_fake_gh(&dir);
+        let store = Store::open_in_memory().unwrap();
+        seed_session(&store, "leash-uuid", "/tmp/repo");
+        store
+            .update_session_runtime_state("leash-uuid", "idle", false, Some("native-123"), None, 1001)
+            .unwrap();
+        store.create_project("p1", "Project", None, 1000).unwrap();
+        store
+            .attach_session_to_project("leash-uuid", "p1", ProjectOrigin::Attached, 1000)
+            .unwrap();
+        let engine = test_engine(store.clone(), script);
+        let mut rx = engine.events.subscribe();
+
+        let results = engine
+            .watch_prs(WatchPrRequest {
+                prs: vec!["acme/web#7".into()],
+                agent: AgentKind::Claude,
+                session_id: Some("native-123".into()),
+                cwd: "/tmp/repo".into(),
+                include_existing: false,
+                start_now: false,
+                model: None,
+                effort: None,
+                mode: None,
+            })
+            .await;
+        assert_eq!(results.len(), 1);
+        assert!(results[0].ok, "watch failed: {:?}", results[0].error);
+        assert_eq!(results[0].pr_id.as_deref(), Some("github.com/acme/web#7"));
+        assert_eq!(results[0].session_id.as_deref(), Some("leash-uuid"));
+
+        let pr = store.get_pr("github.com/acme/web#7").unwrap().unwrap();
+        assert_eq!(pr.session_id, "leash-uuid");
+        assert_eq!(pr.pr_lifecycle, PrLifecycle::Open);
+        assert!(!pr.watch_paused);
+        assert!(pr.closed_at.is_none());
+        assert_eq!(
+            store.list_session_ids_for_pr("github.com/acme/web#7").unwrap(),
+            vec!["leash-uuid".to_string()]
+        );
+        let events = drain_events(&mut rx);
+        assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
+        assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unwatch_pauses_and_resume_checks_live_github() {
+        let dir = std::env::temp_dir().join(format!("leash-fake-gh-resume-{}", uuid::Uuid::new_v4()));
+        let (script, state) = write_fake_gh(&dir);
+        let store = Store::open_in_memory().unwrap();
+        seed_session(&store, "sess-resume", "/tmp/repo");
+        let pr_id = "github.com/acme/web#7";
+        store
+            .upsert_pr(
+                pr_id,
+                "https://github.com/acme/web/pull/7",
+                AgentKind::Claude,
+                "sess-resume",
+                "/tmp/repo",
+                1000,
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .set_pr_status(pr_id, "fix_running", Some("working"), Some(1000))
+            .unwrap();
+        store
+            .add_pending(
+                pr_id,
+                "sess-resume",
+                &[ActivityItem {
+                    id: "check:1".into(),
+                    kind: ItemKind::Check,
+                    author: None,
+                    author_type: None,
+                    body: None,
+                    path: None,
+                    line: None,
+                    url: None,
+                    created_at: None,
+                    check_name: Some("CI".into()),
+                    conclusion: Some("FAILURE".into()),
+                    run_id: None,
+                    log_tail: None,
+                    base_ref: None,
+                }],
+                Some("failed"),
+                1000,
+            )
+            .unwrap();
+        let engine = test_engine(store.clone(), script);
+        let mut rx = engine.events.subscribe();
+
+        assert!(engine.unwatch_pr(pr_id).await.unwrap());
+        let paused = store.get_pr(pr_id).unwrap().unwrap();
+        assert!(paused.watch_paused);
+        assert_eq!(paused.pr_lifecycle, PrLifecycle::Open);
+        assert_eq!(paused.last_status, "fix_running");
+        assert!(store.pending_for_session("sess-resume").unwrap().is_empty());
+        let events = drain_events(&mut rx);
+        assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
+        assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+
+        // Live GitHub state says OPEN: resume re-baselines and re-activates.
+        set_gh_state(&state, "OPEN");
+        let entry = engine
+            .resume_pr(ResumePrRequest {
+                pr_id: pr_id.into(),
+                session_id: None,
+                include_existing: None,
+            })
+            .await
+            .unwrap();
+        assert!(!entry.pr.watch_paused);
+        assert_eq!(entry.pr.pr_lifecycle, PrLifecycle::Open);
+        assert!(entry.pr.closed_at.is_none());
+        assert_eq!(entry.pr.last_status, "no_changes");
+        assert_eq!(entry.pr.session_id, "sess-resume");
+        let events = drain_events(&mut rx);
+        assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
+        assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+
+        // Live GitHub state says MERGED: resume is rejected and the PR is retained as merged.
+        set_gh_state(&state, "MERGED");
+        let err = engine
+            .resume_pr(ResumePrRequest {
+                pr_id: pr_id.into(),
+                session_id: None,
+                include_existing: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("MERGED"), "unexpected error: {err}");
+        let merged = store.get_pr(pr_id).unwrap().unwrap();
+        assert_eq!(merged.pr_lifecycle, PrLifecycle::Merged);
+        assert!(merged.watch_paused);
+        assert!(merged.closed_at.is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn terminal_transition_is_retained_and_emitted_once() {
+        let dir = std::env::temp_dir().join(format!("leash-fake-gh-poll-{}", uuid::Uuid::new_v4()));
+        let (script, state) = write_fake_gh(&dir);
+        let store = Store::open_in_memory().unwrap();
+        seed_session(&store, "sess-poll", "/tmp/repo");
+        let engine = test_engine(store.clone(), script);
+        set_gh_state(&state, "MERGED");
+
+        let first_pr = "github.com/acme/web#11";
+        store
+            .upsert_pr(
+                first_pr,
+                "https://github.com/acme/web/pull/11",
+                AgentKind::Claude,
+                "sess-poll",
+                "/tmp/repo",
+                1000,
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .add_pending(
+                first_pr,
+                "sess-poll",
+                &[ActivityItem {
+                    id: "check:2".into(),
+                    kind: ItemKind::Check,
+                    author: None,
+                    author_type: None,
+                    body: None,
+                    path: None,
+                    line: None,
+                    url: None,
+                    created_at: None,
+                    check_name: Some("CI".into()),
+                    conclusion: Some("FAILURE".into()),
+                    run_id: None,
+                    log_tail: None,
+                    base_ref: None,
+                }],
+                Some("failed"),
+                1000,
+            )
+            .unwrap();
+        let first = engine.check_single_pr_locked(first_pr).await.unwrap();
+        assert_eq!(first.as_ref().map(|(ev, _)| ev.as_str()), Some("pr.merged"));
+        let second = engine.check_single_pr_locked(first_pr).await.unwrap();
+        assert!(second.is_none(), "terminal event must only be emitted once");
+        assert!(store.get_pr(first_pr).unwrap().is_some());
+        assert!(store.pending_for_session("sess-poll").unwrap().is_empty());
+
+        // poll_all_prs only polls active (open & not paused) watchers.
+        let polled_pr = "github.com/acme/web#13";
+        let paused_pr = "github.com/acme/web#12";
+        store
+            .upsert_pr(
+                polled_pr,
+                "https://github.com/acme/web/pull/13",
+                AgentKind::Claude,
+                "sess-poll",
+                "/tmp/repo",
+                1000,
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .upsert_pr(
+                paused_pr,
+                "https://github.com/acme/web/pull/12",
+                AgentKind::Claude,
+                "sess-poll",
+                "/tmp/repo",
+                1000,
+                None,
+                None,
+            )
+            .unwrap();
+        store.pause_pr_watch(paused_pr).unwrap();
+        let mut rx = engine.events.subscribe();
+        let checked = engine.poll_all_prs().await.unwrap();
+        assert_eq!(checked, vec![polled_pr.to_string()]);
+        let polled = store.get_pr(polled_pr).unwrap().unwrap();
+        assert_eq!(polled.pr_lifecycle, PrLifecycle::Merged);
+        assert!(polled.watch_paused);
+        assert!(polled.closed_at.is_some());
+        let paused = store.get_pr(paused_pr).unwrap().unwrap();
+        assert_eq!(paused.pr_lifecycle, PrLifecycle::Open);
+        assert!(paused.watch_paused);
+        let events = drain_events(&mut rx);
+        assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
+        assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+
+        // watch_prs always checks live GitHub state and rejects closed/merged PRs.
+        let rejected_pr = "github.com/acme/web#14";
+        store
+            .upsert_pr(
+                rejected_pr,
+                "https://github.com/acme/web/pull/14",
+                AgentKind::Claude,
+                "sess-poll",
+                "/tmp/repo",
+                1000,
+                None,
+                None,
+            )
+            .unwrap();
+        set_gh_state(&state, "CLOSED");
+        let results = engine
+            .watch_prs(WatchPrRequest {
+                prs: vec![rejected_pr.into()],
+                agent: AgentKind::Claude,
+                session_id: Some("sess-poll".into()),
+                cwd: "/tmp/repo".into(),
+                include_existing: false,
+                start_now: false,
+                model: None,
+                effort: None,
+                mode: None,
+            })
+            .await;
+        assert!(!results[0].ok);
+        assert!(results[0].error.as_deref().unwrap_or("").contains("CLOSED"));
+        let rejected = store.get_pr(rejected_pr).unwrap().unwrap();
+        assert_eq!(rejected.pr_lifecycle, PrLifecycle::Closed);
+        assert!(rejected.watch_paused);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resume_rejects_archived_session() {
+        let dir = std::env::temp_dir().join(format!("leash-fake-gh-arch-{}", uuid::Uuid::new_v4()));
+        let (script, _state) = write_fake_gh(&dir);
+        let store = Store::open_in_memory().unwrap();
+        seed_session(&store, "sess-arch", "/tmp/repo");
+        store
+            .upsert_pr(
+                "github.com/acme/web#15",
+                "https://github.com/acme/web/pull/15",
+                AgentKind::Claude,
+                "sess-arch",
+                "/tmp/repo",
+                1000,
+                None,
+                None,
+            )
+            .unwrap();
+        store.archive_session("sess-arch").unwrap();
+        let engine = test_engine(store, script);
+        let err = engine
+            .resume_pr(ResumePrRequest {
+                pr_id: "github.com/acme/web#15".into(),
+                session_id: Some("sess-arch".into()),
+                include_existing: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("archived"), "unexpected error: {err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

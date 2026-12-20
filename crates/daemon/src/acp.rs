@@ -28,8 +28,9 @@ use leash_core::db::Store;
 use leash_core::worktrees::{Worktree, detect_added_worktree, list_worktrees};
 use leash_protocol::{
     AgentAvailability, AgentCommandInfo, AgentCommandKind, AgentKind, DaemonEvent, DeltaKind,
-    ElicitationAction, PendingApproval, PendingElicitation, PermissionOptionDto, PromptFile,
-    PromptImage, PromptSource, QueuedPrompt, RuntimeKind, SendPromptResult, SessionConfigChoice,
+    ElicitationAction, PendingApproval, PendingElicitation, PermissionOptionDto, ProjectOrigin,
+    PromptFile, PromptImage, PromptSource, QueuedPrompt, RuntimeKind, SendPromptResult,
+    SessionConfigChoice,
     SessionConfigOptionInfo, SessionDetail, SessionStatus, SessionSummary, SessionTodos,
     SessionUsage, TimelineItem, TitleSource, TodoStatus,
 };
@@ -194,8 +195,10 @@ struct PooledAcpAgent {
 
 /// Multiplexes multiple ACP sessions (including multi-bot Room members) over one shared
 /// child process per `(AgentKind, cmd_args)` pair, drastically cutting RAM for multi-bot rooms.
+type AcpPoolKey = (AgentKind, Vec<String>);
+
 struct AcpProcessPool {
-    entries: Mutex<HashMap<(AgentKind, Vec<String>), Arc<PooledAcpAgent>>>,
+    entries: Mutex<HashMap<AcpPoolKey, Arc<PooledAcpAgent>>>,
 }
 
 impl AcpProcessPool {
@@ -433,6 +436,13 @@ impl AcpRuntimeManager {
         }
     }
 
+    fn ensure_session_active(&self, id: &str) -> Result<()> {
+        if self.store.is_session_archived(id)? {
+            anyhow::bail!("session '{id}' is archived");
+        }
+        Ok(())
+    }
+
     /// Ensures a persisted session is alive (spawning its ACP worker if it was restored from SQLite).
     async fn ensure_worker(
         &self,
@@ -542,6 +552,7 @@ impl AcpRuntimeManager {
         source: PromptSource,
         front: bool,
     ) -> Result<SendPromptResult> {
+        self.ensure_session_active(id)?;
         let (state_arc, tx) = self.ensure_worker(id).await?;
         let queue_id = Uuid::new_v4().to_string();
         let created_at_ms = now_ms();
@@ -786,6 +797,9 @@ impl AgentRuntime for AcpRuntimeManager {
             usage: None,
             config_options: Vec::new(),
             available_commands: Vec::new(),
+            project_id: None,
+            project_origin: None,
+            archived_at: None,
         };
 
         self.spawn_worker(summary.clone(), Vec::new()).await?;
@@ -824,6 +838,7 @@ impl AgentRuntime for AcpRuntimeManager {
         config_id: String,
         value: String,
     ) -> Result<SessionSummary> {
+        self.ensure_session_active(id)?;
         let (_state_arc, tx) = self.ensure_worker(id).await?;
         let (reply_tx, reply_rx) = oneshot::channel();
         tx.send(SessionCommand::SetConfigOption {
@@ -858,7 +873,7 @@ impl AgentRuntime for AcpRuntimeManager {
         for session in &mut out {
             catalog.apply(session);
         }
-        out.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        out.sort_by_key(|a| std::cmp::Reverse(a.updated_at_ms));
         out
     }
 
@@ -908,6 +923,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn refresh_commands(&self, id: &str) -> Result<SessionSummary> {
+        self.ensure_session_active(id)?;
         let (state, _tx) = self.ensure_worker(id).await?;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
         loop {
@@ -948,6 +964,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn remove_queued_prompt(&self, session_id: &str, queue_id: &str) -> Result<bool> {
+        self.ensure_session_active(session_id)?;
         let state_arc = {
             let map = self.sessions.read().await;
             map.get(session_id).map(|s| Arc::clone(&s.state))
@@ -983,6 +1000,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn clear_prompt_queue(&self, session_id: &str) -> Result<usize> {
+        self.ensure_session_active(session_id)?;
         let state_arc = {
             let map = self.sessions.read().await;
             map.get(session_id).map(|s| Arc::clone(&s.state))
@@ -1016,6 +1034,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn drain_prompt_queue(&self, session_id: &str) -> Result<bool> {
+        self.ensure_session_active(session_id)?;
         let (state_arc, tx) = self.ensure_worker(session_id).await?;
         let should_drain = {
             let st = state_arc.lock().await;
@@ -1030,6 +1049,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn cancel_turn(&self, id: &str) -> Result<()> {
+        self.ensure_session_active(id)?;
         let tx = {
             let map = self.sessions.read().await;
             map.get(id)
@@ -1041,6 +1061,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn rename_session(&self, id: &str, title: String) -> Result<Option<SessionSummary>> {
+        self.ensure_session_active(id)?;
         let now = now_ms();
         if !self.store.rename_session(id, &title, now)? {
             return Ok(None);
@@ -1065,6 +1086,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn clear_worktree(&self, id: &str) -> Result<Option<SessionSummary>> {
+        self.ensure_session_active(id)?;
         self.store.clear_session_worktree(id)?;
         let summary = if let Some(managed) = self.sessions.read().await.get(id) {
             let mut st = managed.state.lock().await;
@@ -1085,6 +1107,7 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn set_paused(&self, id: &str, paused: bool) -> Result<()> {
+        self.ensure_session_active(id)?;
         self.store.set_session_paused(id, paused)?;
         if let Some(managed) = self.sessions.read().await.get(id) {
             let mut st = managed.state.lock().await;
@@ -1108,6 +1131,7 @@ impl AgentRuntime for AcpRuntimeManager {
         request_id: &str,
         option_id: Option<String>,
     ) -> Result<()> {
+        self.ensure_session_active(session_id)?;
         let state_arc = {
             let map = self.sessions.read().await;
             map.get(session_id)
@@ -1173,6 +1197,7 @@ impl AgentRuntime for AcpRuntimeManager {
         action: ElicitationAction,
         content: Option<serde_json::Value>,
     ) -> Result<()> {
+        self.ensure_session_active(session_id)?;
         let state_arc = {
             let map = self.sessions.read().await;
             map.get(session_id)
@@ -1239,7 +1264,58 @@ impl AgentRuntime for AcpRuntimeManager {
         Ok(())
     }
 
+    async fn set_session_project(
+        &self,
+        id: &str,
+        project_id: Option<&str>,
+        origin: Option<ProjectOrigin>,
+        now_ms: i64,
+    ) -> Result<Option<SessionSummary>> {
+        if !self
+            .store
+            .set_session_project(id, project_id, origin, now_ms)?
+        {
+            return Ok(None);
+        }
+        let summary = if let Some(state_arc) = self.sessions.read().await.get(id).map(|m| Arc::clone(&m.state)) {
+            let mut st = state_arc.lock().await;
+            st.summary.project_id = project_id.map(str::to_string);
+            st.summary.project_origin = if project_id.is_some() { origin } else { None };
+            st.summary.updated_at_ms = now_ms;
+            Some(st.summary.clone())
+        } else {
+            self.store.get_session(id)?
+        };
+        let summary = summary.map(with_skills);
+        if let Some(ref session) = summary {
+            let _ = self.daemon_events.send(DaemonEvent::SessionUpdated {
+                session: session.clone(),
+            });
+        }
+        Ok(summary)
+    }
+
     async fn stop_session(&self, id: &str) -> Result<bool> {
+        let belongs_to_project = self.store.project_of_session(id)?.is_some();
+        if belongs_to_project {
+            let removed = {
+                let mut map = self.sessions.write().await;
+                map.remove(id)
+            };
+            if let Some(session) = removed {
+                cancel_pending_approvals(&session.state, &self.store, &self.daemon_events).await;
+                cancel_pending_elicitations(&session.state, &self.store, &self.daemon_events).await;
+                let _ = session.cmd_tx.send(SessionCommand::Cancel);
+                let _ = session.cmd_tx.send(SessionCommand::Stop);
+            }
+            let archived = self.store.archive_session(id)?;
+            let _ = self.daemon_events.send(DaemonEvent::SessionRemoved {
+                session_id: id.to_string(),
+            });
+            let _ = self.daemon_events.send(DaemonEvent::PrsChanged);
+            let _ = self.daemon_events.send(DaemonEvent::ProjectsChanged);
+            return Ok(archived);
+        }
         let removed = {
             let mut map = self.sessions.write().await;
             map.remove(id)
@@ -1694,6 +1770,62 @@ fn elicitation_content_value(value: serde_json::Value) -> Option<ElicitationCont
         }
         _ => None,
     }
+}
+
+/// Cancels every pending permission request in a session (e.g. when the session is archived).
+async fn cancel_pending_approvals(
+    state: &Arc<Mutex<SessionState>>,
+    store: &Store,
+    events: &broadcast::Sender<DaemonEvent>,
+) {
+    let now = now_ms();
+    let (session_id, summary, entries) = {
+        let mut st = state.lock().await;
+        if st.approvals.is_empty() {
+            return;
+        }
+        let drained: Vec<(String, ApprovalSlot)> = st.approvals.drain().collect();
+        let request_ids: HashSet<String> = drained.iter().map(|(id, _)| id.clone()).collect();
+        for item in st.timeline.iter_mut().rev() {
+            if let TimelineItem::PermissionRequest {
+                request_id,
+                resolved_option_id,
+                cancelled,
+                ..
+            } = item
+                && request_ids.contains(request_id)
+                && resolved_option_id.is_none()
+            {
+                *cancelled = true;
+            }
+        }
+        st.summary.pending_approvals = 0;
+        if st.summary.status == SessionStatus::WaitingApproval {
+            st.summary.status = SessionStatus::Running;
+        }
+        st.summary.updated_at_ms = now;
+        let session_id = st.summary.id.clone();
+        let _ = store.replace_acp_timeline(&session_id, &st.timeline);
+        let summary = st.summary.clone();
+        let entries: Vec<(String, Option<oneshot::Sender<Option<String>>>)> = drained
+            .into_iter()
+            .map(|(request_id, slot)| (request_id, slot.responder_tx))
+            .collect();
+        (session_id, summary, entries)
+    };
+
+    for (request_id, tx) in entries {
+        let _ = store.mark_approval_resolved(&request_id, None, now);
+        if let Some(tx) = tx {
+            let _ = tx.send(None);
+        }
+        let _ = events.send(DaemonEvent::ApprovalResolved {
+            session_id: session_id.clone(),
+            request_id,
+            option_id: None,
+        });
+    }
+    let _ = events.send(DaemonEvent::SessionUpdated { session: summary });
 }
 
 /// Cancels every unanswered question in a session, e.g. when its turn is cancelled.
@@ -4003,6 +4135,9 @@ mod tests {
             usage: None,
             config_options: Vec::new(),
             available_commands: Vec::new(),
+            project_id: None,
+            project_origin: None,
+            archived_at: None,
         };
         apply_config_options_to_summary(&mut summary, converted);
         assert_eq!(summary.model.as_deref(), Some("Gemini 4 Neon"));

@@ -74,6 +74,133 @@ impl RuntimeKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectStatus {
+    #[default]
+    Open,
+    Completed,
+    Canceled,
+}
+
+impl ProjectStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Completed => "completed",
+            Self::Canceled => "canceled",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "open" => Some(Self::Open),
+            "completed" => Some(Self::Completed),
+            "canceled" | "cancelled" => Some(Self::Canceled),
+            _ => None,
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        Self::from_str(s).unwrap_or(Self::Open)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectOrigin {
+    Created,
+    Attached,
+}
+
+impl ProjectOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Attached => "attached",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "created" => Some(Self::Created),
+            "attached" => Some(Self::Attached),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PrLifecycle {
+    #[default]
+    Open,
+    Merged,
+    Closed,
+}
+
+impl PrLifecycle {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Merged => "merged",
+            Self::Closed => "closed",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "open" => Some(Self::Open),
+            "merged" => Some(Self::Merged),
+            "closed" => Some(Self::Closed),
+            _ => None,
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        Self::from_str(s).unwrap_or(Self::Open)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PrScope {
+    #[default]
+    Active,
+    Paused,
+    Closed,
+    All,
+}
+
+impl PrScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Paused => "paused",
+            Self::Closed => "closed",
+            Self::All => "all",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "active" => Some(Self::Active),
+            "paused" => Some(Self::Paused),
+            "closed" => Some(Self::Closed),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    pub fn from_str_loose(s: &str) -> Self {
+        Self::from_str(s).unwrap_or(Self::Active)
+    }
+}
+
 /// The agent mode that replaces one of Leash's former permission modes (`ask`, `auto_edit`,
 /// `auto_all`), for bot files and rows written before agents' own modes were used.
 pub fn agent_mode_from_legacy_permission_mode(value: &str) -> Option<&'static str> {
@@ -153,6 +280,10 @@ pub struct CreateSessionRequest {
     pub isolate_worktree: bool,
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub reopen_project: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -307,6 +438,12 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<AgentCommandInfo>>")]
     pub available_commands: Vec<AgentCommandInfo>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_origin: Option<ProjectOrigin>,
+    #[serde(default)]
+    pub archived_at: Option<i64>,
 }
 
 /// Who wrote a prompt: the user, or Leash itself and why. Prompts stored before this field
@@ -713,6 +850,12 @@ pub struct PrRow {
     pub base_ref: Option<String>,
     pub eval_cost_usd: f64,
     pub eval_count: i64,
+    #[serde(default)]
+    pub pr_lifecycle: PrLifecycle,
+    #[serde(default)]
+    pub watch_paused: bool,
+    #[serde(default)]
+    pub closed_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1081,6 +1224,7 @@ pub struct DaemonStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum DaemonEvent {
     Hello {
         version: String,
@@ -1140,6 +1284,7 @@ pub enum DaemonEvent {
         terminal_id: String,
     },
     PrsChanged,
+    ProjectsChanged,
     RoutinesChanged,
     /// An agent's model catalog changed (a probe finished); refetch `/api/agents/catalog`.
     AgentCatalogsChanged,
@@ -1734,6 +1879,12 @@ pub struct RoomSummary {
     pub pending_approvals: usize,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub project_origin: Option<ProjectOrigin>,
+    #[serde(default)]
+    pub archived_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1766,6 +1917,10 @@ pub struct CreateRoomRequest {
     pub isolate_worktree: bool,
     #[serde(default)]
     pub worktree_branch: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub reopen_project: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -1828,6 +1983,187 @@ pub struct PromoteSessionToRoomRequest {
     pub additional_bot_ids: Vec<String>,
     #[serde(default)]
     pub max_bot_hops: Option<u32>,
+}
+
+// ============================================================
+// Projects (v1 Local-first)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub status: ProjectStatus,
+    pub session_count: usize,
+    pub active_session_count: usize,
+    pub pr_open_count: usize,
+    pub pr_merged_count: usize,
+    pub pr_closed_count: usize,
+    pub repo_count: usize,
+    pub attention_count: usize,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// Alias kept for callers that refer to the summary as a project row.
+pub type ProjectRow = ProjectSummary;
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectSessionNode {
+    pub session_id: String,
+    pub agent: AgentKind,
+    pub title: Option<String>,
+    pub cwd: String,
+    pub worktree_path: Option<String>,
+    pub worktree_branch: Option<String>,
+    pub status: SessionStatus,
+    pub project_origin: ProjectOrigin,
+    pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub repo_keys: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectRoomNode {
+    pub room_id: String,
+    pub name: String,
+    pub cwd: String,
+    pub member_count: usize,
+    pub project_origin: ProjectOrigin,
+    pub archived_at: Option<i64>,
+    #[serde(default)]
+    pub repo_keys: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectPrNode {
+    pub pr: PrListEntry,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    pub repo_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectRepoSummary {
+    pub repo_key: String,
+    pub label: String,
+    #[serde(default)]
+    pub local_paths: Vec<String>,
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+    #[serde(default)]
+    pub room_ids: Vec<String>,
+    #[serde(default)]
+    pub pr_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectAttentionKind {
+    Approval,
+    Elicitation,
+    HumanComment,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectAttentionItem {
+    pub kind: ProjectAttentionKind,
+    pub id: String,
+    pub title: String,
+    pub detail: Option<String>,
+    pub session_id: Option<String>,
+    pub room_id: Option<String>,
+    pub pr_id: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectDetail {
+    pub project: ProjectSummary,
+    #[serde(default)]
+    pub sessions: Vec<ProjectSessionNode>,
+    #[serde(default)]
+    pub rooms: Vec<ProjectRoomNode>,
+    #[serde(default)]
+    pub prs: Vec<ProjectPrNode>,
+    #[serde(default)]
+    pub repos: Vec<ProjectRepoSummary>,
+    #[serde(default)]
+    pub attention: Vec<ProjectAttentionItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectDetachPreview {
+    pub can_detach: bool,
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub affected_prs: Vec<PrListEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct CreateProjectRequest {
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub from_session_id: Option<String>,
+    #[serde(default)]
+    pub from_room_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct UpdateProjectRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub status: Option<ProjectStatus>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectAttachRequest {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
+    pub reopen_project: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ProjectDetachRequest {
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ResumePrRequest {
+    pub pr_id: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub include_existing: Option<bool>,
 }
 
 #[cfg(test)]

@@ -4,8 +4,8 @@ use anyhow::Result;
 use async_trait::async_trait;
 use leash_protocol::{
     AgentKind, CreateTerminalRequest, ElicitationAction, MultiplexerSessionInfo, PendingApproval,
-    PendingElicitation, PromptFile, PromptImage, PromptSource, SendPromptResult, SessionDetail,
-    SessionSummary, TerminalSummary,
+    PendingElicitation, ProjectOrigin, PromptFile, PromptImage, PromptSource, SendPromptResult,
+    SessionDetail, SessionSummary, TerminalSummary,
 };
 use tokio::sync::broadcast;
 
@@ -132,6 +132,16 @@ pub trait AgentRuntime: Send + Sync {
         action: ElicitationAction,
         content: Option<serde_json::Value>,
     ) -> Result<()>;
+    /// Updates the session's project membership and synchronizes the live summary.
+    async fn set_session_project(
+        &self,
+        _id: &str,
+        _project_id: Option<&str>,
+        _origin: Option<ProjectOrigin>,
+        _now_ms: i64,
+    ) -> Result<Option<SessionSummary>> {
+        Ok(None)
+    }
     async fn stop_session(&self, id: &str) -> Result<bool>;
     /// Runs a single throwaway evaluation turn over ACP without creating a persisted session.
     async fn run_eval_prompt(&self, _req: EvalPromptRequest) -> Result<EvalPromptResponse> {

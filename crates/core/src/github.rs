@@ -87,9 +87,19 @@ const REVIEW_THREADS_QUERY: &str = r#"query($owner: String!, $repo: String!, $nu
   }
 }"#;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct GhCli {
     logins: Arc<Mutex<HashMap<String, String>>>,
+    bin: String,
+}
+
+impl Default for GhCli {
+    fn default() -> Self {
+        Self {
+            logins: Arc::new(Mutex::new(HashMap::new())),
+            bin: std::env::var("LEASH_GH_BIN").unwrap_or_else(|_| "gh".to_string()),
+        }
+    }
 }
 
 impl GhCli {
@@ -97,8 +107,16 @@ impl GhCli {
         Self::default()
     }
 
+    /// Uses a specific `gh` executable (tests point this at a fake script).
+    pub fn with_bin(bin: impl Into<String>) -> Self {
+        Self {
+            logins: Arc::new(Mutex::new(HashMap::new())),
+            bin: bin.into(),
+        }
+    }
+
     async fn run_ok(&self, args: &[String]) -> Result<String> {
-        let out = Command::new("gh")
+        let out = Command::new(&self.bin)
             .args(args)
             .output()
             .await
@@ -363,7 +381,7 @@ impl GhCli {
         if max_lines == 0 {
             return String::new();
         }
-        let out = Command::new("gh")
+        let out = Command::new(&self.bin)
             .args([
                 "run",
                 "view",
