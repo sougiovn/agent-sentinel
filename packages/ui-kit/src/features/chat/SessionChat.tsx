@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import { setVisibleChatSession, visibleChatSession } from "../../app/chat-focus";
 import { useNavigation } from "../../app/navigation";
+import { projectHash } from "../../app/route-selection";
 import { useToasts } from "../../app/toasts";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { LeashLoader } from "../../components/LeashLoader";
@@ -23,6 +24,7 @@ import { ApprovalCard } from "../approvals/ApprovalCard";
 import { ElicitationCard } from "../elicitations/ElicitationCard";
 import { useFeatures } from "../context";
 import { PromoteRoomOverlay } from "../rooms/PromoteRoomOverlay";
+import { AttachToProjectOverlay, CreateProjectOverlay, ProjectPill } from "../projects/ProjectDialogs";
 import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
 import { Composer } from "./Composer";
 import { QueuedMessages } from "./QueuedMessages";
@@ -141,6 +143,7 @@ function LoadedSessionChat(props: {
   const [actionsOpen, setActionsOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [promoteOpen, setPromoteOpen] = createSignal(false);
+  const [projectDialog, setProjectDialog] = createSignal<"create" | "attach" | null>(null);
   const [drawerDrag, setDrawerDrag] = createSignal<{ progress: number | null; settling: boolean }>({
     progress: null,
     settling: false,
@@ -721,6 +724,40 @@ function LoadedSessionChat(props: {
       >
         <div class="space-y-5 pb-3" data-session-actions-drawer="true">
           <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
+            <Show
+              when={session().project_id}
+              fallback={
+                <div class="space-y-1.5">
+                  <button
+                    type="button"
+                    data-session-project-action="create"
+                    onClick={() => {
+                      setActionsOpen(false);
+                      setProjectDialog("create");
+                    }}
+                    class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+                  >
+                    <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
+                  </button>
+                  <button
+                    type="button"
+                    data-session-project-action="attach"
+                    onClick={() => {
+                      setActionsOpen(false);
+                      setProjectDialog("attach");
+                    }}
+                    class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+                  >
+                    <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
+                  </button>
+                </div>
+              }
+            >
+              {(pid) => <ProjectPill projectId={pid()} />}
+            </Show>
+          </div>
+          <div>
             <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
             <div class="space-y-1.5">
               <For each={SEGMENTS}>
@@ -803,6 +840,32 @@ function LoadedSessionChat(props: {
       </SideDrawer>
 
       <DeleteSessionOverlay session={deleteOpen() ? session() : null} onClose={() => setDeleteOpen(false)} />
+      <CreateProjectOverlay
+        open={projectDialog() === "create"}
+        onOpenChange={(open) => {
+          if (!open) setProjectDialog(null);
+        }}
+        fromSessionId={session().id}
+        onCreated={(detail) => {
+          setProjectDialog(null);
+          void daemon.refreshSessions();
+          void daemon.refreshProjects();
+          setActionsOpen(false);
+          nav.open(projectHash(detail.project.id));
+        }}
+      />
+      <AttachToProjectOverlay
+        open={projectDialog() === "attach"}
+        onOpenChange={(open) => {
+          if (!open) setProjectDialog(null);
+        }}
+        sessionId={session().id}
+        onAttached={() => {
+          setProjectDialog(null);
+          void daemon.refreshSessions();
+          void daemon.refreshProjects();
+        }}
+      />
       <Show when={slots.rooms}>
         <PromoteRoomOverlay session={promoteOpen() ? session() : null} onClose={() => setPromoteOpen(false)} />
       </Show>

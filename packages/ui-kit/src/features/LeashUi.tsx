@@ -17,6 +17,7 @@ import { useNewSession, useSettings } from "./context";
 import { CommandPaletteProvider } from "./palette/CommandPalette";
 import { createCommandPalette, useCommandPalette, usePaletteCommands } from "./palette/commands";
 import { usePrPaletteCommands } from "./prs/commands";
+import { projectsShellView } from "./projects/view";
 import { prsShellView } from "./prs/view";
 import { RemotesHostSwitcher, remotesShellView } from "./remotes/RemotesManager";
 import { reposShellView } from "./repos/view";
@@ -44,6 +45,7 @@ export interface LeashUiProps {
 export function leashShellViews(): ShellView[] {
   return [
     sessionsShellView(),
+    projectsShellView(),
     approvalsShellView(),
     prsShellView(),
     routinesShellView(),

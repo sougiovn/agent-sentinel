@@ -118,6 +118,8 @@ export function NewSessionOverlay() {
   let presetsVersion = 0;
 
   const open = () => newSession.request() !== null;
+  const projectId = () => newSession.request()?.projectId ?? null;
+  const reopenProject = () => Boolean(newSession.request()?.reopenProject);
   const modes = createMemo(() => MODES.filter((m) => m.id !== "room" || slots.rooms));
   const agents = createMemo(() => {
     const list = s.status?.available_agents ?? [];
@@ -331,7 +333,7 @@ export function NewSessionOverlay() {
     if (!req) return;
     const start = readyAgent(defaultAgent());
     setCwd(req.cwd ?? selectedCwd() ?? quickCwds()[0] ?? "~");
-    setMode(req.runtime === "pty_tui" ? "pty_tui" : "acp");
+    setMode(req.mode ?? (req.runtime === "pty_tui" ? "pty_tui" : "acp"));
     setAgent(start);
     setModel("");
     setEffort("");
@@ -459,6 +461,8 @@ export function NewSessionOverlay() {
           bot_ids: botIds(),
           concurrency_mode: "serial",
           max_bot_hops: maxHops(),
+          project_id: projectId() ?? undefined,
+          reopen_project: reopenProject() || undefined,
         });
         newSession.close();
         reset();
@@ -474,6 +478,8 @@ export function NewSessionOverlay() {
         effort: acp ? agentPref(effort()) : undefined,
         isolate_worktree: isolateWorktree() || undefined,
         worktree_branch: isolateWorktree() && worktreeBranch().trim() ? worktreeBranch().trim() : undefined,
+        project_id: projectId() ?? undefined,
+        reopen_project: reopenProject() || undefined,
       });
       newSession.close();
       reset();

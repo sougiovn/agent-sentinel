@@ -1,4 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { useNavigation } from "../../app/navigation";
+import { projectHash } from "../../app/route-selection";
 import { useToasts } from "../../app/toasts";
 import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
@@ -25,6 +27,7 @@ import { DrawerTriggerButton } from "../chat/SessionInfo";
 import { ChatTimelineSkeleton, ImageLightbox } from "../chat/timeline";
 import { useFeatures } from "../context";
 import { ElicitationCard } from "../elicitations/ElicitationCard";
+import { AttachToProjectOverlay, CreateProjectOverlay, ProjectPill } from "../projects/ProjectDialogs";
 import { DeleteRoomOverlay } from "../sessions/DeleteSessionOverlay";
 import { RoomComposer } from "./RoomComposer";
 import { HopPicker, RoomInfoOverlay, roomTitle, useRoomActions } from "./RoomInfo";
@@ -165,6 +168,7 @@ function LoadedRoomChat(props: {
   onSegmentChange?: (segment: ChatSegment) => void;
 }) {
   const daemon = useDaemon();
+  const nav = useNavigation();
   const toasts = useToasts();
   const bp = useBreakpoint();
   const { slots } = useFeatures();
@@ -179,6 +183,7 @@ function LoadedRoomChat(props: {
   const [infoAdd, setInfoAdd] = createSignal(false);
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
+  const [projectDialog, setProjectDialog] = createSignal<"create" | "attach" | null>(null);
   const [replyTo, setReplyTo] = createSignal<RoomMessage | null>(null);
   const [lightboxUrl, setLightboxUrl] = createSignal<string | null>(null);
   const [creatingTerm, setCreatingTerm] = createSignal(false);
@@ -647,6 +652,40 @@ function LoadedRoomChat(props: {
       <SideDrawer open={drawerOpen()} onOpenChange={setDrawerOpen} title="Room actions" description={roomTitle(room())}>
         <div data-room-actions-drawer="" class="space-y-5 pb-3">
           <div>
+            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
+            <Show
+              when={room().project_id}
+              fallback={
+                <div class="space-y-1.5">
+                  <button
+                    type="button"
+                    data-room-project-action="create"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      setProjectDialog("create");
+                    }}
+                    class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+                  >
+                    <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
+                  </button>
+                  <button
+                    type="button"
+                    data-room-project-action="attach"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      setProjectDialog("attach");
+                    }}
+                    class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+                  >
+                    <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
+                  </button>
+                </div>
+              }
+            >
+              {(pid) => <ProjectPill projectId={pid()} />}
+            </Show>
+          </div>
+          <div>
             <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
             <div class="space-y-1.5">
               <For each={SEGMENTS}>
@@ -769,6 +808,32 @@ function LoadedRoomChat(props: {
       </SideDrawer>
 
       <DeleteRoomOverlay room={deleteOpen() ? room() : null} onClose={() => setDeleteOpen(false)} />
+      <CreateProjectOverlay
+        open={projectDialog() === "create"}
+        onOpenChange={(open) => {
+          if (!open) setProjectDialog(null);
+        }}
+        fromRoomId={room().id}
+        onCreated={(detail) => {
+          setProjectDialog(null);
+          void daemon.refreshRooms();
+          void daemon.refreshProjects();
+          setDrawerOpen(false);
+          nav.open(projectHash(detail.project.id));
+        }}
+      />
+      <AttachToProjectOverlay
+        open={projectDialog() === "attach"}
+        onOpenChange={(open) => {
+          if (!open) setProjectDialog(null);
+        }}
+        roomId={room().id}
+        onAttached={() => {
+          setProjectDialog(null);
+          void daemon.refreshRooms();
+          void daemon.refreshProjects();
+        }}
+      />
     </div>
   );
 }

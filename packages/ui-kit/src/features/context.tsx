@@ -22,6 +22,12 @@ export interface FeatureSlots {
 export interface NewSessionRequest {
   cwd?: string;
   runtime?: RuntimeKind;
+  /** Start in a specific mode (e.g. `+ New Room` from a project). */
+  mode?: "acp" | "room" | "pty_tui";
+  /** Associate the created session or room with this project. */
+  projectId?: string;
+  /** Ask the daemon to reopen a completed/canceled project when creating it. */
+  reopenProject?: boolean;
 }
 
 export interface NewSessionController {

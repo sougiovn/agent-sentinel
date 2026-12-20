@@ -12,7 +12,7 @@ import {
 } from "./state";
 
 /** Lists the reducer can't patch from the event alone; the store refetches them. */
-export type RefreshTarget = "status" | "prs" | "routines" | "bots" | "agentCatalogs";
+export type RefreshTarget = "status" | "prs" | "projects" | "routines" | "bots" | "agentCatalogs";
 
 export type DaemonEffect =
   | { type: "refresh"; target: RefreshTarget }
@@ -46,6 +46,7 @@ const REPLAYABLE = new Set<DaemonEvent["type"]>([
   "terminal_removed",
   "room_updated",
   "room_removed",
+  "projects_changed",
 ]);
 
 /**
@@ -64,7 +65,8 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
     case "session_updated":
       // Room member sessions update while their bot works, but stay out of the session list.
       if (!isRoomMemberSession(s, ev.session.id)) upsertSession(s, ev.session);
-      return [];
+      // Project summaries/details include live session status and archived state.
+      return [refresh("projects")];
 
     case "session_removed":
       removeSession(s, ev.session_id);
@@ -105,7 +107,8 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
     case "approval_requested": {
       const list = (s.approvals[ev.approval.session_id] ??= []);
       if (!list.some((a) => a.request_id === ev.approval.request_id)) list.push(ev.approval);
-      return [];
+      // Project attention includes pending approvals.
+      return [refresh("projects")];
     }
 
     case "approval_resolved": {
@@ -117,13 +120,14 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
           item.cancelled = ev.option_id === null;
         }
       }
-      return [];
+      return [refresh("projects")];
     }
 
     case "elicitation_requested": {
       const list = (s.elicitations[ev.elicitation.session_id] ??= []);
       if (!list.some((e) => e.request_id === ev.elicitation.request_id)) list.push(ev.elicitation);
-      return [];
+      // Project attention includes pending questions.
+      return [refresh("projects")];
     }
 
     case "elicitation_resolved": {
@@ -135,7 +139,7 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
           if (ev.action === "accept") item.resolved_content = ev.content ?? null;
         }
       }
-      return [];
+      return [refresh("projects")];
     }
 
     case "session_todos_updated":
@@ -156,7 +160,9 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
 
     // These events carry no payload; status holds the pollers' last-run info, so it is refetched too.
     case "prs_changed":
-      return [refresh("prs"), refresh("status")];
+      return [refresh("prs"), refresh("status"), refresh("projects")];
+    case "projects_changed":
+      return [refresh("projects")];
     case "routines_changed":
       return [refresh("routines"), refresh("status")];
     case "bots_changed":

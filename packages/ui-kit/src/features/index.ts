@@ -5,6 +5,7 @@ export * from "./context";
 export * from "./diff";
 export * from "./new-session";
 export * from "./palette";
+export * from "./projects";
 export * from "./prs";
 export * from "./remotes";
 export * from "./repos";

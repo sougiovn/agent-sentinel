@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { useNavigation, type Selection } from "../../app/navigation";
-import { routineHash } from "../../app/route-selection";
+import { projectHash, routineHash } from "../../app/route-selection";
 import { AgentIcon } from "../../components/AgentIcon";
 import { ExternalLink } from "../../components/links";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
@@ -21,6 +21,11 @@ import {
 import { composerDraftKey, hasDraft, onDraftChange } from "../../lib/composer-drafts";
 import { botColorStyle } from "../../lib/mentions";
 import { useFeatures, useNewSession } from "../context";
+import {
+  AttachToProjectOverlay,
+  CreateProjectOverlay,
+  ProjectPill,
+} from "../projects/ProjectDialogs";
 import { DeleteRoomOverlay, DeleteSessionOverlay } from "./DeleteSessionOverlay";
 import {
   groupSessions,
@@ -323,24 +328,77 @@ type ContextMenuButtonProps = {
   kind: "session" | "room";
   x: number;
   y: number;
+  projectId?: string | null;
   onRemove: () => void;
+  onCreateProject: () => void;
+  onAttachProject: () => void;
+  onOpenProject: (projectId: string) => void;
 };
 
 function ContextMenuButton(props: ContextMenuButtonProps) {
+  const itemCls =
+    "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium hover:bg-accent active:bg-accent focus-visible:outline-none focus-visible:bg-accent";
   return (
     <Portal>
       <div
         data-context-menu=""
         role="menu"
         aria-label={props.kind === "session" ? "Session actions" : "Room actions"}
-        class="fixed z-[100] min-w-[116px] rounded-lg border border-border bg-popover p-1 shadow-lg"
+        class="fixed z-[100] min-w-[152px] rounded-lg border border-border bg-popover p-1 shadow-lg"
         style={{
-          left: `${Math.max(8, Math.min(props.x, window.innerWidth - 148))}px`,
-          top: `${Math.max(8, Math.min(props.y, window.innerHeight - 48))}px`,
+          left: `${Math.max(8, Math.min(props.x, window.innerWidth - 184))}px`,
+          top: `${Math.max(8, Math.min(props.y, window.innerHeight - 132))}px`,
         }}
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => e.stopPropagation()}
       >
+        <Show
+          when={props.projectId}
+          fallback={
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                data-context-create-project=""
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onCreateProject();
+                }}
+                class={`${itemCls} text-foreground`}
+              >
+                <PhosphorIcon name="kanban" class="h-3.5 w-3.5 text-action" /> Create Project from this
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-context-attach-project=""
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onAttachProject();
+                }}
+                class={`${itemCls} text-foreground`}
+              >
+                <PhosphorIcon name="plus" class="h-3.5 w-3.5 text-action" /> Attach to Project
+              </button>
+            </>
+          }
+        >
+          {(pid) => (
+            <button
+              type="button"
+              role="menuitem"
+              data-context-open-project=""
+              onClick={(e) => {
+                e.stopPropagation();
+                props.onOpenProject(pid());
+              }}
+              class={`${itemCls} text-foreground`}
+            >
+              <PhosphorIcon name="kanban" class="h-3.5 w-3.5 text-action" /> Open Project
+            </button>
+          )}
+        </Show>
+        <div class="my-1 h-px bg-border" />
         <button
           type="button"
           role="menuitem"
@@ -497,6 +555,7 @@ function SessionRow(props: {
   items: RoutineItemRow[];
   branches: string[];
   home: string;
+  projectId?: string | null;
   approvals: number;
   elicitations: number;
   unread: boolean;
@@ -555,6 +614,13 @@ function SessionRow(props: {
         <div class="mt-1 min-w-0 px-2.5 pointer-coarse:px-3.5">
           <BranchLine branches={props.branches} worktreePath={props.session.worktree_path} />
         </div>
+      </Show>
+      <Show when={props.projectId}>
+        {(pid) => (
+          <div class="mt-1 min-w-0 px-2.5 pointer-coarse:px-3.5">
+            <ProjectPill projectId={pid()} />
+          </div>
+        )}
       </Show>
       <div class="mt-1 flex min-w-0 items-center justify-between gap-2 px-2.5 pb-3 pointer-coarse:px-3.5 pointer-coarse:pb-3.5">
         <div class="flex min-w-0 items-center gap-2.5 text-muted-foreground">
@@ -629,6 +695,7 @@ function RoomChips(props: { room: RoomSummary }) {
 function RoomRow(props: {
   room: RoomSummary;
   home: string;
+  projectId?: string | null;
   approvals: number;
   elicitations: number;
   draft: boolean;
@@ -723,6 +790,13 @@ function RoomRow(props: {
               <RoomChips room={props.room} />
             </div>
           </Show>
+          <Show when={props.projectId}>
+            {(pid) => (
+              <div class="pt-0.5">
+                <ProjectPill projectId={pid()} />
+              </div>
+            )}
+          </Show>
         </div>
       </button>
       <div class="flex min-w-0 items-center justify-end gap-2 px-2.5 pb-3 pointer-coarse:px-3.5 pointer-coarse:pb-3.5">
@@ -746,6 +820,8 @@ export function SessionList() {
   const [deleteSessionId, setDeleteSessionId] = createSignal<string | null>(null);
   const [deleteRoomId, setDeleteRoomId] = createSignal<string | null>(null);
   const [menu, setMenu] = createSignal<{ kind: "session" | "room"; id: string; x: number; y: number } | null>(null);
+  const [createProjectTarget, setCreateProjectTarget] = createSignal<{ kind: "session" | "room"; id: string } | null>(null);
+  const [attachProjectTarget, setAttachProjectTarget] = createSignal<{ kind: "session" | "room"; id: string } | null>(null);
   const [readMarks, setReadMarks] = createSignal<Record<string, number>>(loadReadMarks());
   const [draftVersion, setDraftVersion] = createSignal(0);
   onCleanup(onDraftChange(() => setDraftVersion((v) => v + 1)));
@@ -855,6 +931,20 @@ export function SessionList() {
     if (target.kind === "session") setDeleteSessionId(target.id);
     else setDeleteRoomId(target.id);
   };
+  const createProjectFromMenu = () => {
+    const target = menu();
+    setMenu(null);
+    if (target) setCreateProjectTarget({ kind: target.kind, id: target.id });
+  };
+  const attachMenuTargetToProject = () => {
+    const target = menu();
+    setMenu(null);
+    if (target) setAttachProjectTarget({ kind: target.kind, id: target.id });
+  };
+  const openProjectFromMenu = (projectId: string) => {
+    setMenu(null);
+    nav.open(projectHash(projectId));
+  };
 
   const sessionRow = (session: () => SessionSummary, divided: () => boolean) => {
     const linkedPrs = () => links().prs.get(session().id) ?? [];
@@ -865,6 +955,7 @@ export function SessionList() {
         items={links().items.get(session().id) ?? []}
         branches={sessionBranches(session(), linkedPrs(), s.repoView)}
         home={home()}
+        projectId={session().project_id ?? null}
         approvals={s.approvals[session().id]?.length ?? 0}
         elicitations={s.elicitations[session().id]?.length ?? 0}
         unread={isUnread(session())}
@@ -887,6 +978,7 @@ export function SessionList() {
           <RoomRow
             room={room()}
             home={home()}
+            projectId={room().project_id ?? null}
             approvals={s.roomDetails[room().id]?.approvals?.length ?? 0}
             elicitations={s.roomDetails[room().id]?.elicitations?.length ?? 0}
             draft={rowHasDraft("room", room().id)}
@@ -1011,14 +1103,58 @@ export function SessionList() {
       </div>
 
       <Show when={menu()}>
-        {(m) => (
-          <ContextMenuButton kind={m().kind} x={m().x} y={m().y} onRemove={removeMenuTarget} />
-        )}
+        {(m) => {
+          const projectId = () =>
+            m().kind === "session"
+              ? (s.sessions.find((x) => x.id === m().id)?.project_id ?? null)
+              : (s.rooms.find((r) => r.id === m().id)?.project_id ?? null);
+          return (
+            <ContextMenuButton
+              kind={m().kind}
+              x={m().x}
+              y={m().y}
+              projectId={projectId()}
+              onRemove={removeMenuTarget}
+              onCreateProject={createProjectFromMenu}
+              onAttachProject={attachMenuTargetToProject}
+              onOpenProject={openProjectFromMenu}
+            />
+          );
+        }}
       </Show>
       <DeleteSessionOverlay session={pendingDelete()} onClose={() => setDeleteSessionId(null)} />
       <Show when={slots.rooms}>
         <DeleteRoomOverlay room={pendingDeleteRoom()} onClose={() => setDeleteRoomId(null)} />
       </Show>
+      <CreateProjectOverlay
+        open={createProjectTarget() !== null}
+        onOpenChange={(open) => {
+          if (!open) setCreateProjectTarget(null);
+        }}
+        fromSessionId={createProjectTarget()?.kind === "session" ? createProjectTarget()!.id : null}
+        fromRoomId={createProjectTarget()?.kind === "room" ? createProjectTarget()!.id : null}
+        onCreated={(detail) => {
+          setCreateProjectTarget(null);
+          void daemon.refreshSessions();
+          void daemon.refreshRooms();
+          void daemon.refreshProjects();
+          nav.open(projectHash(detail.project.id));
+        }}
+      />
+      <AttachToProjectOverlay
+        open={attachProjectTarget() !== null}
+        onOpenChange={(open) => {
+          if (!open) setAttachProjectTarget(null);
+        }}
+        sessionId={attachProjectTarget()?.kind === "session" ? attachProjectTarget()!.id : null}
+        roomId={attachProjectTarget()?.kind === "room" ? attachProjectTarget()!.id : null}
+        onAttached={() => {
+          setAttachProjectTarget(null);
+          void daemon.refreshSessions();
+          void daemon.refreshRooms();
+          void daemon.refreshProjects();
+        }}
+      />
     </div>
   );
 }

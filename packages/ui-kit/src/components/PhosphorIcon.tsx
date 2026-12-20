@@ -28,6 +28,7 @@ import gitDiff from "@phosphor-icons/core/assets/regular/git-diff.svg?raw";
 import gitPullRequest from "@phosphor-icons/core/assets/regular/git-pull-request.svg?raw";
 import hardDrives from "@phosphor-icons/core/assets/regular/hard-drives.svg?raw";
 import image from "@phosphor-icons/core/assets/regular/image.svg?raw";
+import kanban from "@phosphor-icons/core/assets/regular/kanban.svg?raw";
 import keyboard from "@phosphor-icons/core/assets/regular/keyboard.svg?raw";
 import list from "@phosphor-icons/core/assets/regular/list.svg?raw";
 import magnifyingGlass from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
@@ -81,6 +82,7 @@ const ICONS = {
   "git-pull-request": gitPullRequest,
   "hard-drives": hardDrives,
   image,
+  kanban,
   keyboard,
   list,
   "magnifying-glass": magnifyingGlass,

@@ -9,6 +9,7 @@ import type {
   BotProfile,
   CreateBotRequest,
   CreateDirectoryRequest,
+  CreateProjectRequest,
   CreateRoomRequest,
   CreateSessionRequest,
   CreateTerminalRequest,
@@ -25,6 +26,12 @@ import type {
   PendingElicitation,
   PrEventRow,
   PrListEntry,
+  PrScope,
+  ProjectAttachRequest,
+  ProjectDetail,
+  ProjectDetachPreview,
+  ProjectDetachRequest,
+  ProjectSummary,
   PromoteSessionToRoomRequest,
   PromptRequest,
   PushSubscribeRequest,
@@ -39,6 +46,7 @@ import type {
   ResolveApprovalRequest,
   ResolveCommentRequest,
   ResolveElicitationRequest,
+  ResumePrRequest,
   RoomDetail,
   RoomSummary,
   RoutineListEntry,
@@ -58,6 +66,7 @@ import type {
   TerminalSummary,
   UpdateAgentConfigRequest,
   UpdateBotRequest,
+  UpdateProjectRequest,
   UpdateRoomRequest,
   WatchPrRequest,
   WatchPrResult,
@@ -85,6 +94,8 @@ export type CreateRoomBody = WithDefaults<
 >;
 export type SendRoomMessageBody = WithDefaults<SendRoomMessageRequest, "text" | "target_handles">;
 export type PromoteSessionToRoomBody = WithDefaults<PromoteSessionToRoomRequest, "additional_bot_ids">;
+export type CreateProjectBody = WithDefaults<CreateProjectRequest, "description" | "from_session_id" | "from_room_id">;
+export type UpdateProjectBody = WithDefaults<UpdateProjectRequest, "title" | "description" | "status">;
 
 // ad-hoc JSON in server.rs: the success body of most mutating handlers
 export type OkResult = { ok: true };
@@ -94,10 +105,12 @@ export type CreateDirResult = { ok: true; path: string };
 export type HealthResult = { ok: true };
 // ad-hoc JSON in server.rs reload_config
 export type ReloadResult = { ok: boolean; error: string | null };
-// ad-hoc JSON in server.rs stop_session, kill_terminal, unwatch_pr, dismiss_routine_item, delete_remote, push_unsubscribe
-export type RemovedResult = { removed: boolean };
+// ad-hoc JSON in server.rs stop_session, delete_room, push_unsubscribe
+export type RemovedResult = { ok?: boolean; removed: boolean; archived?: boolean };
 // ad-hoc JSON in server.rs delete_bot, delete_room
-export type DeletedResult = { deleted: boolean };
+export type DeletedResult = { ok?: boolean; deleted: boolean; archived?: boolean };
+export type UnwatchPrResult = { ok: true; paused: boolean; pr_id: string };
+export type ResumePrResult = { ok: true; pr_id: string; session_id: string; pr: PrListEntry };
 // ad-hoc JSON in server.rs handle_hook
 export type HookResult = { known: boolean };
 // ad-hoc JSON in server.rs cleanup_session_worktree
@@ -118,6 +131,7 @@ export type RemoteTokenResult = { token: string | null };
 export type PushSubscribeResult = { ok: true; subscription_count: number };
 
 // Local Rust structs in server.rs without ts-rs bindings.
+// (PR/project mutations have endpoints in `endpoints.ts`; this keeps reusable shapes close by.)
 export type HookBody = { session_id: string; signal: "busy" | "exit" | (string & {}) };
 export type PauseBody = { paused: boolean };
 export type ResizeBody = { cols: number; rows: number };
@@ -176,6 +190,7 @@ export const ENDPOINTS = {
   // PRs
   listPrs: ["GET", "/api/prs"],
   watchPrs: ["POST", "/api/prs/watch"],
+  resumePr: ["POST", "/api/prs/resume"],
   unwatchPr: ["DELETE", "/api/prs"],
   listMyPrs: ["GET", "/api/prs/my"],
   checkPrs: ["POST", "/api/prs/check"],
@@ -191,6 +206,15 @@ export const ENDPOINTS = {
   listRoutines: ["GET", "/api/routines"],
   runRoutine: ["POST", "/api/routines/{id}/run"],
   dismissRoutineItem: ["POST", "/api/routines/{id}/items/{key}/dismiss"],
+
+  // projects
+  listProjects: ["GET", "/api/projects"],
+  createProject: ["POST", "/api/projects"],
+  getProject: ["GET", "/api/projects/{id}"],
+  updateProject: ["PATCH", "/api/projects/{id}"],
+  attachProject: ["POST", "/api/projects/{id}/attach"],
+  projectDetachPreview: ["GET", "/api/projects/{id}/detach-preview"],
+  detachProject: ["POST", "/api/projects/{id}/detach"],
 
   // repos/worktrees
   listRepos: ["GET", "/api/repos"],
@@ -276,7 +300,7 @@ export function createDaemonApi(client: DaemonClient) {
     client.request<T, HttpMethod, RoutePath<HttpMethod>>(route[0], route[1], opts);
   const E = ENDPOINTS;
 
-  return {
+  const api = {
     // status/config
     health: (): Promise<HealthResult> => call(E.health),
     status: (): Promise<DaemonStatus> => call(E.status),
@@ -327,9 +351,11 @@ export function createDaemonApi(client: DaemonClient) {
       call(E.resizeTerminal, { params: { id }, body }),
 
     // PRs
-    listPrs: (): Promise<PrListEntry[]> => call(E.listPrs),
+    listPrs: (scope?: PrScope): Promise<PrListEntry[]> =>
+      call(E.listPrs, { query: scope ? { scope } : undefined }),
     watchPrs: (body: WatchPrBody): Promise<WatchPrResult[]> => call(E.watchPrs, { body }),
-    unwatchPr: (pr: string): Promise<RemovedResult> => call(E.unwatchPr, { query: { pr } }),
+    resumePr: (body: ResumePrRequest): Promise<ResumePrResult> => call(E.resumePr, { body }),
+    unwatchPr: (pr: string): Promise<UnwatchPrResult> => call(E.unwatchPr, { query: { pr } }),
     listMyPrs: (): Promise<MyPr[]> => call(E.listMyPrs),
     /** Without `pr`, checks every watched PR. */
     checkPrs: (pr?: string): Promise<CheckPrsResult> => call(E.checkPrs, { query: { pr } }),
@@ -347,6 +373,33 @@ export function createDaemonApi(client: DaemonClient) {
     runRoutine: (id: string): Promise<RunRoutineResult> => call(E.runRoutine, { params: { id } }),
     dismissRoutineItem: (id: string, key: string): Promise<RemovedResult> =>
       call(E.dismissRoutineItem, { params: { id, key } }),
+
+    // projects
+    listProjects: (status?: "open" | "completed" | "canceled"): Promise<ProjectSummary[]> =>
+      call(E.listProjects, { query: status ? { status } : undefined }),
+    createProject: (body: CreateProjectBody): Promise<ProjectDetail> =>
+      call(E.createProject, { body }),
+    getProject: (id: string): Promise<ProjectDetail> => call(E.getProject, { params: { id } }),
+    updateProject: (id: string, body: UpdateProjectBody): Promise<ProjectDetail> =>
+      call(E.updateProject, { params: { id }, body }),
+    attachProject: (id: string, body: ProjectAttachRequest): Promise<ProjectDetail> =>
+      call(E.attachProject, { params: { id }, body }),
+    attachToProject: (id: string, body: ProjectAttachRequest): Promise<ProjectDetail> =>
+      call(E.attachProject, { params: { id }, body }),
+    projectDetachPreview: (
+      id: string,
+      query: { session_id?: string; room_id?: string },
+    ): Promise<ProjectDetachPreview> =>
+      call(E.projectDetachPreview, { params: { id }, query }),
+    detachPreview: (
+      id: string,
+      query: { session_id?: string; room_id?: string },
+    ): Promise<ProjectDetachPreview> =>
+      call(E.projectDetachPreview, { params: { id }, query }),
+    detachProject: (id: string, body: ProjectDetachRequest): Promise<ProjectDetail> =>
+      call(E.detachProject, { params: { id }, body }),
+    detachFromProject: (id: string, body: ProjectDetachRequest): Promise<ProjectDetail> =>
+      call(E.detachProject, { params: { id }, body }),
 
     // repos/worktrees
     listRepos: (): Promise<RepoView> => call(E.listRepos),
@@ -422,7 +475,11 @@ export function createDaemonApi(client: DaemonClient) {
       call(E.updateBot, { params: { id }, body }),
     deleteBot: (id: string): Promise<DeletedResult> => call(E.deleteBot, { params: { id } }),
     syncBotFiles: (body: SyncBotFilesBody = {}): Promise<SyncBotFilesResult> => call(E.syncBotFiles, { body }),
-  } satisfies Record<EndpointName, (...args: never[]) => Promise<unknown>>;
+  };
+  // Compile-time guarantee: every JSON route has at least one method.
+  const covered: Record<EndpointName, (...args: never[]) => Promise<unknown>> = api;
+  void covered;
+  return api;
 }
 
 export type DaemonApi = ReturnType<typeof createDaemonApi>;

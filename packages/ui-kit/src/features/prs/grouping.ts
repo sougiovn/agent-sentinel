@@ -1,5 +1,35 @@
-import type { HumanCommentRow, MyPr, PrListEntry } from "../../daemon/generated/protocol";
+import type { HumanCommentRow, MyPr, PrLifecycle, PrListEntry, PrScope } from "../../daemon/generated/protocol";
 import { repoGroupFromPrId } from "../../lib/format";
+
+export function prLifecycleOf(pr: Pick<PrListEntry, "pr_lifecycle">): PrLifecycle {
+  return pr.pr_lifecycle ?? "open";
+}
+
+export function isPrWatchPaused(pr: Pick<PrListEntry, "watch_paused">): boolean {
+  return Boolean(pr.watch_paused);
+}
+
+export function isPrTerminal(pr: Pick<PrListEntry, "pr_lifecycle">): boolean {
+  return prLifecycleOf(pr) !== "open";
+}
+
+export function isPrActive(pr: Pick<PrListEntry, "pr_lifecycle" | "watch_paused">): boolean {
+  return prLifecycleOf(pr) === "open" && !isPrWatchPaused(pr);
+}
+
+/** Client-side mirror of the daemon's `/api/prs?scope=` filter. */
+export function filterPrsByScope(prs: PrListEntry[], scope: PrScope): PrListEntry[] {
+  switch (scope) {
+    case "active":
+      return prs.filter(isPrActive);
+    case "paused":
+      return prs.filter((p) => prLifecycleOf(p) === "open" && isPrWatchPaused(p));
+    case "closed":
+      return prs.filter(isPrTerminal);
+    case "all":
+      return prs;
+  }
+}
 
 export interface PrGroup {
   repo: string;

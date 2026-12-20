@@ -5,6 +5,7 @@ import { Deferred } from "../../components/Deferred";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { usePrs } from "../../daemon/context";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { isPrActive } from "./grouping";
 
 const PrsView = lazy(() => import("./PrsView"), { export: "PrsView" });
 
@@ -16,7 +17,7 @@ export function prsShellView(): ShellView {
     id: "prs",
     label: "PRs",
     icon: <PhosphorIcon name="git-pull-request" class="h-4 w-4" />,
-    badge: () => prs().reduce((acc, p) => acc + p.human_open, 0),
+    badge: () => prs().filter(isPrActive).reduce((acc, p) => acc + p.human_open, 0),
     onReselect: () => {
       if (selection.selected() && !bp.isWide()) selection.back();
     },

@@ -6,11 +6,19 @@ import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon, usePrs } from "../../daemon/context";
-import type { HumanCommentRow, PrEventRow, PrListEntry } from "../../daemon/generated/protocol";
+import type { HumanCommentRow, PrEventRow, PrListEntry, PrScope } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, formatUsd, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
 import { CommentCard } from "./CommentCard";
-import { filterPrs, groupPrsByRepo, hasMergeConflict, isCommentResolved } from "./grouping";
+import {
+  filterPrs,
+  filterPrsByScope,
+  groupPrsByRepo,
+  hasMergeConflict,
+  isCommentResolved,
+  isPrWatchPaused,
+  prLifecycleOf,
+} from "./grouping";
 import { WatchPrOverlay } from "./WatchPrOverlay";
 import { RoutineItemChip, SessionChip } from "../../app/chips";
 import type { RouteSelection } from "../../app/route-selection";
@@ -34,6 +42,17 @@ function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void
       </div>
       <div class="flex flex-wrap items-center gap-1">
         <Badge variant={sessionStatusVariant(props.pr.last_status)}>{props.pr.last_status}</Badge>
+        <Show when={prLifecycleOf(props.pr) === "merged"}>
+          <Badge variant="success">Merged</Badge>
+        </Show>
+        <Show when={prLifecycleOf(props.pr) === "closed"}>
+          <Badge variant="secondary">Closed</Badge>
+        </Show>
+        <Show when={isPrWatchPaused(props.pr) && prLifecycleOf(props.pr) === "open"}>
+          <Badge variant="warning" title="Last known status">
+            Paused
+          </Badge>
+        </Show>
         <Show when={hasMergeConflict(props.pr)}>
           <Badge variant="destructive">merge conflict</Badge>
         </Show>
@@ -60,8 +79,16 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
   const [refreshing, setRefreshing] = createSignal(false);
   const [notice, setNotice] = createSignal<{ tone: NoticeTone; text: string } | null>(null);
   const [query, setQuery] = createSignal("");
-  const groups = createMemo(() => groupPrsByRepo(filterPrs(prs(), query())));
+  const [scope, setScope] = createSignal<PrScope>("active");
+  const scoped = createMemo(() => filterPrsByScope(prs(), scope()));
+  const groups = createMemo(() => groupPrsByRepo(filterPrs(scoped(), query())));
   const spend = createMemo(() => prs().reduce((acc, p) => acc + (p.eval_cost_usd || 0), 0));
+  const SCOPES: Array<{ id: PrScope; label: string }> = [
+    { id: "active", label: "Active" },
+    { id: "paused", label: "Paused" },
+    { id: "closed", label: "Closed" },
+    { id: "all", label: "All" },
+  ];
 
   async function refreshAll() {
     setRefreshing(true);
@@ -123,6 +150,27 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
           spellcheck={false}
           class={`${INPUT_CLS} mt-2`}
         />
+        <div role="tablist" aria-label="PR scope" class="mt-2 flex flex-wrap items-center gap-1.5">
+          <For each={SCOPES}>
+            {(item) => (
+              <button
+                type="button"
+                role="tab"
+                data-pr-scope={item.id}
+                aria-selected={scope() === item.id ? "true" : "false"}
+                onClick={() => setScope(item.id)}
+                class={[
+                  "cursor-pointer touch-manipulation rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors pointer-coarse:px-3 pointer-coarse:py-1.5",
+                  scope() === item.id
+                    ? "border-primary bg-accent text-foreground"
+                    : "border-border bg-background text-muted-foreground hover:bg-muted",
+                ].join(" ")}
+              >
+                {item.label}
+              </button>
+            )}
+          </For>
+        </div>
       </ListHeader>
       <Show when={notice()}>
         {(n) => (
@@ -150,7 +198,13 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
           <For
             each={groups()}
             keyed={(g) => g.repo}
-            fallback={<EmptyState>No PRs match “{query().trim()}”.</EmptyState>}
+            fallback={
+              <EmptyState>
+                {query().trim()
+                  ? `No PRs match “${query().trim()}”.`
+                  : `No ${scope() === "all" ? "" : scope()} PRs.`}
+              </EmptyState>
+            }
           >
             {(group) => (
               <section data-pr-group={group().repo} class="space-y-1.5">
@@ -211,7 +265,8 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
   const [tab, setTab] = createSignal<"comments" | "history">("comments");
   const [showResolved, setShowResolved] = createSignal(true);
   const [checking, setChecking] = createSignal(false);
-  const [unwatching, setUnwatching] = createSignal(false);
+  const [pausing, setPausing] = createSignal(false);
+  const [resuming, setResuming] = createSignal(false);
   let loadSeq = 0;
 
   const visibleComments = createMemo(() => (showResolved() ? comments() : comments().filter((c) => !isCommentResolved(c))));
@@ -253,16 +308,29 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
     }
   }
 
-  async function unwatch() {
-    setUnwatching(true);
+  async function pauseWatching() {
+    setPausing(true);
     try {
       await daemon.api.unwatchPr(props.prId);
-      props.onRemoved();
-      void daemon.refreshPrs();
+      await daemon.refreshPrs();
+      void daemon.refreshProjects();
     } catch (err) {
       toasts.error(errorMessage(err));
     } finally {
-      setUnwatching(false);
+      setPausing(false);
+    }
+  }
+
+  async function resumeWatching() {
+    setResuming(true);
+    try {
+      await daemon.api.resumePr({ pr_id: props.prId });
+      await daemon.refreshPrs();
+      void daemon.refreshProjects();
+    } catch (err) {
+      toasts.error(errorMessage(err));
+    } finally {
+      setResuming(false);
     }
   }
 
@@ -277,7 +345,7 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
             <DetailHeader onBack={props.onBack} eyebrow={repo().repo} title={props.prId} />
             <div class="p-4">
               <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading the pull request" rows={2} />}>
-                <EmptyState>This PR is not watched. It may have been unwatched or merged.</EmptyState>
+                <EmptyState>This PR is not watched. It may be paused or merged.</EmptyState>
               </Show>
             </div>
           </>
@@ -313,14 +381,36 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                       </>
                     )}
                   </UiButton>
-                  <UiButton size="sm" variant="destructive" disabled={unwatching()} onClick={unwatch}>
-                    Unwatch
-                  </UiButton>
+                  <Show when={prLifecycleOf(p()) === "open" && !isPrWatchPaused(p())}>
+                    <UiButton size="sm" variant="destructive" disabled={pausing()} onClick={pauseWatching}>
+                      Pause watching
+                    </UiButton>
+                  </Show>
+                  <Show when={prLifecycleOf(p()) === "open" && isPrWatchPaused(p())}>
+                    <UiButton size="sm" disabled={resuming()} onClick={resumeWatching}>
+                      {resuming() ? (
+                        <>
+                          <LeashLoader class="h-4 w-4" /> Resuming…
+                        </>
+                      ) : (
+                        "Resume"
+                      )}
+                    </UiButton>
+                  </Show>
                 </>
               }
             >
               <div class="flex flex-wrap items-center gap-1.5">
                 <Badge variant={sessionStatusVariant(p().last_status)}>{p().last_status}</Badge>
+                <Show when={prLifecycleOf(p()) === "merged"}>
+                  <Badge variant="success">Merged</Badge>
+                </Show>
+                <Show when={prLifecycleOf(p()) === "closed"}>
+                  <Badge variant="secondary">Closed</Badge>
+                </Show>
+                <Show when={isPrWatchPaused(p()) && prLifecycleOf(p()) === "open"}>
+                  <Badge variant="warning">Paused</Badge>
+                </Show>
                 <Show when={hasMergeConflict(p())}>
                   <Badge variant="destructive">merge conflict</Badge>
                 </Show>
@@ -342,6 +432,9 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                   eval: {formatUsd(p().eval_cost_usd)} ({p().eval_count} runs)
                 </span>
                 <span>checked {formatRelativeTime(p().last_checked_at)}</span>
+                <Show when={isPrWatchPaused(p())}>
+                  <span>Last known status</span>
+                </Show>
               </div>
               <Show when={p().last_reason}>{(r) => <div class="text-xs text-muted-foreground">{r()}</div>}</Show>
               <div class="flex flex-wrap items-center justify-between gap-2 pt-1">

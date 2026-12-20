@@ -6,6 +6,7 @@ import type {
   BotProfile,
   DaemonEvent,
   PendingElicitation,
+  ProjectSummary,
   RemoteHostStatus,
   RoomSummary,
 } from "./generated/protocol";
@@ -123,7 +124,9 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
           s.status = status;
         });
       }),
-    prs: () => guarded(conn.api.listPrs, (prs) => update((s) => void (s.prs = prs))),
+    prs: () => guarded(() => conn.api.listPrs("all"), (prs) => update((s) => void (s.prs = prs))),
+    projects: () =>
+      guarded(conn.api.listProjects, (projects) => update((s) => void (s.projects = projects))),
     routines: () => guarded(conn.api.listRoutines, (routines) => update((s) => void (s.routines = routines))),
     bots: () => guarded(conn.api.listBots, (bots) => update((s) => void (s.bots = bots))),
     repos: () => guarded(conn.api.listRepos, (repoView) => update((s) => void (s.repoView = repoView))),
@@ -144,14 +147,15 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
           api.listApprovals(),
           api.listElicitations().catch(() => [] as PendingElicitation[]),
           api.listTerminals(),
-          api.listPrs(),
+          api.listPrs("all"),
+          api.listProjects().catch(() => [] as ProjectSummary[]),
           api.listRoutines(),
           api.listRepos(),
           // Daemons without rooms/bots support still serve the rest.
           api.listRooms().catch(() => [] as RoomSummary[]),
           api.listBots().catch(() => [] as BotProfile[]),
         ]),
-      ([status, sessions, approvals, elicitations, terminals, prs, routines, repoView, rooms, bots]) => {
+      ([status, sessions, approvals, elicitations, terminals, prs, projects, routines, repoView, rooms, bots]) => {
         setAuthRequired(false);
         update((s) =>
           applySnapshot(s, {
@@ -161,6 +165,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
             elicitations,
             terminals,
             prs,
+            projects,
             routines,
             repoView,
             rooms,
@@ -313,6 +318,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     refreshStatus: refreshers.status,
     refreshSessions: refreshers.sessions,
     refreshPrs: refreshers.prs,
+    refreshProjects: refreshers.projects,
     refreshRoutines: refreshers.routines,
     refreshRepos: refreshers.repos,
     refreshBots: refreshers.bots,

@@ -221,6 +221,11 @@ export function usePrs() {
   return () => daemon.state.prs;
 }
 
+export function useProjects() {
+  const daemon = useDaemon();
+  return () => daemon.state.projects;
+}
+
 export function useRoutines() {
   const daemon = useDaemon();
   return () => daemon.state.routines;

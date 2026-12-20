@@ -5,6 +5,7 @@ import type {
   PendingApproval,
   PendingElicitation,
   PrListEntry,
+  ProjectSummary,
   QueuedPrompt,
   RepoView,
   RoomDetail,
@@ -48,6 +49,7 @@ export interface DaemonState {
   todos: Record<string, SessionTodos | null>;
   terminals: TerminalSummary[];
   prs: PrListEntry[];
+  projects: ProjectSummary[];
   routines: RoutineListEntry[];
   repoView: RepoView | null;
   rooms: RoomSummary[];
@@ -71,6 +73,7 @@ export function initialDaemonState(): DaemonState {
     todos: {},
     terminals: [],
     prs: [],
+    projects: [],
     routines: [],
     repoView: null,
     rooms: [],
@@ -93,6 +96,7 @@ export interface DaemonSnapshot {
   elicitations: PendingElicitation[];
   terminals: TerminalSummary[];
   prs: PrListEntry[];
+  projects?: ProjectSummary[];
   routines: RoutineListEntry[];
   repoView: RepoView;
   rooms: RoomSummary[];
@@ -131,6 +135,7 @@ export function applySnapshot(s: DaemonState, snap: DaemonSnapshot): void {
   s.elicitations = groupElicitations(snap.elicitations);
   s.terminals = snap.terminals;
   s.prs = snap.prs;
+  s.projects = snap.projects ?? [];
   s.routines = snap.routines;
   s.repoView = snap.repoView;
   s.bots = snap.bots;
