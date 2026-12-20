@@ -78,8 +78,15 @@ fn strip_markdown_code(text: &str) -> String {
     out
 }
 
+fn is_zero_width_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}'
+    )
+}
+
 /// Deterministically parses `@handles` from message text while ignoring code blocks,
-/// inline backticks, email addresses, and optional `self_handle`.
+/// inline backticks, email addresses, invisible zero-width characters, and optional `self_handle`.
 pub fn parse_mentions(
     text: &str,
     valid_handles: &HashSet<String>,
@@ -101,31 +108,39 @@ pub fn parse_mentions(
                 && (chars[i - 1].is_ascii_alphanumeric()
                     || chars[i - 1] == '_'
                     || chars[i - 1] == '.');
-            if !prev_is_word && i + 1 < chars.len() && chars[i + 1].is_ascii_alphabetic() {
-                let start = i + 1;
-                let mut end = start;
-                while end < chars.len()
-                    && end - start < 24
-                    && (chars[end].is_ascii_alphanumeric()
-                        || chars[end] == '-'
-                        || chars[end] == '_')
-                {
-                    end += 1;
+            if !prev_is_word {
+                let mut start = i + 1;
+                while start < chars.len() && is_zero_width_char(chars[start]) {
+                    start += 1;
                 }
-                let raw: String = chars[start..end].iter().collect();
-                let handle = raw.trim_end_matches(['-', '_']).to_ascii_lowercase();
-                if handle == "all" || handle == "everyone" {
-                    has_all = true;
-                } else if handle == "human" || handle == "user" {
-                    has_human = true;
-                } else if valid_handles.contains(&handle)
-                    && self_lower.as_deref() != Some(handle.as_str())
-                    && seen.insert(handle.clone())
-                {
-                    handles.push(handle);
+                if start < chars.len() && chars[start].is_ascii_alphabetic() {
+                    let mut end = start;
+                    let mut raw = String::new();
+                    while end < chars.len() && raw.len() < 24 {
+                        let ch = chars[end];
+                        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                            raw.push(ch);
+                            end += 1;
+                        } else if is_zero_width_char(ch) {
+                            end += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    let handle = raw.trim_end_matches(['-', '_']).to_ascii_lowercase();
+                    if handle == "all" || handle == "everyone" {
+                        has_all = true;
+                    } else if handle == "human" || handle == "user" {
+                        has_human = true;
+                    } else if valid_handles.contains(&handle)
+                        && self_lower.as_deref() != Some(handle.as_str())
+                        && seen.insert(handle.clone())
+                    {
+                        handles.push(handle);
+                    }
+                    i = end;
+                    continue;
                 }
-                i = end;
-                continue;
             }
         }
         i += 1;
@@ -1920,6 +1935,22 @@ mod tests {
     }
 
     #[test]
+    fn parses_mentions_ignoring_zero_width_characters() {
+        let valid: HashSet<String> = ["g-brainstormer", "c-brainstormer", "qa"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+
+        let text = "Ignore `@\u{200B}qa` and email a@g-brainstormer.dev.\n\n\
+                    @\u{200B}g-brainstormer pode aplicar esses ajustes.\n\
+                    Ping @\u{2060}human and @\u{FEFF}all and @c-\u{200C}brainstormer.";
+        let parsed = parse_mentions(text, &valid, Some("c-brainstormer"));
+        assert_eq!(parsed.handles, vec!["g-brainstormer"]);
+        assert!(parsed.has_human);
+        assert!(parsed.has_all);
+    }
+
+    #[test]
     fn builds_bootstrap_and_delta_catchup_envelopes() {
         let bot = BotProfile {
             id: "b2".into(),
@@ -2188,6 +2219,107 @@ mod tests {
         let stopped = mgr.stop_room(&room.id).await.unwrap();
         assert!(stopped.active_handle.is_none());
         assert!(mock.cancelled.lock().await.contains(&s1));
+    }
+
+    #[tokio::test]
+    async fn bot_handoff_triggers_when_mention_contains_zero_width_space() {
+        let store = Store::open_in_memory().unwrap();
+        let mock = Arc::new(MockAgentRuntime::new(store.clone()));
+        let (events_tx, _) = broadcast::channel::<DaemonEvent>(64);
+        let mgr = RoomManager::new(
+            std::env::temp_dir(),
+            store.clone(),
+            mock.clone(),
+            events_tx,
+        );
+
+        let b1 = mgr
+            .create_bot(CreateBotRequest {
+                slug: "c-brainstormer".into(),
+                name: "C Brainstormer".into(),
+                avatar: "🤖".into(),
+                color: "emerald".into(),
+                agent: AgentKind::Opencode,
+                model: None,
+                effort: None,
+                mode: None,
+                role: "Reviewer".into(),
+                can_edit: false,
+                instructions_md: String::new(),
+                instructions_path: None,
+            })
+            .unwrap();
+        let b2 = mgr
+            .create_bot(CreateBotRequest {
+                slug: "g-brainstormer".into(),
+                name: "G Brainstormer".into(),
+                avatar: "🌌".into(),
+                color: "sky".into(),
+                agent: AgentKind::Agy,
+                model: None,
+                effort: None,
+                mode: None,
+                role: "Lead".into(),
+                can_edit: true,
+                instructions_md: String::new(),
+                instructions_path: None,
+            })
+            .unwrap();
+
+        let room = mgr
+            .create_room(CreateRoomRequest {
+                title: Some("Artifacts brainstorm".into()),
+                cwd: "/tmp/non-git-dir".into(),
+                bot_ids: vec![b1.id.clone(), b2.id.clone()],
+                concurrency_mode: RoomConcurrencyMode::Serial,
+                max_bot_hops: 6,
+                isolate_worktree: false,
+                worktree_branch: None,
+                project_id: None,
+                reopen_project: None,
+            })
+            .await
+            .unwrap();
+        let s1 = room.members[0].session_id.clone();
+        let s2 = room.members[1].session_id.clone();
+
+        mgr.send_human_message(
+            &room.id,
+            SendRoomMessageRequest {
+                text: "@c-brainstormer review the plan".into(),
+                images: vec![],
+                files: vec![],
+                reply_to_msg_id: None,
+                target_handles: vec![],
+            },
+        )
+        .await
+        .unwrap();
+
+        mgr.handle_daemon_event(DaemonEvent::MessageDelta {
+            session_id: s1.clone(),
+            message_id: "m-zwsp-1".into(),
+            kind: DeltaKind::AgentMessage,
+            delta: "Approved.\n\n@\u{200B}g-brainstormer pode aplicar esses ajustes.".into(),
+            ts_ms: 500,
+        })
+        .await;
+        mgr.handle_daemon_event(DaemonEvent::TimelineItem {
+            session_id: s1,
+            item: TimelineItem::TurnFinished {
+                stop_reason: "EndTurn".into(),
+                ts_ms: 510,
+            },
+        })
+        .await;
+
+        let detail = mgr.get_room_detail(&room.id).await.unwrap().unwrap();
+        assert_eq!(detail.messages.len(), 2);
+        assert_eq!(detail.messages[1].mentions, vec!["g-brainstormer"]);
+        assert_eq!(detail.room.active_handle.as_deref(), Some("g-brainstormer"));
+        let sent = mock.sent.lock().await;
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].0, s2);
     }
 
     #[tokio::test]

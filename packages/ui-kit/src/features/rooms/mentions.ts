@@ -30,9 +30,11 @@ export function mentionSuggestions(members: RoomMemberSummary[], query: string |
 }
 
 // Mirrors `parse_mentions` in crates/daemon/src/rooms.rs: code spans don't count, an `@` after a
-// word character is an email, and a handle is at most 24 characters.
+// word character is an email, invisible zero-width chars are ignored, and a handle is at most 24 chars.
 const CODE = /```[\s\S]*?```|`[^`\n]*`/g;
-const MENTION = /(^|[^a-zA-Z0-9_.])@([a-zA-Z][a-zA-Z0-9_-]{0,23})/g;
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+const MENTION =
+  /(^|[^a-zA-Z0-9_.])@[\u200B-\u200D\u2060\uFEFF]*([a-zA-Z](?:[\u200B-\u200D\u2060\uFEFF]*[a-zA-Z0-9_-]){0,23})/g;
 
 /**
  * The handles a message addresses: its @mentions of room members (`@all` for every member),
@@ -48,8 +50,8 @@ export function roomTargetHandles(text: string, members: Pick<RoomMemberSummary,
   const cleaned = text.replace(CODE, " ");
   let all = false;
   for (const match of cleaned.matchAll(MENTION)) {
-    const handle = match[2]!.toLowerCase();
-    if (handle === "all") all = true;
+    const handle = match[2]!.replace(ZERO_WIDTH, "").replace(/[-_]+$/, "").toLowerCase();
+    if (handle === "all" || handle === "everyone") all = true;
     else add(handle);
   }
   if (all) for (const m of members) add(m.handle);

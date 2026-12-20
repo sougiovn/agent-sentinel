@@ -392,7 +392,7 @@ A bot is a reusable persona: handle (slug), display name, avatar, colour, agent,
 
 ### Mentions and routing
 
-- `@handle` in a message wakes that member. Mentions inside code blocks or backticks, in email addresses, and of unknown handles are ignored. `@all` or `@everyone` from you wakes every member.
+- `@handle` in a message wakes that member (invisible zero-width characters such as `U+200B` after `@` or inside a handle are ignored so models that emit them still trigger handoffs). Mentions inside code blocks or backticks, in email addresses, and of unknown handles are ignored. `@all` or `@everyone` from you wakes every member.
 - **Untagged messages:** in a room with one bot, they go to that bot. With two or more bots, they are posted as a passive note and wake nobody; the bots see them in their catch-up later.
 - The apps can also target members directly (reply to a bot's message).
 - **One bot at a time.** Woken bots queue and take their turns in order; a bot's turn starts when the previous one finishes.

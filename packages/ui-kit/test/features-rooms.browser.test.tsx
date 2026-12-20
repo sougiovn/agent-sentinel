@@ -148,6 +148,24 @@ describe("room chat", () => {
     expect(bubble.textContent).not.toContain("→ @");
   });
 
+  test("inline mention styling tolerates invisible zero-width characters after @", async () => {
+    const message: RoomMessage = {
+      ...botMessage("m1", "rust", "Approved.\n\n@\u200Barchitect please publish, and ignore `@\u200Brust`."),
+      mentions: ["architect"],
+    };
+    mountRoom(roomWith(), [message]);
+    const bubble = await waitFor(() => {
+      const el = $('[data-room-message="m1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const architect = $('[data-room-mention="architect"]', bubble)!;
+    expect(architect).not.toBeNull();
+    expect(architect.className).toContain("bg-sky-500/15");
+    expect($$("[data-room-mention]", bubble)).toHaveLength(1);
+    expect(bubble.querySelector("code")?.textContent).toBe("@\u200Brust");
+  });
+
   test("wide room topbar aggregates bot usage in the context ring and opens token stats", async () => {
     if (!wide()) return;
     const members = [
@@ -531,6 +549,7 @@ describe("room mentions", () => {
   test("target handles skip code spans, emails and strangers, and @all expands", () => {
     expect(roomTargetHandles("`@rust` and ```\n@architect\n``` only", MEMBERS)).toEqual([]);
     expect(roomTargetHandles("ask @RUST, not a@architect.dev", MEMBERS)).toEqual(["rust"]);
+    expect(roomTargetHandles("ask @\u200Barchitect and `@\u200Brust`", MEMBERS)).toEqual(["architect"]);
     expect(roomTargetHandles("@all go", MEMBERS)).toEqual(["architect", "rust"]);
     expect(roomTargetHandles("hi", MEMBERS, ["@architect", "ghost"])).toEqual(["architect"]);
   });

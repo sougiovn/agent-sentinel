@@ -37,4 +37,15 @@ describe("room mention autocomplete and swipe-to-reply helpers", () => {
       { text: "!" },
     ]);
   });
+
+  test("recognizes mentions containing zero-width characters after @ or inside handles", () => {
+    expect(splitMentionText("hi @\u200Bg-brainstormer and @rust\u200C-bot!", ["g-brainstormer", "rust-bot"])).toEqual([
+      { text: "hi " },
+      { text: "@\u200Bg-brainstormer", handle: "g-brainstormer" },
+      { text: " and " },
+      { text: "@rust\u200C-bot", handle: "rust-bot" },
+      { text: "!" },
+    ]);
+    expect(ensureMentionPrefix("@\u200Brust check", "rust")).toBe("@\u200Brust check");
+  });
 });

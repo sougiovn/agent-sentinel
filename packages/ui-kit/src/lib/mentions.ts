@@ -52,6 +52,8 @@ export function applyMentionAutocomplete(
   };
 }
 
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+
 /**
  * Prepends `@handle ` to a draft if that handle is not already mentioned in the text
  * (used by swipe-to-reply auto-tagging).
@@ -60,9 +62,10 @@ export function ensureMentionPrefix(text: string, handle: string): string {
   const clean = handle.trim().replace(/^@+/, "").toLowerCase();
   if (!clean) return text;
   const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const alreadyPresent = new RegExp(`(^|[^a-zA-Z0-9_.])@${escaped}(?![a-zA-Z0-9_-])`, "i").test(
-    text,
-  );
+  const alreadyPresent = new RegExp(
+    `(^|[^a-zA-Z0-9_.])@[\\u200B-\\u200D\\u2060\\uFEFF]*${escaped}(?![a-zA-Z0-9_-])`,
+    "i",
+  ).test(text);
   if (alreadyPresent) return text;
   const trimmedStart = text.replace(/^\s+/, "");
   return trimmedStart.length > 0 ? `@${clean} ${trimmedStart}` : `@${clean} `;
@@ -75,8 +78,9 @@ export interface MentionTextPart {
 }
 
 // Mirrors `parse_mentions` in crates/daemon/src/rooms.rs: code spans don't count, an `@` after a
-// word character is an email, and a handle is at most 24 characters.
-const MENTION_TEXT = /(^|[^a-zA-Z0-9_.])@([a-zA-Z][a-zA-Z0-9_-]{0,23})/g;
+// word character is an email, invisible zero-width chars are ignored, and a handle is at most 24 chars.
+const MENTION_TEXT =
+  /(^|[^a-zA-Z0-9_.])@([\u200B-\u200D\u2060\uFEFF]*[a-zA-Z](?:[\u200B-\u200D\u2060\uFEFF]*[a-zA-Z0-9_-]){0,23})/g;
 
 /**
  * Splits plain text into plain runs and known `@handle` mentions (case-insensitive).
@@ -93,11 +97,12 @@ export function splitMentionText(text: string, handles: Iterable<string>): Menti
   let last = 0;
   for (const match of text.matchAll(MENTION_TEXT)) {
     const prefix = match[1] ?? "";
-    const handle = match[2]!;
-    const lower = handle.toLowerCase();
+    const raw = match[2]!;
+    const trimmed = raw.replace(/(?:[\u200B-\u200D\u2060\uFEFF]*[-_])+$/, "");
+    const lower = trimmed.replace(ZERO_WIDTH, "").toLowerCase();
     if (!valid.has(lower)) continue;
     const start = match.index! + prefix.length;
-    const end = start + 1 + handle.length;
+    const end = start + 1 + trimmed.length;
     if (start > last) parts.push({ text: text.slice(last, start) });
     parts.push({ text: text.slice(start, end), handle: lower });
     last = end;
