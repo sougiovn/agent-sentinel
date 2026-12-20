@@ -155,12 +155,18 @@ function edgePath(edge: GraphEdge, nodes: Map<string, GraphNode>): string | null
   const from = nodes.get(edge.from);
   const to = nodes.get(edge.to);
   if (!from || !to) return null;
-  const fx = from.x + from.width;
   const fy = from.y + from.height / 2;
-  const tx = to.x;
   const ty = to.y + to.height / 2;
-  const dx = Math.max(36, Math.abs(tx - fx) * 0.5);
-  return `M ${fx} ${fy} C ${fx + dx} ${fy}, ${tx - dx} ${ty}, ${tx} ${ty}`;
+  if (from.x <= to.x) {
+    const fx = from.x + from.width;
+    const tx = to.x;
+    const dx = Math.max(36, Math.abs(tx - fx) * 0.5);
+    return `M ${fx} ${fy} C ${fx + dx} ${fy}, ${tx - dx} ${ty}, ${tx} ${ty}`;
+  }
+  const fx = from.x;
+  const tx = to.x + to.width;
+  const dx = Math.max(36, Math.abs(fx - tx) * 0.5);
+  return `M ${fx} ${fy} C ${fx - dx} ${fy}, ${tx + dx} ${ty}, ${tx} ${ty}`;
 }
 
 export function ProjectGraph(props: {

@@ -196,7 +196,7 @@ describe("projects", () => {
     tap($('[data-project-filter="open"]')!);
     await vi.waitFor(() => expect($$("[data-project-list] [data-project-id]")).toHaveLength(1));
 
-    tap(button("+ New Project"));
+    tap(button("New Project"));
     const form = await find("[data-create-project]");
     typeInto($('input[aria-label="Project title"]', form) as HTMLInputElement, "Fresh project");
     typeInto($('textarea[aria-label="Project description"]', form) as HTMLTextAreaElement, "A fresh description");
@@ -233,6 +233,16 @@ describe("projects", () => {
     expect($(`[data-project-node="repo:${CSS.escape(REPO)}"]`, pane)).not.toBeNull();
     expect($('[data-project-node="session:s2"]', pane)!.dataset.archived).toBe("true");
     expect($(`[data-project-edge="project:p1->session:s1"]`, pane)).not.toBeNull();
+    expect($$("[data-project-graph] svg text", pane).map((el) => el.textContent?.trim())).toEqual([
+      "Project",
+      "Sessions & Rooms",
+      "Repos",
+      "PRs",
+    ]);
+    const repoLeft = parseFloat($(`[data-project-node="repo:${CSS.escape(REPO)}"]`, pane)!.style.left);
+    const prLeft = parseFloat($(`[data-project-node="pr:${CSS.escape(PR_OPEN)}"]`, pane)!.style.left);
+    expect(repoLeft).toBeLessThan(prLeft);
+    expect($(`[data-project-edge="pr:${CSS.escape(PR_OPEN)}->repo:${CSS.escape(REPO)}"]`, pane)).not.toBeNull();
 
     // Clicking a session node opens the contextual details panel with worktree info.
     tap($('[data-project-node="session:s1"]', pane)!);
@@ -398,7 +408,7 @@ describe("projects", () => {
     const pane = await find('[data-project-detail="p1"]');
     await find('[data-project-graph]', pane);
 
-    tap(button("+ New Session", pane));
+    tap(button("New Session", pane));
     const reopen = await find("[data-reopen-confirm]");
     expect(reopen.textContent).toContain("Atlas");
     expect(reopen.textContent).toContain("completed");
@@ -644,7 +654,7 @@ describe("projects", () => {
     h.mount(data, { hash: "#/projects/p1" });
     const pane = await find('[data-project-detail="p1"]');
     await find('[data-project-graph]', pane);
-    tap(button("+ New Room", pane));
+    tap(button("New Room", pane));
     const reopen = await find("[data-reopen-confirm]");
     expect(reopen.textContent).toContain("create a new room");
     tap(button("Reopen project"));

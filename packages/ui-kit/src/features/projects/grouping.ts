@@ -163,8 +163,8 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
   const columns: GraphColumn[] = [
     { key: "project", label: "Project", x: colX[0]! },
     { key: "work", label: "Sessions & Rooms", x: colX[1]! },
-    { key: "pr", label: "PRs", x: colX[2]! },
-    { key: "repo", label: "Repos", x: colX[3]! },
+    { key: "repo", label: "Repos", x: colX[2]! },
+    { key: "pr", label: "PRs", x: colX[3]! },
   ];
 
   const workNodes: GraphNode[] = [
@@ -191,7 +191,7 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
     key: projectNodeKey("pr", node.pr.id),
     kind: "pr",
     id: node.pr.id,
-    x: colX[2]!,
+    x: colX[3]!,
     y: 0,
     width: GRAPH_NODE_WIDTH,
     height: GRAPH_NODE_HEIGHT,
@@ -200,13 +200,13 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
     key: projectNodeKey("repo", repo.repo_key),
     kind: "repo",
     id: repo.repo_key,
-    x: colX[3]!,
+    x: colX[2]!,
     y: 0,
     width: GRAPH_NODE_WIDTH,
     height: GRAPH_NODE_HEIGHT,
   }));
 
-  const counts = [1, workNodes.length, prNodes.length, repoNodes.length];
+  const counts = [1, workNodes.length, repoNodes.length, prNodes.length];
   const maxCount = Math.max(1, ...counts);
   const contentHeight = maxCount * GRAPH_NODE_HEIGHT + (maxCount - 1) * ROW_GAP;
   const height = Math.max(220, TOP + contentHeight + BOTTOM);
@@ -230,10 +230,10 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
   };
   position([projectNode]);
   position(workNodes);
-  position(prNodes);
   position(repoNodes);
+  position(prNodes);
 
-  const nodes = [projectNode, ...workNodes, ...prNodes, ...repoNodes];
+  const nodes = [projectNode, ...workNodes, ...repoNodes, ...prNodes];
   const edges: GraphEdge[] = [];
   const seen = new Set<string>();
   const addEdge = (from: string, to: string) => {

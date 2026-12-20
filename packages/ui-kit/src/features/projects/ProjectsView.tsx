@@ -110,7 +110,7 @@ function ProjectsList(props: { selection: RouteSelection; onNew: () => void }) {
               <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
             </UiButton>
             <UiButton size="sm" onClick={() => props.onNew()}>
-              <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> + New Project
+              <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> New Project
             </UiButton>
           </>
         }
@@ -606,10 +606,10 @@ export function ProjectsView(props: { selection: RouteSelection }) {
 
                     <div class="flex flex-wrap gap-2">
                       <UiButton size="md" onClick={() => requestNew("acp")}>
-                        <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> + New Session
+                        <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> New Session
                       </UiButton>
                       <UiButton size="md" variant="secondary" onClick={() => requestNew("room")}>
-                        <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> + New Room
+                        <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> New Room
                       </UiButton>
                       <UiButton size="md" variant="outline" onClick={() => setAttachExistingOpen(true)}>
                         Attach existing
