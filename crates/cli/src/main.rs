@@ -8,9 +8,12 @@ use leash_core::bun_runtime::validate_routine_scans_with_bun;
 use leash_core::config::parse_config;
 use leash_core::routines::{RoutineScan, install_routine_dependencies, scan_routines};
 use leash_protocol::{
-    AgentDiagnostic, AgentKind, DaemonStatus, DraftRequest, HumanCommentRow, MultiplexerInfo,
-    PrListEntry, RemoteHostStatus, RepoView, RoutineListEntry, RunRoutineResult,
-    SessionDiffSummary, WatchPrRequest, WatchPrResult,
+    AgentDiagnostic, AgentKind, CreateProjectRequest, DaemonStatus, DraftRequest, HumanCommentRow,
+    MultiplexerInfo, PrLifecycle, PrListEntry, PrScope, ProjectAttentionKind, ProjectAttachRequest,
+    ProjectDetail, ProjectDetachPreview, ProjectDetachRequest, ProjectStatus, ProjectSummary,
+    RemoteHostStatus, RepoView, ResumePrRequest, RoomSummary, RoutineListEntry, RunRoutineResult,
+    SessionDiffSummary, SessionStatus, SessionSummary, UpdateProjectRequest, WatchPrRequest,
+    WatchPrResult,
 };
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -63,12 +66,31 @@ enum Commands {
         #[arg(long)]
         include_existing: bool,
     },
-    /// Stop watching a PR
+    /// Pause watching a PR while keeping its history and last known status
     Unwatch { pr: String },
-    /// List watched PRs
+    /// Resume a paused PR watcher after checking the PR's live GitHub state
+    Resume {
+        pr: String,
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        include_existing: bool,
+    },
+    /// List PRs (active watchers by default)
     List {
         #[arg(long)]
         json: bool,
+        /// Include active, paused and closed/merged PRs
+        #[arg(long, conflicts_with = "scope")]
+        all: bool,
+        /// Filter by lifecycle/watcher state (active, paused, closed or all)
+        #[arg(long)]
+        scope: Option<String>,
+    },
+    /// Manage local projects
+    Project {
+        #[command(subcommand)]
+        action: ProjectAction,
     },
     /// Poll one PR or all PRs immediately
     Check { pr: Option<String> },
@@ -143,6 +165,65 @@ enum Commands {
 }
 
 #[derive(Debug, Subcommand)]
+enum ProjectAction {
+    /// List projects
+    List {
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a project (optionally from an existing session or room)
+    Create {
+        title: String,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long, conflicts_with = "from_room")]
+        from_session: Option<String>,
+        #[arg(long, conflicts_with = "from_session")]
+        from_room: Option<String>,
+    },
+    /// Show a project; without an id, uses the current session's project
+    Show {
+        id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update a project's title, description or status
+    Update {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+    },
+    /// Attach an existing session or room to a project
+    Attach {
+        id: String,
+        #[arg(long, conflicts_with = "room")]
+        session: Option<String>,
+        #[arg(long, conflicts_with = "session")]
+        room: Option<String>,
+        /// Reopen a completed/canceled project before attaching
+        #[arg(long)]
+        reopen: bool,
+    },
+    /// Detach an attached session or room from a project (shows a preview first)
+    Detach {
+        id: String,
+        #[arg(long, conflicts_with = "room")]
+        session: Option<String>,
+        #[arg(long, conflicts_with = "session")]
+        room: Option<String>,
+        /// Proceed even when PRs will be disassociated from the project
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum RoutineAction {
     /// Validate all routines (Markdown and Script) using Bun and exit 1 if any are invalid
     Check,
@@ -172,6 +253,41 @@ fn resolve_home(override_home: Option<PathBuf>) -> PathBuf {
 
 fn socket_path(home: &Path) -> PathBuf {
     home.join("leash.sock")
+}
+
+#[derive(Debug)]
+struct DaemonHttpError {
+    status: u16,
+    body: String,
+    remote: bool,
+}
+
+impl std::fmt::Display for DaemonHttpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let prefix = if self.remote {
+            "remote daemon error"
+        } else {
+            "daemon error"
+        };
+        write!(f, "{prefix} (HTTP {}): {}", self.status, self.body.trim())
+    }
+}
+
+impl std::error::Error for DaemonHttpError {}
+
+fn http_error_json(err: &anyhow::Error) -> Option<(u16, serde_json::Value)> {
+    let http = err.downcast_ref::<DaemonHttpError>()?;
+    let value = serde_json::from_str(http.body.trim()).ok()?;
+    Some((http.status, value))
+}
+
+fn clean_daemon_error(err: anyhow::Error) -> anyhow::Error {
+    if let Some((_, value)) = http_error_json(&err)
+        && let Some(message) = value.get("error").and_then(|v| v.as_str())
+    {
+        return anyhow::anyhow!("{message}");
+    }
+    err
 }
 
 /// Minimal HTTP/1.1 client over Unix Domain Socket (avoids extra HTTP client crates).
@@ -214,7 +330,11 @@ async fn uds_request<T: DeserializeOwned>(
     };
 
     if status_code >= 400 {
-        bail!("daemon error (HTTP {status_code}): {}", decoded_body.trim());
+        return Err(anyhow::Error::new(DaemonHttpError {
+            status: status_code,
+            body: decoded_body,
+            remote: false,
+        }));
     }
     serde_json::from_str(&decoded_body)
         .with_context(|| format!("failed parsing daemon response: {}", decoded_body.trim()))
@@ -292,7 +412,11 @@ async fn http_request<T: DeserializeOwned>(
         .unwrap_or(("", text.trim()));
     let status_code: u16 = status_str.trim().parse().unwrap_or(500);
     if status_code >= 400 {
-        bail!("remote daemon error (HTTP {status_code}): {}", resp_body.trim());
+        return Err(anyhow::Error::new(DaemonHttpError {
+            status: status_code,
+            body: resp_body.to_string(),
+            remote: true,
+        }));
     }
     serde_json::from_str(resp_body)
         .with_context(|| format!("failed parsing remote daemon response: {}", resp_body.trim()))
@@ -460,6 +584,327 @@ fn url_encode_query(s: &str) -> String {
     out
 }
 
+fn session_env_hint() -> Option<String> {
+    ["LEASH_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"]
+        .into_iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+}
+
+fn match_session<'a>(sessions: &'a [SessionSummary], hint: &str) -> Option<&'a SessionSummary> {
+    sessions
+        .iter()
+        .find(|s| s.id == hint)
+        .or_else(|| sessions.iter().find(|s| s.native_session_id.as_deref() == Some(hint)))
+}
+
+async fn list_all_sessions(client: &DaemonClient) -> Result<Vec<SessionSummary>> {
+    client
+        .request("GET", "/api/sessions?include_room_members=true", None)
+        .await
+}
+
+async fn resolve_session_id(client: &DaemonClient, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("session id cannot be empty");
+    }
+    let sessions = list_all_sessions(client).await?;
+    if let Some(session) = match_session(&sessions, trimmed) {
+        return Ok(session.id.clone());
+    }
+    Ok(trimmed.to_string())
+}
+
+async fn current_session_project_id(client: &DaemonClient) -> Result<String> {
+    let hint = session_env_hint().ok_or_else(|| {
+        anyhow::anyhow!("could not detect a session in the environment; pass a project id explicitly")
+    })?;
+    let sessions = list_all_sessions(client).await?;
+    let session = match_session(&sessions, &hint).ok_or_else(|| {
+        anyhow::anyhow!("current session '{hint}' is not known to Leash; pass a project id explicitly")
+    })?;
+    if let Some(project_id) = &session.project_id {
+        return Ok(project_id.clone());
+    }
+    let rooms: Vec<RoomSummary> = client.request("GET", "/api/rooms", None).await?;
+    if let Some(project_id) = rooms
+        .iter()
+        .filter(|room| room.project_id.is_some())
+        .find(|room| room.members.iter().any(|member| member.session_id == session.id))
+        .and_then(|room| room.project_id.clone())
+    {
+        return Ok(project_id);
+    }
+    bail!(
+        "current session '{}' is not part of a project",
+        session.id
+    )
+}
+
+async fn resolve_project_target(
+    client: &DaemonClient,
+    session: Option<String>,
+    room: Option<String>,
+) -> Result<(Option<String>, Option<String>)> {
+    if let Some(raw) = session {
+        let resolved = resolve_session_id(client, &raw).await?;
+        return Ok((Some(resolved), None));
+    }
+    if let Some(raw) = room {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            bail!("room id cannot be empty");
+        }
+        return Ok((None, Some(trimmed.to_string())));
+    }
+    let hint = session_env_hint().ok_or_else(|| {
+        anyhow::anyhow!("provide --session <id> or --room <id>, or run inside a Leash session")
+    })?;
+    let sessions = list_all_sessions(client).await?;
+    let session = match_session(&sessions, &hint).ok_or_else(|| {
+        anyhow::anyhow!(
+            "current session '{hint}' is not known to Leash; pass --session <id> or --room <id>"
+        )
+    })?;
+    Ok((Some(session.id.clone()), None))
+}
+
+fn session_status_str(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::Starting => "starting",
+        SessionStatus::Idle => "idle",
+        SessionStatus::Running => "running",
+        SessionStatus::WaitingApproval => "waiting_approval",
+        SessionStatus::Error => "error",
+        SessionStatus::Exited => "exited",
+    }
+}
+
+fn attention_kind_str(kind: ProjectAttentionKind) -> &'static str {
+    match kind {
+        ProjectAttentionKind::Approval => "approval",
+        ProjectAttentionKind::Elicitation => "elicitation",
+        ProjectAttentionKind::HumanComment => "human_comment",
+    }
+}
+
+fn print_project_summary(project: &ProjectSummary) {
+    println!(
+        "{}  {:<9}  {}  sessions={} ({} active)  prs={} open/{} merged/{} closed  repos={}  attention={}",
+        project.id,
+        project.status.as_str(),
+        project.title,
+        project.session_count,
+        project.active_session_count,
+        project.pr_open_count,
+        project.pr_merged_count,
+        project.pr_closed_count,
+        project.repo_count,
+        project.attention_count
+    );
+}
+
+fn print_project_detail(detail: &ProjectDetail) {
+    let project = &detail.project;
+    println!("{} ({})", project.title, project.id);
+    println!("  status: {}", project.status.as_str());
+    if !project.description.trim().is_empty() {
+        println!("  description: {}", project.description.trim());
+    }
+    println!(
+        "  sessions: {} ({} active)  prs: {} open, {} merged, {} closed  repos: {}  attention: {}",
+        project.session_count,
+        project.active_session_count,
+        project.pr_open_count,
+        project.pr_merged_count,
+        project.pr_closed_count,
+        project.repo_count,
+        project.attention_count
+    );
+
+    if !detail.sessions.is_empty() {
+        println!("  sessions:");
+        for session in &detail.sessions {
+            let archived = if session.archived_at.is_some() {
+                " archived"
+            } else {
+                ""
+            };
+            let title = session
+                .title
+                .as_deref()
+                .filter(|title| !title.trim().is_empty())
+                .unwrap_or("(untitled)");
+            let worktree = match (&session.worktree_path, &session.worktree_branch) {
+                (Some(path), Some(branch)) => format!("  worktree={path} ({branch})"),
+                (Some(path), None) => format!("  worktree={path}"),
+                (None, Some(branch)) => format!("  branch={branch}"),
+                (None, None) => String::new(),
+            };
+            println!(
+                "    - {}  [{}]{}  {}  {}  origin={}  cwd={}{}",
+                session.session_id,
+                session_status_str(session.status),
+                archived,
+                session.agent.as_str(),
+                title,
+                session.project_origin.as_str(),
+                session.cwd,
+                worktree
+            );
+        }
+    }
+
+    if !detail.rooms.is_empty() {
+        println!("  rooms:");
+        for room in &detail.rooms {
+            let archived = if room.archived_at.is_some() {
+                "  archived"
+            } else {
+                ""
+            };
+            println!(
+                "    - {}  {}  members={}  origin={}{}  cwd={}  repos={}",
+                room.room_id,
+                room.name,
+                room.member_count,
+                room.project_origin.as_str(),
+                archived,
+                room.cwd,
+                room.repo_keys.join(",")
+            );
+        }
+    }
+
+    if !detail.prs.is_empty() {
+        println!("  prs:");
+        for node in &detail.prs {
+            let entry = &node.pr;
+            let pr = &entry.pr;
+            let watcher = if pr.watch_paused {
+                "paused"
+            } else {
+                "watching"
+            };
+            let title = pr.title.as_deref().unwrap_or("");
+            println!(
+                "    - {}  lifecycle={}  watcher={}  status={}  human_open={}  title={}",
+                pr.id,
+                pr.pr_lifecycle.as_str(),
+                watcher,
+                pr.last_status,
+                entry.human_open,
+                title
+            );
+        }
+    }
+
+    if !detail.repos.is_empty() {
+        println!("  repos:");
+        for repo in &detail.repos {
+            println!(
+                "    - {}  key={}  sessions={}  rooms={}  prs={}  paths={}",
+                repo.label,
+                repo.repo_key,
+                repo.session_ids.len(),
+                repo.room_ids.len(),
+                repo.pr_ids.len(),
+                repo.local_paths.join(", ")
+            );
+        }
+    }
+
+    if !detail.attention.is_empty() {
+        println!("  attention:");
+        for item in &detail.attention {
+            let mut refs = Vec::new();
+            if let Some(session_id) = &item.session_id {
+                refs.push(format!("session={session_id}"));
+            }
+            if let Some(room_id) = &item.room_id {
+                refs.push(format!("room={room_id}"));
+            }
+            if let Some(pr_id) = &item.pr_id {
+                refs.push(format!("pr={pr_id}"));
+            }
+            let detail_text = item
+                .detail
+                .as_deref()
+                .filter(|text| !text.trim().is_empty())
+                .map(|text| format!("  ({text})"))
+                .unwrap_or_default();
+            let refs_text = if refs.is_empty() {
+                String::new()
+            } else {
+                format!("  [{}]", refs.join(" "))
+            };
+            println!(
+                "    - [{}] {}  id={}{}{}",
+                attention_kind_str(item.kind),
+                item.title,
+                item.id,
+                detail_text,
+                refs_text
+            );
+        }
+    }
+}
+
+async fn fetch_detach_preview(
+    client: &DaemonClient,
+    project_id: &str,
+    session_id: Option<&str>,
+    room_id: Option<&str>,
+) -> Result<ProjectDetachPreview> {
+    let mut query = Vec::new();
+    if let Some(session_id) = session_id {
+        query.push(format!("session_id={}", url_encode_query(session_id)));
+    }
+    if let Some(room_id) = room_id {
+        query.push(format!("room_id={}", url_encode_query(room_id)));
+    }
+    let path = format!(
+        "/api/projects/{}/detach-preview?{}",
+        url_encode_query(project_id),
+        query.join("&")
+    );
+    match client.request::<ProjectDetachPreview>("GET", &path, None).await {
+        Ok(preview) => Ok(preview),
+        Err(err) => {
+            // The daemon returns HTTP 400/404 with the same preview shape when `can_detach` is
+            // false; surface its reason instead of the raw HTTP wrapper.
+            if let Some(http) = err.downcast_ref::<DaemonHttpError>()
+                && let Ok(preview) =
+                    serde_json::from_str::<ProjectDetachPreview>(http.body.trim())
+            {
+                return Ok(preview);
+            }
+            Err(clean_daemon_error(err))
+        }
+    }
+}
+
+fn map_project_not_open(err: anyhow::Error, project_id: &str) -> anyhow::Error {
+    if let Some((status, value)) = http_error_json(&err)
+        && status == 409
+        && value.get("error").and_then(|v| v.as_str()) == Some("project_not_open")
+    {
+        let project_status = value
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("not open");
+        return anyhow::anyhow!(
+            "project '{project_id}' is {project_status}; pass --reopen to reopen it and retry"
+        );
+    }
+    clean_daemon_error(err)
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
@@ -568,20 +1013,82 @@ async fn main() -> Result<()> {
         Commands::Unwatch { pr } => {
             let q = format!("/api/prs?pr={}", url_encode_query(&pr));
             let res: serde_json::Value = client.request("DELETE", &q, None).await?;
-            println!("{}", serde_json::to_string(&res)?);
+            let pr_id = res
+                .get("pr_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or(pr);
+            let paused = res
+                .get("paused")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if paused {
+                println!(
+                    "Paused watching {pr_id}. The PR and its last known status are kept in history; use `leash resume {pr_id}` to watch it again."
+                );
+            } else {
+                println!(
+                    "No active watcher for {pr_id}; it is already paused or not tracked (history preserved)."
+                );
+            }
         }
-        Commands::List { json } => {
-            let prs: Vec<PrListEntry> = client.request("GET", "/api/prs", None).await?;
+        Commands::Resume {
+            pr,
+            session,
+            include_existing,
+        } => {
+            let req = ResumePrRequest {
+                pr_id: pr.clone(),
+                session_id: session,
+                include_existing: include_existing.then_some(true),
+            };
+            let body = serde_json::to_string(&req)?;
+            let res: serde_json::Value = client
+                .request("POST", "/api/prs/resume", Some(&body))
+                .await
+                .map_err(clean_daemon_error)?;
+            let pr_id = res
+                .get("pr_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&pr);
+            let session_id = res
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            println!("Resumed watching {pr_id} (session {session_id}).");
+        }
+        Commands::List { json, all, scope } => {
+            let scope = if all {
+                PrScope::All
+            } else {
+                match scope.as_deref() {
+                    None => PrScope::Active,
+                    Some(raw) => PrScope::from_str(raw).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown PR scope `{raw}`; use active, paused, closed or all"
+                        )
+                    })?,
+                }
+            };
+            let path = format!("/api/prs?scope={}", url_encode_query(scope.as_str()));
+            let prs: Vec<PrListEntry> = client.request("GET", &path, None).await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&prs)?);
             } else if prs.is_empty() {
-                println!("No watched PRs.");
+                println!("No PRs (scope: {}).", scope.as_str());
             } else {
                 for p in prs {
+                    let state = match p.pr.pr_lifecycle {
+                        PrLifecycle::Open if p.pr.watch_paused => "paused",
+                        PrLifecycle::Open => "watching",
+                        PrLifecycle::Merged => "merged",
+                        PrLifecycle::Closed => "closed",
+                    };
                     println!(
-                        "{:<38} {:<8} {:<12} human={}  {}",
+                        "{:<38} {:<8} {:<10} {:<10} human={}  {}",
                         p.pr.id,
                         p.pr.agent,
+                        state,
                         p.pr.last_status,
                         p.human_open,
                         p.pr.last_reason.unwrap_or_default()
@@ -589,6 +1096,210 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Commands::Project { action } => match action {
+            ProjectAction::List { status, json } => {
+                let path = match status.as_deref() {
+                    Some(raw) => {
+                        let parsed = ProjectStatus::from_str(raw).ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "unknown project status `{raw}`; use open, completed or canceled"
+                            )
+                        })?;
+                        format!("/api/projects?status={}", url_encode_query(parsed.as_str()))
+                    }
+                    None => "/api/projects".to_string(),
+                };
+                let projects: Vec<ProjectSummary> = client
+                    .request("GET", &path, None)
+                    .await
+                    .map_err(clean_daemon_error)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&projects)?);
+                } else if projects.is_empty() {
+                    println!("No projects.");
+                } else {
+                    for project in &projects {
+                        print_project_summary(project);
+                    }
+                }
+            }
+            ProjectAction::Create {
+                title,
+                description,
+                from_session,
+                from_room,
+            } => {
+                let req = CreateProjectRequest {
+                    title,
+                    description,
+                    from_session_id: from_session,
+                    from_room_id: from_room,
+                };
+                let body = serde_json::to_string(&req)?;
+                let detail: ProjectDetail = client
+                    .request("POST", "/api/projects", Some(&body))
+                    .await
+                    .map_err(clean_daemon_error)?;
+                println!(
+                    "Created project {} — {} [{}]",
+                    detail.project.id,
+                    detail.project.title,
+                    detail.project.status.as_str()
+                );
+            }
+            ProjectAction::Show { id, json } => {
+                let project_id = match id {
+                    Some(id) => id,
+                    None => current_session_project_id(&client).await?,
+                };
+                let path = format!("/api/projects/{}", url_encode_query(&project_id));
+                let detail: ProjectDetail = client
+                    .request("GET", &path, None)
+                    .await
+                    .map_err(clean_daemon_error)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&detail)?);
+                } else {
+                    print_project_detail(&detail);
+                }
+            }
+            ProjectAction::Update {
+                id,
+                title,
+                description,
+                status,
+            } => {
+                if title.is_none() && description.is_none() && status.is_none() {
+                    bail!("nothing to update; pass --title, --description or --status");
+                }
+                let status = match status {
+                    Some(raw) => Some(ProjectStatus::from_str(&raw).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown project status `{raw}`; use open, completed or canceled"
+                        )
+                    })?),
+                    None => None,
+                };
+                let req = UpdateProjectRequest {
+                    title,
+                    description,
+                    status,
+                };
+                let body = serde_json::to_string(&req)?;
+                let path = format!("/api/projects/{}", url_encode_query(&id));
+                let detail: ProjectDetail = client
+                    .request("PATCH", &path, Some(&body))
+                    .await
+                    .map_err(clean_daemon_error)?;
+                println!(
+                    "Updated project {} — {} [{}]",
+                    detail.project.id,
+                    detail.project.title,
+                    detail.project.status.as_str()
+                );
+            }
+            ProjectAction::Attach {
+                id,
+                session,
+                room,
+                reopen,
+            } => {
+                let (session_id, room_id) =
+                    resolve_project_target(&client, session, room).await?;
+                let req = ProjectAttachRequest {
+                    session_id: session_id.clone(),
+                    room_id: room_id.clone(),
+                    reopen_project: reopen.then_some(true),
+                };
+                let body = serde_json::to_string(&req)?;
+                let path = format!("/api/projects/{}/attach", url_encode_query(&id));
+                let detail: ProjectDetail = client
+                    .request("POST", &path, Some(&body))
+                    .await
+                    .map_err(|err| map_project_not_open(err, &id))?;
+                let target = if let Some(sid) = session_id {
+                    format!("session {sid}")
+                } else if let Some(rid) = room_id {
+                    format!("room {rid}")
+                } else {
+                    "target".to_string()
+                };
+                println!(
+                    "Attached {target} to project {} — {} [{}]",
+                    detail.project.id,
+                    detail.project.title,
+                    detail.project.status.as_str()
+                );
+            }
+            ProjectAction::Detach {
+                id,
+                session,
+                room,
+                yes,
+            } => {
+                let (session_id, room_id) =
+                    resolve_project_target(&client, session, room).await?;
+                let preview = fetch_detach_preview(
+                    &client,
+                    &id,
+                    session_id.as_deref(),
+                    room_id.as_deref(),
+                )
+                .await?;
+                if !preview.can_detach {
+                    bail!(
+                        "cannot detach: {}",
+                        preview
+                            .reason
+                            .unwrap_or_else(|| "not allowed".to_string())
+                    );
+                }
+                let target = if let Some(sid) = &session_id {
+                    format!("session {sid}")
+                } else if let Some(rid) = &room_id {
+                    format!("room {rid}")
+                } else {
+                    "target".to_string()
+                };
+                if !preview.affected_prs.is_empty() && !yes {
+                    println!(
+                        "Detaching {target} from project {id} will disassociate these PRs from the project:"
+                    );
+                    for entry in &preview.affected_prs {
+                        let title = entry
+                            .pr
+                            .title
+                            .as_deref()
+                            .filter(|title| !title.trim().is_empty())
+                            .unwrap_or("");
+                        if title.is_empty() {
+                            println!("  {}", entry.pr.id);
+                        } else {
+                            println!("  {}  {title}", entry.pr.id);
+                        }
+                    }
+                    bail!(
+                        "refusing to detach without --yes; re-run with `--yes` to disassociate the PRs listed above"
+                    );
+                }
+                let req = ProjectDetachRequest {
+                    session_id: session_id.clone(),
+                    room_id: room_id.clone(),
+                };
+                let body = serde_json::to_string(&req)?;
+                let path = format!("/api/projects/{}/detach", url_encode_query(&id));
+                let detail: ProjectDetail = client
+                    .request("POST", &path, Some(&body))
+                    .await
+                    .map_err(clean_daemon_error)?;
+                println!(
+                    "Detached {target} from project {} — {} [{}]",
+                    detail.project.id,
+                    detail.project.title,
+                    detail.project.status.as_str()
+                );
+            }
+        },
         Commands::Check { pr } => {
             let path = match pr {
                 Some(p) => format!("/api/prs/check?pr={}", url_encode_query(&p)),

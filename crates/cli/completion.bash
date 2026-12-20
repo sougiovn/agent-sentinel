@@ -9,19 +9,22 @@ _leash_complete() {
     COMPREPLY=()
 
     if ((COMP_CWORD == 1)); then
-        COMPREPLY=($(compgen -W "start stop restart status reload watch unwatch list check comments draft routines repos agents mux remotes diff skill completion hook --host --token --leash-home" -- "$cur"))
+        COMPREPLY=($(compgen -W "start stop restart status reload watch unwatch resume list project check comments draft routines repos agents mux remotes diff skill completion hook --host --token --leash-home" -- "$cur"))
         return
     fi
 
     case "$cmd" in
         watch) COMPREPLY=($(compgen -W "--agent --session --cwd --include-existing" -- "$cur")) ;;
+        resume) COMPREPLY=($(compgen -W "--session --include-existing" -- "$cur")) ;;
+        list) COMPREPLY=($(compgen -W "--json --all --scope" -- "$cur")) ;;
+        project) COMPREPLY=($(compgen -W "list create show update attach detach" -- "$cur")) ;;>
         draft) COMPREPLY=($(compgen -W "--summary --change --reply" -- "$cur")) ;;
         routines) COMPREPLY=($(compgen -W "check run install dismiss --json" -- "$cur")) ;;
         skill) COMPREPLY=($(compgen -W "show install" -- "$cur")) ;;
         hook) COMPREPLY=($(compgen -W "idle busy exit --session" -- "$cur")) ;;
         diff) COMPREPLY=($(compgen -W "--scope --json" -- "$cur") $(compgen -d -- "$cur")) ;;
         completion) COMPREPLY=($(compgen -W "bash" -- "$cur")) ;;
-        status | list | comments | repos | agents | mux | remotes) COMPREPLY=($(compgen -W "--json" -- "$cur")) ;;
+        status | comments | repos | agents | mux | remotes) COMPREPLY=($(compgen -W "--json" -- "$cur")) ;;
     esac
 }
 

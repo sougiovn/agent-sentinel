@@ -1,6 +1,6 @@
 ---
 name: leash
-description: Hand off GitHub pull requests to Leash so it watches them for new review comments, failing checks and merge conflicts, and resumes this agent session to fix them. Use after opening or pushing a PR when you want follow-up review feedback handled automatically, or when the user says "watch this PR", "hand off to leash", "monitor my PRs", or asks what Leash is watching.
+description: Hand off GitHub pull requests to Leash so it watches them for new review comments, failing checks and merge conflicts, and resumes this agent session to fix them. Also manages local Leash projects that group sessions, rooms and PRs. Use after opening or pushing a PR when you want follow-up review feedback handled automatically, or when the user says "watch this PR", "hand off to leash", "monitor my PRs", asks what Leash is watching, or asks to organize/track work in a project.
 ---
 
 # Leash
@@ -33,8 +33,15 @@ If the daemon isn't running, `leash watch` starts it. If you run in a sandbox, t
 
 | Command | What it does |
 | --- | --- |
-| `leash list` | PRs being watched, their agent/session, last check and status |
-| `leash unwatch <pr>` | Stop watching a PR |
+| `leash list [--scope active\|paused\|closed\|all] [--all]` | PRs being watched (default `active`), with lifecycle and watcher state |
+| `leash unwatch <pr>` | Pause watching a PR, keeping its history and last known status |
+| `leash resume <pr> [--session <id>] [--include-existing]` | Resume a paused PR after checking its live GitHub state |
+| `leash project list [--status open\|completed\|canceled]` | Local projects and their counts |
+| `leash project create <title> [--description <text>] [--from-session <id> \| --from-room <id>]` | Create a project, optionally from an existing session or room |
+| `leash project show [<id>]` | Project summary, sessions/rooms, PRs, repos and attention items (infers the current session's project when `<id>` is omitted) |
+| `leash project update <id> [--title <text>] [--description <text>] [--status open\|completed\|canceled]` | Update a project |
+| `leash project attach <id> [--session <id> \| --room <id>] [--reopen]` | Attach an existing session or room (defaults to the current session) |
+| `leash project detach <id> [--session <id> \| --room <id>] [--yes]` | Detach an `attached` session or room after reading the detach preview |
 | `leash check [<pr>]` | Poll now instead of waiting for the interval |
 | `leash comments <pr>` | Human comments on the PR, whether they're resolved, and their drafts |
 | `leash draft <pr> <item-id> --summary … --change … --reply …` | Record a draft for a human comment (see below) |
@@ -43,6 +50,21 @@ If the daemon isn't running, `leash watch` starts it. If you run in a sandbox, t
 | `leash start` | Start the daemon in the background |
 
 If a routine (such as a Jira ticket routine) started you and the prompt says to hand off your PR, run `leash watch <pr-url> --session <id>` from this same session once the PR is open.
+
+## Projects
+
+Projects are local groups above Leash sessions. A project (`open`, `completed` or `canceled`) aggregates sessions and rooms (rooms count as one session), their PRs — including paused, merged and closed history — and repos discovered from the working directories and PRs.
+
+Behaviour rules for agents:
+
+- `leash watch <pr>` automatically associates the PR with the current session's project (and attaches nothing new if the session is already in one). In an agent without reliable per-session environment variables (for example Antigravity, OpenCode or a room bot, where one adapter process serves many sessions), pass `--session <id>` explicitly.
+- `leash unwatch <pr>` **pauses** the watcher (`watch_paused`) and keeps the PR and its last known status in project history; it does not delete data. Use `leash resume <pr>` to resume a paused watcher — both `watch` and `resume` check the PR's live state on GitHub. Closed or merged PRs are retained automatically, cannot be re-watched while merged/closed, and are never polled again; if the PR is reopened on GitHub, `watch`/`resume` can pick it up again.
+- **Never run `leash project detach ... --yes` without explicit user confirmation.** First run the detach (or preview) command without `--yes`; it lists the exact PRs that will lose their link to the project. Show that list to the user and only pass `--yes` after they confirm. Sessions or rooms created *in* a project (`project_origin = created`) cannot be detached; only `attached` ones can.
+- When creating a session in or attaching a session/room to a `completed` or `canceled` project, the daemon refuses with `project_not_open`. Confirm with the user first, then pass `--reopen` (which reopens the project to `open`).
+- Completing or canceling a project does not stop its active sessions. Closing a session or room that belongs to a project archives it as a read-only history node instead of deleting it.
+- `leash project show` with no `<id>` uses the current session from `$LEASH_SESSION_ID` / `$CLAUDE_CODE_SESSION_ID` / `$CODEX_THREAD_ID` and prints the project's sessions/rooms, PRs with lifecycle and paused state, repos, and its attention panel (pending approvals, agent questions and open/drafted human PR comments).
+- Use `leash list --scope paused` or `leash list --all` to see paused and retained PR history instead of only active watchers.
+- There are no local ticket or worktree-reporting commands in v1.
 
 ## When Leash resumes you
 
@@ -63,4 +85,4 @@ leash draft <pr> <item-id> \
 - Write the reply as the user, addressed to the reviewer. Keep it short.
 - Run it again to replace a draft. Bot comments don't need one.
 
-Merged or closed PRs are dropped automatically.
+Merged or closed PRs are kept automatically with their watcher paused (they stay in project history, are no longer polled, and cannot be re-watched while merged or closed). `leash unwatch <pr>` pauses a watcher the same way; `leash resume <pr>` resumes it after checking the PR's live GitHub state.
