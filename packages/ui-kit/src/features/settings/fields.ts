@@ -225,6 +225,58 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
           },
         ],
       },
+      {
+        id: "artifacts",
+        title: "Artifacts",
+        description: "Public link base URL and upload limits for agent-published artifacts.",
+        fields: [
+          {
+            path: "publicUrl",
+            label: "Public URL",
+            kind: "text",
+            mono: true,
+            placeholder: "https://host.tailnet.ts.net:8449",
+            hint: "Base URL used in artifact links published by this daemon. Leave empty to use the local loopback listener.",
+            wide: true,
+          },
+          {
+            path: "artifacts.maxTextBytes",
+            label: "Max HTML/Markdown size (bytes)",
+            kind: "number",
+            min: 1,
+            max: 2147483648,
+            integer: true,
+            hint: "Default 10 MiB (10485760 bytes). Range 1 byte to 2 GiB.",
+          },
+          {
+            path: "artifacts.maxImageBytes",
+            label: "Max image size (bytes)",
+            kind: "number",
+            min: 1,
+            max: 2147483648,
+            integer: true,
+            hint: "Default 25 MiB (26214400 bytes). Range 1 byte to 2 GiB.",
+          },
+          {
+            path: "artifacts.maxVideoBytes",
+            label: "Max video size (bytes)",
+            kind: "number",
+            min: 1,
+            max: 2147483648,
+            integer: true,
+            hint: "Default 200 MiB (209715200 bytes). Range 1 byte to 2 GiB.",
+          },
+          {
+            path: "artifacts.maxFileBytes",
+            label: "Max file size (bytes)",
+            kind: "number",
+            min: 1,
+            max: 2147483648,
+            integer: true,
+            hint: "Default 50 MiB (52428800 bytes). Range 1 byte to 2 GiB.",
+          },
+        ],
+      },
     ],
   },
   {
@@ -451,6 +503,8 @@ export function setConfigValue(cfg: LeashConfig, path: string, value: unknown): 
 
 /** Client-side validation matching `crates/core/src/config.rs` and field constraints. */
 export function validateConfigField(field: ConfigField, value: unknown): string | null {
+  // Older daemons omit publicUrl/artifacts from GET /api/config; don't block editing other fields.
+  if (value === undefined && (field.path === "publicUrl" || field.path.startsWith("artifacts."))) return null;
   if (field.kind === "number") {
     if (typeof value !== "number" || !Number.isFinite(value)) {
       return `${field.path} must be a valid number`;

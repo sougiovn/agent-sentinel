@@ -3,6 +3,7 @@ import { isUnauthorized, isUnreachable } from "./client";
 import type { DaemonConnection, HostTarget } from "./connection";
 import type {
   AgentModelCatalog,
+  ArtifactSummary,
   BotProfile,
   DaemonEvent,
   PendingElicitation,
@@ -125,6 +126,13 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
         });
       }),
     prs: () => guarded(() => conn.api.listPrs("all"), (prs) => update((s) => void (s.prs = prs))),
+    artifacts: () =>
+      guarded(conn.api.listArtifacts, (res) =>
+        update((s) => {
+          s.artifacts = res.artifacts;
+          s.artifactsTotalBytes = res.total_bytes;
+        }),
+      ),
     projects: () =>
       guarded(conn.api.listProjects, (projects) => update((s) => void (s.projects = projects))),
     routines: () => guarded(conn.api.listRoutines, (routines) => update((s) => void (s.routines = routines))),
@@ -149,13 +157,14 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
           api.listTerminals(),
           api.listPrs("all"),
           api.listProjects().catch(() => [] as ProjectSummary[]),
+          api.listArtifacts().catch(() => ({ artifacts: [] as ArtifactSummary[], total_bytes: 0 })),
           api.listRoutines(),
           api.listRepos(),
           // Daemons without rooms/bots support still serve the rest.
           api.listRooms().catch(() => [] as RoomSummary[]),
           api.listBots().catch(() => [] as BotProfile[]),
         ]),
-      ([status, sessions, approvals, elicitations, terminals, prs, projects, routines, repoView, rooms, bots]) => {
+      ([status, sessions, approvals, elicitations, terminals, prs, projects, artifactsList, routines, repoView, rooms, bots]) => {
         setAuthRequired(false);
         update((s) =>
           applySnapshot(s, {
@@ -166,6 +175,8 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
             terminals,
             prs,
             projects,
+            artifacts: artifactsList.artifacts,
+            artifactsTotalBytes: artifactsList.total_bytes,
             routines,
             repoView,
             rooms,
@@ -318,6 +329,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     refreshStatus: refreshers.status,
     refreshSessions: refreshers.sessions,
     refreshPrs: refreshers.prs,
+    refreshArtifacts: refreshers.artifacts,
     refreshProjects: refreshers.projects,
     refreshRoutines: refreshers.routines,
     refreshRepos: refreshers.repos,

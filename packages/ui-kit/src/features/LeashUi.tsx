@@ -13,6 +13,8 @@ import { useHotkeys } from "../hooks/useHotkeys";
 import { isApplePlatform } from "../lib/device";
 import type { Platform } from "../platform";
 import { approvalsShellView } from "./approvals/Approvals";
+import { useArtifactsPaletteCommands } from "./artifacts/palette";
+import { artifactsShellView } from "./artifacts/view";
 import { useNewSession, useSettings } from "./context";
 import { CommandPaletteProvider } from "./palette/CommandPalette";
 import { createCommandPalette, useCommandPalette, usePaletteCommands } from "./palette/commands";
@@ -50,6 +52,7 @@ export function leashShellViews(): ShellView[] {
     prsShellView(),
     routinesShellView(),
     reposShellView(),
+    artifactsShellView(),
     terminalsShellView(),
     settingsShellView(),
     remotesShellView(),
@@ -269,6 +272,7 @@ function useSettingsWiring() {
 function FeatureCommands() {
   useTerminalPaletteCommands();
   usePrPaletteCommands();
+  useArtifactsPaletteCommands();
   useSettingsWiring();
   return null;
 }

@@ -1,5 +1,6 @@
 import type {
   AgentModelCatalog,
+  ArtifactSummary,
   BotProfile,
   DaemonStatus,
   PendingApproval,
@@ -49,6 +50,9 @@ export interface DaemonState {
   todos: Record<string, SessionTodos | null>;
   terminals: TerminalSummary[];
   prs: PrListEntry[];
+  artifacts: ArtifactSummary[];
+  /** Sum of artifact sizes on disk (all artifacts matching the list, not just the loaded page). */
+  artifactsTotalBytes: number;
   projects: ProjectSummary[];
   routines: RoutineListEntry[];
   repoView: RepoView | null;
@@ -73,6 +77,8 @@ export function initialDaemonState(): DaemonState {
     todos: {},
     terminals: [],
     prs: [],
+    artifacts: [],
+    artifactsTotalBytes: 0,
     projects: [],
     routines: [],
     repoView: null,
@@ -96,6 +102,8 @@ export interface DaemonSnapshot {
   elicitations: PendingElicitation[];
   terminals: TerminalSummary[];
   prs: PrListEntry[];
+  artifacts?: ArtifactSummary[];
+  artifactsTotalBytes?: number;
   projects?: ProjectSummary[];
   routines: RoutineListEntry[];
   repoView: RepoView;
@@ -135,6 +143,8 @@ export function applySnapshot(s: DaemonState, snap: DaemonSnapshot): void {
   s.elicitations = groupElicitations(snap.elicitations);
   s.terminals = snap.terminals;
   s.prs = snap.prs;
+  s.artifacts = snap.artifacts ?? [];
+  s.artifactsTotalBytes = snap.artifactsTotalBytes ?? 0;
   s.projects = snap.projects ?? [];
   s.routines = snap.routines;
   s.repoView = snap.repoView;
@@ -179,6 +189,14 @@ export function upsertTerminal(s: DaemonState, terminal: TerminalSummary, where:
 
 export function removeTerminal(s: DaemonState, terminalId: string): void {
   s.terminals = s.terminals.filter((t) => t.id !== terminalId);
+}
+
+/** Drops a deleted artifact and subtracts it from the total disk usage. */
+export function removeArtifact(s: DaemonState, artifactId: string): void {
+  const found = s.artifacts.find((a) => a.id === artifactId);
+  if (!found) return;
+  s.artifacts = s.artifacts.filter((a) => a.id !== artifactId);
+  s.artifactsTotalBytes = Math.max(0, s.artifactsTotalBytes - Math.max(0, found.size_bytes));
 }
 
 /** New rooms go first, matching the daemon's newest-first list. */

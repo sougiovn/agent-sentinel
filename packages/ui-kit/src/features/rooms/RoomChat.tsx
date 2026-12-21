@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { projectHash } from "../../app/route-selection";
 import { useToasts } from "../../app/toasts";
@@ -9,6 +9,7 @@ import { SideDrawer } from "../../components/SideDrawer";
 import { useHeaderActions } from "../../components/chrome";
 import { useDaemon, useRoomDetail } from "../../daemon/context";
 import type {
+  ArtifactSummary,
   PendingApproval,
   PendingElicitation,
   RoomMemberSummary,
@@ -24,6 +25,7 @@ import { botColorStyle } from "../../lib/mentions";
 import { approvalChoices, type ApprovalTone } from "../approvals/choices";
 import { useOpenBotsManager } from "../bots/controller";
 import type { ChatSegment } from "../chat/SessionChat";
+import { ArtifactSection, artifactDeepLink, mergeArtifacts } from "../chat/ArtifactList";
 import {
   CHAT_ACTIONS_INLINE_MIN_WIDTH,
   ChatActionsPanel,
@@ -79,6 +81,7 @@ function BackButton(props: { onClick: () => void; label: string }) {
 function RoomActionsContent(props: {
   room: RoomSummary;
   segment: ChatSegment;
+  artifacts: ArtifactSummary[];
   activeTerminalId: string | null;
   busy: boolean;
   actions: ReturnType<typeof useRoomActions>;
@@ -89,6 +92,7 @@ function RoomActionsContent(props: {
   onOpenBotsManager: () => void;
   onDelete: () => void;
 }) {
+  const nav = useNavigation();
   return (
     <div data-room-actions-content="" class="space-y-5">
       <div>
@@ -179,7 +183,14 @@ function RoomActionsContent(props: {
           </For>
         </div>
       </div>
-
+      <ArtifactSection
+        scope="room"
+        artifacts={props.artifacts}
+        onOpen={(artifact) => {
+          props.onClose();
+          nav.open(artifactDeepLink(artifact));
+        }}
+      />
       <div>
         <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Max bot-to-bot hops</div>
         <HopPicker
@@ -393,6 +404,19 @@ function LoadedRoomChat(props: {
   let headerEl: HTMLElement | undefined;
 
   const room = () => props.room;
+  const roomArtifacts = createMemo(() => {
+    const state = daemon.state as { artifacts?: ArtifactSummary[] };
+    return mergeArtifacts(
+      props.detail.detail()?.artifacts ?? [],
+      (state.artifacts ?? []).filter((artifact) => artifact.room_id === room().id),
+    );
+  });
+  onCleanup(
+    daemon.onEvent((ev) => {
+      // Room details aren't refreshed by the reducer; refetch the room's artifacts on changes.
+      if (ev.type === "artifacts_changed") void props.detail.reload();
+    }),
+  );
   const roomUsage = createMemo(() => aggregateRoomUsage(room()));
   const chatWidth = useElementWidth(rootEl);
   const inlineActions = () =>
@@ -862,6 +886,7 @@ function LoadedRoomChat(props: {
           <RoomActionsContent
             room={room()}
             segment={segment()}
+            artifacts={roomArtifacts()}
             activeTerminalId={activeTerminalId()}
             busy={busy()}
             actions={actions}
@@ -888,6 +913,7 @@ function LoadedRoomChat(props: {
         <RoomActionsContent
           room={room()}
           segment={segment()}
+          artifacts={roomArtifacts()}
           activeTerminalId={activeTerminalId()}
           busy={busy()}
           actions={actions}

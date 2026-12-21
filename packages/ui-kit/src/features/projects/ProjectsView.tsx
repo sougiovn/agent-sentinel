@@ -11,6 +11,7 @@ import { useDaemon, useProjects } from "../../daemon/context";
 import type { ProjectDetail, ProjectStatus, ProjectSummary } from "../../daemon/generated/protocol";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, repoGroupFromPrId } from "../../lib/format";
+import { ArtifactSection, artifactDeepLink } from "../chat/ArtifactList";
 import { useFeatures } from "../context";
 import { prLifecycleOf } from "../prs/grouping";
 import {
@@ -289,6 +290,7 @@ export function ProjectsView(props: { selection: RouteSelection }) {
     daemon.onEvent((ev) => {
       switch (ev.type) {
         case "projects_changed":
+        case "artifacts_changed":
         case "prs_changed":
         case "session_updated":
         case "session_removed":
@@ -602,6 +604,11 @@ export function ProjectsView(props: { selection: RouteSelection }) {
                         sub={`${d().project.pr_merged_count} merged · ${d().project.pr_closed_count} closed`}
                       />
                       <StatCard attr="repos" label="Repos" value={String(d().project.repo_count)} />
+                      <StatCard
+                        attr="artifacts"
+                        label="Artifacts"
+                        value={String(d().project.artifact_count ?? (d().artifacts ?? []).length)}
+                      />
                     </div>
 
                     <div class="flex flex-wrap gap-2">
@@ -646,6 +653,14 @@ export function ProjectsView(props: { selection: RouteSelection }) {
                         </For>
                       </section>
                     </Show>
+
+                    <ArtifactSection
+                      scope="project"
+                      artifacts={d().artifacts ?? []}
+                      showOrigin
+                      emptyText="No artifacts linked to this project yet."
+                      onOpen={(artifact) => nav.open(artifactDeepLink(artifact))}
+                    />
 
                     <section class="space-y-2">
                       <div class="flex flex-wrap items-center justify-between gap-2">

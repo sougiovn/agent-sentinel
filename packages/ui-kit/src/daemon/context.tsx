@@ -4,6 +4,7 @@ import { usePlatform } from "../platform";
 import { createDaemonConnection, type DaemonConnection } from "./connection";
 import { openEventStream, type EventStream } from "./events";
 import type {
+  ArtifactSummary,
   PendingApproval,
   PendingElicitation,
   QueuedPrompt,
@@ -229,6 +230,16 @@ export function useProjects() {
 export function useRoutines() {
   const daemon = useDaemon();
   return () => daemon.state.routines;
+}
+
+export function useArtifacts(): Accessor<ArtifactSummary[]> {
+  const daemon = useDaemon();
+  return () => daemon.state.artifacts;
+}
+
+export function useArtifactsTotalBytes(): Accessor<number> {
+  const daemon = useDaemon();
+  return () => daemon.state.artifactsTotalBytes;
 }
 
 export function useTerminals() {

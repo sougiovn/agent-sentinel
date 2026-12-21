@@ -15,6 +15,13 @@ import type {
   ProjectSummary,
 } from "../../daemon/generated/protocol";
 import { errorMessage, formatRelativeTime, folderName, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
+import {
+  artifactKindIcon,
+  artifactKindLabel,
+  artifactKindVariant,
+  artifactTitle,
+  formatArtifactSize,
+} from "../artifacts/meta";
 import { prLifecycleOf } from "../prs/grouping";
 import { projectStatusLabel, projectStatusVariant } from "./grouping";
 
@@ -280,7 +287,7 @@ export function ProjectDetachDialog(props: {
       <div data-detach-dialog="" class="space-y-3 pb-2 text-xs">
         <Show when={loading()}>
           <div role="status" class="flex items-center gap-2 text-muted-foreground">
-            <LeashLoader class="h-4 w-4" /> Checking linked PRs…
+            <LeashLoader class="h-4 w-4" /> Checking linked PRs and artifacts…
           </div>
         </Show>
         <Show when={error()}>
@@ -330,6 +337,40 @@ export function ProjectDetachDialog(props: {
                           <div class="break-words font-medium text-foreground">{pr().title || pr().id}</div>
                         </div>
                         <Badge variant={lifecycleVariant(pr())}>{prLifecycleOf(pr())}</Badge>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <Show when={(p().affected_artifacts ?? []).length > 0}>
+                <div data-detach-affected-artifacts="" class="space-y-2">
+                  <div class="font-semibold text-foreground">
+                    {(p().affected_artifacts ?? []).length} artifact
+                    {(p().affected_artifacts ?? []).length === 1 ? "" : "s"} will lose{" "}
+                    {(p().affected_artifacts ?? []).length === 1 ? "its" : "their"} link to the project:
+                  </div>
+                  <For each={p().affected_artifacts ?? []} keyed={(artifact) => artifact.id}>
+                    {(artifact) => (
+                      <div
+                        data-detach-affected-artifact={artifact().id}
+                        class="flex items-start justify-between gap-2 rounded-lg border border-border bg-background p-2.5"
+                      >
+                        <div class="flex min-w-0 items-start gap-2">
+                          <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
+                            <PhosphorIcon name={artifactKindIcon(artifact().kind)} class="h-4 w-4" />
+                          </span>
+                          <div class="min-w-0">
+                            <div class="break-words font-medium text-foreground">{artifactTitle(artifact())}</div>
+                            <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                              <Badge variant={artifactKindVariant(artifact().kind)}>
+                                {artifactKindLabel(artifact().kind)}
+                              </Badge>
+                              <span class="font-mono" data-artifact-size={artifact().size_bytes}>
+                                {formatArtifactSize(artifact().size_bytes)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
                       </div>
                     )}
                   </For>

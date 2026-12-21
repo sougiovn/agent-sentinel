@@ -12,7 +12,7 @@ import {
 } from "./state";
 
 /** Lists the reducer can't patch from the event alone; the store refetches them. */
-export type RefreshTarget = "status" | "prs" | "projects" | "routines" | "bots" | "agentCatalogs";
+export type RefreshTarget = "status" | "prs" | "projects" | "routines" | "artifacts" | "bots" | "agentCatalogs";
 
 export type DaemonEffect =
   | { type: "refresh"; target: RefreshTarget }
@@ -47,6 +47,7 @@ const REPLAYABLE = new Set<DaemonEvent["type"]>([
   "room_updated",
   "room_removed",
   "projects_changed",
+  "artifacts_changed",
 ]);
 
 /**
@@ -163,6 +164,8 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
       return [refresh("prs"), refresh("status"), refresh("projects")];
     case "projects_changed":
       return [refresh("projects")];
+    case "artifacts_changed":
+      return [refresh("artifacts")];
     case "routines_changed":
       return [refresh("routines"), refresh("status")];
     case "bots_changed":

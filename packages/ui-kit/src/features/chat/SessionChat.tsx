@@ -8,7 +8,7 @@ import { LeashLoader } from "../../components/LeashLoader";
 import { Badge, UiButton } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
 import { useDaemon, useSessionDetail } from "../../daemon/context";
-import type { QueuedPrompt, SessionSummary, TimelineItem } from "../../daemon/generated/protocol";
+import type { ArtifactSummary, QueuedPrompt, SessionSummary, TimelineItem } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
@@ -27,6 +27,7 @@ import { PromoteRoomOverlay } from "../rooms/PromoteRoomOverlay";
 import { AttachToProjectOverlay, CreateProjectOverlay, ProjectPill } from "../projects/ProjectDialogs";
 import { DeleteSessionOverlay } from "../sessions/DeleteSessionOverlay";
 import { useHeaderActions } from "../../components/chrome";
+import { ArtifactSection, artifactDeepLink, mergeArtifacts } from "./ArtifactList";
 import { Composer } from "./Composer";
 import { QueuedMessages } from "./QueuedMessages";
 import { attachDrawerSwipe } from "./drawer-swipe";
@@ -140,6 +141,7 @@ function BackButton(props: { onClick: () => void; label: string }) {
 function SessionActionsContent(props: {
   session: SessionSummary;
   segment: ChatSegment;
+  artifacts: ArtifactSummary[];
   activeTerminalId: string | null;
   onSelectSegment: (next: ChatSegment) => void;
   onClose: () => void;
@@ -148,6 +150,7 @@ function SessionActionsContent(props: {
   onPromote: () => void;
 }) {
   const bp = useBreakpoint();
+  const nav = useNavigation();
   return (
     <div class="space-y-5" data-session-actions-content="true">
       <div>
@@ -241,6 +244,14 @@ function SessionActionsContent(props: {
           </For>
         </div>
       </div>
+      <ArtifactSection
+        scope="session"
+        artifacts={props.artifacts}
+        onOpen={(artifact) => {
+          props.onClose();
+          nav.open(artifactDeepLink(artifact));
+        }}
+      />
       <Show
         when={bp.isWide()}
         fallback={
@@ -329,6 +340,42 @@ function LoadedSessionChat(props: {
   const linkedPrs = createMemo(() => daemon.state.prs.filter((p) => p.session_id === session().id));
   const linkedItems = createMemo(() =>
     daemon.state.routines.flatMap((r) => r.items).filter((i) => i.session_id === session().id && !i.dismissed),
+  );
+  // SessionDetail.artifacts is the source of truth; the watched global list (refreshed on
+  // artifacts_changed) is merged in so newly published artifacts show up immediately.
+  const [detailArtifacts, setDetailArtifacts] = createSignal<ArtifactSummary[]>([]);
+  let artifactsSeq = 0;
+  const loadSessionArtifacts = (id = session().id) => {
+    const current = ++artifactsSeq;
+    daemon.api.getSession(id).then(
+      (detail) => {
+        if (current === artifactsSeq) setDetailArtifacts(detail.artifacts ?? []);
+      },
+      () => {},
+    );
+  };
+  createEffect(
+    () => session().id,
+    (id) => {
+      artifactsSeq++;
+      setDetailArtifacts([]);
+      loadSessionArtifacts(id);
+    },
+  );
+  onCleanup(
+    daemon.onEvent((ev) => {
+      if (ev.type === "artifacts_changed") loadSessionArtifacts();
+    }),
+  );
+  const listedArtifacts = () => {
+    const state = daemon.state as { artifacts?: ArtifactSummary[] };
+    return state.artifacts ?? [];
+  };
+  const sessionArtifacts = createMemo(() =>
+    mergeArtifacts(
+      detailArtifacts(),
+      listedArtifacts().filter((artifact) => artifact.session_id === session().id),
+    ),
   );
   const activeTerminalId = createMemo(
     () =>
@@ -884,6 +931,7 @@ function LoadedSessionChat(props: {
           <SessionActionsContent
             session={session()}
             segment={segment()}
+            artifacts={sessionArtifacts()}
             activeTerminalId={activeTerminalId()}
             onSelectSegment={selectSegment}
             onClose={() => setActionsOpen(false)}
@@ -918,6 +966,7 @@ function LoadedSessionChat(props: {
         <SessionActionsContent
           session={session()}
           segment={segment()}
+          artifacts={sessionArtifacts()}
           activeTerminalId={activeTerminalId()}
           onSelectSegment={selectSegment}
           onClose={() => setActionsOpen(false)}

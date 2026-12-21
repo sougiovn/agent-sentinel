@@ -5,6 +5,9 @@ import type {
   AgentDiagnostic,
   AgentKind,
   AgentModelCatalog,
+  ArtifactKind,
+  ArtifactListResponse,
+  ArtifactSummary,
   AttachMultiplexerRequest,
   BotProfile,
   CreateBotRequest,
@@ -38,6 +41,7 @@ import type {
   PushTestResult,
   PushUnsubscribeRequest,
   PushVapidInfo,
+  PublishArtifactResponse,
   RefreshResult,
   RemoteHostConfig,
   RemoteHostStatus,
@@ -127,6 +131,8 @@ export type CheckPrsResult = { checked: string[] };
 export type DisconnectRemoteResult = { disconnected: boolean };
 // ad-hoc JSON in server.rs remote_token
 export type RemoteTokenResult = { token: string | null };
+// ad-hoc JSON in server.rs delete_artifact
+export type DeleteArtifactResult = { ok: true; deleted: boolean; id: string };
 // ad-hoc JSON in server.rs push_subscribe
 export type PushSubscribeResult = { ok: true; subscription_count: number };
 
@@ -139,6 +145,37 @@ export type ResizeBody = { cols: number; rows: number };
 export type ListSessionsQuery = { include_room_members?: boolean };
 export type DiffQuery = { scope?: DiffScope; base?: string };
 export type GitDiffQuery = DiffQuery & { cwd: string };
+export type ListArtifactsQuery = {
+  kind?: ArtifactKind;
+  agent?: string;
+  session_id?: string;
+  room_id?: string;
+  project_id?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+};
+
+export interface ArtifactUrls {
+  direct: string;
+  embed: string;
+  download: string;
+}
+
+/**
+ * Capability URLs for an artifact on the active daemon connection. `baseUrl` is the remote host or
+ * local daemon origin when there is one; otherwise `basePath` prefixes the page's own origin (the
+ * PWA's subpath). Empty both for a root PWA / Unix-socket-only setup, yielding relative paths.
+ */
+export function artifactUrls(baseUrl: string, basePath: string, id: string): ArtifactUrls {
+  const base = (baseUrl.trim() || basePath.trim()).replace(/\/+$/, "");
+  const encoded = encodeURIComponent(id);
+  return {
+    direct: `${base}/artifacts/${encoded}`,
+    embed: `${base}/artifacts/${encoded}/embed`,
+    download: `${base}/artifacts/${encoded}/download`,
+  };
+}
 
 export type TerminalSnapshot = Extract<TerminalServerMsg, { type: "snapshot" }>;
 
@@ -275,6 +312,11 @@ export const ENDPOINTS = {
   updateBot: ["PATCH", "/api/bots/{id}"],
   deleteBot: ["DELETE", "/api/bots/{id}"],
   syncBotFiles: ["POST", "/api/bots/sync-files"],
+
+  // artifacts (authenticated management API; capability routes are in NON_JSON_ROUTES)
+  listArtifacts: ["GET", "/api/artifacts"],
+  getArtifact: ["GET", "/api/artifacts/{id}"],
+  deleteArtifact: ["DELETE", "/api/artifacts/{id}"],
 } as const satisfies Record<string, DaemonRoute>;
 
 export type EndpointName = keyof typeof ENDPOINTS;
@@ -288,6 +330,13 @@ export const NON_JSON_ROUTES = [
   ["GET", "/"],
   ["GET", "/index.html"],
   ["GET", "/sw.js"],
+  // artifact upload is a raw streaming body, and its rendered-content route returns HTML
+  ["POST", "/api/artifacts"],
+  ["GET", "/api/artifacts/{id}/content"],
+  // artifact capability URLs: served without the daemon token for iframes, media and downloads
+  ["GET", "/artifacts/{id}"],
+  ["GET", "/artifacts/{id}/embed"],
+  ["GET", "/artifacts/{id}/download"],
 ] as const satisfies readonly DaemonRoute[];
 
 type CallArgs<R extends DaemonRoute> = keyof PathParams<R[1]> extends never
@@ -475,6 +524,12 @@ export function createDaemonApi(client: DaemonClient) {
       call(E.updateBot, { params: { id }, body }),
     deleteBot: (id: string): Promise<DeletedResult> => call(E.deleteBot, { params: { id } }),
     syncBotFiles: (body: SyncBotFilesBody = {}): Promise<SyncBotFilesResult> => call(E.syncBotFiles, { body }),
+
+    // artifacts
+    listArtifacts: (params: ListArtifactsQuery = {}): Promise<ArtifactListResponse> =>
+      call(E.listArtifacts, { query: params }),
+    getArtifact: (id: string): Promise<PublishArtifactResponse> => call(E.getArtifact, { params: { id } }),
+    deleteArtifact: (id: string): Promise<DeleteArtifactResult> => call(E.deleteArtifact, { params: { id } }),
   };
   // Compile-time guarantee: every JSON route has at least one method.
   const covered: Record<EndpointName, (...args: never[]) => Promise<unknown>> = api;

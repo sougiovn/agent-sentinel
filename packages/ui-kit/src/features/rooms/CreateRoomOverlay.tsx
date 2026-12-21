@@ -22,7 +22,7 @@ export function useCreateRoom() {
     const room = await daemon.api.createRoom(body);
     daemon.update((d) => {
       upsertRoom(d, room);
-      d.roomDetails[room.id] ??= { room, messages: [], approvals: [], elicitations: [] };
+      d.roomDetails[room.id] ??= { room, messages: [], approvals: [], elicitations: [], artifacts: [] };
     });
     nav.select({ kind: "room", id: room.id }, { replace: nav.selection() !== null });
     return room;
