@@ -38,6 +38,8 @@ export interface DaemonState {
   loaded: boolean;
   status: DaemonStatus | null;
   sessions: SessionSummary[];
+  /** Archived sessions loaded on demand (e.g. from a Project) without polluting `sessions`. */
+  archivedSessions: Record<string, SessionSummary>;
   /** Filled by session detail loads and by streamed timeline events. */
   timelines: Record<string, TimelineItem[]>;
   /** Sessions whose full detail has been fetched at least once. */
@@ -65,6 +67,7 @@ export function initialDaemonState(): DaemonState {
     loaded: false,
     status: null,
     sessions: [],
+    archivedSessions: {},
     timelines: {},
     loadedSessions: {},
     queues: {},
@@ -151,6 +154,7 @@ export function upsertSession(s: DaemonState, session: SessionSummary, where: "s
 
 export function removeSession(s: DaemonState, sessionId: string): void {
   s.sessions = s.sessions.filter((x) => x.id !== sessionId);
+  delete s.archivedSessions[sessionId];
   delete s.timelines[sessionId];
   delete s.loadedSessions[sessionId];
   delete s.approvals[sessionId];
@@ -161,7 +165,13 @@ export function removeSession(s: DaemonState, sessionId: string): void {
 
 export function applySessionDetail(s: DaemonState, detail: SessionDetail): void {
   const sid = detail.session.id;
-  upsertSession(s, detail.session);
+  if (detail.session.archived_at != null) {
+    s.archivedSessions[sid] = detail.session;
+    s.sessions = s.sessions.filter((x) => x.id !== sid);
+  } else {
+    delete s.archivedSessions[sid];
+    upsertSession(s, detail.session);
+  }
   s.timelines[sid] = detail.timeline;
   s.loadedSessions[sid] = true;
   s.approvals[sid] = detail.approvals;
@@ -198,7 +208,11 @@ export function removeRoom(s: DaemonState, roomId: string): void {
 }
 
 export function applyRoomDetail(s: DaemonState, detail: RoomDetail): void {
-  upsertRoom(s, detail.room);
+  if (detail.room.archived_at != null) {
+    s.rooms = s.rooms.filter((r) => r.id !== detail.room.id);
+  } else {
+    upsertRoom(s, detail.room);
+  }
   s.roomDetails[detail.room.id] = detail;
 }
 

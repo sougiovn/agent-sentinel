@@ -288,7 +288,7 @@ export function useSessionDetail(id: Accessor<string | null | undefined>): Sessi
   return {
     session: createMemo(() => {
       const sid = id();
-      return sid ? (s.sessions.find((x) => x.id === sid) ?? null) : null;
+      return sid ? (s.sessions.find((x) => x.id === sid) ?? s.archivedSessions[sid] ?? null) : null;
     }),
     timeline: () => {
       const sid = id();
@@ -336,7 +336,7 @@ export function useRoomDetail(id: Accessor<string | null | undefined>) {
   return {
     room: () => {
       const rid = id();
-      return rid ? (s.rooms.find((r) => r.id === rid) ?? null) : null;
+      return rid ? (s.rooms.find((r) => r.id === rid) ?? s.roomDetails[rid]?.room ?? null) : null;
     },
     detail: () => {
       const rid = id();

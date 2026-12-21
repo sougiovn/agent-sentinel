@@ -12,7 +12,15 @@ export interface FeatureSlots {
   renderTerminal(props: { terminalId: string }): JSX.Element;
   /** Without it rooms are neither listed nor offered in the new-session overlay. */
   rooms?: {
-    renderDetail(props: { roomId: string; onBack: () => void; setSwipeBack: (enabled: boolean) => void }): JSX.Element;
+    renderDetail(props: {
+      roomId: string;
+      onBack: () => void;
+      setSwipeBack: (enabled: boolean) => void;
+      embedded?: boolean;
+      onHeaderActions?: (render: () => JSX.Element) => () => void;
+      onDetachFromProject?: () => void;
+      onOpenInSessions?: () => void;
+    }): JSX.Element;
     openBotsManager(): void;
   };
   /** A PTY session (`runtime_kind: "pty_tui"`) starts a terminal rather than a session. */

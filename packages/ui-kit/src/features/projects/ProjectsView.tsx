@@ -237,9 +237,10 @@ export function ProjectsView(props: { selection: RouteSelection }) {
 
   const onDetailKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !inlineLayout() || !selectedNode()) return;
-    if (document.querySelector('[role="dialog"]')) return;
-    const target = e.target as Element | null;
+    if (document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]')) return;
+    const target = e.target as HTMLElement | null;
     if (!target) return;
+    if (target.isContentEditable || target.closest("input, textarea, select, [contenteditable]")) return;
     if (
       target.closest("[data-project-node-panel]") ||
       target.closest("[data-project-graph]") ||
@@ -407,8 +408,8 @@ export function ProjectsView(props: { selection: RouteSelection }) {
   );
 
   const attentionTarget = (item: ProjectDetail["attention"][number]) => {
-    if (item.room_id) nav.select({ kind: "room", id: item.room_id });
-    else if (item.session_id) nav.select({ kind: "session", id: item.session_id });
+    if (item.room_id) setSelectedNode({ kind: "room", id: item.room_id });
+    else if (item.session_id) setSelectedNode({ kind: "session", id: item.session_id });
     else if (item.pr_id) nav.open(prHash(item.pr_id));
   };
 

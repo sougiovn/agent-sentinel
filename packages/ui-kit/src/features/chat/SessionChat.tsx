@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { setVisibleChatSession, visibleChatSession } from "../../app/chat-focus";
 import { useNavigation } from "../../app/navigation";
 import { projectHash } from "../../app/route-selection";
@@ -67,6 +68,15 @@ export function SessionChat(props: {
   onBack?: () => void;
   /** The diff and terminal own horizontal swipes, so a parent swipe-back should stand down. */
   onSegmentChange?: (segment: ChatSegment) => void;
+  /**
+   * Rendered inside a parent surface (e.g. the Projects right rail): does not claim global topbar
+   * actions, uses a SideDrawer for Actions instead of a nested inline rail, and reports its topbar
+   * actions via `onHeaderActions`.
+   */
+  embedded?: boolean;
+  onHeaderActions?: (render: () => JSX.Element) => () => void;
+  onDetachFromProject?: () => void;
+  onOpenInSessions?: () => void;
 }) {
   const detail = useSessionDetail(() => props.sessionId);
   const bp = useBreakpoint();
@@ -119,7 +129,18 @@ export function SessionChat(props: {
         </div>
       }
     >
-      {(session) => <LoadedSessionChat session={session()} detail={detail} onBack={props.onBack} onSegmentChange={props.onSegmentChange} />}
+      {(session) => (
+        <LoadedSessionChat
+          session={session()}
+          detail={detail}
+          onBack={props.onBack}
+          onSegmentChange={props.onSegmentChange}
+          embedded={props.embedded}
+          onHeaderActions={props.onHeaderActions}
+          onDetachFromProject={props.onDetachFromProject}
+          onOpenInSessions={props.onOpenInSessions}
+        />
+      )}
     </Show>
   );
 }
@@ -146,108 +167,147 @@ function SessionActionsContent(props: {
   onProjectDialog: (dialog: "create" | "attach") => void;
   onDelete: () => void;
   onPromote: () => void;
+  onDetachFromProject?: () => void;
+  onOpenInSessions?: () => void;
 }) {
   const bp = useBreakpoint();
+  const archived = () => props.session.archived_at != null;
   return (
     <div class="space-y-5" data-session-actions-content="true">
-      <div>
-        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
-        <Show
-          when={props.session.project_id}
-          fallback={
-            <div class="space-y-1.5">
-              <button
-                type="button"
-                data-session-project-action="create"
-                onClick={() => {
-                  props.onClose();
-                  props.onProjectDialog("create");
-                }}
-                class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
-              >
-                <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
-              </button>
-              <button
-                type="button"
-                data-session-project-action="attach"
-                onClick={() => {
-                  props.onClose();
-                  props.onProjectDialog("attach");
-                }}
-                class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
-              >
-                <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
-              </button>
-            </div>
-          }
-        >
-          {(pid) => <ProjectPill projectId={pid()} />}
-        </Show>
-      </div>
-      <div>
-        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
-        <div class="space-y-1.5">
-          <For each={SEGMENTS}>
-            {(seg) => (
-              <Show when={seg.id !== "chat" || props.segment !== "chat"}>
+      <Show when={props.session.project_id || !archived()}>
+        <div>
+          <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
+          <Show
+            when={props.session.project_id}
+            fallback={
+              <div class="space-y-1.5">
                 <button
                   type="button"
-                  data-drawer-action={seg.id}
+                  data-session-project-action="create"
                   onClick={() => {
-                    props.onSelectSegment(seg.id);
                     props.onClose();
+                    props.onProjectDialog("create");
                   }}
-                  class={[
-                    "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
-                    props.segment === seg.id && seg.id !== "chat"
-                      ? "border-action/50 bg-action/10"
-                      : "border-border/80 bg-background hover:bg-accent active:bg-accent",
-                  ].join(" ")}
+                  class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
                 >
-                  <div class="flex min-w-0 items-center gap-2.5">
-                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
-                      <PhosphorIcon
-                        name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
-                        class="h-4 w-4"
-                      />
-                    </span>
-                    <div class="min-w-0">
-                      <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                        {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
-                        <Show when={seg.id === "term" && props.activeTerminalId}>
-                          <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-running" title="Shell running" />
-                        </Show>
-                      </div>
-                      <div class="truncate text-[11px] text-muted-foreground">
-                        {seg.id === "chat"
-                          ? "Return to the agent conversation"
-                          : seg.id === "diff"
-                            ? "Inspect git changes & PR diff"
-                            : props.activeTerminalId
-                              ? "Live shell attached"
-                              : "Open an interactive shell"}
+                  <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
+                </button>
+                <button
+                  type="button"
+                  data-session-project-action="attach"
+                  onClick={() => {
+                    props.onClose();
+                    props.onProjectDialog("attach");
+                  }}
+                  class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+                >
+                  <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
+                </button>
+              </div>
+            }
+          >
+            {(pid) => (
+              <div class="space-y-2">
+                <ProjectPill projectId={pid()} />
+                <Show when={props.onOpenInSessions && !archived()}>
+                  <UiButton
+                    size="md"
+                    variant="secondary"
+                    class="w-full"
+                    onClick={() => {
+                      props.onClose();
+                      props.onOpenInSessions?.();
+                    }}
+                  >
+                    <PhosphorIcon name="arrow-square-out" class="h-3.5 w-3.5" /> Open in Sessions
+                  </UiButton>
+                </Show>
+                <Show when={props.onDetachFromProject}>
+                  <UiButton
+                    size="md"
+                    variant="outline"
+                    class="w-full"
+                    onClick={() => {
+                      props.onClose();
+                      props.onDetachFromProject?.();
+                    }}
+                  >
+                    Detach from project
+                  </UiButton>
+                </Show>
+              </div>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={!archived()}>
+        <div>
+          <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
+          <div class="space-y-1.5">
+            <For each={SEGMENTS}>
+              {(seg) => (
+                <Show when={seg.id !== "chat" || props.segment !== "chat"}>
+                  <button
+                    type="button"
+                    data-drawer-action={seg.id}
+                    onClick={() => {
+                      props.onSelectSegment(seg.id);
+                      props.onClose();
+                    }}
+                    class={[
+                      "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
+                      props.segment === seg.id && seg.id !== "chat"
+                        ? "border-action/50 bg-action/10"
+                        : "border-border/80 bg-background hover:bg-accent active:bg-accent",
+                    ].join(" ")}
+                  >
+                    <div class="flex min-w-0 items-center gap-2.5">
+                      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
+                        <PhosphorIcon
+                          name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
+                          class="h-4 w-4"
+                        />
+                      </span>
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                          {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
+                          <Show when={seg.id === "term" && props.activeTerminalId}>
+                            <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-status-running" title="Shell running" />
+                          </Show>
+                        </div>
+                        <div class="truncate text-[11px] text-muted-foreground">
+                          {seg.id === "chat"
+                            ? "Return to the agent conversation"
+                            : seg.id === "diff"
+                              ? "Inspect git changes & PR diff"
+                              : props.activeTerminalId
+                                ? "Live shell attached"
+                                : "Open an interactive shell"}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <Show
-                    when={props.segment === seg.id && seg.id !== "chat"}
-                    fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
-                  >
-                    <Badge variant="success">Open</Badge>
-                  </Show>
-                </button>
-              </Show>
-            )}
-          </For>
+                    <Show
+                      when={props.segment === seg.id && seg.id !== "chat"}
+                      fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
+                    >
+                      <Badge variant="success">Open</Badge>
+                    </Show>
+                  </button>
+                </Show>
+              )}
+            </For>
+          </div>
         </div>
-      </div>
+      </Show>
       <Show
         when={bp.isWide()}
         fallback={
-          <div>
-            <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Permission mode</div>
-            <PermissionModePicker session={props.session} />
-          </div>
+          <Show when={!archived()}>
+            <div>
+              <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Permission mode</div>
+              <PermissionModePicker session={props.session} />
+            </div>
+          </Show>
         }
       >
         <SessionMetadataContent
@@ -272,6 +332,10 @@ function LoadedSessionChat(props: {
   detail: ReturnType<typeof useSessionDetail>;
   onBack?: () => void;
   onSegmentChange?: (segment: ChatSegment) => void;
+  embedded?: boolean;
+  onHeaderActions?: (render: () => JSX.Element) => () => void;
+  onDetachFromProject?: () => void;
+  onOpenInSessions?: () => void;
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
@@ -310,12 +374,13 @@ function LoadedSessionChat(props: {
   let lastSessionId = "";
 
   const session = () => props.session;
+  const archived = () => session().archived_at != null;
   const model = sessionModel(session);
   const controls = useSessionControls(session);
   const contextPercent = createMemo(() => contextUsagePercent(session().usage ?? null));
   const chatWidth = useElementWidth(rootEl);
   const inlineActions = () =>
-    bp.isWide() && (chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
+    !props.embedded && bp.isWide() && (chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
   const entries = createMemo(() => groupTimelineItems(props.detail.timeline()));
   const commandNames = createMemo(
     () => session().available_commands?.map((command) => command.name) ?? [],
@@ -444,7 +509,7 @@ function LoadedSessionChat(props: {
     trigger: scrollSignature,
   });
 
-  useHeaderActions(() => (
+  const renderTopbarActions = () => (
     <ChatTopbarActions
       open={actionsOpen()}
       onToggle={() => setActionsOpen((open) => !open)}
@@ -457,7 +522,13 @@ function LoadedSessionChat(props: {
         />
       )}
     />
-  ));
+  );
+
+  if (props.embedded) {
+    onSettled(() => props.onHeaderActions?.(renderTopbarActions));
+  } else {
+    useHeaderActions(renderTopbarActions);
+  }
 
   onSettled(() => {
     const root = rootEl();
@@ -517,6 +588,7 @@ function LoadedSessionChat(props: {
     <div
       ref={setRootEl}
       data-session-chat={session().id}
+      data-archived={archived() ? "true" : undefined}
       data-actions-open={actionsOpen() && inlineActions() ? "true" : undefined}
       class="relative flex h-full min-h-0 bg-background"
     >
@@ -563,6 +635,9 @@ function LoadedSessionChat(props: {
                   <span class="shrink-0">{session().status}</span>
                   <Show when={session().paused}>
                     <Badge variant="warning">paused</Badge>
+                  </Show>
+                  <Show when={archived()}>
+                    <Badge variant="secondary">archived</Badge>
                   </Show>
                 </div>
               </button>
@@ -651,9 +726,11 @@ function LoadedSessionChat(props: {
                           Retry
                         </UiButton>
                       </Show>
-                      <UiButton variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
-                        Delete session
-                      </UiButton>
+                      <Show when={!archived()}>
+                        <UiButton variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                          Delete session
+                        </UiButton>
+                      </Show>
                     </div>
                   </div>
                 </Show>
@@ -675,7 +752,9 @@ function LoadedSessionChat(props: {
                             {agentShortName(session().agent)}
                             <Show when={controls.mode()}>{(m) => <> · {modeName(m().options, m().current_value)}</>}</Show>
                           </div>
-                          <div class="text-sm font-medium text-foreground">Ready for your prompt</div>
+                          <div class="text-sm font-medium text-foreground">
+                            {archived() ? "No messages recorded" : "Ready for your prompt"}
+                          </div>
                           <div class="max-w-xs break-all font-mono text-[11px] text-muted-foreground">{session().cwd}</div>
                         </div>
                       </Show>
@@ -691,26 +770,28 @@ function LoadedSessionChat(props: {
                   />
                 </Show>
 
-                <Show when={session().status === "running" && props.detail.elicitations().length === 0}>
+                <Show when={!archived() && session().status === "running" && props.detail.elicitations().length === 0}>
                   <div data-chat-working="" class="flex items-center gap-1.5 px-1 text-xs text-foreground/75">
                     <LeashLoader class="h-6 w-6" />
                     <span>Working…</span>
                   </div>
                 </Show>
 
-                <QueuedMessages
-                  queue={props.detail.queue()}
-                  turnActive={turnActive()}
-                  canRetry={lastUserMessage() !== null}
-                  busy={queueBusy()}
-                  commands={commandNames()}
-                  onEdit={editQueuedPrompt}
-                  onRemove={removeQueuedPrompt}
-                  onRetry={retryLastPrompt}
-                  onRunNext={runNextQueued}
-                  onClear={clearQueuedPrompts}
-                  onOpenImage={setLightboxUrl}
-                />
+                <Show when={!archived()}>
+                  <QueuedMessages
+                    queue={props.detail.queue()}
+                    turnActive={turnActive()}
+                    canRetry={lastUserMessage() !== null}
+                    busy={queueBusy()}
+                    commands={commandNames()}
+                    onEdit={editQueuedPrompt}
+                    onRemove={removeQueuedPrompt}
+                    onRetry={retryLastPrompt}
+                    onRunNext={runNextQueued}
+                    onClear={clearQueuedPrompts}
+                    onOpenImage={setLightboxUrl}
+                  />
+                </Show>
               </div>
             </div>
 
@@ -749,50 +830,62 @@ function LoadedSessionChat(props: {
           </div>
 
           <div ref={dockEl} data-composer-dock="" class="absolute inset-x-0 bottom-0 z-20 flex flex-col">
-            <Show when={props.detail.approvals().length > 0}>
-              <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
-                <div class="mx-auto w-full max-w-4xl space-y-2">
-                  <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
-                    {(approval) => <ApprovalCard approval={approval()} />}
-                  </For>
-                </div>
-              </div>
-            </Show>
-
             <Show
-              keyed
-              when={props.detail.elicitations()[0] ?? null}
+              when={!archived()}
               fallback={
-                <Composer
-                  session={session()}
-                  todos={props.detail.todos()}
-                  controls={controls}
-                  model={model}
-                  onOpenImage={setLightboxUrl}
-                  onSend={() => stick.scrollToBottom(false)}
-                  onFocus={() => {
-                    if (stick.pinned()) stick.scrollToBottom(false);
-                  }}
-                  onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
-                  onRegisterRestore={(fn) => {
-                    restoreQueuedIntoComposer = fn;
-                  }}
-                />
+                <div
+                  data-chat-archived-banner=""
+                  class="shrink-0 border-t border-border bg-card/95 px-4 py-3 text-center text-xs text-muted-foreground safe-bottom"
+                >
+                  This session is archived and read-only. Its history stays here for reference.
+                </div>
               }
             >
-              {(elicitation) => (
-                <div class="shrink-0 border-t border-accent-gold/40 bg-background/95 px-3 py-2">
-                  <div class="mx-auto w-full max-w-4xl">
-                    <ElicitationCard elicitation={elicitation} />
-                    <Show when={props.detail.elicitations().length > 1}>
-                      <div class="mt-1 text-center text-[11px] text-muted-foreground">
-                        {props.detail.elicitations().length - 1} more question
-                        {props.detail.elicitations().length - 1 === 1 ? "" : "s"} waiting
-                      </div>
-                    </Show>
+              <Show when={props.detail.approvals().length > 0}>
+                <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
+                  <div class="mx-auto w-full max-w-4xl space-y-2">
+                    <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
+                      {(approval) => <ApprovalCard approval={approval()} />}
+                    </For>
                   </div>
                 </div>
-              )}
+              </Show>
+
+              <Show
+                keyed
+                when={props.detail.elicitations()[0] ?? null}
+                fallback={
+                  <Composer
+                    session={session()}
+                    todos={props.detail.todos()}
+                    controls={controls}
+                    model={model}
+                    onOpenImage={setLightboxUrl}
+                    onSend={() => stick.scrollToBottom(false)}
+                    onFocus={() => {
+                      if (stick.pinned()) stick.scrollToBottom(false);
+                    }}
+                    onShiftTab={bp.isWide() ? () => void controls.cycleMode() : undefined}
+                    onRegisterRestore={(fn) => {
+                      restoreQueuedIntoComposer = fn;
+                    }}
+                  />
+                }
+              >
+                {(elicitation) => (
+                  <div class="shrink-0 border-t border-accent-gold/40 bg-background/95 px-3 py-2">
+                    <div class="mx-auto w-full max-w-4xl">
+                      <ElicitationCard elicitation={elicitation} />
+                      <Show when={props.detail.elicitations().length > 1}>
+                        <div class="mt-1 text-center text-[11px] text-muted-foreground">
+                          {props.detail.elicitations().length - 1} more question
+                          {props.detail.elicitations().length - 1 === 1 ? "" : "s"} waiting
+                        </div>
+                      </Show>
+                    </div>
+                  </div>
+                )}
+              </Show>
             </Show>
           </div>
         </div>
@@ -890,6 +983,8 @@ function LoadedSessionChat(props: {
             onProjectDialog={setProjectDialog}
             onDelete={() => setDeleteOpen(true)}
             onPromote={() => setPromoteOpen(true)}
+            onDetachFromProject={props.onDetachFromProject}
+            onOpenInSessions={props.onOpenInSessions}
           />
         </ChatActionsPanel>
       </Show>
@@ -924,6 +1019,8 @@ function LoadedSessionChat(props: {
           onProjectDialog={setProjectDialog}
           onDelete={() => setDeleteOpen(true)}
           onPromote={() => setPromoteOpen(true)}
+          onDetachFromProject={props.onDetachFromProject}
+          onOpenInSessions={props.onOpenInSessions}
         />
       </SideDrawer>
 
