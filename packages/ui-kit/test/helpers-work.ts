@@ -14,10 +14,13 @@ import type {
   ProjectSummary,
   RepoEntry,
   RepoView,
+  RoomDetail,
+  RoomSummary,
   RoutineItemRow,
   RoutineListEntry,
   RoutineRunRow,
   SessionSummary,
+  TimelineItem,
   WorktreeEntry,
 } from "../src/daemon/generated/protocol";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
@@ -44,6 +47,11 @@ export interface WorkRequest {
 /** What the fake daemon serves. The lists are read on every request, so tests can change them. */
 export interface WorkData {
   sessions?: SessionSummary[];
+  /** Archived sessions only served by `GET /api/sessions/{id}`, never listed in `/api/sessions`. */
+  archivedSessions?: SessionSummary[];
+  timelines?: Record<string, TimelineItem[]>;
+  rooms?: RoomSummary[];
+  roomDetails?: Record<string, RoomDetail>;
   prs?: PrListEntry[];
   projects?: ProjectSummary[];
   projectDetails?: Record<string, ProjectDetail>;
@@ -80,6 +88,33 @@ export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch
     const custom = await data.handle?.(req);
     if (custom !== undefined) return custom instanceof Response ? custom : json(custom);
     if (req.method === "GET") {
+      const sessionMatch = /^\/api\/sessions\/([^/]+)$/.exec(req.path);
+      if (sessionMatch) {
+        const id = decodeURIComponent(sessionMatch[1]!);
+        const found =
+          data.sessions?.find((s) => s.id === id) ?? data.archivedSessions?.find((s) => s.id === id);
+        if (found) {
+          return json({
+            session: found,
+            timeline: data.timelines?.[id] ?? [],
+            approvals: [],
+            elicitations: [],
+            queued_prompts: [],
+            todos: null,
+          });
+        }
+      }
+      const roomMatch = /^\/api\/rooms\/([^/]+)$/.exec(req.path);
+      if (roomMatch) {
+        const id = decodeURIComponent(roomMatch[1]!);
+        const detail =
+          data.roomDetails?.[id] ??
+          (() => {
+            const found = data.rooms?.find((r) => r.id === id);
+            return found ? { room: found, messages: [], approvals: [], elicitations: [] } : null;
+          })();
+        return detail ? json(detail) : json({ error: `room not found: ${id}` }, 404);
+      }
       const projectMatch = /^\/api\/projects\/([^/]+)$/.exec(req.path);
       if (projectMatch) {
         const id = decodeURIComponent(projectMatch[1]!);
@@ -98,6 +133,8 @@ export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch
       switch (req.path) {
         case "/api/status":
           return json({ ...fakeStatus(PROTOCOL_VERSION), ...data.status });
+        case "/api/rooms":
+          return json(data.rooms ?? []);
         case "/api/prs":
           return json(data.prs ?? []);
         case "/api/projects":
@@ -201,7 +238,7 @@ export interface WorkHarness {
   /** Requests with this method and path. */
   sent(method: string, path: string): WorkRequest[];
   /** Mounts the shell with the sessions and work views; `hash` is the URL it opens with. */
-  mount(data?: WorkData, options?: { hash?: string; platform?: Partial<Platform> }): void;
+  mount(data?: WorkData, options?: { hash?: string; platform?: Partial<Platform>; slots?: Partial<FeatureSlots> }): void;
 }
 
 /** Registers the per-test setup and teardown; call it once at the top of a suite. */
@@ -221,6 +258,7 @@ export function useWorkHarness(): WorkHarness {
         ...options.platform,
       });
       const connection = createDaemonConnection({ ...platform, fetch: workFetch(data, harness.requests) });
+      const mergedSlots: FeatureSlots = { ...slots, ...options.slots };
       dispose = render(
         () =>
           createComponent(LeashProviders, {
@@ -228,7 +266,7 @@ export function useWorkHarness(): WorkHarness {
             connection,
             get children() {
               return createComponent(LeashFeatures, {
-                slots,
+                slots: mergedSlots,
                 get children() {
                   return createComponent(WorkShell, {});
                 },
