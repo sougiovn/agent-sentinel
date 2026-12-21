@@ -45,6 +45,10 @@ If the daemon isn't running, `leash watch` starts it. If you run in a sandbox, t
 | `leash check [<pr>]` | Poll now instead of waiting for the interval |
 | `leash comments <pr>` | Human comments on the PR, whether they're resolved, and their drafts |
 | `leash draft <pr> <item-id> --summary … --change … --reply …` | Record a draft for a human comment (see below) |
+| `leash artifact publish [--file <path> \| -] [--kind html\|markdown\|image\|video\|file] [--title <text>] [--session <id>] [--room <id>] [--project <id>] [--filename <name>] [--agent <name>] [--json]` | Publish a hosted artifact (HTML, Markdown, image, video or file) and print its URL |
+| `leash artifact list [--kind <kind>] [--agent <name>] [--session <id>] [--room <id>] [--project <id>] [-q <text>] [--limit <n>] [--json]` | List published artifacts with sizes and total disk usage |
+| `leash artifact show <id> [--json]` | Show an artifact's metadata and URL |
+| `leash artifact delete <id>` | Delete an artifact from disk and history |
 | `leash status` | Daemon status |
 | `leash routines [check \| run <id> \| install [<id>]]` | Inspect, validate, run, or install npm deps for routines |
 | `leash start` | Start the daemon in the background |
@@ -59,12 +63,31 @@ Behaviour rules for agents:
 
 - `leash watch <pr>` automatically associates the PR with the current session's project (and attaches nothing new if the session is already in one). In an agent without reliable per-session environment variables (for example Antigravity, OpenCode or a room bot, where one adapter process serves many sessions), pass `--session <id>` explicitly.
 - `leash unwatch <pr>` **pauses** the watcher (`watch_paused`) and keeps the PR and its last known status in project history; it does not delete data. Use `leash resume <pr>` to resume a paused watcher — both `watch` and `resume` check the PR's live state on GitHub. Closed or merged PRs are retained automatically, cannot be re-watched while merged/closed, and are never polled again; if the PR is reopened on GitHub, `watch`/`resume` can pick it up again.
-- **Never run `leash project detach ... --yes` without explicit user confirmation.** First run the detach (or preview) command without `--yes`; it lists the exact PRs that will lose their link to the project. Show that list to the user and only pass `--yes` after they confirm. Sessions or rooms created *in* a project (`project_origin = created`) cannot be detached; only `attached` ones can.
+- **Never run `leash project detach ... --yes` without explicit user confirmation.** First run the detach (or preview) command without `--yes`; it lists the exact PRs and artifacts that will lose their link to the project (artifacts leave the project view; their files are not deleted). Show that list to the user and only pass `--yes` after they confirm. Sessions or rooms created *in* a project (`project_origin = created`) cannot be detached; only `attached` ones can.
 - When creating a session in or attaching a session/room to a `completed` or `canceled` project, the daemon refuses with `project_not_open`. Confirm with the user first, then pass `--reopen` (which reopens the project to `open`).
 - Completing or canceling a project does not stop its active sessions. Closing a session or room that belongs to a project archives it as a read-only history node instead of deleting it.
 - `leash project show` with no `<id>` uses the current session from `$LEASH_SESSION_ID` / `$CLAUDE_CODE_SESSION_ID` / `$CODEX_THREAD_ID` and prints the project's sessions/rooms, PRs with lifecycle and paused state, repos, and its attention panel (pending approvals, agent questions and open/drafted human PR comments).
 - Use `leash list --scope paused` or `leash list --all` to see paused and retained PR history instead of only active watchers.
 - There are no local ticket or worktree-reporting commands in v1.
+
+## Artifacts
+
+Leash hosts artifacts (HTML pages, Markdown reports, images, videos and generic files) on the daemon and gives each one a capability URL. Publish with `leash artifact publish` and **always return the clickable URL it prints to the user** in your reply.
+
+```sh
+leash artifact publish --file report.html --kind html --title "Q4 report"
+leash artifact publish --file notes.md --kind markdown
+leash artifact publish --file chart.png --kind image
+leash artifact publish --file demo.mp4 --kind video
+leash artifact publish --file bundle.zip --kind file
+cat report.html | leash artifact publish --kind html --title "Inline report"   # `--file -` or omitted reads stdin
+```
+
+- Kinds: `html` (self-contained HTML/CSS/JS), `markdown` (rendered GFM), `image` (PNG, JPEG, WebP or GIF), `video` (MP4 with H.264/AAC recommended, or WebM; streamed with Range support), and `file` (anything else, download-only — including SVG and PDF). Pass image files directly to `leash artifact publish` — **never base64-encode images inside HTML** or inline payloads when the native image/video kind applies.
+- `--format` is an alias for `--kind`; if omitted, Leash infers the kind from the filename or content and the title from the Markdown `# heading`, HTML `<title>` or filename stem. `--file -` or no `--file` reads the payload from stdin.
+- **Link the artifact to its context explicitly**: pass `--session <id>`, `--room <id>` or `--project <id>`. In a Leash PTY session these are detected from the environment (`$LEASH_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID`, `$CODEX_THREAD_ID`), but in shared ACP sessions or rooms (OpenCode, Antigravity, room bots) there is no per-session env var: use the exact IDs from the prompt (`Leash Session ID: ...` in PR intro/fix and routine prompts; custom templates without `{{sessionId}}` still get a `Leash Session ID:` line appended; rooms also include `Room ID: ...`, `Leash Session ID: ...` in `<room_context>`). Never guess by working directory. When nothing is detected and no ID is passed, the command warns that the artifact is being published unlinked; passing an unresolved `--session` or `--room` also warns after publishing.
+- `leash artifact list` shows published artifacts (filter with `--session`, `--room`, `--project`, `--kind`, `--agent`, `-q`, `--limit`) including sizes and total disk usage; `leash artifact show <id>` shows metadata and URL; `leash artifact delete <id>` removes one. `publish`, `list` and `show` accept `--json`.
+- Artifacts survive session, room and project deletion or archiving; detaching a session/room/project only removes the artifact from that project view.
 
 ## When Leash resumes you
 
