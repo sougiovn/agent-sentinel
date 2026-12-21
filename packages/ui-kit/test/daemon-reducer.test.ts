@@ -7,7 +7,7 @@ import { approval, room, roomMessage, session, terminal } from "./fixtures";
 type EventOf<T extends DaemonEvent["type"]> = Extract<DaemonEvent, { type: T }>;
 
 function withRoomDetail(s: DaemonState, roomId: string): RoomDetail {
-  const detail: RoomDetail = { room: room(roomId), messages: [], approvals: [], elicitations: [] };
+  const detail: RoomDetail = { room: room(roomId), messages: [], approvals: [], elicitations: [], artifacts: [] };
   s.rooms.push(detail.room);
   s.roomDetails[roomId] = detail;
   return detail;
@@ -262,6 +262,14 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
     expect(reduceDaemonEvent(initialDaemonState(), { type: "agent_catalogs_changed" })).toEqual([
       { type: "refresh", target: "agentCatalogs" },
     ]);
+  },
+
+  artifacts_changed() {
+    const s = initialDaemonState();
+    const ev: DaemonEvent = { type: "artifacts_changed" };
+    expect(reduceDaemonEvent(s, ev)).toEqual([{ type: "refresh", target: "artifacts" }]);
+    expect(isReplayable(ev)).toBe(true);
+    expect(s).toEqual(initialDaemonState());
   },
 
   room_updated() {

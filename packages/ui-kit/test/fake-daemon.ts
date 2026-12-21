@@ -2,6 +2,8 @@ import { createDaemonConnection } from "../src/daemon/connection";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
 import type {
   AgentModelCatalog,
+  ArtifactKind,
+  ArtifactSummary,
   DaemonEvent,
   DaemonStatus,
   PendingApproval,
@@ -9,6 +11,7 @@ import type {
   PrListEntry,
   ProjectDetail,
   ProjectSummary,
+  RoomSummary,
   SessionSummary,
   SessionTodos,
   TimelineItem,
@@ -75,6 +78,10 @@ export interface FakeDaemonOptions {
   elicitations?: PendingElicitation[];
   /** Watched PRs returned by `/api/prs` and `/api/prs/resume`. */
   prs?: PrListEntry[];
+  /** Artifacts returned by `/api/artifacts`; DELETE removes them in place when it is an array. */
+  artifacts?: ArtifactSummary[];
+  /** Rooms returned by `/api/rooms`; also used by the artifact `project_id` filter union. */
+  rooms?: RoomSummary[];
   /** Projects returned by `/api/projects`; POST/PATCH mutate this list when it is an array. */
   projects?: ProjectSummary[];
   /** Details returned by `/api/projects/{id}`. */
@@ -114,24 +121,198 @@ export function fakeStatus(protocolVersion: number | null): DaemonStatus {
 export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const html = (body: string) =>
+    new Response(body, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } });
+  const text = (status: number, body: string, headers: Record<string, string> = {}) =>
+    new Response(body, { status, headers: { "Content-Type": "text/plain; charset=utf-8", ...headers } });
+  const escapeHtml = (value: string) =>
+    value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const tinyPng = () => {
+    try {
+      return Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), (c) => c.charCodeAt(0));
+    } catch {
+      return new Uint8Array();
+    }
+  };
   const projects = options.projects ?? [];
   const projectDetails = options.projectDetails ?? {};
+  const artifacts = options.artifacts ?? [];
+  const findArtifact = (id: string) => artifacts.find((a) => a.id === id);
 
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://daemon.test");
-    if (options.requireToken) {
+    if (options.requireToken && !url.pathname.startsWith("/artifacts/")) {
       const auth = (init?.headers as Record<string, string> | undefined)?.Authorization;
       if (auth !== `Bearer ${options.requireToken}`) return json(401, { error: "unauthorized" });
+    }
+    let parsedBody: unknown;
+    if (typeof init?.body === "string") {
+      try {
+        parsedBody = JSON.parse(init.body);
+      } catch {
+        parsedBody = init.body;
+      }
     }
     const req: FakeRequest = {
       method: init?.method ?? "GET",
       path: url.pathname,
       query: url.searchParams,
-      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
+      body: parsedBody,
     };
     options.requests?.push(req);
     const custom = options.handle?.(req);
     if (custom !== undefined) return custom instanceof Response ? custom : json(200, custom);
+
+    // Artifacts: authenticated management API
+    if (req.method === "GET" && url.pathname === "/api/artifacts") {
+      const kind = url.searchParams.get("kind")?.trim() || url.searchParams.get("format")?.trim();
+      const agent = url.searchParams.get("agent")?.trim();
+      const sessionId = url.searchParams.get("session_id")?.trim();
+      const roomId = url.searchParams.get("room_id")?.trim();
+      const projectId = url.searchParams.get("project_id")?.trim();
+      const q = url.searchParams.get("q")?.trim().toLowerCase();
+      // Mirror the daemon's project union: direct link, project sessions (archived included),
+      // project rooms, and members of project rooms.
+      const sessions = options.sessions ?? [];
+      const rooms = options.rooms ?? [];
+      const sessionProjects = new Map<string, string>();
+      for (const s of sessions) if (s.project_id) sessionProjects.set(s.id, s.project_id);
+      const roomProjects = new Map<string, string>();
+      const memberProjects = new Map<string, string[]>();
+      for (const r of rooms) {
+        if (!r.project_id) continue;
+        roomProjects.set(r.id, r.project_id);
+        for (const m of r.members) {
+          const list = memberProjects.get(m.session_id);
+          if (list) list.push(r.project_id);
+          else memberProjects.set(m.session_id, [r.project_id]);
+        }
+      }
+      const inProject = (a: ArtifactSummary, id: string) =>
+        a.project_id === id ||
+        (Boolean(a.session_id) &&
+          (sessionProjects.get(a.session_id!) === id ||
+            (memberProjects.get(a.session_id!) ?? []).includes(id))) ||
+        (Boolean(a.room_id) && roomProjects.get(a.room_id!) === id);
+      const filtered = artifacts.filter((a) => {
+        if (kind && a.kind !== kind) return false;
+        if (agent && a.agent !== agent) return false;
+        if (sessionId && a.session_id !== sessionId) return false;
+        if (roomId && a.room_id !== roomId) return false;
+        if (projectId && !inProject(a, projectId)) return false;
+        if (q) {
+          const hay = [
+            a.title,
+            a.agent,
+            a.session_title ?? "",
+            a.room_title ?? "",
+            a.original_filename ?? "",
+            a.id,
+          ]
+            .join("\n")
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+      const totalBytes = filtered.reduce((sum, a) => sum + a.size_bytes, 0);
+      const rawLimit = Number(url.searchParams.get("limit"));
+      const rawOffset = Number(url.searchParams.get("offset"));
+      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 500) : 200;
+      const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0;
+      return json(200, { artifacts: filtered.slice(offset, offset + limit), total_bytes: totalBytes });
+    }
+    if (req.method === "POST" && url.pathname === "/api/artifacts") {
+      const kind = (url.searchParams.get("kind") || url.searchParams.get("format") || "file") as ArtifactKind;
+      const id = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+      const title = url.searchParams.get("title")?.trim() || `Artifact ${String(kind)}`;
+      const artifact: ArtifactSummary = {
+        id,
+        title,
+        kind,
+        mime_type: kind === "html" ? "text/html; charset=utf-8" : "application/octet-stream",
+        original_filename: url.searchParams.get("filename"),
+        size_bytes: typeof init?.body === "string" ? init.body.length : 0,
+        sha256: "0".repeat(64),
+        agent: url.searchParams.get("agent") || "claude",
+        session_id: url.searchParams.get("session_id"),
+        room_id: url.searchParams.get("room_id"),
+        project_id: url.searchParams.get("project_id"),
+        external_session_id: url.searchParams.get("external_session_id"),
+        session_title: null,
+        room_title: null,
+        created_at: Date.now(),
+        url: `/artifacts/${id}`,
+      };
+      artifacts.unshift(artifact);
+      return json(201, { artifact, url: artifact.url });
+    }
+    const apiArtifactMatch = /^\/api\/artifacts\/([^/]+)(?:\/(content))?$/.exec(url.pathname);
+    if (apiArtifactMatch) {
+      const id = decodeURIComponent(apiArtifactMatch[1]!);
+      const artifact = findArtifact(id);
+      if (apiArtifactMatch[2] === "content") {
+        if (req.method !== "GET") return json(405, { error: "method not allowed" });
+        if (!artifact) return text(404, "artifact not found");
+        if (artifact.kind !== "html" && artifact.kind !== "markdown") {
+          return json(415, { error: "rendered content is only available for html and markdown artifacts" });
+        }
+        return html(
+          `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(artifact.title)}</title></head><body data-artifact-content="${escapeHtml(artifact.id)}">${escapeHtml(artifact.title)}</body></html>`,
+        );
+      }
+      if (req.method === "GET") {
+        if (!artifact) return json(404, { error: "artifact not found" });
+        return json(200, { artifact, url: artifact.url });
+      }
+      if (req.method === "DELETE") {
+        const idx = artifacts.findIndex((a) => a.id === id);
+        if (idx >= 0) {
+          artifacts.splice(idx, 1);
+          return json(200, { ok: true, deleted: true, id });
+        }
+        return json(200, { ok: true, deleted: false, id });
+      }
+    }
+    const capArtifactMatch = /^\/artifacts\/([^/]+)(?:\/(embed|download))?$/.exec(url.pathname);
+    if (capArtifactMatch && (req.method === "GET" || req.method === "HEAD")) {
+      const id = decodeURIComponent(capArtifactMatch[1]!);
+      const action = capArtifactMatch[2];
+      const artifact = findArtifact(id);
+      if (!artifact) return text(404, "artifact not found");
+      if (action === "embed") {
+        if (artifact.kind !== "html" && artifact.kind !== "markdown") {
+          return json(415, { error: "only html and markdown artifacts can be embedded" });
+        }
+        const body = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(artifact.title)}</title></head><body data-artifact-embed="${escapeHtml(artifact.id)}">${escapeHtml(artifact.title)}</body></html>`;
+        return req.method === "HEAD" ? new Response(null, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8" } }) : html(body);
+      }
+      if (action === "download") {
+        const filename = artifact.original_filename || artifact.id;
+        const body = `artifact ${artifact.id}`;
+        return text(200, body, {
+          "Content-Disposition": `attachment; filename="${filename.replace(/["\\\r\n]/g, "_")}"`,
+        });
+      }
+      if (artifact.kind === "image") {
+        return new Response(tinyPng(), { status: 200, headers: { "Content-Type": artifact.mime_type || "image/png" } });
+      }
+      if (artifact.kind === "video") {
+        return new Response(new Uint8Array(), {
+          status: 200,
+          headers: { "Content-Type": artifact.mime_type || "video/mp4", "Accept-Ranges": "bytes", "Content-Length": "0" },
+        });
+      }
+      if (artifact.kind === "file") {
+        return text(200, `artifact ${artifact.id}`, {
+          "Content-Disposition": `attachment; filename="${artifact.original_filename || artifact.id}"`,
+        });
+      }
+      return html(
+        `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(artifact.title)}</title></head><body data-artifact-direct="${escapeHtml(artifact.id)}">${escapeHtml(artifact.title)}</body></html>`,
+      );
+    }
+
     const detail = req.method === "GET" ? /^\/api\/sessions\/([^/]+)$/.exec(url.pathname) : null;
     if (detail) {
       const id = decodeURIComponent(detail[1]!);
@@ -173,6 +354,7 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
         pr_closed_count: 0,
         repo_count: 0,
         attention_count: 0,
+        artifact_count: 0,
         created_at: now,
         updated_at: now,
       };
@@ -183,6 +365,7 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
         prs: [],
         repos: [],
         attention: [],
+        artifacts: [],
       };
       projects.push(summary);
       projectDetails[id] = detail;
@@ -194,7 +377,7 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
         projectDetails[id] ??
         (() => {
           const summary = projects.find((p) => p.id === id);
-          return summary ? { project: summary, sessions: [], rooms: [], prs: [], repos: [], attention: [] } : null;
+          return summary ? { project: summary, sessions: [], rooms: [], prs: [], repos: [], attention: [], artifacts: [] } : null;
         })();
       return detail ? json(200, detail) : json(404, { error: "project not found" });
     }
@@ -211,7 +394,7 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
         if (!summary) return json(200, detail);
         // Keep a mutable detail pointing at the same summary object when it exists.
       }
-      const target = detail ?? { project: summary!, sessions: [], rooms: [], prs: [], repos: [], attention: [] };
+      const target = detail ?? { project: summary!, sessions: [], rooms: [], prs: [], repos: [], attention: [], artifacts: [] };
       if (detail) projectDetails[id] = { ...detail, project: summary ?? detail.project };
       return json(200, detail ? { ...detail, project: summary ?? detail.project } : target);
     }
@@ -294,7 +477,16 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
       case "/api/status":
         return json(200, fakeStatus(options.protocolVersion === undefined ? PROTOCOL_VERSION : options.protocolVersion));
       case "/api/sessions":
-        return json(200, options.sessions ?? []);
+        return json(
+          200,
+          (options.sessions ?? []).filter(
+            (s) =>
+              s.archived_at == null &&
+              !(options.rooms ?? []).some((r) => r.members.some((m) => m.session_id === s.id)),
+          ),
+        );
+      case "/api/rooms":
+        return json(200, options.rooms ?? []);
       case "/api/approvals":
         return json(200, options.approvals ?? []);
       case "/api/elicitations":

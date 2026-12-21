@@ -162,10 +162,11 @@ export function workFetch(data: WorkData, requests: WorkRequest[]): typeof fetch
         pr_closed_count: 0,
         repo_count: 0,
         attention_count: 0,
+        artifact_count: 0,
         created_at: now,
         updated_at: now,
       } as ProjectSummary;
-      const detail = { project: summary, sessions: [], rooms: [], prs: [], repos: [], attention: [] } as ProjectDetail;
+      const detail = { project: summary, sessions: [], rooms: [], prs: [], repos: [], attention: [], artifacts: [] } as ProjectDetail;
       data.projects = [...(data.projects ?? []), summary];
       data.projectDetails = { ...(data.projectDetails ?? {}), [id]: detail };
       return json(detail, 201);

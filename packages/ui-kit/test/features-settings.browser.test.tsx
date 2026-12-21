@@ -39,6 +39,13 @@ function config(): LeashConfig {
     routines: { enabled: true, tickSec: 30, session: "new", overlap: "skip", model: "", effort: "", agentMode: "", bunCommand: "bun", promptTemplate: "" },
     notifications: { enabled: true, method: "osascript", events: { prWatched: true, fixNeeded: false } },
     remotes: [],
+    publicUrl: "",
+    artifacts: {
+      maxTextBytes: 10485760,
+      maxImageBytes: 26214400,
+      maxVideoBytes: 209715200,
+      maxFileBytes: 52428800,
+    },
   };
 }
 

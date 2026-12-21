@@ -52,6 +52,7 @@ describe("daemon state", () => {
         current: "Inspect the code",
         finished: false,
       },
+      artifacts: [],
     });
     expect(s.sessions).toHaveLength(1);
     expect(s.loadedSessions.a).toBe(true);
@@ -73,7 +74,7 @@ describe("daemon state", () => {
 
   test("room detail upserts the room too", () => {
     const s = initialDaemonState();
-    applyRoomDetail(s, { room: room("r"), messages: [], approvals: [], elicitations: [] });
+    applyRoomDetail(s, { room: room("r"), messages: [], approvals: [], elicitations: [], artifacts: [] });
     expect(s.rooms.map((r) => r.id)).toEqual(["r"]);
     expect(s.roomDetails.r).toBeDefined();
   });

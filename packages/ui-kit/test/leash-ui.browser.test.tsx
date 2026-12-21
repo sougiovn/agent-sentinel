@@ -63,7 +63,7 @@ function mount(roomSummary: RoomSummary = ROOM) {
           case "GET /api/rooms":
             return [roomSummary];
           case "GET /api/rooms/r1":
-            return { room: roomSummary, messages: [], approvals: [], elicitations: [] } satisfies RoomDetail;
+            return { room: roomSummary, messages: [], approvals: [], elicitations: [], artifacts: [] } satisfies RoomDetail;
           case "GET /api/bots":
             return BOTS;
           case "GET /api/terminals":
@@ -125,6 +125,7 @@ const MAIN_VIEW_MARKERS: Array<[string, string]> = [
   ["prs", '[data-view-root="prs"]'],
   ["routines", '[data-view-root="routines"]'],
   ["repos", '[data-view-root="repos"]'],
+  ["artifacts", '[data-view-root="artifacts"]'],
   ["terminals", '[data-view-root="terminals"]'],
 ];
 

@@ -31,6 +31,7 @@ describe("daemon store races", () => {
       approvals: [approval("s1", "r1")],
       elicitations: [],
       queued_prompts: [],
+      artifacts: [],
     });
     await loading;
 

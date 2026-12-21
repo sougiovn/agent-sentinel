@@ -1,6 +1,7 @@
 import type {
   AgentKind,
   AgentModelCatalog,
+  ArtifactSummary,
   PendingApproval,
   PrListEntry,
   ProjectAttentionItem,
@@ -65,6 +66,28 @@ export function roomMessage(roomId: string, id: string, senderKind: RoomMessage[
   return { room_id: roomId, id, seq: 1, sender_kind: senderKind, mentions: [], text: id, hop_count: 0, ts_ms: 0 } as RoomMessage;
 }
 
+export function artifact(id: string, extra: Partial<ArtifactSummary> = {}): ArtifactSummary {
+  return {
+    id,
+    title: `Artifact ${id}`,
+    kind: "html",
+    mime_type: "text/html; charset=utf-8",
+    original_filename: null,
+    size_bytes: 1024,
+    sha256: "0".repeat(64),
+    agent: "claude",
+    session_id: null,
+    room_id: null,
+    project_id: null,
+    external_session_id: null,
+    session_title: null,
+    room_title: null,
+    created_at: 1_700_000_000_000,
+    url: `/artifacts/${id}`,
+    ...extra,
+  } as ArtifactSummary;
+}
+
 export function projectSummary(id: string, extra: Partial<ProjectSummary> = {}): ProjectSummary {
   return {
     id,
@@ -78,6 +101,7 @@ export function projectSummary(id: string, extra: Partial<ProjectSummary> = {}):
     pr_closed_count: 0,
     repo_count: 0,
     attention_count: 0,
+    artifact_count: 0,
     created_at: 0,
     updated_at: 0,
     ...extra,
@@ -85,7 +109,7 @@ export function projectSummary(id: string, extra: Partial<ProjectSummary> = {}):
 }
 
 export function projectDetail(project: ProjectSummary, extra: Partial<ProjectDetail> = {}): ProjectDetail {
-  return { project, sessions: [], rooms: [], prs: [], repos: [], attention: [], ...extra };
+  return { project, sessions: [], rooms: [], prs: [], repos: [], attention: [], artifacts: [], ...extra };
 }
 
 export function projectSessionNode(sessionId: string, extra: Partial<ProjectSessionNode> = {}): ProjectSessionNode {
