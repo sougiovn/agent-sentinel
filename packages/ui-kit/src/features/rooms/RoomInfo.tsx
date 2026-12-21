@@ -78,7 +78,13 @@ export function useRoomActions(room: () => RoomSummary) {
   };
 }
 
-function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRemove: () => void; removing: boolean }) {
+function MemberCard(props: {
+  room: RoomSummary;
+  member: RoomMemberSummary;
+  onRemove: () => void;
+  removing: boolean;
+  readOnly?: boolean;
+}) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const [busy, setBusy] = createSignal(false);
@@ -130,9 +136,11 @@ function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRem
             </div>
           </div>
         </div>
-        <UiButton variant="ghost" size="sm" disabled={busy() || props.removing} title="Remove bot from room" onClick={() => props.onRemove()}>
-          Remove
-        </UiButton>
+        <Show when={!props.readOnly}>
+          <UiButton variant="ghost" size="sm" disabled={busy() || props.removing} title="Remove bot from room" onClick={() => props.onRemove()}>
+            Remove
+          </UiButton>
+        </Show>
       </div>
       <Show when={props.member.role}>
         <div class="text-xs text-muted-foreground">{props.member.role}</div>
@@ -144,7 +152,7 @@ function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRem
             <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Model</div>
             <div class="truncate text-xs font-semibold text-foreground">{modelName()}</div>
           </div>
-          <Show when={(modelOpt()?.options.length ?? 0) > 1}>
+          <Show when={!props.readOnly && (modelOpt()?.options.length ?? 0) > 1}>
             <UiButton variant="secondary" size="sm" disabled={busy()} onClick={() => setPickerOpen((v) => !v)}>
               {pickerOpen() ? "Done" : "Change"}
             </UiButton>
@@ -184,7 +192,7 @@ function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRem
             </div>
           )}
         </Show>
-        <Show when={(thoughtOpt()?.options.length ?? 0) > 0 ? thoughtOpt() : null}>
+        <Show when={!props.readOnly && (thoughtOpt()?.options.length ?? 0) > 0 ? thoughtOpt() : null}>
           {(opt) => (
             <div class="flex flex-wrap gap-1 border-t border-border/60 pt-2">
               <For each={opt().options} keyed={(c) => c.value}>
@@ -213,16 +221,18 @@ function MemberCard(props: { room: RoomSummary; member: RoomMemberSummary; onRem
         </Show>
       </div>
 
-      <AgentModeChoices
-        compact
-        label={`Permission mode of @${props.member.handle}`}
-        option={modeOption(props.member.config_options)}
-        disabled={busy()}
-        onPick={(value) => {
-          const opt = modeOption(props.member.config_options);
-          if (opt) void call(() => daemon.api.setSessionConfigOption(props.member.session_id, { config_id: opt.id, value }));
-        }}
-      />
+      <Show when={!props.readOnly}>
+        <AgentModeChoices
+          compact
+          label={`Permission mode of @${props.member.handle}`}
+          option={modeOption(props.member.config_options)}
+          disabled={busy()}
+          onPick={(value) => {
+            const opt = modeOption(props.member.config_options);
+            if (opt) void call(() => daemon.api.setSessionConfigOption(props.member.session_id, { config_id: opt.id, value }));
+          }}
+        />
+      </Show>
     </div>
   );
 }
@@ -240,7 +250,8 @@ export function RoomInfoOverlay(props: {
   const actions = useRoomActions(() => props.room);
   const [adding, setAdding] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
-  const showAdd = adding;
+  const archived = () => props.room.archived_at != null;
+  const showAdd = () => !archived() && adding();
   createEffect(
     () => props.open && Boolean(props.addOpen),
     (open) => void (open && setAdding(true)),
@@ -267,37 +278,45 @@ export function RoomInfoOverlay(props: {
         props.onOpenChange(open);
       }}
       title={roomTitle(props.room)}
-      description={`${props.room.members.length} bot(s) · serial turns · max ${props.room.max_bot_hops} hops`}
+      description={
+        archived()
+          ? `${props.room.members.length} bot(s) · archived (read-only)`
+          : `${props.room.members.length} bot(s) · serial turns · max ${props.room.max_bot_hops} hops`
+      }
       size="lg"
       tall
     >
       <div data-room-info={props.room.id} class="space-y-4 pb-3">
-        <div class="space-y-1.5">
-          <label class="block text-xs font-medium text-muted-foreground" for={`room-title-${props.room.id}`}>
-            Title
-          </label>
-          <div class="flex gap-2">
-            <input
-              id={`room-title-${props.room.id}`}
-              type="text"
-              value={titleDraft() ?? props.room.title}
-              onInput={(e) => setTitleDraft(e.currentTarget.value)}
-              placeholder={folderName(props.room.cwd)}
-              class={INPUT_CLS}
-            />
-            <Show when={titleDraft() !== null && titleDraft() !== props.room.title}>
-              <UiButton size="md" disabled={actions.busy()} onClick={() => void saveTitle()}>
-                Rename
-              </UiButton>
-            </Show>
+        <Show when={!archived()}>
+          <div class="space-y-1.5">
+            <label class="block text-xs font-medium text-muted-foreground" for={`room-title-${props.room.id}`}>
+              Title
+            </label>
+            <div class="flex gap-2">
+              <input
+                id={`room-title-${props.room.id}`}
+                type="text"
+                value={titleDraft() ?? props.room.title}
+                onInput={(e) => setTitleDraft(e.currentTarget.value)}
+                placeholder={folderName(props.room.cwd)}
+                class={INPUT_CLS}
+              />
+              <Show when={titleDraft() !== null && titleDraft() !== props.room.title}>
+                <UiButton size="md" disabled={actions.busy()} onClick={() => void saveTitle()}>
+                  Rename
+                </UiButton>
+              </Show>
+            </div>
           </div>
-        </div>
+        </Show>
 
         <div class="flex items-center justify-between gap-2">
           <div class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Bots in room</div>
-          <UiButton variant="secondary" size="sm" onClick={() => setAdding((v) => !v)}>
-            {showAdd() ? "Hide" : "+ Add bot"}
-          </UiButton>
+          <Show when={!archived()}>
+            <UiButton variant="secondary" size="sm" onClick={() => setAdding((v) => !v)}>
+              {showAdd() ? "Hide" : "+ Add bot"}
+            </UiButton>
+          </Show>
         </div>
 
         <Show when={showAdd()}>
@@ -354,16 +373,19 @@ export function RoomInfoOverlay(props: {
                 room={props.room}
                 member={member()}
                 removing={actions.busy()}
+                readOnly={archived()}
                 onRemove={() => void actions.removeMember(member().handle)}
               />
             )}
           </For>
         </div>
 
-        <div>
-          <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Max bot-to-bot hops</div>
-          <HopPicker room={props.room} busy={actions.busy()} onPick={(n) => void actions.update({ max_bot_hops: n })} />
-        </div>
+        <Show when={!archived()}>
+          <div>
+            <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Max bot-to-bot hops</div>
+            <HopPicker room={props.room} busy={actions.busy()} onPick={(n) => void actions.update({ max_bot_hops: n })} />
+          </div>
+        </Show>
 
         <div class="space-y-1.5 rounded-xl border border-border bg-background p-3 text-xs">
           <div class="flex items-center justify-between gap-2">

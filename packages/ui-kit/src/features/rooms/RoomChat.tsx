@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { useNavigation } from "../../app/navigation";
 import { projectHash } from "../../app/route-selection";
 import { useToasts } from "../../app/toasts";
@@ -91,98 +92,217 @@ function RoomActionsContent(props: {
   onOpenInfo: (add?: boolean) => void;
   onOpenBotsManager: () => void;
   onDelete: () => void;
+  onDetachFromProject?: () => void;
+  onOpenInSessions?: () => void;
 }) {
   const nav = useNavigation();
+  const archived = () => props.room.archived_at != null;
   return (
     <div data-room-actions-content="" class="space-y-5">
-      <div>
-        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
-        <Show
-          when={props.room.project_id}
-          fallback={
-            <div class="space-y-1.5">
-              <button
-                type="button"
-                data-room-project-action="create"
-                onClick={() => {
-                  props.onClose();
-                  props.onProjectDialog("create");
-                }}
-                class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
-              >
-                <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
-              </button>
-              <button
-                type="button"
-                data-room-project-action="attach"
-                onClick={() => {
-                  props.onClose();
-                  props.onProjectDialog("attach");
-                }}
-                class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
-              >
-                <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
-              </button>
-            </div>
-          }
-        >
-          {(pid) => <ProjectPill projectId={pid()} />}
-        </Show>
-      </div>
-      <div>
-        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
-        <div class="space-y-1.5">
-          <For each={SEGMENTS}>
-            {(seg) => (
-              <Show when={seg.id !== "chat" || props.segment !== "chat"}>
+      <Show when={props.room.project_id || !archived()}>
+        <div>
+          <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Project</div>
+          <Show
+            when={props.room.project_id}
+            fallback={
+              <div class="space-y-1.5">
                 <button
                   type="button"
-                  data-drawer-action={seg.id}
+                  data-room-project-action="create"
                   onClick={() => {
-                    props.onSelectSegment(seg.id);
                     props.onClose();
+                    props.onProjectDialog("create");
                   }}
-                  class={[
-                    "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
-                    props.segment === seg.id && seg.id !== "chat"
-                      ? "border-action/50 bg-action/10"
-                      : "border-border/80 bg-background hover:bg-accent active:bg-accent",
-                  ].join(" ")}
+                  class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
                 >
-                  <div class="flex min-w-0 items-center gap-2.5">
-                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
-                      <PhosphorIcon
-                        name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
-                        class="h-4 w-4"
-                      />
-                    </span>
-                    <div class="min-w-0">
-                      <div class="text-xs font-semibold text-foreground">
-                        {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
-                      </div>
-                      <div class="truncate text-[11px] text-muted-foreground">
-                        {seg.id === "chat"
-                          ? "Return to the group chat"
-                          : seg.id === "diff"
-                            ? "Inspect the folder's changes"
-                            : props.activeTerminalId
-                              ? "Live shell attached"
-                              : "Open an interactive shell"}
+                  <PhosphorIcon name="kanban" class="h-4 w-4 text-action" /> Create Project from this
+                </button>
+                <button
+                  type="button"
+                  data-room-project-action="attach"
+                  onClick={() => {
+                    props.onClose();
+                    props.onProjectDialog("attach");
+                  }}
+                  class="flex w-full cursor-pointer touch-manipulation items-center gap-2.5 rounded-xl border border-border/80 bg-background px-3 py-2.5 text-left text-xs font-semibold text-foreground hover:bg-accent active:bg-accent"
+                >
+                  <PhosphorIcon name="plus" class="h-4 w-4 text-action" /> Attach to Project
+                </button>
+              </div>
+            }
+          >
+            {(pid) => (
+              <div class="space-y-2">
+                <ProjectPill projectId={pid()} />
+                <Show when={props.onOpenInSessions && !archived()}>
+                  <UiButton
+                    size="md"
+                    variant="secondary"
+                    class="w-full"
+                    onClick={() => {
+                      props.onClose();
+                      props.onOpenInSessions?.();
+                    }}
+                  >
+                    <PhosphorIcon name="arrow-square-out" class="h-3.5 w-3.5" /> Open in Sessions
+                  </UiButton>
+                </Show>
+                <Show when={props.onDetachFromProject}>
+                  <UiButton
+                    size="md"
+                    variant="outline"
+                    class="w-full"
+                    onClick={() => {
+                      props.onClose();
+                      props.onDetachFromProject?.();
+                    }}
+                  >
+                    Detach from project
+                  </UiButton>
+                </Show>
+              </div>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show
+        when={!archived()}
+        fallback={
+          <div class="space-y-2 rounded-xl border border-border bg-background p-3 text-xs">
+            <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Working directory</div>
+            <div class="break-all font-mono text-[11px] text-foreground">{props.room.cwd}</div>
+            <div class="flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2">
+              <Badge variant="secondary">archived</Badge>
+              <Badge variant="secondary">
+                {props.room.members.length} bot{props.room.members.length === 1 ? "" : "s"}
+              </Badge>
+            </div>
+          </div>
+        }
+      >
+        <div>
+          <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Workspace</div>
+          <div class="space-y-1.5">
+            <For each={SEGMENTS}>
+              {(seg) => (
+                <Show when={seg.id !== "chat" || props.segment !== "chat"}>
+                  <button
+                    type="button"
+                    data-drawer-action={seg.id}
+                    onClick={() => {
+                      props.onSelectSegment(seg.id);
+                      props.onClose();
+                    }}
+                    class={[
+                      "flex w-full cursor-pointer touch-manipulation items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors",
+                      props.segment === seg.id && seg.id !== "chat"
+                        ? "border-action/50 bg-action/10"
+                        : "border-border/80 bg-background hover:bg-accent active:bg-accent",
+                    ].join(" ")}
+                  >
+                    <div class="flex min-w-0 items-center gap-2.5">
+                      <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-action">
+                        <PhosphorIcon
+                          name={seg.id === "chat" ? "chats-circle" : seg.id === "diff" ? "git-diff" : "terminal-window"}
+                          class="h-4 w-4"
+                        />
+                      </span>
+                      <div class="min-w-0">
+                        <div class="text-xs font-semibold text-foreground">
+                          {seg.id === "chat" ? "Back to chat" : seg.id === "diff" ? "View diff" : "Terminal"}
+                        </div>
+                        <div class="truncate text-[11px] text-muted-foreground">
+                          {seg.id === "chat"
+                            ? "Return to the group chat"
+                            : seg.id === "diff"
+                              ? "Inspect the folder's changes"
+                              : props.activeTerminalId
+                                ? "Live shell attached"
+                                : "Open an interactive shell"}
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <Show
-                    when={props.segment === seg.id && seg.id !== "chat"}
-                    fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
-                  >
-                    <Badge variant="success">Open</Badge>
-                  </Show>
-                </button>
-              </Show>
-            )}
-          </For>
+                    <Show
+                      when={props.segment === seg.id && seg.id !== "chat"}
+                      fallback={<PhosphorIcon name="caret-right" class="h-4 w-4 shrink-0 text-muted-foreground" />}
+                    >
+                      <Badge variant="success">Open</Badge>
+                    </Show>
+                  </button>
+                </Show>
+              )}
+            </For>
+          </div>
         </div>
-      </div>
+        <div>
+          <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Max bot-to-bot hops</div>
+          <HopPicker
+            room={props.room}
+            busy={props.actions.busy()}
+            onPick={(n) => void props.actions.update({ max_bot_hops: n })}
+          />
+        </div>
+
+        <div class="space-y-2">
+          <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Room controls</div>
+          <Show when={props.busy}>
+            <UiButton
+              variant="destructive"
+              size="lg"
+              class="w-full"
+              disabled={props.actions.busy()}
+              onClick={() => {
+                props.onClose();
+                void props.actions.stop();
+              }}
+            >
+              Stop all active bots
+            </UiButton>
+          </Show>
+          <UiButton
+            variant="secondary"
+            size="lg"
+            class="w-full"
+            onClick={() => {
+              props.onClose();
+              props.onOpenInfo(true);
+            }}
+          >
+            + Add / manage room bots
+          </UiButton>
+          <UiButton
+            variant="outline"
+            size="lg"
+            class="w-full"
+            onClick={() => {
+              props.onClose();
+              props.onOpenBotsManager();
+            }}
+          >
+            Edit bot personas
+          </UiButton>
+          <UiButton
+            variant="secondary"
+            size="lg"
+            class="w-full"
+            disabled={props.actions.busy()}
+            onClick={() => void props.actions.update({ paused: !props.room.paused })}
+          >
+            {props.room.paused ? "Resume room" : "Pause room"}
+          </UiButton>
+          <UiButton
+            variant="destructive"
+            size="lg"
+            class="w-full"
+            onClick={() => {
+              props.onClose();
+              props.onDelete();
+            }}
+          >
+            Delete room
+          </UiButton>
+        </div>
+      </Show>
       <ArtifactSection
         scope="room"
         artifacts={props.artifacts}
@@ -191,74 +311,6 @@ function RoomActionsContent(props: {
           nav.open(artifactDeepLink(artifact));
         }}
       />
-      <div>
-        <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Max bot-to-bot hops</div>
-        <HopPicker
-          room={props.room}
-          busy={props.actions.busy()}
-          onPick={(n) => void props.actions.update({ max_bot_hops: n })}
-        />
-      </div>
-
-      <div class="space-y-2">
-        <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Room controls</div>
-        <Show when={props.busy}>
-          <UiButton
-            variant="destructive"
-            size="lg"
-            class="w-full"
-            disabled={props.actions.busy()}
-            onClick={() => {
-              props.onClose();
-              void props.actions.stop();
-            }}
-          >
-            Stop all active bots
-          </UiButton>
-        </Show>
-        <UiButton
-          variant="secondary"
-          size="lg"
-          class="w-full"
-          onClick={() => {
-            props.onClose();
-            props.onOpenInfo(true);
-          }}
-        >
-          + Add / manage room bots
-        </UiButton>
-        <UiButton
-          variant="outline"
-          size="lg"
-          class="w-full"
-          onClick={() => {
-            props.onClose();
-            props.onOpenBotsManager();
-          }}
-        >
-          Edit bot personas
-        </UiButton>
-        <UiButton
-          variant="secondary"
-          size="lg"
-          class="w-full"
-          disabled={props.actions.busy()}
-          onClick={() => void props.actions.update({ paused: !props.room.paused })}
-        >
-          {props.room.paused ? "Resume room" : "Pause room"}
-        </UiButton>
-        <UiButton
-          variant="destructive"
-          size="lg"
-          class="w-full"
-          onClick={() => {
-            props.onClose();
-            props.onDelete();
-          }}
-        >
-          Delete room
-        </UiButton>
-      </div>
     </div>
   );
 }
@@ -326,6 +378,10 @@ export function RoomChat(props: {
   onBack?: () => void;
   /** The diff and terminal own horizontal swipes, so a parent swipe-back should stand down. */
   onSegmentChange?: (segment: ChatSegment) => void;
+  embedded?: boolean;
+  onHeaderActions?: (render: () => JSX.Element) => () => void;
+  onDetachFromProject?: () => void;
+  onOpenInSessions?: () => void;
 }) {
   const room = useRoomDetail(() => props.roomId);
   const bp = useBreakpoint();
@@ -365,7 +421,18 @@ export function RoomChat(props: {
         </div>
       }
     >
-      {(rm) => <LoadedRoomChat room={rm()} detail={room} onBack={props.onBack} onSegmentChange={props.onSegmentChange} />}
+      {(rm) => (
+        <LoadedRoomChat
+          room={rm()}
+          detail={room}
+          onBack={props.onBack}
+          onSegmentChange={props.onSegmentChange}
+          embedded={props.embedded}
+          onHeaderActions={props.onHeaderActions}
+          onDetachFromProject={props.onDetachFromProject}
+          onOpenInSessions={props.onOpenInSessions}
+        />
+      )}
     </Show>
   );
 }
@@ -375,6 +442,10 @@ function LoadedRoomChat(props: {
   detail: ReturnType<typeof useRoomDetail>;
   onBack?: () => void;
   onSegmentChange?: (segment: ChatSegment) => void;
+  embedded?: boolean;
+  onHeaderActions?: (render: () => JSX.Element) => () => void;
+  onDetachFromProject?: () => void;
+  onOpenInSessions?: () => void;
 }) {
   const daemon = useDaemon();
   const nav = useNavigation();
@@ -404,6 +475,7 @@ function LoadedRoomChat(props: {
   let headerEl: HTMLElement | undefined;
 
   const room = () => props.room;
+  const archived = () => room().archived_at != null;
   const roomArtifacts = createMemo(() => {
     const state = daemon.state as { artifacts?: ArtifactSummary[] };
     return mergeArtifacts(
@@ -420,7 +492,7 @@ function LoadedRoomChat(props: {
   const roomUsage = createMemo(() => aggregateRoomUsage(room()));
   const chatWidth = useElementWidth(rootEl);
   const inlineActions = () =>
-    bp.isWide() && (chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
+    !props.embedded && bp.isWide() && (chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
   const messages = createMemo(() => props.detail.detail()?.messages ?? []);
   const approvals = createMemo(() => {
     const memberSessions = new Set(room().members.map((m) => m.session_id));
@@ -480,14 +552,20 @@ function LoadedRoomChat(props: {
     trigger: scrollSignature,
   });
 
-  useHeaderActions(() => (
+  const renderTopbarActions = () => (
     <ChatTopbarActions
       open={drawerOpen()}
       onToggle={() => setDrawerOpen((open) => !open)}
       usage={roomUsage() ?? undefined}
       contextContent={() => <RoomContextUsageContent room={room()} />}
     />
-  ));
+  );
+
+  if (props.embedded) {
+    onSettled(() => props.onHeaderActions?.(renderTopbarActions));
+  } else {
+    useHeaderActions(renderTopbarActions);
+  }
 
   onSettled(() => {
     if (!dockEl || typeof ResizeObserver === "undefined") return;
@@ -539,6 +617,7 @@ function LoadedRoomChat(props: {
     <div
       ref={setRootEl}
       data-room-chat={room().id}
+      data-archived={archived() ? "true" : undefined}
       data-actions-open={drawerOpen() && inlineActions() ? "true" : undefined}
       class="relative flex h-full min-h-0 bg-background"
     >
@@ -584,8 +663,12 @@ function LoadedRoomChat(props: {
                     {room().members.length} bot{room().members.length === 1 ? "" : "s"}
                   </span>
                   <span class="shrink-0">·</span>
-                  <Show when={room().active_handle} fallback={<span class="truncate">{room().paused ? "paused" : "serial"}</span>}>
-                    {(h) => <span class="truncate font-mono text-status-running">@{h()} running</span>}
+                  <Show when={archived()} fallback={
+                    <Show when={room().active_handle} fallback={<span class="truncate">{room().paused ? "paused" : "serial"}</span>}>
+                      {(h) => <span class="truncate font-mono text-status-running">@{h()} running</span>}
+                    </Show>
+                  }>
+                    <Badge variant="secondary">archived</Badge>
                   </Show>
                   <Show when={room().worktree_branch}>
                     {(branch) => (
@@ -646,17 +729,23 @@ function LoadedRoomChat(props: {
                           </For>
                         </div>
                         <div class="text-sm font-semibold text-foreground">
-                          {room().members.length === 0 ? "Add bots to start collaborating" : "Tag a @bot to start"}
+                          {archived()
+                            ? "No messages recorded"
+                            : room().members.length === 0
+                              ? "Add bots to start collaborating"
+                              : "Tag a @bot to start"}
                         </div>
-                        <div class="max-w-xs text-xs text-muted-foreground">
-                          {multiBot()
-                            ? "Untagged messages stay quiet as room notes. Tag @handle to wake a bot, or reply to one of its messages."
-                            : "Send a message, or add more bots from the room header."}
-                        </div>
-                        <Show when={room().members.length === 0}>
-                          <UiButton size="md" onClick={() => openInfo(true)}>
-                            + Add bots to room
-                          </UiButton>
+                        <Show when={!archived()}>
+                          <div class="max-w-xs text-xs text-muted-foreground">
+                            {multiBot()
+                              ? "Untagged messages stay quiet as room notes. Tag @handle to wake a bot, or reply to one of its messages."
+                              : "Send a message, or add more bots from the room header."}
+                          </div>
+                          <Show when={room().members.length === 0}>
+                            <UiButton size="md" onClick={() => openInfo(true)}>
+                              + Add bots to room
+                            </UiButton>
+                          </Show>
                         </Show>
                       </div>
                     </Show>
@@ -670,13 +759,13 @@ function LoadedRoomChat(props: {
                         members={room().members}
                         replyTarget={msg().reply_to_msg_id ? (messageById().get(msg().reply_to_msg_id!) ?? null) : null}
                         multiBot={multiBot()}
-                        onReply={setReplyTo}
+                        onReply={archived() ? undefined : setReplyTo}
                         onJumpTo={jumpTo}
                         onOpenImage={setLightboxUrl}
                       />
                     )}
                   </For>
-                  <Show when={stream()}>
+                  <Show when={!archived() ? stream() : null}>
                     {(s) => (
                       <LiveStreamBubble
                         stream={s()}
@@ -687,7 +776,7 @@ function LoadedRoomChat(props: {
                   </Show>
                 </Show>
 
-                <Show when={room().queued_handles.length > 0}>
+                <Show when={!archived() && room().queued_handles.length > 0}>
                   <div data-room-queue="" class="flex flex-wrap items-center gap-1.5 rounded-xl border border-accent-gold/40 bg-accent-gold-soft/40 px-3 py-2 text-xs">
                     <span class="text-muted-foreground">Next in turn:</span>
                     <For each={room().queued_handles}>
@@ -696,7 +785,7 @@ function LoadedRoomChat(props: {
                   </div>
                 </Show>
 
-                <Show when={room().handoff_paused}>
+                <Show when={!archived() ? room().handoff_paused : null}>
                   {(pause) => (
                     <div data-room-handoff-paused="" class="space-y-2 rounded-xl border border-status-waiting/45 bg-status-waiting/10 p-3">
                       <div class="flex items-center justify-between gap-2">
@@ -757,41 +846,53 @@ function LoadedRoomChat(props: {
           </div>
 
           <div ref={dockEl} data-composer-dock="" class="absolute inset-x-0 bottom-0 z-20 flex flex-col">
-            <Show when={approvals().length > 0}>
-              <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
-                <div class="mx-auto w-full max-w-4xl space-y-2">
-                  <For each={approvals()} keyed={(a) => a.request_id}>
-                    {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
-                  </For>
-                </div>
-              </div>
-            </Show>
-
             <Show
-              keyed
-              when={elicitations()[0] ?? null}
+              when={!archived()}
               fallback={
-                <RoomComposer
-                  room={room()}
-                  replyTo={replyTo()}
-                  onCancelReply={() => setReplyTo(null)}
-                  onOpenImage={setLightboxUrl}
-                  onSend={() => stick.scrollToBottom(false)}
-                />
+                <div
+                  data-room-archived-banner=""
+                  class="shrink-0 border-t border-border bg-card/95 px-4 py-3 text-center text-xs text-muted-foreground safe-bottom"
+                >
+                  This room is archived and read-only. Its history stays here for reference.
+                </div>
               }
             >
-              {(elicitation) => (
-                <div class="shrink-0 border-t border-accent-gold/40 bg-background/95 px-3 py-2">
-                  <div class="mx-auto w-full max-w-4xl">
-                    <ElicitationCard elicitation={elicitation} />
-                    <Show when={elicitations().length > 1}>
-                      <div class="mt-1 text-center text-[11px] text-muted-foreground">
-                        {elicitations().length - 1} more question{elicitations().length - 1 === 1 ? "" : "s"} waiting
-                      </div>
-                    </Show>
+              <Show when={approvals().length > 0}>
+                <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
+                  <div class="mx-auto w-full max-w-4xl space-y-2">
+                    <For each={approvals()} keyed={(a) => a.request_id}>
+                      {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
+                    </For>
                   </div>
                 </div>
-              )}
+              </Show>
+
+              <Show
+                keyed
+                when={elicitations()[0] ?? null}
+                fallback={
+                  <RoomComposer
+                    room={room()}
+                    replyTo={replyTo()}
+                    onCancelReply={() => setReplyTo(null)}
+                    onOpenImage={setLightboxUrl}
+                    onSend={() => stick.scrollToBottom(false)}
+                  />
+                }
+              >
+                {(elicitation) => (
+                  <div class="shrink-0 border-t border-accent-gold/40 bg-background/95 px-3 py-2">
+                    <div class="mx-auto w-full max-w-4xl">
+                      <ElicitationCard elicitation={elicitation} />
+                      <Show when={elicitations().length > 1}>
+                        <div class="mt-1 text-center text-[11px] text-muted-foreground">
+                          {elicitations().length - 1} more question{elicitations().length - 1 === 1 ? "" : "s"} waiting
+                        </div>
+                      </Show>
+                    </div>
+                  </div>
+                )}
+              </Show>
             </Show>
           </div>
         </div>
@@ -896,6 +997,8 @@ function LoadedRoomChat(props: {
             onOpenInfo={openInfo}
             onOpenBotsManager={openBotsManager}
             onDelete={() => setDeleteOpen(true)}
+            onDetachFromProject={props.onDetachFromProject}
+            onOpenInSessions={props.onOpenInSessions}
           />
         </ChatActionsPanel>
       </Show>
@@ -923,6 +1026,8 @@ function LoadedRoomChat(props: {
           onOpenInfo={openInfo}
           onOpenBotsManager={openBotsManager}
           onDelete={() => setDeleteOpen(true)}
+          onDetachFromProject={props.onDetachFromProject}
+          onOpenInSessions={props.onOpenInSessions}
         />
       </SideDrawer>
 

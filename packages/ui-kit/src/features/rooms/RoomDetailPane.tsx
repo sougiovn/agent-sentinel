@@ -12,6 +12,10 @@ export function RoomDetailPane(props: RoomDetailProps) {
       roomId={props.roomId}
       onBack={bp.isWide() ? undefined : props.onBack}
       onSegmentChange={(seg) => props.setSwipeBack(seg === "chat")}
+      embedded={props.embedded}
+      onHeaderActions={props.onHeaderActions}
+      onDetachFromProject={props.onDetachFromProject}
+      onOpenInSessions={props.onOpenInSessions}
     />
   );
 }

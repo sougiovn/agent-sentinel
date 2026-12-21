@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { flush } from "solid-js";
 import "../../../apps/desktop-ui/src/index.css";
 import type { ProjectDetail } from "../src/daemon/generated/protocol";
 import { prHash } from "../src/app/route-selection";
+import { roomsSlot } from "../src/features/rooms/RoomDetailPane";
 import {
   attentionItem,
   projectDetail,
@@ -12,6 +13,7 @@ import {
   projectSessionNode,
   projectSummary,
   room,
+  roomMessage,
   session,
 } from "./fixtures";
 import {
@@ -28,14 +30,23 @@ import {
 } from "./helpers-work";
 
 const h = useWorkHarness();
-const PANEL_WIDTH_KEY = "leash_project_node_panel_width";
+const NODE_PANEL_WIDTH_KEY = "leash_project_node_panel_width";
+const CHAT_PANEL_WIDTH_KEY = "leash_project_chat_panel_width";
+const withRooms = { rooms: roomsSlot({ openBotsManager: () => {} }) };
+
+// Preload the lazy ProjectsView chunk so the first test doesn't race the 1s waitFor under full-suite load.
+beforeAll(async () => {
+  await import("../src/features/projects/ProjectsView");
+});
 
 beforeEach(() => {
-  localStorage.removeItem(PANEL_WIDTH_KEY);
+  localStorage.removeItem(NODE_PANEL_WIDTH_KEY);
+  localStorage.removeItem(CHAT_PANEL_WIDTH_KEY);
 });
 
 afterEach(() => {
-  localStorage.removeItem(PANEL_WIDTH_KEY);
+  localStorage.removeItem(NODE_PANEL_WIDTH_KEY);
+  localStorage.removeItem(CHAT_PANEL_WIDTH_KEY);
 });
 
 const REPO = "github.com/acme/api";
@@ -119,8 +130,8 @@ function makeDetail(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
       }),
       attentionItem("elicitation", "q-1", {
         title: "Which branch?",
-        detail: "Active API session",
-        session_id: "s1",
+        detail: "Review room",
+        room_id: "r1",
         created_at: Date.now() - 20_000,
       }),
       attentionItem("human_comment", "c-1", {
@@ -137,6 +148,7 @@ function makeDetail(overrides: Partial<ProjectDetail> = {}): ProjectDetail {
 function closeTopPanel() {
   const close =
     $('[data-project-node-panel] button[aria-label="Close"]') ??
+    $('[data-project-chat-cover] button[aria-label="Back to sessions"]') ??
     $('[role="dialog"] button[aria-label="Close"]') ??
     $$('button[aria-label="Close"]').at(-1);
   tap(close!);
@@ -208,17 +220,80 @@ describe("projects", () => {
     expect($('[data-project-detail="p-new"]')!.textContent).toContain("Fresh project");
   });
 
-  test("project detail shows stats, attention items and the interactive graph with node panels", async () => {
+  test("project detail opens sessions and rooms in-page while PR and repo nodes open node details", async () => {
     const detail = makeDetail();
+    const s1 = session("s1", {
+      title: "Active API session",
+      cwd: "/work/api",
+      worktree_path: "/work/api-wt",
+      worktree_branch: "feat/graph",
+      status: "idle",
+      project_id: "p1",
+      project_origin: "attached",
+    });
+    const s2 = session("s2", {
+      title: "Archived API session",
+      cwd: "/work/api",
+      status: "exited",
+      project_id: "p1",
+      project_origin: "created",
+      archived_at: 5000,
+    });
+    const r1 = room("r1", {
+      title: "Review room",
+      cwd: "/work/api",
+      project_id: "p1",
+      project_origin: "attached",
+    });
+    const r2 = room("r2", {
+      title: "Archived review room",
+      cwd: "/work/api",
+      project_id: "p1",
+      project_origin: "created",
+      archived_at: 6000,
+    });
+    detail.rooms.push(
+      projectRoomNode("r2", {
+        name: "Archived review room",
+        cwd: "/work/api",
+        member_count: 1,
+        project_origin: "created",
+        archived_at: 6000,
+        repo_keys: [REPO],
+      }),
+    );
+
     const data = {
-      sessions: [session("s1", { title: "Active API session", cwd: "/work/api" })],
+      sessions: [s1],
+      archivedSessions: [s2],
+      timelines: {
+        s1: [{ type: "user_message" as const, id: "m1", text: "Hello active session", ts_ms: 1 }],
+        s2: [{ type: "user_message" as const, id: "m2", text: "Archived timeline message", ts_ms: 1 }],
+      },
+      rooms: [r1],
+      roomDetails: {
+        r1: {
+          room: r1,
+          messages: [roomMessage("r1", "Hello review room", "human")],
+          approvals: [],
+          elicitations: [],
+          artifacts: [],
+        },
+        r2: {
+          room: r2,
+          messages: [roomMessage("r2", "Archived room history", "human")],
+          approvals: [],
+          elicitations: [],
+          artifacts: [],
+        },
+      },
       prs: [openPr],
       projects: [detail.project],
       projectDetails: { p1: detail },
     };
-    h.mount(data, { hash: "#/projects/p1" });
+    h.mount(data, { hash: "#/projects/p1", slots: withRooms });
     const pane = await find('[data-project-detail="p1"]');
-    await find('[data-project-graph]', pane);
+    await find("[data-project-graph]", pane);
 
     expect($('[data-project-stat="sessions"]', pane)!.textContent).toContain("3");
     expect($('[data-project-stat="prs"]', pane)!.textContent).toContain("1 open");
@@ -244,35 +319,70 @@ describe("projects", () => {
     expect(repoLeft).toBeLessThan(prLeft);
     expect($(`[data-project-edge="pr:${CSS.escape(PR_OPEN)}->repo:${CSS.escape(REPO)}"]`, pane)).not.toBeNull();
 
-    // Clicking a session node opens the contextual details panel with worktree info.
+    // Clicking an active session node opens the live SessionChat in-page instead of NodeDetails.
     tap($('[data-project-node="session:s1"]', pane)!);
-    const sessionPanel = await find('[data-project-node-detail="session:s1"]');
-    expect(sessionPanel.textContent).toContain("attached");
-    expect(sessionPanel.textContent).toContain("feat/graph");
-    expect(sessionPanel.textContent).toContain("/work/api-wt");
-    expect(button("Open chat", sessionPanel)).not.toBeNull();
-    expect(button("Detach from project", sessionPanel)).not.toBeNull();
+    const activeChat = await find('[data-session-chat="s1"]');
+    expect($('[data-project-node-detail="session:s1"]')).toBeNull();
+    expect(location.hash).toBe("#/projects/p1");
+    await vi.waitFor(() => expect(activeChat.textContent).toContain("Hello active session"));
+    expect($("textarea", activeChat)).not.toBeNull();
+    if (wide()) {
+      expect($("[data-project-chat-header]", pane)!.textContent).toContain("feat/graph");
+      expect($("[data-project-panel-open-full]", pane)).not.toBeNull();
+      expect($("[data-project-panel-detach]", pane)).not.toBeNull();
+    }
     closeTopPanel();
+    await vi.waitFor(() => expect($('[data-session-chat="s1"]')).toBeNull());
 
-    // Archived sessions are read-only in the panel.
+    // Clicking an archived session opens it in read-only chat mode with history and no composer.
     tap($('[data-project-node="session:s2"]', pane)!);
-    const archivedPanel = await find('[data-project-node-detail="session:s2"]');
-    expect(archivedPanel.textContent).toContain("archived");
-    expect(archivedPanel.textContent).toContain("cannot be detached");
-    expect(buttons("Open chat", archivedPanel)).toHaveLength(0);
+    const archivedChat = await find('[data-session-chat="s2"][data-archived="true"]');
+    await vi.waitFor(() => expect(archivedChat.textContent).toContain("Archived timeline message"));
+    expect($("[data-chat-archived-banner]", archivedChat)).not.toBeNull();
+    expect($("textarea", archivedChat)).toBeNull();
+    if (wide()) {
+      expect($("[data-project-panel-open-full]", pane)).toBeNull();
+      expect($("[data-project-panel-detach]", pane)).toBeNull();
+    } else {
+      tap(await find('[data-session-drawer-trigger="true"]', archivedChat));
+      const actions = await find('[data-session-actions-content="true"]');
+      expect(actions.querySelectorAll("[data-drawer-action]")).toHaveLength(0);
+      expect(buttons("Delete session", actions)).toHaveLength(0);
+      expect(buttons("Pause session", actions)).toHaveLength(0);
+      tap($('[role="dialog"] button[aria-label="Close"]')!);
+    }
     closeTopPanel();
+    await vi.waitFor(() => expect($('[data-session-chat="s2"]')).toBeNull());
 
-    // Keyboard activation (Enter/Space) works on graph nodes too.
+    // Keyboard activation (Enter) opens an active room in-page in the right rail.
     const roomNode = $('[data-project-node="room:r1"]', pane)!;
     roomNode.focus();
     roomNode.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    const roomPanel = await find('[data-project-node-detail="room:r1"]');
-    expect(roomPanel.textContent).toContain("Review room");
-    expect(roomPanel.textContent).toContain("2 bots");
-    expect(button("Open room", roomPanel)).not.toBeNull();
+    const activeRoom = await find('[data-room-chat="r1"]');
+    expect($('[data-project-node-detail="room:r1"]')).toBeNull();
+    await vi.waitFor(() => expect(activeRoom.textContent).toContain("Hello review room"));
+    expect($("textarea", activeRoom)).not.toBeNull();
     closeTopPanel();
+    await vi.waitFor(() => expect($('[data-room-chat="r1"]')).toBeNull());
 
-    // PR node shows lifecycle/paused state and actions.
+    // Archived rooms also open in read-only mode with history and no composer.
+    tap($('[data-project-node="room:r2"]', pane)!);
+    const archivedRoom = await find('[data-room-chat="r2"][data-archived="true"]');
+    await vi.waitFor(() => expect(archivedRoom.textContent).toContain("Archived room history"));
+    expect($("[data-room-archived-banner]", archivedRoom)).not.toBeNull();
+    expect($("textarea", archivedRoom)).toBeNull();
+    if (!wide()) {
+      tap($("[data-room-title-trigger]", archivedRoom)!);
+      const info = await find('[data-room-info="r2"]');
+      expect(info.querySelector("[data-hops]")).toBeNull();
+      expect(info.querySelector("#room-title-r2")).toBeNull();
+      expect($("[data-room-add-bot]", info)).toBeNull();
+      tap($('[role="dialog"] button[aria-label="Close"]')!);
+    }
+    closeTopPanel();
+    await vi.waitFor(() => expect($('[data-room-chat="r2"]')).toBeNull());
+
+    // PR node still opens the contextual NodeDetails panel.
     tap($(`[data-project-node="pr:${CSS.escape(PR_OPEN)}"]`, pane)!);
     const prPanel = await find(`[data-project-node-detail="pr:${CSS.escape(PR_OPEN)}"]`);
     expect(prPanel.textContent).toContain("Graph work");
@@ -280,23 +390,34 @@ describe("projects", () => {
     expect(button("Check now", prPanel)).not.toBeNull();
     closeTopPanel();
 
-    // Repo node details list local paths and linked items.
+    // Repo node details still list local paths and linked items.
     tap($(`[data-project-node="repo:${CSS.escape(REPO)}"]`, pane)!);
     const repoPanel = await find(`[data-project-node-detail="repo:${CSS.escape(REPO)}"]`);
     expect(repoPanel.textContent).toContain(REPO);
     expect(repoPanel.textContent).toContain("/work/api");
     closeTopPanel();
 
-    // Toggle to the grouped list view (accessible/phone fallback).
+    // Grouped list view opens sessions in-page too.
     tap($('[data-project-view-mode="list"]', pane)!);
     await find("[data-project-grouped-list]", pane);
     expect($("[data-project-graph]", pane)).toBeNull();
     expect($("[data-project-grouped-list]", pane)!.textContent).toContain("Archived API session");
     tap($('[data-project-list-node="session:s1"]', pane)!);
-    await find('[data-project-node-detail="session:s1"]');
+    await find('[data-session-chat="s1"]');
     closeTopPanel();
 
-    // Attention items navigate to the session or PR.
+    // Session & room attention items open in-page without leaving the project.
+    tap($('[data-project-attention-item="approval:appr-1"]', pane)!);
+    await find('[data-session-chat="s1"]');
+    expect(location.hash).toBe("#/projects/p1");
+    closeTopPanel();
+
+    tap($('[data-project-attention-item="elicitation:q-1"]', pane)!);
+    await find('[data-room-chat="r1"]');
+    expect(location.hash).toBe("#/projects/p1");
+    closeTopPanel();
+
+    // PR human comment attention items still navigate to the PR view.
     tap($('[data-project-attention-item="human_comment:c-1"]', pane)!);
     await vi.waitFor(() => expect(location.hash).toBe(prHash(PR_OPEN)));
   });
@@ -340,7 +461,10 @@ describe("projects", () => {
       projectDetails: Record<string, ProjectDetail>;
       handle: (req: { method: string; path: string; query: Record<string, string>; body: unknown }) => unknown;
     } = {
-      sessions: [session("s-att"), session("s-created")],
+      sessions: [
+        session("s-att", { title: "Attached session", project_id: "p1", project_origin: "attached" }),
+        session("s-created", { title: "Created session", project_id: "p1", project_origin: "created" }),
+      ],
       projects: [detail.project],
       projectDetails: { p1: detail },
       handle: (req) => {
@@ -357,19 +481,31 @@ describe("projects", () => {
     };
     h.mount(data, { hash: "#/projects/p1" });
     const pane = await find('[data-project-detail="p1"]');
-    await find('[data-project-graph]', pane);
+    await find("[data-project-graph]", pane);
 
-    // Created sessions show no detach action.
+    // Created sessions show no detach button in the header or actions drawer.
     tap($('[data-project-node="session:s-created"]', pane)!);
-    const createdPanel = await find('[data-project-node-detail="session:s-created"]');
-    expect(createdPanel.textContent).toContain("cannot be detached");
-    expect(buttons("Detach from project", createdPanel)).toHaveLength(0);
+    await find('[data-session-chat="s-created"]');
+    if (wide()) {
+      expect($("[data-project-panel-detach]", pane)).toBeNull();
+    } else {
+      tap(await find('[data-session-drawer-trigger="true"]'));
+      const actions = await find('[data-session-actions-content="true"]');
+      expect(buttons("Detach from project", actions)).toHaveLength(0);
+      tap($('[role="dialog"] button[aria-label="Close"]')!);
+    }
     closeTopPanel();
 
-    // Attached sessions open the preview dialog listing affected PRs.
+    // Attached sessions expose Detach (in the rail header on desktop, Actions drawer on phone).
     tap($('[data-project-node="session:s-att"]', pane)!);
-    const attachedPanel = await find('[data-project-node-detail="session:s-att"]');
-    tap(button("Detach from project", attachedPanel));
+    await find('[data-session-chat="s-att"]');
+    if (wide()) {
+      tap(await find("[data-project-panel-detach]", pane));
+    } else {
+      tap(await find('[data-session-drawer-trigger="true"]'));
+      const actions = await find('[data-session-actions-content="true"]');
+      tap(button("Detach from project", actions));
+    }
     const dialog = await find("[data-detach-dialog]");
     await vi.waitFor(() => expect(h.sent("GET", "/api/projects/p1/detach-preview")).toHaveLength(1));
     const affected = await find(`[data-detach-affected-pr="${CSS.escape(PR_OPEN)}"]`, dialog);
@@ -381,6 +517,82 @@ describe("projects", () => {
     expect(h.sent("POST", "/api/projects/p1/detach")[0]!.body).toEqual({ session_id: "s-att" });
     await vi.waitFor(() => expect($("[data-detach-dialog]")).toBeNull());
     await vi.waitFor(() => expect($('[data-project-node="session:s-att"]', pane)).toBeNull());
+  });
+
+  test("room nodes expose Open in Sessions and Detach from project", async () => {
+    const rAtt = room("r-att", {
+      title: "Attached room",
+      cwd: "/work/api",
+      project_id: "p1",
+      project_origin: "attached",
+    });
+    const detail = makeDetail({
+      sessions: [],
+      rooms: [
+        projectRoomNode("r-att", {
+          name: "Attached room",
+          cwd: "/work/api",
+          member_count: 1,
+          project_origin: "attached",
+        }),
+      ],
+      prs: [],
+      repos: [projectRepo(REPO, { label: REPO_LABEL, local_paths: ["/work/api"], room_ids: ["r-att"] })],
+      attention: [],
+    });
+    const updated = makeDetail({ sessions: [], rooms: [], prs: [], repos: [], attention: [] });
+    const projectDetails: Record<string, ProjectDetail> = { p1: detail };
+    const data = {
+      rooms: [rAtt],
+      roomDetails: {
+        "r-att": {
+          room: rAtt,
+          messages: [roomMessage("r-att", "Hello attached room", "human")],
+          approvals: [],
+          elicitations: [],
+          artifacts: [],
+        },
+      },
+      projects: [detail.project],
+      projectDetails,
+      handle: (req: { method: string; path: string; query: Record<string, string>; body: unknown }) => {
+        if (req.method === "GET" && req.path === "/api/projects/p1/detach-preview") {
+          expect(req.query).toEqual({ room_id: "r-att" });
+          return { can_detach: true, reason: null, affected_prs: [] };
+        }
+        if (req.method === "POST" && req.path === "/api/projects/p1/detach") {
+          projectDetails.p1 = updated;
+          return updated;
+        }
+        return undefined;
+      },
+    };
+    h.mount(data, { hash: "#/projects/p1", slots: withRooms });
+    const pane = await find('[data-project-detail="p1"]');
+    await find("[data-project-graph]", pane);
+
+    tap($('[data-project-node="room:r-att"]', pane)!);
+    const roomChat = await find('[data-room-chat="r-att"]');
+    await vi.waitFor(() => expect(roomChat.textContent).toContain("Hello attached room"));
+
+    if (wide()) {
+      expect($("[data-project-panel-open-full]", pane)).not.toBeNull();
+      tap(await find("[data-project-panel-detach]", pane));
+    } else {
+      tap(await find('[data-session-drawer-trigger="true"]', roomChat));
+      const actions = await find("[data-room-actions-content]");
+      expect(button("Open in Sessions", actions)).not.toBeNull();
+      tap(button("Detach from project", actions));
+    }
+
+    const dialog = await find("[data-detach-dialog]");
+    await vi.waitFor(() => expect(h.sent("GET", "/api/projects/p1/detach-preview")).toHaveLength(1));
+    await vi.waitFor(() => expect(dialog.textContent).toContain("No PRs lose their link to this project."));
+    tap($("[data-detach-confirm]")!);
+    await vi.waitFor(() => expect(h.sent("POST", "/api/projects/p1/detach")).toHaveLength(1));
+    expect(h.sent("POST", "/api/projects/p1/detach")[0]!.body).toEqual({ room_id: "r-att" });
+    await vi.waitFor(() => expect($("[data-detach-dialog]")).toBeNull());
+    await vi.waitFor(() => expect($('[data-project-node="room:r-att"]', pane)).toBeNull());
   });
 
   test("creating a session in a completed project asks to reopen first", async () => {
@@ -406,7 +618,7 @@ describe("projects", () => {
     };
     h.mount(data, { hash: "#/projects/p1" });
     const pane = await find('[data-project-detail="p1"]');
-    await find('[data-project-graph]', pane);
+    await find("[data-project-graph]", pane);
 
     tap(button("New Session", pane));
     const reopen = await find("[data-reopen-confirm]");
@@ -433,7 +645,7 @@ describe("projects", () => {
     };
     h.mount(data, { hash: "#/projects/p1" });
     const pane = await find('[data-project-detail="p1"]');
-    await find('[data-project-graph]', pane);
+    await find("[data-project-graph]", pane);
 
     const title = $('input[aria-label="Project title"]', pane) as HTMLInputElement;
     typeInto(title, "Atlas v2");
@@ -477,29 +689,30 @@ describe("projects", () => {
     });
   });
 
-  test("node details open inline in a resizable column on wide screens", async () => {
+  test("embedded chats and node panels open inline with separate resizable widths on wide screens", async () => {
     if (!wide()) return;
     const detail = makeDetail();
+    const s1 = session("s1", { title: "Active API session", cwd: "/work/api", project_id: "p1", project_origin: "attached" });
+    const r1 = room("r1", { title: "Review room", cwd: "/work/api", project_id: "p1", project_origin: "attached" });
     const data = {
-      sessions: [session("s1", { title: "Active API session", cwd: "/work/api" })],
+      sessions: [s1],
+      rooms: [r1],
       prs: [openPr],
       projects: [detail.project],
       projectDetails: { p1: detail },
     };
-    h.mount(data, { hash: "#/projects/p1" });
+    h.mount(data, { hash: "#/projects/p1", slots: withRooms });
     const pane = await find('[data-project-detail="p1"]');
     await find("[data-project-graph]", pane);
 
+    // Clicking a session opens the embedded chat inline on the right.
     tap($('[data-project-node="session:s1"]', pane)!);
-    const aside = await find("[data-project-node-panel]", pane);
+    const aside = await find('[data-project-node-panel][data-project-panel-kind="chat"]', pane);
     expect(aside.closest("[data-project-detail]")).toBe(pane);
     expect($('[role="dialog"]')).toBeNull();
-    expect(aside.getAttribute("aria-modal")).toBeNull();
-    expect(aside.textContent).toContain("Session node");
-    const sessionDetail = await find('[data-project-node-detail="session:s1"]', aside);
-    expect(sessionDetail.textContent).toContain("feat/graph");
+    const sessionChat = await find('[data-session-chat="s1"]', aside);
 
-    // Left project pane and right node panel sit side by side without overlapping.
+    // Left project pane and right chat rail sit side by side without overlapping.
     const main = $("[data-project-main]", pane)!;
     const mainRect = main.getBoundingClientRect();
     const asideRect = aside.getBoundingClientRect();
@@ -507,97 +720,95 @@ describe("projects", () => {
     expect(asideRect.width).toBeGreaterThan(0);
     expect(asideRect.left).toBeGreaterThanOrEqual(mainRect.right - 2);
 
-    // Selecting another node swaps the panel content in place and resets its scroll.
-    const scroll = $("[data-project-node-scroll]", aside)!;
-    scroll.scrollTop = 120;
+    // Escape inside the chat composer does not close the right rail.
+    const composer = await find("textarea", sessionChat);
+    composer.focus();
+    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     flush();
-    const beforeSwitch = $(`[data-project-node="room:r1"]`, pane)!;
-    tap(beforeSwitch);
-    await find('[data-project-node-detail="room:r1"]', aside);
-    expect($$("[data-project-node-panel]")).toHaveLength(1);
-    expect(pane.querySelector("[data-project-node-panel]")).toBe(aside);
-    expect($('[data-project-node-detail="session:s1"]', aside)).toBeNull();
-    expect(scroll.scrollTop).toBe(0);
+    expect($("[data-project-node-panel]", pane)).not.toBeNull();
 
-    // Drag resizing: dragging the left edge left widens it, right narrows it.
+    // Switching to a room swaps the embedded chat in place.
+    tap($('[data-project-node="room:r1"]', pane)!);
+    await find('[data-room-chat="r1"]', aside);
+    expect($$("[data-project-node-panel]")).toHaveLength(1);
+    expect($('[data-session-chat="s1"]', aside)).toBeNull();
+
+    // Chat rail resize persists under CHAT_PANEL_WIDTH_KEY with chat limits.
     const handle = await find("[data-project-node-resize]", aside);
     const hostW = pane.getBoundingClientRect().width;
-    const upper = Math.max(280, Math.min(640, hostW - 320, Math.floor(hostW * 0.55)));
-    const clampPanel = (w: number) => Math.round(Math.max(280, Math.min(w, upper)));
-    const defaultWidth = clampPanel(Math.round(Math.max(300, Math.min(420, hostW * 0.38))));
-    expect(aside.style.width).toBe(`${defaultWidth}px`);
+    const chatUpper = Math.max(340, Math.min(900, hostW - 260, Math.floor(hostW * 0.75)));
+    const clampChat = (w: number) => Math.round(Math.max(340, Math.min(w, chatUpper)));
+    const chatDefault = clampChat(Math.round(Math.max(420, Math.min(560, hostW * 0.52))));
+    expect(aside.style.width).toBe(`${chatDefault}px`);
 
-    dragHandle(handle, -80);
-    const widened = clampPanel(defaultWidth + 80);
-    expect(widened).toBeGreaterThan(defaultWidth);
-    expect(aside.style.width).toBe(`${widened}px`);
-    expect(Number(localStorage.getItem(PANEL_WIDTH_KEY))).toBe(widened);
-    expect(document.body.style.cursor).toBe("");
-    expect(document.body.style.userSelect).toBe("");
+    dragHandle(handle, -60);
+    const chatWidened = clampChat(chatDefault + 60);
+    expect(aside.style.width).toBe(`${chatWidened}px`);
+    expect(Number(localStorage.getItem(CHAT_PANEL_WIDTH_KEY))).toBe(chatWidened);
+    expect(localStorage.getItem(NODE_PANEL_WIDTH_KEY)).toBeNull();
 
-    dragHandle(handle, 900);
-    expect(aside.style.width).toBe("280px");
-    expect(localStorage.getItem(PANEL_WIDTH_KEY)).toBe("280");
+    // Switching to a PR node uses the node-panel width profile and NODE_PANEL_WIDTH_KEY.
+    tap($(`[data-project-node="pr:${CSS.escape(PR_OPEN)}"]`, pane)!);
+    await find(`[data-project-node-detail="pr:${CSS.escape(PR_OPEN)}"]`, aside);
+    expect(aside.dataset.projectPanelKind).toBe("node");
+    const nodeUpper = Math.max(280, Math.min(640, hostW - 320, Math.floor(hostW * 0.55)));
+    const clampNode = (w: number) => Math.round(Math.max(280, Math.min(w, nodeUpper)));
+    const nodeDefault = clampNode(Math.round(Math.max(300, Math.min(420, hostW * 0.38))));
+    expect(aside.style.width).toBe(`${nodeDefault}px`);
 
-    dragHandle(handle, -900);
-    expect(aside.style.width).toBe(`${clampPanel(upper)}px`);
-    expect(Number(localStorage.getItem(PANEL_WIDTH_KEY))).toBe(clampPanel(upper));
-
-    // Double-click resets to the default width and clears storage.
-    handle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    // Keyboard resizing on the separator (for node details).
+    const nodeHandle = await find("[data-project-node-resize]", aside);
+    nodeHandle.focus();
+    nodeHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
     flush();
-    expect(localStorage.getItem(PANEL_WIDTH_KEY)).toBeNull();
-    expect(aside.style.width).toBe(`${defaultWidth}px`);
-
-    // Keyboard resizing on the separator.
-    handle.focus();
-    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-    flush();
-    const afterLeft = clampPanel(defaultWidth + 16);
+    const afterLeft = clampNode(nodeDefault + 16);
     expect(aside.style.width).toBe(`${afterLeft}px`);
-    expect(Number(localStorage.getItem(PANEL_WIDTH_KEY))).toBe(afterLeft);
+    expect(Number(localStorage.getItem(NODE_PANEL_WIDTH_KEY))).toBe(afterLeft);
 
-    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    nodeHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     flush();
-    expect(aside.style.width).toBe(`${clampPanel(afterLeft - 16)}px`);
+    expect(aside.style.width).toBe(`${clampNode(afterLeft - 16)}px`);
 
-    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", shiftKey: true, bubbles: true }));
-    flush();
-    expect(parseFloat(aside.style.width)).toBe(clampPanel(defaultWidth + 32));
-
-    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    nodeHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
     flush();
     expect(aside.style.width).toBe("280px");
-    expect(localStorage.getItem(PANEL_WIDTH_KEY)).toBe("280");
+    expect(localStorage.getItem(NODE_PANEL_WIDTH_KEY)).toBe("280");
 
-    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    nodeHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
     flush();
-    expect(parseFloat(aside.style.width)).toBe(clampPanel(upper));
+    expect(parseFloat(aside.style.width)).toBe(clampNode(nodeUpper));
 
-    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true }));
+    nodeHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true }));
     flush();
-    expect(aside.style.width).toBe(`${defaultWidth}px`);
-    expect(localStorage.getItem(PANEL_WIDTH_KEY)).toBeNull();
+    expect(aside.style.width).toBe(`${nodeDefault}px`);
+    expect(localStorage.getItem(NODE_PANEL_WIDTH_KEY)).toBeNull();
 
-    // Escape closes the inline panel when focus is inside the panel.
-    handle.focus();
-    handle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    // Escape closes the node details panel when focus is on its resize handle.
+    nodeHandle.focus();
+    nodeHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     flush();
     await vi.waitFor(() => expect($("[data-project-node-panel]")).toBeNull());
 
-    // Escape also closes it when focus is inside the graph.
+    // Double-click resets chat width too.
     tap($('[data-project-node="session:s1"]', pane)!);
-    await find("[data-project-node-panel]", pane);
-    const roomNode = $('[data-project-node="room:r1"]', pane)!;
-    roomNode.focus();
-    roomNode.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    const reopenedAside = await find('[data-project-node-panel][data-project-panel-kind="chat"]', pane);
+    await find('[data-session-chat="s1"]', reopenedAside);
+    expect(reopenedAside.style.width).toBe(`${chatWidened}px`);
+    const chatHandle = await find("[data-project-node-resize]", reopenedAside);
+    chatHandle.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     flush();
-    await vi.waitFor(() => expect($("[data-project-node-panel]")).toBeNull());
+    expect(localStorage.getItem(CHAT_PANEL_WIDTH_KEY)).toBeNull();
+    expect(reopenedAside.style.width).toBe(`${chatDefault}px`);
+
+    // Clicking "Open in Sessions" navigates to the full session view.
+    tap(await find("[data-project-panel-open-full]", reopenedAside));
+    await vi.waitFor(() => expect(location.hash).toBe("#/session/s1"));
   });
 
-  test("restores and clamps the persisted inline panel width on mount", async () => {
+  test("restores and clamps persisted inline chat and node panel widths on mount", async () => {
     if (!wide()) return;
-    localStorage.setItem(PANEL_WIDTH_KEY, "9999");
+    localStorage.setItem(CHAT_PANEL_WIDTH_KEY, "9999");
+    localStorage.setItem(NODE_PANEL_WIDTH_KEY, "9999");
     const detail = makeDetail();
     const data = {
       sessions: [session("s1", { title: "Active API session", cwd: "/work/api" })],
@@ -608,14 +819,20 @@ describe("projects", () => {
     h.mount(data, { hash: "#/projects/p1" });
     const pane = await find('[data-project-detail="p1"]');
     await find("[data-project-graph]", pane);
+
     tap($('[data-project-node="session:s1"]', pane)!);
     const aside = await find("[data-project-node-panel]", pane);
     const hostW = pane.getBoundingClientRect().width;
-    const upper = Math.max(280, Math.min(640, hostW - 320, Math.floor(hostW * 0.55)));
-    expect(parseFloat(aside.style.width)).toBe(Math.round(upper));
+    const chatUpper = Math.max(340, Math.min(900, hostW - 260, Math.floor(hostW * 0.75)));
+    expect(parseFloat(aside.style.width)).toBe(Math.round(chatUpper));
+
+    tap($(`[data-project-node="pr:${CSS.escape(PR_OPEN)}"]`, pane)!);
+    await find(`[data-project-node-detail="pr:${CSS.escape(PR_OPEN)}"]`, aside);
+    const nodeUpper = Math.max(280, Math.min(640, hostW - 320, Math.floor(hostW * 0.55)));
+    expect(parseFloat(aside.style.width)).toBe(Math.round(nodeUpper));
   });
 
-  test("phone node details still open in a bottom sheet", async () => {
+  test("phone opens sessions in a full-screen overlay while PR nodes stay in a bottom sheet", async () => {
     if (wide()) return;
     const detail = makeDetail();
     const data = {
@@ -627,13 +844,21 @@ describe("projects", () => {
     h.mount(data, { hash: "#/projects/p1" });
     const pane = await find('[data-project-detail="p1"]');
     await find("[data-project-graph]", pane);
+
     tap($('[data-project-node="session:s1"]', pane)!);
-    const panel = await find('[data-project-node-detail="session:s1"]');
-    expect($('[role="dialog"]')).not.toBeNull();
-    expect(panel.closest('[role="dialog"]')).not.toBeNull();
+    const cover = await find('[data-project-chat-cover="session:s1"]');
+    expect(cover.querySelector('[data-session-chat="s1"]')).not.toBeNull();
+    expect($('[role="dialog"]')).toBeNull();
     expect($("[data-project-node-panel]")).toBeNull();
     closeTopPanel();
-    await vi.waitFor(() => expect($('[data-project-node-detail="session:s1"]')).toBeNull());
+    await vi.waitFor(() => expect($('[data-project-chat-cover="session:s1"]')).toBeNull());
+
+    tap($(`[data-project-node="pr:${CSS.escape(PR_OPEN)}"]`, pane)!);
+    const panel = await find(`[data-project-node-detail="pr:${CSS.escape(PR_OPEN)}"]`);
+    expect($('[role="dialog"]')).not.toBeNull();
+    expect(panel.closest('[role="dialog"]')).not.toBeNull();
+    closeTopPanel();
+    await vi.waitFor(() => expect($(`[data-project-node-detail="pr:${CSS.escape(PR_OPEN)}"]`)).toBeNull());
   });
 
   test("creating a room in a completed project also asks to reopen first", async () => {
@@ -653,7 +878,7 @@ describe("projects", () => {
     };
     h.mount(data, { hash: "#/projects/p1" });
     const pane = await find('[data-project-detail="p1"]');
-    await find('[data-project-graph]', pane);
+    await find("[data-project-graph]", pane);
     tap(button("New Room", pane));
     const reopen = await find("[data-reopen-confirm]");
     expect(reopen.textContent).toContain("create a new room");

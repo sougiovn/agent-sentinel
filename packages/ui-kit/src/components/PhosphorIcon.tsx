@@ -30,6 +30,7 @@ import hardDrives from "@phosphor-icons/core/assets/regular/hard-drives.svg?raw"
 import image from "@phosphor-icons/core/assets/regular/image.svg?raw";
 import kanban from "@phosphor-icons/core/assets/regular/kanban.svg?raw";
 import keyboard from "@phosphor-icons/core/assets/regular/keyboard.svg?raw";
+import linkBreak from "@phosphor-icons/core/assets/regular/link-break.svg?raw";
 import list from "@phosphor-icons/core/assets/regular/list.svg?raw";
 import magnifyingGlass from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
 import moon from "@phosphor-icons/core/assets/regular/moon.svg?raw";
@@ -84,6 +85,7 @@ const ICONS = {
   image,
   kanban,
   keyboard,
+  "link-break": linkBreak,
   list,
   "magnifying-glass": magnifyingGlass,
   moon,

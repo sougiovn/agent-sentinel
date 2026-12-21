@@ -1,4 +1,5 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { AgentIcon } from "../../components/AgentIcon";
@@ -8,32 +9,60 @@ import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
+import { SwipeBackView } from "../../components/SwipeBackView";
 import { useDaemon } from "../../daemon/context";
-import type { ProjectDetail } from "../../daemon/generated/protocol";
-import { errorMessage, formatRelativeTime, folderName, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
+import type { ProjectDetail, ProjectRoomNode, ProjectSessionNode } from "../../daemon/generated/protocol";
+import { errorMessage, formatRelativeTime, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
+import { SessionChat } from "../chat/SessionChat";
+import { useFeatures } from "../context";
 import { isPrWatchPaused, prLifecycleOf } from "../prs/grouping";
 import {
   prsForRepo,
-  prsForRoom,
-  prsForSession,
   projectNodeKey,
   projectRoomTitle,
   projectSessionTitle,
-  reposForRoom,
-  reposForSession,
   type ProjectNodeRef,
 } from "./grouping";
 
-const PANEL_MIN_WIDTH = 280;
-const PANEL_MIN_LEFT = 320;
-const PANEL_MAX_WIDTH = 640;
-const PANEL_MAX_RATIO = 0.55;
-const PANEL_FALLBACK_MAX_WIDTH = 480;
-const PANEL_WIDTH_STORAGE_KEY = "leash_project_node_panel_width";
+interface PanelWidthSpec {
+  storageKey: string;
+  minWidth: number;
+  minLeft: number;
+  maxWidth: number;
+  maxRatio: number;
+  fallbackMaxWidth: number;
+  defaultRatio: number;
+  defaultMin: number;
+  defaultMax: number;
+}
 
-function readSavedPanelWidth(): number | null {
+const NODE_PANEL_SPEC: PanelWidthSpec = {
+  storageKey: "leash_project_node_panel_width",
+  minWidth: 280,
+  minLeft: 320,
+  maxWidth: 640,
+  maxRatio: 0.55,
+  fallbackMaxWidth: 480,
+  defaultRatio: 0.38,
+  defaultMin: 300,
+  defaultMax: 420,
+};
+
+const CHAT_PANEL_SPEC: PanelWidthSpec = {
+  storageKey: "leash_project_chat_panel_width",
+  minWidth: 340,
+  minLeft: 260,
+  maxWidth: 900,
+  maxRatio: 0.75,
+  fallbackMaxWidth: 640,
+  defaultRatio: 0.52,
+  defaultMin: 420,
+  defaultMax: 560,
+};
+
+function readSavedWidth(storageKey: string): number | null {
   try {
-    const raw = window.localStorage.getItem(PANEL_WIDTH_STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (raw === null) return null;
     const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
@@ -42,10 +71,10 @@ function readSavedPanelWidth(): number | null {
   }
 }
 
-function writeSavedPanelWidth(width: number | null) {
+function writeSavedWidth(storageKey: string, width: number | null) {
   try {
-    if (width === null) window.localStorage.removeItem(PANEL_WIDTH_STORAGE_KEY);
-    else window.localStorage.setItem(PANEL_WIDTH_STORAGE_KEY, String(Math.round(width)));
+    if (width === null) window.localStorage.removeItem(storageKey);
+    else window.localStorage.setItem(storageKey, String(Math.round(width)));
   } catch {
     // localStorage can be unavailable in private or sandboxed contexts.
   }
@@ -62,6 +91,196 @@ function prTitle(id: string): string {
   return `${repo} ${number}`.trim() || id;
 }
 
+function isChatNodeRef(node: ProjectNodeRef | null): node is { kind: "session" | "room"; id: string } {
+  return node !== null && (node.kind === "session" || node.kind === "room");
+}
+
+function EmbeddedWorkHeader(props: {
+  node: { kind: "session" | "room"; id: string };
+  sessionNode: ProjectSessionNode | null;
+  roomNode: ProjectRoomNode | null;
+  title: string;
+  chatActions: (() => JSX.Element) | null;
+  onOpenFull: () => void;
+  onDetach?: () => void;
+  onClose: () => void;
+}) {
+  const archived = () =>
+    props.node.kind === "session"
+      ? props.sessionNode?.archived_at != null
+      : props.roomNode?.archived_at != null;
+
+  return (
+    <div
+      data-project-chat-header=""
+      class="flex shrink-0 items-center justify-between gap-2 border-b border-border/70 px-3 py-2"
+    >
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <Show
+          when={props.node.kind === "session" && props.sessionNode}
+          fallback={<PhosphorIcon name="robot" class="h-4 w-4 shrink-0 text-status-running" />}
+        >
+          {(s) => <AgentIcon agent={s().agent} class="h-4 w-4 shrink-0" />}
+        </Show>
+        <div class="min-w-0 flex-1">
+          <div class="truncate text-sm font-semibold text-foreground" title={props.title}>
+            {props.title}
+          </div>
+          <div class="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+            <Show when={props.node.kind === "session" && props.sessionNode}>
+              {(s) => (
+                <>
+                  <Badge variant={archived() ? "secondary" : sessionStatusVariant(s().status)} class="px-1.5 py-0 text-[10px]">
+                    {archived() ? "archived" : s().status}
+                  </Badge>
+                  <Show when={s().worktree_branch}>
+                    {(branch) => (
+                      <span class="inline-flex min-w-0 items-center gap-0.5 truncate font-mono text-[10px] text-action" title={branch()}>
+                        <PhosphorIcon name="git-branch" class="h-3 w-3 shrink-0" />
+                        <span class="truncate">{branch()}</span>
+                      </span>
+                    )}
+                  </Show>
+                </>
+              )}
+            </Show>
+            <Show when={props.node.kind === "room" && props.roomNode}>
+              {(r) => (
+                <>
+                  <Badge variant={archived() ? "secondary" : "info"} class="px-1.5 py-0 text-[10px]">
+                    {archived() ? "archived" : "Room"}
+                  </Badge>
+                  <span class="truncate">
+                    {r().member_count} bot{r().member_count === 1 ? "" : "s"}
+                  </span>
+                </>
+              )}
+            </Show>
+          </div>
+        </div>
+      </div>
+
+      <div class="flex shrink-0 items-center gap-1">
+        <Show when={props.chatActions} keyed>{(render) => render()}</Show>
+        <Show when={!archived()}>
+          <button
+            type="button"
+            data-project-panel-open-full=""
+            onClick={() => props.onOpenFull()}
+            title={props.node.kind === "room" ? "Open room in Sessions" : "Open chat in Sessions"}
+            aria-label={props.node.kind === "room" ? "Open room in Sessions" : "Open chat in Sessions"}
+            class="inline-flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent"
+          >
+            <PhosphorIcon name="arrow-square-out" class="h-4 w-4" />
+          </button>
+        </Show>
+        <Show when={props.onDetach}>
+          {(detach) => (
+            <button
+              type="button"
+              data-project-panel-detach=""
+              onClick={() => detach()()}
+              title="Detach from project"
+              aria-label="Detach from project"
+              class="inline-flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent"
+            >
+              <PhosphorIcon name="link-break" class="h-4 w-4" />
+            </button>
+          )}
+        </Show>
+        <button
+          type="button"
+          onClick={() => props.onClose()}
+          class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
+          aria-label="Close"
+        >
+          <PhosphorIcon name="x" class="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function EmbeddedWorkChat(props: {
+  node: { kind: "session" | "room"; id: string };
+  sessionNode: ProjectSessionNode | null;
+  roomNode: ProjectRoomNode | null;
+  onClose: () => void;
+  onHeaderActions: (render: () => JSX.Element) => () => void;
+  onOpenFull: () => void;
+  onDetach?: () => void;
+  onSwipeBackChange?: (enabled: boolean) => void;
+}) {
+  const daemon = useDaemon();
+  const { slots } = useFeatures();
+
+  // If the open session/room gets archived while mounted here, reload its archived detail
+  // after `session_removed` / `room_removed` clears the active list entry.
+  createEffect(
+    () =>
+      props.node.kind === "session" && props.sessionNode?.archived_at != null
+        ? props.node.id
+        : null,
+    (id) => {
+      if (id) void daemon.loadSession(id);
+    },
+  );
+  createEffect(
+    () =>
+      props.node.kind === "room" && props.roomNode?.archived_at != null
+        ? props.node.id
+        : null,
+    (id) => {
+      if (id) void daemon.loadRoom(id);
+    },
+  );
+
+  const sessionId = () => (props.node.kind === "session" ? props.node.id : null);
+  const roomId = () => (props.node.kind === "room" ? props.node.id : null);
+
+  return (
+    <div
+      data-project-embedded-chat={`${props.node.kind}:${props.node.id}`}
+      class="flex min-h-0 flex-1 flex-col overflow-hidden"
+    >
+      <Switch>
+        <Match when={sessionId()} keyed>
+          {(id: string) => (
+            <SessionChat
+              sessionId={id}
+              embedded
+              onBack={props.onClose}
+              onSegmentChange={(seg) => props.onSwipeBackChange?.(seg === "chat")}
+              onHeaderActions={props.onHeaderActions}
+              onDetachFromProject={props.onDetach}
+              onOpenInSessions={props.onOpenFull}
+            />
+          )}
+        </Match>
+        <Match when={roomId()} keyed>
+          {(id: string) =>
+            slots.rooms ? (
+              slots.rooms.renderDetail({
+                roomId: id,
+                onBack: props.onClose,
+                setSwipeBack: (enabled) => props.onSwipeBackChange?.(enabled),
+                embedded: true,
+                onHeaderActions: props.onHeaderActions,
+                onDetachFromProject: props.onDetach,
+                onOpenInSessions: props.onOpenFull,
+              })
+            ) : (
+              <div class="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
+                Rooms are not available in this app yet.
+              </div>
+            )
+          }
+        </Match>
+      </Switch>
+    </div>
+  );
+}
+
 export function ProjectNodePanel(props: {
   mode: ProjectNodePanelMode;
   hostWidth: () => number;
@@ -72,39 +291,58 @@ export function ProjectNodePanel(props: {
   onRequestDetach: (target: { kind: "session" | "room"; id: string; label: string }) => void;
   onChanged: () => void;
 }) {
-  const [savedWidth, setSavedWidth] = createSignal<number | null>(readSavedPanelWidth());
+  const nav = useNavigation();
+  const [savedNodeWidth, setSavedNodeWidth] = createSignal<number | null>(readSavedWidth(NODE_PANEL_SPEC.storageKey));
+  const [savedChatWidth, setSavedChatWidth] = createSignal<number | null>(readSavedWidth(CHAT_PANEL_SPEC.storageKey));
   const [dragWidth, setDragWidth] = createSignal<number | null>(null);
   const [resizing, setResizing] = createSignal(false);
   const [asideEl, setAsideEl] = createSignal<HTMLElement | null>(null);
   const [scrollEl, setScrollEl] = createSignal<HTMLDivElement | null>(null);
+  const [chatHeaderActions, setChatHeaderActions] = createSignal<{ id: number; render: () => JSX.Element } | null>(null);
+  const [swipeBack, setSwipeBack] = createSignal(true);
+  let nextChatActionsId = 0;
   let stopDrag: (() => void) | null = null;
+
+  const registerChatHeaderActions = (render: () => JSX.Element) => {
+    const id = ++nextChatActionsId;
+    setChatHeaderActions({ id, render });
+    return () => {
+      setChatHeaderActions((cur) => (cur?.id === id ? null : cur));
+    };
+  };
 
   onCleanup(() => stopDrag?.());
 
-  const maxWidth = (containerW = props.hostWidth()) => {
-    if (!(containerW > 0)) return PANEL_FALLBACK_MAX_WIDTH;
+  const isChat = () => isChatNodeRef(props.node);
+  const spec = () => (isChat() ? CHAT_PANEL_SPEC : NODE_PANEL_SPEC);
+
+  const savedWidth = () => (isChat() ? savedChatWidth() : savedNodeWidth());
+  const saveWidth = (next: number | null) => {
+    const s = spec();
+    if (isChat()) setSavedChatWidth(next);
+    else setSavedNodeWidth(next);
+    writeSavedWidth(s.storageKey, next);
+  };
+
+  const maxWidth = (containerW = props.hostWidth(), s = spec()) => {
+    if (!(containerW > 0)) return s.fallbackMaxWidth;
     return Math.max(
-      PANEL_MIN_WIDTH,
-      Math.min(PANEL_MAX_WIDTH, containerW - PANEL_MIN_LEFT, Math.floor(containerW * PANEL_MAX_RATIO)),
+      s.minWidth,
+      Math.min(s.maxWidth, containerW - s.minLeft, Math.floor(containerW * s.maxRatio)),
     );
   };
 
-  const clampWidth = (raw: number, containerW = props.hostWidth()) => {
-    const upper = maxWidth(containerW);
-    return Math.round(Math.max(PANEL_MIN_WIDTH, Math.min(raw, upper)));
+  const clampWidth = (raw: number, containerW = props.hostWidth(), s = spec()) => {
+    const upper = maxWidth(containerW, s);
+    return Math.round(Math.max(s.minWidth, Math.min(raw, upper)));
   };
 
-  const defaultWidth = (containerW = props.hostWidth()) =>
-    clampWidth(Math.round(Math.max(300, Math.min(420, containerW * 0.38))), containerW);
+  const defaultWidth = (containerW = props.hostWidth(), s = spec()) =>
+    clampWidth(Math.round(Math.max(s.defaultMin, Math.min(s.defaultMax, containerW * s.defaultRatio))), containerW, s);
 
   const resolvedWidth = () => {
     const raw = dragWidth() ?? savedWidth();
     return raw === null ? defaultWidth() : clampWidth(raw);
-  };
-
-  const saveWidth = (next: number | null) => {
-    setSavedWidth(next);
-    writeSavedPanelWidth(next);
   };
 
   const liveHostWidth = () => {
@@ -119,10 +357,11 @@ export function ProjectNodePanel(props: {
     e.preventDefault();
     stopDrag?.();
 
+    const activeSpec = spec();
     const hostWidth = liveHostWidth();
     const startWidth = asideEl()?.getBoundingClientRect().width ?? resolvedWidth();
     const startX = e.clientX;
-    let current = clampWidth(startWidth, hostWidth);
+    let current = clampWidth(startWidth, hostWidth, activeSpec);
     let moved = false;
 
     const handleEl = e.currentTarget as HTMLElement | null;
@@ -142,7 +381,7 @@ export function ProjectNodePanel(props: {
     const onMove = (ev: PointerEvent) => {
       const liveHost = liveHostWidth() > 0 ? liveHostWidth() : hostWidth;
       // The handle sits on the left edge of a right-hand panel, so dragging left widens it.
-      const next = clampWidth(startWidth - (ev.clientX - startX), liveHost);
+      const next = clampWidth(startWidth - (ev.clientX - startX), liveHost, activeSpec);
       if (next !== current) {
         current = next;
         moved = true;
@@ -181,6 +420,7 @@ export function ProjectNodePanel(props: {
   const onResizeDblClick = () => saveWidth(null);
 
   const onResizeKeyDown = (e: KeyboardEvent) => {
+    const s = spec();
     const cur = resolvedWidth();
     const step = e.shiftKey ? 32 : 16;
     if (e.key === "ArrowLeft") {
@@ -191,7 +431,7 @@ export function ProjectNodePanel(props: {
       saveWidth(clampWidth(cur - step));
     } else if (e.key === "Home") {
       e.preventDefault();
-      saveWidth(PANEL_MIN_WIDTH);
+      saveWidth(s.minWidth);
     } else if (e.key === "End") {
       e.preventDefault();
       saveWidth(maxWidth());
@@ -201,6 +441,18 @@ export function ProjectNodePanel(props: {
     }
   };
 
+  const sessionNode = createMemo<ProjectSessionNode | null>(() => {
+    const node = props.node;
+    if (!node || node.kind !== "session") return null;
+    return props.detail.sessions.find((s) => s.session_id === node.id) ?? null;
+  });
+
+  const roomNode = createMemo<ProjectRoomNode | null>(() => {
+    const node = props.node;
+    if (!node || node.kind !== "room") return null;
+    return props.detail.rooms.find((r) => r.room_id === node.id) ?? null;
+  });
+
   const title = createMemo(() => {
     const node = props.node;
     if (!node) return "";
@@ -208,11 +460,11 @@ export function ProjectNodePanel(props: {
       case "project":
         return props.detail.project.title;
       case "session": {
-        const session = props.detail.sessions.find((s) => s.session_id === node.id);
+        const session = sessionNode();
         return session ? projectSessionTitle(session) : node.id;
       }
       case "room": {
-        const room = props.detail.rooms.find((r) => r.room_id === node.id);
+        const room = roomNode();
         return room ? projectRoomTitle(room) : node.id;
       }
       case "pr":
@@ -221,42 +473,86 @@ export function ProjectNodePanel(props: {
         return props.detail.repos.find((r) => r.repo_key === node.id)?.label || node.id;
     }
   });
+
   const description = () => {
     const node = props.node;
     if (!node) return undefined;
-    if (node.kind === "session") return "Session node";
-    if (node.kind === "room") return "Room node";
+    if (node.kind === "session") return "Session";
+    if (node.kind === "room") return "Room";
     if (node.kind === "pr") return "Pull request node";
     if (node.kind === "repo") return "Repository node";
     return "Project root";
   };
-  const content = () => (
-    <Show when={props.node} fallback={null}>
+
+  const detachHandler = createMemo<(() => void) | undefined>(() => {
+    const node = props.node;
+    if (!node) return undefined;
+    if (node.kind === "session") {
+      const s = sessionNode();
+      if (!s || s.project_origin !== "attached") return undefined;
+      return () => props.onRequestDetach({ kind: "session", id: s.session_id, label: projectSessionTitle(s) });
+    }
+    if (node.kind === "room") {
+      const r = roomNode();
+      if (!r || r.project_origin !== "attached") return undefined;
+      return () => props.onRequestDetach({ kind: "room", id: r.room_id, label: projectRoomTitle(r) });
+    }
+    return undefined;
+  });
+
+  const openFullHandler = () => {
+    const node = props.node;
+    if (!isChatNodeRef(node)) return;
+    props.onClose();
+    nav.select({ kind: node.kind, id: node.id });
+  };
+
+  // Reset transient state when switching nodes.
+  createEffect(
+    () => ({
+      key: props.node ? projectNodeKey(props.node.kind, props.node.id) : null,
+      el: scrollEl(),
+    }),
+    ({ key, el }) => {
+      setSwipeBack(true);
+      if (!key) setChatHeaderActions(null);
+      if (key && el) el.scrollTop = 0;
+    },
+  );
+
+  // Escape closes the narrow desktop overlay drawer for embedded chats (unless inside a dialog/input).
+  createEffect(
+    () => props.mode === "drawer" && isChat(),
+    (active) => {
+      if (!active) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== "Escape") return;
+        if (document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]')) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.isContentEditable || target?.closest("input, textarea, select, [contenteditable]")) return;
+        e.preventDefault();
+        props.onClose();
+      };
+      window.addEventListener("keydown", onKey);
+      return () => window.removeEventListener("keydown", onKey);
+    },
+  );
+
+  const nodeDetailsContent = () => (
+    <Show when={props.node && !isChat() ? props.node : null} fallback={null}>
       {(node) => (
         <NodeDetails
           node={node()}
           detail={props.detail}
           onClose={props.onClose}
           onSelect={props.onSelect}
-          onRequestDetach={props.onRequestDetach}
           onChanged={props.onChanged}
         />
       )}
     </Show>
   );
-  // Switching nodes in place keeps the column width but starts the new details at the top.
-  createEffect(
-    () => {
-      const node = props.node;
-      return {
-        key: node ? projectNodeKey(node.kind, node.id) : null,
-        el: scrollEl(),
-      };
-    },
-    ({ key, el }) => {
-      if (key && el) el.scrollTop = 0;
-    },
-  );
+
+  const chatNode = () => (isChatNodeRef(props.node) ? props.node : null);
 
   return (
     <Show
@@ -265,25 +561,95 @@ export function ProjectNodePanel(props: {
         <Show
           when={props.mode === "drawer"}
           fallback={
-            <BottomSheet
-              open={props.node !== null}
+            <>
+              <BottomSheet
+                open={props.node !== null && !isChat()}
+                onOpenChange={(open) => !open && props.onClose()}
+                title={title()}
+                description={description()}
+                tall
+              >
+                {nodeDetailsContent()}
+              </BottomSheet>
+              <Show when={chatNode()}>
+                {(node) => (
+                  <div
+                    data-project-chat-cover={`${node().kind}:${node().id}`}
+                    style={{
+                      top: "var(--app-offset-top, 0px)",
+                      height: "var(--app-height, 100dvh)",
+                    }}
+                    class="fixed inset-x-0 z-30 flex flex-col bg-background"
+                  >
+                    <SwipeBackView enabled={swipeBack()} onBack={props.onClose}>
+                      <EmbeddedWorkChat
+                        node={node()}
+                        sessionNode={sessionNode()}
+                        roomNode={roomNode()}
+                        onClose={props.onClose}
+                        onHeaderActions={registerChatHeaderActions}
+                        onOpenFull={openFullHandler}
+                        onDetach={detachHandler()}
+                        onSwipeBackChange={setSwipeBack}
+                      />
+                    </SwipeBackView>
+                  </div>
+                )}
+              </Show>
+            </>
+          }
+        >
+          <>
+            <SideDrawer
+              open={props.node !== null && !isChat()}
               onOpenChange={(open) => !open && props.onClose()}
               title={title()}
               description={description()}
-              tall
             >
-              {content()}
-            </BottomSheet>
-          }
-        >
-          <SideDrawer
-            open={props.node !== null}
-            onOpenChange={(open) => !open && props.onClose()}
-            title={title()}
-            description={description()}
-          >
-            {content()}
-          </SideDrawer>
+              {nodeDetailsContent()}
+            </SideDrawer>
+            <Show when={chatNode()}>
+              {(node) => (
+                <>
+                  <div
+                    data-project-chat-drawer-backdrop=""
+                    onClick={() => props.onClose()}
+                    class="fixed inset-0 z-30 bg-black/45 backdrop-blur-xs dark:bg-black/75"
+                  />
+                  <aside
+                    data-project-node-panel=""
+                    data-project-panel-kind="chat"
+                    data-project-chat-drawer={`${node().kind}:${node().id}`}
+                    style={{
+                      top: "var(--app-offset-top, 0px)",
+                      height: "var(--app-height, 100dvh)",
+                    }}
+                    class="fixed right-0 z-30 flex w-[min(92vw,560px)] flex-col border-l border-border bg-card shadow-2xl safe-top safe-bottom safe-right"
+                  >
+                    <EmbeddedWorkHeader
+                      node={node()}
+                      sessionNode={sessionNode()}
+                      roomNode={roomNode()}
+                      title={title()}
+                      chatActions={chatHeaderActions()?.render ?? null}
+                      onOpenFull={openFullHandler}
+                      onDetach={detachHandler()}
+                      onClose={props.onClose}
+                    />
+                    <EmbeddedWorkChat
+                      node={node()}
+                      sessionNode={sessionNode()}
+                      roomNode={roomNode()}
+                      onClose={props.onClose}
+                      onHeaderActions={registerChatHeaderActions}
+                      onOpenFull={openFullHandler}
+                      onDetach={detachHandler()}
+                    />
+                  </aside>
+                </>
+              )}
+            </Show>
+          </>
         </Show>
       }
     >
@@ -292,6 +658,7 @@ export function ProjectNodePanel(props: {
           <aside
             ref={setAsideEl}
             data-project-node-panel=""
+            data-project-panel-kind={isChat() ? "chat" : "node"}
             data-resizing={resizing() ? "true" : undefined}
             style={{ width: `${resolvedWidth()}px` }}
             class={[
@@ -302,8 +669,8 @@ export function ProjectNodePanel(props: {
             <div
               role="separator"
               aria-orientation="vertical"
-              aria-label="Resize node details panel"
-              aria-valuemin={PANEL_MIN_WIDTH}
+              aria-label={isChat() ? "Resize session panel" : "Resize node details panel"}
+              aria-valuemin={spec().minWidth}
               aria-valuemax={maxWidth()}
               aria-valuenow={Math.round(resolvedWidth())}
               tabindex={0}
@@ -323,25 +690,59 @@ export function ProjectNodePanel(props: {
                 ].join(" ")}
               />
             </div>
-            <div class="flex shrink-0 items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
-              <div class="min-w-0">
-                <div class="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{description()}</div>
-                <div class="truncate text-base font-semibold text-foreground" title={title()}>
-                  {title()}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={props.onClose}
-                class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
-                aria-label="Close"
-              >
-                <PhosphorIcon name="x" class="h-4 w-4" />
-              </button>
-            </div>
-            <div ref={setScrollEl} data-project-node-scroll="" class="scroll-touch min-h-0 flex-1 overflow-y-auto px-4 py-3">
-              {content()}
-            </div>
+
+            <Show
+              when={chatNode()}
+              fallback={
+                <>
+                  <div class="flex shrink-0 items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
+                    <div class="min-w-0">
+                      <div class="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                        {description()}
+                      </div>
+                      <div class="truncate text-base font-semibold text-foreground" title={title()}>
+                        {title()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={props.onClose}
+                      class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
+                      aria-label="Close"
+                    >
+                      <PhosphorIcon name="x" class="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div ref={setScrollEl} data-project-node-scroll="" class="scroll-touch min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                    {nodeDetailsContent()}
+                  </div>
+                </>
+              }
+            >
+              {(chat) => (
+                <>
+                  <EmbeddedWorkHeader
+                    node={chat()}
+                    sessionNode={sessionNode()}
+                    roomNode={roomNode()}
+                    title={title()}
+                    chatActions={chatHeaderActions()?.render ?? null}
+                    onOpenFull={openFullHandler}
+                    onDetach={detachHandler()}
+                    onClose={props.onClose}
+                  />
+                  <EmbeddedWorkChat
+                    node={chat()}
+                    sessionNode={sessionNode()}
+                    roomNode={roomNode()}
+                    onClose={props.onClose}
+                    onHeaderActions={registerChatHeaderActions}
+                    onOpenFull={openFullHandler}
+                    onDetach={detachHandler()}
+                  />
+                </>
+              )}
+            </Show>
           </aside>
         )}
       </Show>
@@ -354,11 +755,9 @@ function NodeDetails(props: {
   detail: ProjectDetail;
   onClose: () => void;
   onSelect: (node: ProjectNodeRef) => void;
-  onRequestDetach: (target: { kind: "session" | "room"; id: string; label: string }) => void;
   onChanged: () => void;
 }) {
   const daemon = useDaemon();
-  const nav = useNavigation();
   const toasts = useToasts();
   const [busy, setBusy] = createSignal(false);
 
@@ -406,231 +805,6 @@ function NodeDetails(props: {
             Created {formatRelativeTime(props.detail.project.created_at)} · updated {formatRelativeTime(props.detail.project.updated_at)}
           </div>
         </div>
-      </Show>
-
-      <Show when={props.node.kind === "session" ? props.detail.sessions.find((s) => s.session_id === props.node.id) : null}>
-        {(session) => {
-          const archived = () => session().archived_at != null;
-          const prs = () => prsForSession(props.detail, session().session_id);
-          const repos = () => reposForSession(props.detail, session());
-          return (
-            <div class="space-y-4">
-              <div class="break-words text-sm font-semibold text-foreground">{projectSessionTitle(session())}</div>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Badge variant={sessionStatusVariant(session().status)}>{session().status}</Badge>
-                <span class="inline-flex items-center gap-1 text-xs text-muted-foreground">
-                  <AgentIcon agent={session().agent} class="h-3.5 w-3.5" /> {session().agent}
-                </span>
-                <Badge variant={session().project_origin === "created" ? "default" : "secondary"}>
-                  {session().project_origin === "created" ? "created" : "attached"}
-                </Badge>
-                <Show when={archived()}>
-                  <Badge variant="secondary">archived</Badge>
-                </Show>
-              </div>
-              <Show when={archived()}>
-                <div class="rounded-lg border border-border bg-background px-2.5 py-2 text-[11px] text-muted-foreground">
-                  This session is archived and read-only. Its history and links stay here for reference.
-                </div>
-              </Show>
-              <div class="space-y-2 rounded-xl border border-border bg-background p-3 text-xs">
-                <div>
-                  <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Working directory</div>
-                  <div class="mt-0.5 break-all font-mono text-[11px] text-foreground">{session().cwd}</div>
-                </div>
-                <Show when={session().worktree_path || session().worktree_branch}>
-                  <div class="border-t border-border/70 pt-2">
-                    <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Worktree</div>
-                    <Show when={session().worktree_branch}>
-                      {(branch) => (
-                        <div class="mt-0.5 flex items-center gap-1 font-mono text-[11px] text-action">
-                          <PhosphorIcon name="git-branch" class="h-3.5 w-3.5" /> {branch()}
-                        </div>
-                      )}
-                    </Show>
-                    <Show when={session().worktree_path}>
-                      {(path) => <div class="mt-0.5 break-all font-mono text-[11px] text-foreground/90">{path()}</div>}
-                    </Show>
-                  </div>
-                </Show>
-                <div class="grid grid-cols-2 gap-2 border-t border-border/70 pt-2 text-[11px] text-muted-foreground">
-                  <span>Created {formatRelativeTime(session().created_at)}</span>
-                  <span class="text-right">Updated {formatRelativeTime(session().updated_at)}</span>
-                </div>
-              </div>
-              <Show when={prs().length > 0}>
-                <div class="space-y-1.5">
-                  <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Linked PRs</div>
-                  <For each={prs()} keyed={(p) => p.pr.id}>
-                    {(item) =>
-                      linkButton(
-                        () => props.onSelect({ kind: "pr", id: item().pr.id }),
-                        <>
-                          <span class="min-w-0 truncate font-medium text-foreground">{item().pr.title || prTitle(item().pr.id)}</span>
-                          <Badge variant={lifecycleVariant(prLifecycleOf(item().pr))}>
-                            {prLifecycleOf(item().pr)}
-                          </Badge>
-                        </>,
-                      )
-                    }
-                  </For>
-                </div>
-              </Show>
-              <Show when={repos().length > 0}>
-                <div class="space-y-1.5">
-                  <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Linked repos</div>
-                  <For each={repos()} keyed={(r) => r.repo_key}>
-                    {(repo) =>
-                      linkButton(
-                        () => props.onSelect({ kind: "repo", id: repo().repo_key }),
-                        <>
-                          <span class="min-w-0 truncate font-medium text-foreground">{repo().label}</span>
-                          <PhosphorIcon name="folders" class="h-3.5 w-3.5 text-muted-foreground" />
-                        </>,
-                      )
-                    }
-                  </For>
-                </div>
-              </Show>
-              <div class="flex flex-col gap-2">
-                <Show when={!archived()}>
-                  <UiButton
-                    size="lg"
-                    class="w-full"
-                    onClick={() => {
-                      props.onClose();
-                      nav.select({ kind: "session", id: session().session_id });
-                    }}
-                  >
-                    Open chat
-                  </UiButton>
-                </Show>
-                <Show when={session().project_origin === "attached"} fallback={
-                  <div class="text-[11px] text-muted-foreground">
-                    Created in this project — this session cannot be detached.
-                  </div>
-                }>
-                  <UiButton
-                    size="lg"
-                    variant="outline"
-                    class="w-full"
-                    disabled={busy()}
-                    onClick={() =>
-                      props.onRequestDetach({
-                        kind: "session",
-                        id: session().session_id,
-                        label: projectSessionTitle(session()),
-                      })
-                    }
-                  >
-                    Detach from project
-                  </UiButton>
-                </Show>
-              </div>
-            </div>
-          );
-        }}
-      </Show>
-
-      <Show when={props.node.kind === "room" ? props.detail.rooms.find((r) => r.room_id === props.node.id) : null}>
-        {(room) => {
-          const archived = () => room().archived_at != null;
-          const prs = () => prsForRoom(props.detail, room());
-          const repos = () => reposForRoom(props.detail, room());
-          return (
-            <div class="space-y-4">
-              <div class="break-words text-sm font-semibold text-foreground">{projectRoomTitle(room())}</div>
-              <div class="flex flex-wrap items-center gap-1.5">
-                <Badge variant="info">Room</Badge>
-                <Badge variant="secondary">{room().member_count} bot{room().member_count === 1 ? "" : "s"}</Badge>
-                <Badge variant={room().project_origin === "created" ? "default" : "secondary"}>
-                  {room().project_origin === "created" ? "created" : "attached"}
-                </Badge>
-                <Show when={archived()}>
-                  <Badge variant="secondary">archived</Badge>
-                </Show>
-              </div>
-              <Show when={archived()}>
-                <div class="rounded-lg border border-border bg-background px-2.5 py-2 text-[11px] text-muted-foreground">
-                  This room is archived and read-only. Its history and links stay here for reference.
-                </div>
-              </Show>
-              <div class="rounded-xl border border-border bg-background p-3 text-xs">
-                <div class="text-[10px] uppercase tracking-wide text-muted-foreground">Working directory</div>
-                <div class="mt-0.5 break-all font-mono text-[11px] text-foreground">{room().cwd}</div>
-              </div>
-              <Show when={prs().length > 0}>
-                <div class="space-y-1.5">
-                  <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Linked PRs</div>
-                  <For each={prs()} keyed={(p) => p.pr.id}>
-                    {(item) =>
-                      linkButton(
-                        () => props.onSelect({ kind: "pr", id: item().pr.id }),
-                        <>
-                          <span class="min-w-0 truncate font-medium text-foreground">{item().pr.title || prTitle(item().pr.id)}</span>
-                          <Badge variant={lifecycleVariant(prLifecycleOf(item().pr))}>
-                            {prLifecycleOf(item().pr)}
-                          </Badge>
-                        </>,
-                      )
-                    }
-                  </For>
-                </div>
-              </Show>
-              <Show when={repos().length > 0}>
-                <div class="space-y-1.5">
-                  <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Linked repos</div>
-                  <For each={repos()} keyed={(r) => r.repo_key}>
-                    {(repo) =>
-                      linkButton(
-                        () => props.onSelect({ kind: "repo", id: repo().repo_key }),
-                        <>
-                          <span class="min-w-0 truncate font-medium text-foreground">{repo().label}</span>
-                          <PhosphorIcon name="folders" class="h-3.5 w-3.5 text-muted-foreground" />
-                        </>,
-                      )
-                    }
-                  </For>
-                </div>
-              </Show>
-              <div class="flex flex-col gap-2">
-                <Show when={!archived()}>
-                  <UiButton
-                    size="lg"
-                    class="w-full"
-                    onClick={() => {
-                      props.onClose();
-                      nav.select({ kind: "room", id: room().room_id });
-                    }}
-                  >
-                    Open room
-                  </UiButton>
-                </Show>
-                <Show when={room().project_origin === "attached"} fallback={
-                  <div class="text-[11px] text-muted-foreground">
-                    Created in this project — this room cannot be detached.
-                  </div>
-                }>
-                  <UiButton
-                    size="lg"
-                    variant="outline"
-                    class="w-full"
-                    disabled={busy()}
-                    onClick={() =>
-                      props.onRequestDetach({
-                        kind: "room",
-                        id: room().room_id,
-                        label: projectRoomTitle(room()),
-                      })
-                    }
-                  >
-                    Detach from project
-                  </UiButton>
-                </Show>
-              </div>
-            </div>
-          );
-        }}
       </Show>
 
       <Show when={props.node.kind === "pr" ? props.detail.prs.find((p) => p.pr.id === props.node.id) : null}>

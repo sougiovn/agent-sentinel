@@ -273,6 +273,7 @@ export function SessionMetadataContent(props: {
     return Boolean(next) && next !== props.session.title;
   };
   const model = sessionModel(() => props.session);
+  const archived = () => props.session.archived_at != null;
 
   async function selectConfig(configId: string, value: string, closePicker = false) {
     if ((await controls.selectConfig(configId, value)) && closePicker) setPickerOpen(false);
@@ -319,7 +320,7 @@ export function SessionMetadataContent(props: {
 
   return (
     <div class="space-y-4 pb-2" data-session-metadata-sheet="true">
-      <Show when={props.showTitle}>
+      <Show when={props.showTitle && !archived()}>
         <form
           class="space-y-1.5"
           onSubmit={(e) => {
@@ -348,7 +349,7 @@ export function SessionMetadataContent(props: {
         </form>
       </Show>
 
-      <Show when={props.showModelControls}>
+      <Show when={props.showModelControls && !archived()}>
         <div class="space-y-3 rounded-xl border border-border bg-background p-3">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
@@ -525,6 +526,9 @@ export function SessionMetadataContent(props: {
               <Show when={props.session.paused}>
                 <Badge variant="warning">paused</Badge>
               </Show>
+              <Show when={archived()}>
+                <Badge variant="secondary">archived</Badge>
+              </Show>
             </span>
           </div>
           <div class="flex justify-between gap-2">
@@ -563,7 +567,8 @@ export function SessionMetadataContent(props: {
         </div>
       </div>
 
-      <div data-session-controls="true">
+      <Show when={!archived()}>
+        <div data-session-controls="true">
         <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Session actions</div>
         <div class="space-y-2">
           <Show when={features.slots.rooms}>
@@ -615,6 +620,7 @@ export function SessionMetadataContent(props: {
           </UiButton>
         </div>
       </div>
+      </Show>
     </div>
   );
 }
@@ -633,7 +639,7 @@ export function SessionInfoOverlay(props: {
       open={props.open}
       onOpenChange={props.onOpenChange}
       title={props.session.title || folderName(props.session.cwd)}
-      description={`${agentShortName(props.session.agent)} · ${props.session.status}`}
+      description={`${agentShortName(props.session.agent)} · ${props.session.archived_at != null ? "archived" : props.session.status}`}
       size="md"
       tall
     >

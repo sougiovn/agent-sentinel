@@ -24,7 +24,7 @@ export function RoomMessageBubble(props: {
   members: RoomMemberSummary[];
   replyTarget: RoomMessage | null;
   multiBot: boolean;
-  onReply: (msg: RoomMessage) => void;
+  onReply?: (msg: RoomMessage) => void;
   onJumpTo: (msgId: string) => void;
   onOpenImage: (url: string) => void;
 }) {
@@ -50,7 +50,7 @@ export function RoomMessageBubble(props: {
   };
 
   function onTouchStart(e: TouchEvent) {
-    if (e.touches.length !== 1) return;
+    if (!props.onReply || e.touches.length !== 1) return;
     const t = e.touches[0]!;
     if (t.clientX <= EDGE_PX) return;
     startX = t.clientX;
@@ -81,7 +81,7 @@ export function RoomMessageBubble(props: {
     tracking = false;
     horizontal = false;
     setDragX(0);
-    if (final >= REPLY_AT_PX) props.onReply(props.message);
+    if (final >= REPLY_AT_PX) props.onReply?.(props.message);
   }
 
   return (
@@ -155,16 +155,20 @@ export function RoomMessageBubble(props: {
             </Show>
             <div class="flex shrink-0 items-center gap-1.5">
               <span class="text-[10px] text-muted-foreground">{formatTimeShort(props.message.ts_ms)}</span>
-              <button
-                type="button"
-                onClick={() => props.onReply(props.message)}
-                data-reply-to={props.message.id}
-                aria-label="Reply to message"
-                title="Reply and tag the sender"
-                class="flex h-6 w-6 cursor-pointer touch-manipulation items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground active:bg-accent"
-              >
-                <PhosphorIcon name="arrow-u-up-left" class="h-3.5 w-3.5" />
-              </button>
+              <Show when={props.onReply}>
+                {(reply) => (
+                  <button
+                    type="button"
+                    onClick={() => reply()(props.message)}
+                    data-reply-to={props.message.id}
+                    aria-label="Reply to message"
+                    title="Reply and tag the sender"
+                    class="flex h-6 w-6 cursor-pointer touch-manipulation items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground active:bg-accent"
+                  >
+                    <PhosphorIcon name="arrow-u-up-left" class="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </Show>
             </div>
           </div>
 

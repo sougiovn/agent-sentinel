@@ -332,7 +332,24 @@ describe("artifacts contextual integration", () => {
       sessions: [projectSessionNode(SESSION_ID, { title: "Report session", cwd: "/work/report" })],
       artifacts: [HTML_ARTIFACT],
     });
+    const attachedSession = session(SESSION_ID, {
+      title: "Report session",
+      cwd: "/work/report",
+      agent: "claude",
+      project_id: PROJECT_ID,
+      project_origin: "attached",
+    });
+    const sessionDetail: SessionDetail = {
+      session: attachedSession,
+      timeline: [],
+      approvals: [],
+      elicitations: [],
+      queued_prompts: [],
+      todos: null,
+      artifacts: [],
+    };
     const routes: Routes = {
+      [`GET /api/sessions/${SESSION_ID}`]: sessionDetail,
       [`GET /api/projects/${PROJECT_ID}/detach-preview`]: {
         can_detach: true,
         reason: null,
@@ -341,13 +358,19 @@ describe("artifacts contextual integration", () => {
       },
       "GET /api/artifacts": { artifacts: [HTML_ARTIFACT], total_bytes: 2048 },
     };
-    mountContext(`#/projects/${PROJECT_ID}`, routes, [], [project], { [PROJECT_ID]: detail });
+    mountContext(`#/projects/${PROJECT_ID}`, routes, [attachedSession], [project], { [PROJECT_ID]: detail });
 
     const pane = await find(`[data-project-detail="${PROJECT_ID}"]`);
     await find("[data-project-graph]", pane);
     tap($('[data-project-node="session:s1"]', pane)!);
-    const panel = await find('[data-project-node-detail="session:s1"]');
-    tap(button("Detach from project", panel));
+    const chat = await find(`[data-session-chat="${SESSION_ID}"]`);
+    if (wide()) {
+      tap($("[data-project-panel-detach]", pane)!);
+    } else {
+      tap($('[data-session-drawer-trigger="true"]', chat)!);
+      const actions = await find('[data-session-actions-content="true"]');
+      tap(button("Detach from project", actions));
+    }
 
     const dialog = await find("[data-detach-dialog]");
     const affected = await find(`[data-detach-affected-artifact="${HTML_ARTIFACT.id}"]`, dialog);

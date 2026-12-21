@@ -79,6 +79,35 @@ describe("daemon state", () => {
     expect(s.roomDetails.r).toBeDefined();
   });
 
+  test("archived session and room details stay out of active lists", () => {
+    const s = initialDaemonState();
+    s.sessions = [session("a")];
+    s.rooms = [room("r")];
+
+    applySessionDetail(s, {
+      session: session("a", { archived_at: 12345 }),
+      timeline: [{ type: "user_message", id: "u1", text: "history", ts_ms: 1 }],
+      approvals: [],
+      elicitations: [],
+      queued_prompts: [],
+      todos: null,
+      artifacts: [],
+    });
+    expect(s.sessions).toEqual([]);
+    expect(s.archivedSessions.a?.archived_at).toBe(12345);
+    expect(s.timelines.a).toHaveLength(1);
+
+    applyRoomDetail(s, {
+      room: room("r", { archived_at: 67890 }),
+      messages: [],
+      approvals: [],
+      elicitations: [],
+      artifacts: [],
+    });
+    expect(s.rooms).toEqual([]);
+    expect(s.roomDetails.r?.room.archived_at).toBe(67890);
+  });
+
   test("approvals: oldest first, and the badge count takes the larger source", () => {
     const s = initialDaemonState();
     s.approvals = { a: [approval("a", "late", 20)], b: [approval("b", "early", 10)] };
