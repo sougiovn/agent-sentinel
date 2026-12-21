@@ -37,7 +37,7 @@ import {
   useElementWidth,
 } from "./ChatActions";
 import {
-  ContextUsageOverlay,
+  ContextUsageStats,
   DrawerTriggerButton,
   PermissionModePicker,
   SessionInfoOverlay,
@@ -284,7 +284,6 @@ function LoadedSessionChat(props: {
   const [diffTick, setDiffTick] = createSignal(0);
   const [termMounted, setTermMounted] = createSignal(false);
   const [infoOpen, setInfoOpen] = createSignal(false);
-  const [contextOpen, setContextOpen] = createSignal(false);
   const [actionsOpen, setActionsOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [promoteOpen, setPromoteOpen] = createSignal(false);
@@ -449,8 +448,14 @@ function LoadedSessionChat(props: {
     <ChatTopbarActions
       open={actionsOpen()}
       onToggle={() => setActionsOpen((open) => !open)}
-      usage={session().usage ?? null}
-      onOpenContext={() => setContextOpen(true)}
+      usage={session().usage}
+      contextContent={() => (
+        <ContextUsageStats
+          usage={session().usage ?? null}
+          evalCostUsd={session().eval_cost_usd}
+          evalCount={session().eval_count}
+        />
+      )}
     />
   ));
 
@@ -868,8 +873,14 @@ function LoadedSessionChat(props: {
       </div>
       </div>
 
-      <Show when={actionsOpen() && inlineActions()}>
-        <ChatActionsPanel hostWidth={chatWidth} title={title()} eyebrow="Actions" onClose={() => setActionsOpen(false)}>
+      <Show when={inlineActions()}>
+        <ChatActionsPanel
+          open={actionsOpen()}
+          hostWidth={chatWidth}
+          title={title()}
+          eyebrow="Actions"
+          onClose={() => setActionsOpen(false)}
+        >
           <SessionActionsContent
             session={session()}
             segment={segment()}
@@ -892,8 +903,6 @@ function LoadedSessionChat(props: {
         onDelete={() => setDeleteOpen(true)}
         onPromote={() => setPromoteOpen(true)}
       />
-
-      <ContextUsageOverlay session={session()} open={contextOpen()} onOpenChange={setContextOpen} />
 
       <SideDrawer
         open={actionsOpen() && !inlineActions()}

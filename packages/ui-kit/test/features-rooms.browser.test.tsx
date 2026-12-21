@@ -185,11 +185,19 @@ describe("room chat", () => {
     });
     expect(context.textContent?.trim()).toBe("40%");
     tap(context);
+    const popover = await waitFor(() => {
+      const el = $("[data-context-usage-popover]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect($('[data-overlay="dialog"]')).toBeNull();
     const overlay = await waitFor(() => {
       const el = $("[data-room-context-usage-overlay]");
       expect(el).not.toBeNull();
       return el!;
     });
+    expect(popover.querySelector("h2")).toBeNull();
+    expect(popover.textContent).not.toContain("Context usage");
     expect(overlay.textContent).toContain("80.0k / 200k tokens");
     expect(overlay.textContent).toContain("40%");
     expect(overlay.textContent).toContain("13.0k");

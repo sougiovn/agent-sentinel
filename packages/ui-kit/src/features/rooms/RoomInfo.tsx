@@ -384,62 +384,49 @@ export function RoomInfoOverlay(props: {
   );
 }
 
-/** Overlay opened from the topbar context ring: room total plus each bot's token stats. */
-export function RoomContextUsageOverlay(props: {
-  room: RoomSummary;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
+/** Popover content opened from the topbar context ring: room total plus each bot's token stats. */
+export function RoomContextUsageContent(props: { room: RoomSummary }) {
   const roomUsage = () => aggregateRoomUsage(props.room);
   return (
-    <Overlay
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      title="Context usage"
-      description={roomTitle(props.room)}
-      size="md"
-      tall
-    >
-      <div data-room-context-usage-overlay="" class="space-y-4 pb-2">
-        <div class="space-y-1.5">
-          <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Room total</div>
-          <Show
-            when={roomUsage()}
-            fallback={
-              <div class="rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground">
-                Waiting for agent context metrics
-              </div>
-            }
-          >
-            {(usage) => <ContextUsageStats usage={usage()} />}
-          </Show>
-        </div>
-        <div class="space-y-2">
-          <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Bots</div>
-          <For each={props.room.members} keyed={(member) => member.handle}>
-            {(member) => (
-              <div data-room-context-member={member().handle} class="space-y-1.5">
-                <div class="flex min-w-0 items-center gap-1.5 text-xs">
-                  <span>{member().avatar}</span>
-                  <span class="truncate font-semibold text-foreground">{member().name}</span>
-                  <span class="shrink-0 font-mono text-muted-foreground">@{member().handle}</span>
-                </div>
-                <Show
-                  when={member().usage}
-                  fallback={
-                    <div class="rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground">
-                      No usage reported yet
-                    </div>
-                  }
-                >
-                  {(usage) => <ContextUsageStats usage={usage()} />}
-                </Show>
-              </div>
-            )}
-          </For>
-        </div>
+    <div data-room-context-usage-overlay="" class="space-y-4">
+      <div class="space-y-1.5">
+        <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Room total</div>
+        <Show
+          when={roomUsage()}
+          fallback={
+            <div class="rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground">
+              Waiting for agent context metrics
+            </div>
+          }
+        >
+          {(usage) => <ContextUsageStats usage={usage()} />}
+        </Show>
       </div>
-    </Overlay>
+      <div class="space-y-2">
+        <div class="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Bots</div>
+        <For each={props.room.members} keyed={(member) => member.handle}>
+          {(member) => (
+            <div data-room-context-member={member().handle} class="space-y-1.5">
+              <div class="flex min-w-0 items-center gap-1.5 text-xs">
+                <span>{member().avatar}</span>
+                <span class="truncate font-semibold text-foreground">{member().name}</span>
+                <span class="shrink-0 font-mono text-muted-foreground">@{member().handle}</span>
+              </div>
+              <Show
+                when={member().usage}
+                fallback={
+                  <div class="rounded-xl border border-dashed border-border p-3 text-xs text-muted-foreground">
+                    No usage reported yet
+                  </div>
+                }
+              >
+                {(usage) => <ContextUsageStats usage={usage()} />}
+              </Show>
+            </div>
+          )}
+        </For>
+      </div>
+    </div>
   );
 }
 

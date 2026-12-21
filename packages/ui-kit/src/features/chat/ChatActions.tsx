@@ -1,5 +1,6 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import type { SessionUsage } from "../../daemon/generated/protocol";
 import { contextUsagePercent, formatTokenCount } from "../../lib/format";
@@ -7,6 +8,7 @@ import { contextStrokeColor } from "./SessionInfo";
 
 export const CHAT_ACTIONS_PANEL_STORAGE_KEY = "leash_chat_actions_panel_width";
 export const CHAT_ACTIONS_INLINE_MIN_WIDTH = 600;
+const PANEL_EASE = "duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]";
 
 const PANEL_MIN_WIDTH = 280;
 const PANEL_MIN_LEFT = 320;
@@ -72,7 +74,6 @@ function ActionsPanelGlyph(props: { class?: string }) {
  */
 export function ChatContextIndicator(props: {
   usage: SessionUsage | null | undefined;
-  onOpen?: () => void;
 }) {
   const percent = createMemo(() => contextUsagePercent(props.usage ?? null));
   const used = () => props.usage?.context_used ?? null;
@@ -90,15 +91,11 @@ export function ChatContextIndicator(props: {
   };
   return (
     <Show when={percent() !== null && used() !== null ? true : false}>
-      <button
-        type="button"
+      <PopoverTrigger
         data-chat-context=""
         data-chat-context-trigger=""
         aria-label={`${title()}. Show token stats`}
-        aria-haspopup="dialog"
-        title={`${title()} · Click for token stats`}
-        onClick={() => props.onOpen?.()}
-        class="flex shrink-0 cursor-pointer touch-manipulation items-center gap-1.5 rounded-md px-1 py-0.5 -mx-1 text-[11px] text-muted-foreground transition-colors select-none hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 active:bg-accent"
+        class="inline-flex h-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center gap-2 rounded-lg border border-transparent px-3 text-xs text-muted-foreground transition-colors select-none hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 active:bg-accent data-[open]:bg-accent data-[open]:text-foreground"
       >
         <svg viewBox="0 0 16 16" class="h-4 w-4 shrink-0" aria-hidden="true">
           <circle cx="8" cy="8" r={radius} fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5" />
@@ -119,7 +116,7 @@ export function ChatContextIndicator(props: {
           </Show>
         </svg>
         <span class="font-mono tabular-nums">{pctLabel()}</span>
-      </button>
+      </PopoverTrigger>
     </Show>
   );
 }
@@ -129,28 +126,39 @@ export function ChatTopbarActions(props: {
   open: boolean;
   onToggle: () => void;
   usage?: SessionUsage | null;
-  onOpenContext?: () => void;
+  contextContent: () => JSX.Element;
 }) {
   return (
     <div data-chat-topbar-actions="" class="flex items-center gap-2">
       <Show when={props.usage !== undefined}>
-        <ChatContextIndicator usage={props.usage} onOpen={props.onOpenContext} />
+        <Popover presentation="popover">
+          <ChatContextIndicator usage={props.usage} />
+          <PopoverContent
+            data-context-usage-popover=""
+            side="bottom"
+            align="end"
+            sideOffset={8}
+            collisionPadding={8}
+            class="z-50 max-h-[min(70vh,520px)] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto rounded-lg border border-border bg-popover p-3 text-xs text-foreground shadow-xl outline-none"
+          >
+            {props.contextContent()}
+          </PopoverContent>
+        </Popover>
       </Show>
       <button
         type="button"
         data-chat-actions-trigger=""
         aria-label={props.open ? "Close actions" : "Open actions"}
         aria-expanded={props.open ? "true" : "false"}
-        title={props.open ? "Close actions" : "Open actions"}
         onClick={() => props.onToggle()}
         class={[
-          "inline-flex h-7 w-7 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-8 pointer-coarse:w-8",
+          "inline-flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-10 pointer-coarse:w-10",
           props.open
             ? "border-ring bg-accent text-foreground"
             : "border-border bg-secondary text-secondary-foreground hover:bg-accent active:bg-accent",
         ].join(" ")}
       >
-        <ActionsPanelGlyph class="h-4 w-4" />
+        <ActionsPanelGlyph class="h-5 w-5" />
       </button>
     </div>
   );
@@ -161,6 +169,7 @@ export function ChatTopbarActions(props: {
  * Projects node detail panel). Narrow and too-narrow detail layouts keep the overlay drawer.
  */
 export function ChatActionsPanel(props: {
+  open: boolean;
   hostWidth: () => number;
   title: string;
   eyebrow?: string;
@@ -214,7 +223,7 @@ export function ChatActionsPanel(props: {
     stopDrag?.();
 
     const hostWidth = liveHostWidth();
-    const startWidth = asideEl()?.getBoundingClientRect().width ?? resolvedWidth();
+    const startWidth = resolvedWidth();
     const startX = e.clientX;
     let current = clampWidth(startWidth, hostWidth);
     let moved = false;
@@ -298,9 +307,13 @@ export function ChatActionsPanel(props: {
   return (
     <aside
       ref={setAsideEl}
-      data-chat-actions-panel=""
+      data-chat-actions-rail=""
+      data-chat-actions-panel={props.open ? "" : undefined}
+      data-open={props.open ? "true" : "false"}
+      aria-hidden={!props.open ? "true" : undefined}
+      inert={!props.open ? true : undefined}
       data-resizing={resizing() ? "true" : undefined}
-      style={{ width: `${resolvedWidth()}px` }}
+      style={{ width: props.open ? `${resolvedWidth()}px` : "0px" }}
       onKeyDown={(e) => {
         if (e.key !== "Escape" || document.querySelector('[role="dialog"]')) return;
         e.preventDefault();
@@ -308,8 +321,9 @@ export function ChatActionsPanel(props: {
         props.onClose();
       }}
       class={[
-        "relative flex h-full min-h-0 shrink-0 flex-col border-l border-border bg-card",
-        resizing() ? "" : "transition-[width] duration-200 ease-out",
+        "relative flex h-full min-h-0 shrink-0 flex-col",
+        props.open ? "border-l border-border" : "pointer-events-none border-l-0",
+        resizing() ? "" : `transition-[width] ${PANEL_EASE}`,
       ].join(" ")}
     >
       <div
@@ -334,27 +348,39 @@ export function ChatActionsPanel(props: {
           ].join(" ")}
         />
       </div>
-      <div class="flex shrink-0 items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
-        <div class="min-w-0">
-          <Show when={props.eyebrow}>
-            <div class="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{props.eyebrow}</div>
-          </Show>
-          <div class="truncate text-base font-semibold text-foreground" title={props.title}>
-            {props.title}
+      <div class="flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div
+          data-chat-actions-slide=""
+          style={{ width: `${resolvedWidth()}px` }}
+          class={[
+            "flex h-full min-h-0 shrink-0 flex-col bg-card transition-[opacity,transform]",
+            PANEL_EASE,
+            props.open ? "translate-x-0 opacity-100" : "pointer-events-none translate-x-3 opacity-0",
+          ].join(" ")}
+        >
+          <div class="flex shrink-0 items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
+            <div class="min-w-0">
+              <Show when={props.eyebrow}>
+                <div class="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{props.eyebrow}</div>
+              </Show>
+              <div class="truncate text-base font-semibold text-foreground" title={props.title}>
+                {props.title}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={props.onClose}
+              data-chat-actions-close=""
+              class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
+              aria-label="Close actions"
+            >
+              <PhosphorIcon name="x" class="h-4 w-4" />
+            </button>
+          </div>
+          <div data-chat-actions-scroll="" class="scroll-touch min-h-0 flex-1 overflow-y-auto px-4 py-3">
+            {props.children}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={props.onClose}
-          data-chat-actions-close=""
-          class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
-          aria-label="Close actions"
-        >
-          <PhosphorIcon name="x" class="h-4 w-4" />
-        </button>
-      </div>
-      <div data-chat-actions-scroll="" class="scroll-touch min-h-0 flex-1 overflow-y-auto px-4 py-3">
-        {props.children}
       </div>
     </aside>
   );

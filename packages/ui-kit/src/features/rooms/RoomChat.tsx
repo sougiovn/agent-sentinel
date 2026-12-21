@@ -39,7 +39,7 @@ import { DeleteRoomOverlay } from "../sessions/DeleteSessionOverlay";
 import { RoomComposer } from "./RoomComposer";
 import {
   HopPicker,
-  RoomContextUsageOverlay,
+  RoomContextUsageContent,
   RoomInfoOverlay,
   aggregateRoomUsage,
   roomTitle,
@@ -379,7 +379,6 @@ function LoadedRoomChat(props: {
   const [termMounted, setTermMounted] = createSignal(false);
   const [infoOpen, setInfoOpen] = createSignal(false);
   const [infoAdd, setInfoAdd] = createSignal(false);
-  const [contextOpen, setContextOpen] = createSignal(false);
   const [drawerOpen, setDrawerOpen] = createSignal(false);
   const [deleteOpen, setDeleteOpen] = createSignal(false);
   const [projectDialog, setProjectDialog] = createSignal<"create" | "attach" | null>(null);
@@ -461,8 +460,8 @@ function LoadedRoomChat(props: {
     <ChatTopbarActions
       open={drawerOpen()}
       onToggle={() => setDrawerOpen((open) => !open)}
-      usage={roomUsage()}
-      onOpenContext={() => setContextOpen(true)}
+      usage={roomUsage() ?? undefined}
+      contextContent={() => <RoomContextUsageContent room={room()} />}
     />
   ));
 
@@ -852,8 +851,14 @@ function LoadedRoomChat(props: {
       </div>
       </div>
 
-      <Show when={drawerOpen() && inlineActions()}>
-        <ChatActionsPanel hostWidth={chatWidth} title={roomTitle(room())} eyebrow="Actions" onClose={() => setDrawerOpen(false)}>
+      <Show when={inlineActions()}>
+        <ChatActionsPanel
+          open={drawerOpen()}
+          hostWidth={chatWidth}
+          title={roomTitle(room())}
+          eyebrow="Actions"
+          onClose={() => setDrawerOpen(false)}
+        >
           <RoomActionsContent
             room={room()}
             segment={segment()}
@@ -873,8 +878,6 @@ function LoadedRoomChat(props: {
       <ImageLightbox url={lightboxUrl()} onClose={() => setLightboxUrl(null)} />
 
       <RoomInfoOverlay room={room()} open={infoOpen()} onOpenChange={setInfoOpen} addOpen={infoAdd()} />
-
-      <RoomContextUsageOverlay room={room()} open={contextOpen()} onOpenChange={setContextOpen} />
 
       <SideDrawer
         open={drawerOpen() && !inlineActions()}

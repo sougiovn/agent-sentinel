@@ -378,23 +378,35 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     expect(context.textContent?.trim()).toBe("25%");
     expect(context.className).toContain("text-muted-foreground");
     expect(trigger.closest("[data-shell-header-actions]")).not.toBeNull();
+    expect(trigger.className).toContain("h-9");
+    expect(trigger.className).toContain("w-9");
+    expect(context.className).toContain("h-9");
+    expect(context.className).toContain("rounded-lg");
+    expect(context.getAttribute("title")).toBeNull();
 
-    // Clicking the context ring opens an overlay with the token statistics.
+    // Clicking the context ring opens an anchored popover (not a centered dialog).
     context.click();
     flush();
-    const contextOverlay = await vi.waitFor(() => {
-      const el = $("[data-context-usage-overlay]");
+    const contextPopover = await vi.waitFor(() => {
+      const el = $("[data-context-usage-popover]");
       expect(el).not.toBeNull();
       return el!;
     });
-    expect(contextOverlay.textContent).toContain("50.0k / 200k tokens");
-    expect(contextOverlay.textContent).toContain("Input");
-    expect(contextOverlay.textContent).toContain("12.0k");
-    expect(contextOverlay.textContent).toContain("Cache read");
-    expect(contextOverlay.textContent).toContain("Reasoning");
-    $('[data-overlay="dialog"] button[aria-label="Close"]')!.click();
+    expect($('[data-overlay="dialog"]')).toBeNull();
+    const triggerRect = context.getBoundingClientRect();
+    const popoverRect = contextPopover.getBoundingClientRect();
+    expect(popoverRect.top).toBeGreaterThanOrEqual(triggerRect.bottom);
+    expect(Math.abs(popoverRect.right - triggerRect.right)).toBeLessThanOrEqual(2);
+    expect(contextPopover.querySelector("h2")).toBeNull();
+    expect(contextPopover.textContent).not.toContain("Context usage");
+    expect(contextPopover.textContent).toContain("50.0k / 200k tokens");
+    expect(contextPopover.textContent).toContain("Input");
+    expect(contextPopover.textContent).toContain("12.0k");
+    expect(contextPopover.textContent).toContain("Cache read");
+    expect(contextPopover.textContent).toContain("Reasoning");
+    context.click();
     flush();
-    await vi.waitFor(() => expect($("[data-context-usage-overlay]")).toBeNull());
+    await vi.waitFor(() => expect($("[data-context-usage-popover]")).toBeNull());
 
     // Toggling opens an inline side panel inside the chat (not an overlay dialog).
     trigger.click();
@@ -407,6 +419,13 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     expect($('[role="dialog"]')).toBeNull();
     const main = $("[data-chat-main]", chat)!;
     expect(panel.getBoundingClientRect().left).toBeGreaterThanOrEqual(main.getBoundingClientRect().right - 2);
+    // Matching the left rail animation: width eases while the content slides and fades.
+    expect(panel.className).toContain("transition-[width]");
+    expect(panel.className).toContain("duration-300");
+    const slide = $("[data-chat-actions-slide]", panel)!;
+    expect(slide.className).toContain("transition-[opacity,transform]");
+    expect(slide.className).toContain("opacity-100");
+    expect(slide.className).toContain("translate-x-0");
     expect(panel.textContent).toContain("View diff");
     expect(panel.textContent).toContain("Terminal");
     expect($("[data-session-metadata-sheet='true']", panel)?.textContent).toContain("Context window");
@@ -421,6 +440,12 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     flush();
     await vi.waitFor(() => expect($("[data-chat-actions-panel]", chat)).toBeNull());
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    const closedRail = $("[data-chat-actions-rail]", chat)!;
+    expect(closedRail.getAttribute("data-open")).toBe("false");
+    expect(closedRail.style.width).toBe("0px");
+    const closedSlide = $("[data-chat-actions-slide]", closedRail)!;
+    expect(closedSlide.className).toContain("opacity-0");
+    expect(closedSlide.className).toContain("translate-x-3");
     trigger.click();
     flush();
     await vi.waitFor(() => expect($("[data-chat-actions-panel]", chat)).not.toBeNull());

@@ -240,30 +240,7 @@ export function ContextUsageStats(props: {
   );
 }
 
-/** Overlay opened from the topbar context ring, showing context and token statistics. */
-export function ContextUsageOverlay(props: {
-  session: SessionSummary;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  return (
-    <Overlay
-      open={props.open}
-      onOpenChange={props.onOpenChange}
-      title="Context usage"
-      description={props.session.title || folderName(props.session.cwd)}
-      size="sm"
-    >
-      <div data-context-usage-overlay="" class="pb-2">
-        <ContextUsageStats
-          usage={props.session.usage ?? null}
-          evalCostUsd={props.session.eval_cost_usd}
-          evalCount={props.session.eval_count}
-        />
-      </div>
-    </Overlay>
-  );
-}
+
 
 /**
  * Context and token usage, metadata, optional title/model controls, and session actions.
