@@ -20,9 +20,9 @@ use leash_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
     CreateDirectoryRequest, CreateProjectRequest, CreateRoomRequest, CreateSessionRequest,
     CreateTerminalRequest, DaemonEvent, DaemonStatus, DiffScope, DraftRequest, EventsClientMsg,
-    PrScope, ProjectAttachRequest, ProjectDetail, ProjectDetachRequest, ProjectOrigin,
-    ProjectStatus, PromoteSessionToRoomRequest, PromptFile, PromptImage,
-    PromptRequest, PromptSource, PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig,
+    PrScope, ProjectAttachRequest, ProjectDetachRequest, ProjectDetail, ProjectOrigin,
+    ProjectStatus, PromoteSessionToRoomRequest, PromptFile, PromptImage, PromptRequest,
+    PromptSource, PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig,
     RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest, ResolveElicitationRequest,
     ResumePrRequest, RuntimeKind, SendRoomMessageRequest, SetSessionConfigOptionRequest,
     StageFileRequest, SyncBotFilesRequest, TerminalClientMsg, TerminalServerMsg,
@@ -35,6 +35,10 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 use crate::acp::detect_available_agents;
+use crate::artifacts::{
+    delete_artifact, get_artifact, get_artifact_content, list_artifacts, publish_artifact,
+    serve_artifact, serve_artifact_download, serve_artifact_embed, serve_artifact_head,
+};
 use crate::catalog::AgentCatalogs;
 use crate::diagnostics::{install_acp_adapter, run_agent_diagnostics};
 use crate::engine::LeashEngine;
@@ -53,6 +57,8 @@ pub struct AppState {
     pub leash_home: String,
     pub auth_token: Option<String>,
     pub static_dir: Option<PathBuf>,
+    /// Loopback HTTP base URL (`http://127.0.0.1:<port>`) when `--listen` is active.
+    pub listen_url: Option<String>,
     pub agents: Arc<dyn AgentRuntime>,
     pub catalogs: Arc<AgentCatalogs>,
     pub rooms: Arc<RoomManager>,
@@ -69,7 +75,7 @@ pub struct AppState {
 
 #[derive(Debug, Deserialize)]
 pub struct TokenQuery {
-    token: Option<String>,
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,7 +167,7 @@ fn now_ms() -> i64 {
 }
 
 #[allow(clippy::result_large_err)]
-fn check_auth(
+pub(crate) fn check_auth(
     state: &AppState,
     headers: &HeaderMap,
     query_token: Option<&str>,
@@ -194,14 +200,10 @@ fn mutation_error_response(err: impl std::fmt::Display) -> Response {
     } else {
         StatusCode::BAD_REQUEST
     };
-    (
-        status,
-        Json(serde_json::json!({ "error": message })),
-    )
-        .into_response()
+    (status, Json(serde_json::json!({ "error": message }))).into_response()
 }
 
-fn project_error_response(err: &anyhow::Error) -> Response {
+pub(crate) fn project_error_response(err: &anyhow::Error) -> Response {
     use crate::projects::ProjectAccessError;
     if let Some(access) = err.downcast_ref::<ProjectAccessError>() {
         return match access {
@@ -257,7 +259,11 @@ async fn assign_session_project(
         .await;
 }
 
-async fn project_detail_or_error(state: &AppState, project_id: &str, status: StatusCode) -> Response {
+async fn project_detail_or_error(
+    state: &AppState,
+    project_id: &str,
+    status: StatusCode,
+) -> Response {
     match crate::projects::detail(&state.engine.store, state.agents.as_ref(), project_id).await {
         Ok(Some(detail)) => project_detail_response(status, &detail),
         Ok(None) => (
@@ -407,7 +413,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/projects", get(list_projects).post(create_project))
         .route("/api/projects/{id}", get(get_project).patch(update_project))
         .route("/api/projects/{id}/attach", post(attach_project))
-        .route("/api/projects/{id}/detach-preview", get(project_detach_preview))
+        .route(
+            "/api/projects/{id}/detach-preview",
+            get(project_detach_preview),
+        )
         .route("/api/projects/{id}/detach", post(detach_project))
         // Repos & Worktrees
         .route("/api/repos", get(list_repos))
@@ -417,6 +426,26 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/push/subscribe", post(push_subscribe))
         .route("/api/push/unsubscribe", post(push_unsubscribe))
         .route("/api/push/test", post(push_test))
+        // Artifacts: authenticated management API
+        .route(
+            "/api/artifacts",
+            get(list_artifacts)
+                .post(publish_artifact)
+                .layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/api/artifacts/{id}",
+            get(get_artifact).delete(delete_artifact),
+        )
+        .route("/api/artifacts/{id}/content", get(get_artifact_content))
+        // Artifacts: capability-URL routes (no daemon token; 128-bit unguessable ids).
+        // Registered before the static SPA fallback so ServeDir never shadows them.
+        .route(
+            "/artifacts/{id}",
+            get(serve_artifact).head(serve_artifact_head),
+        )
+        .route("/artifacts/{id}/embed", get(serve_artifact_embed))
+        .route("/artifacts/{id}/download", get(serve_artifact_download))
         // WebSockets
         .route("/ws", get(ws_events))
         .route("/ws/terminals/{id}", get(ws_terminal));
@@ -949,7 +978,14 @@ async fn cleanup_session_worktree(
         )
             .into_response();
     }
-    if state.agents.clear_worktree(&id).await.ok().flatten().is_none() {
+    if state
+        .agents
+        .clear_worktree(&id)
+        .await
+        .ok()
+        .flatten()
+        .is_none()
+    {
         let _ = state.engine.store.clear_session_worktree(&id);
         if let Ok(Some(mut updated)) = state.engine.store.get_session(&id) {
             crate::agent_skills::apply_skill_metadata(&mut updated);
@@ -2154,12 +2190,7 @@ async fn list_projects(
             }
         },
     };
-    match crate::projects::list_summaries(
-        &state.engine.store,
-        state.agents.as_ref(),
-        status,
-    )
-    .await
+    match crate::projects::list_summaries(&state.engine.store, state.agents.as_ref(), status).await
     {
         Ok(projects) => Json(projects).into_response(),
         Err(err) => (
@@ -2275,11 +2306,10 @@ async fn create_project(
     let now = now_ms();
     let id = uuid::Uuid::new_v4().to_string();
     let description = req.description.unwrap_or_default();
-    if let Err(err) =
-        state
-            .engine
-            .store
-            .create_project(&id, title, Some(&description), now)
+    if let Err(err) = state
+        .engine
+        .store
+        .create_project(&id, title, Some(&description), now)
     {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2289,14 +2319,7 @@ async fn create_project(
     }
 
     if let Some(ref sid) = from_session {
-        assign_session_project(
-            &state,
-            sid,
-            Some(&id),
-            Some(ProjectOrigin::Attached),
-            now,
-        )
-        .await;
+        assign_session_project(&state, sid, Some(&id), Some(ProjectOrigin::Attached), now).await;
     } else if let Some(ref rid) = from_room {
         let _ = state
             .engine
@@ -2463,24 +2486,14 @@ async fn attach_project(
         }
     }
 
-    if let Err(err) = crate::projects::ensure_project_for_write(
-        &state.engine.store,
-        &id,
-        req.reopen_project,
-        now,
-    ) {
+    if let Err(err) =
+        crate::projects::ensure_project_for_write(&state.engine.store, &id, req.reopen_project, now)
+    {
         return project_error_response(&err);
     }
 
     if let Some(ref sid) = session_id {
-        assign_session_project(
-            &state,
-            sid,
-            Some(&id),
-            Some(ProjectOrigin::Attached),
-            now,
-        )
-        .await;
+        assign_session_project(&state, sid, Some(&id), Some(ProjectOrigin::Attached), now).await;
     } else if let Some(ref rid) = room_id {
         let _ = state
             .engine
@@ -2560,6 +2573,7 @@ async fn project_detach_preview(
                 "can_detach": false,
                 "reason": preview.reason,
                 "affected_prs": preview.affected_prs,
+                "affected_artifacts": preview.affected_artifacts,
             })),
         )
             .into_response();
@@ -2605,13 +2619,7 @@ async fn detach_project(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let now = now_ms();
-    match crate::projects::detach_from_project(
-        &state.engine.store,
-        &id,
-        session_id,
-        room_id,
-        now,
-    ) {
+    match crate::projects::detach_from_project(&state.engine.store, &id, session_id, room_id, now) {
         Ok(detached) => {
             if detached {
                 if let Some(sid) = session_id {
@@ -2630,11 +2638,7 @@ async fn detach_project(
             } else {
                 StatusCode::BAD_REQUEST
             };
-            (
-                status,
-                Json(serde_json::json!({ "error": message })),
-            )
-                .into_response()
+            (status, Json(serde_json::json!({ "error": message }))).into_response()
         }
     }
 }
@@ -3511,7 +3515,10 @@ mod tests {
         assert_eq!(resolve_terminal_cwd("~"), home);
         assert_eq!(resolve_terminal_cwd(""), home);
         assert_eq!(resolve_terminal_cwd("   "), home);
-        assert_eq!(resolve_terminal_cwd("~/projects"), format!("{home}/projects"));
+        assert_eq!(
+            resolve_terminal_cwd("~/projects"),
+            format!("{home}/projects")
+        );
         assert_eq!(resolve_terminal_cwd("/tmp"), "/tmp");
     }
 }

@@ -551,6 +551,8 @@ pub struct SessionDetail {
     pub queued_prompts: Vec<QueuedPrompt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todos: Option<SessionTodos>,
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
@@ -1286,6 +1288,7 @@ pub enum DaemonEvent {
     PrsChanged,
     ProjectsChanged,
     RoutinesChanged,
+    ArtifactsChanged,
     /// An agent's model catalog changed (a probe finished); refetch `/api/agents/catalog`.
     AgentCatalogsChanged,
     Notification {
@@ -1896,6 +1899,8 @@ pub struct RoomDetail {
     pub approvals: Vec<PendingApproval>,
     #[serde(default)]
     pub elicitations: Vec<PendingElicitation>,
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1986,6 +1991,101 @@ pub struct PromoteSessionToRoomRequest {
 }
 
 // ============================================================
+// Artifacts (agent-published documents and media)
+// ============================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactKind {
+    Html,
+    Markdown,
+    Image,
+    Video,
+    File,
+}
+
+impl ArtifactKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Html => "html",
+            Self::Markdown => "markdown",
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::File => "file",
+        }
+    }
+
+    /// Parses a kind/format token (`html`/`htm`, `markdown`/`md`, `image`/`img`, `video`, `file`).
+    pub fn from_str_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "html" | "htm" => Some(Self::Html),
+            "markdown" | "md" => Some(Self::Markdown),
+            "image" | "img" => Some(Self::Image),
+            "video" => Some(Self::Video),
+            "file" => Some(Self::File),
+            _ => None,
+        }
+    }
+
+    /// Canonical file extension used inside `$LEASH_HOME/artifacts/<id>.<ext>`.
+    pub fn default_extension(self) -> &'static str {
+        match self {
+            Self::Html => "html",
+            Self::Markdown => "md",
+            Self::Image => "png",
+            Self::Video => "mp4",
+            Self::File => "bin",
+        }
+    }
+
+    /// Default MIME type served for this kind.
+    pub fn default_mime_type(self) -> &'static str {
+        match self {
+            Self::Html | Self::Markdown => "text/html; charset=utf-8",
+            Self::Image => "image/png",
+            Self::Video => "video/mp4",
+            Self::File => "application/octet-stream",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ArtifactSummary {
+    pub id: String,
+    pub title: String,
+    pub kind: ArtifactKind,
+    pub mime_type: String,
+    pub original_filename: Option<String>,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub agent: String,
+    pub session_id: Option<String>,
+    pub room_id: Option<String>,
+    pub project_id: Option<String>,
+    pub external_session_id: Option<String>,
+    pub session_title: Option<String>,
+    pub room_title: Option<String>,
+    pub created_at: i64,
+    /// Relative `/artifacts/{id}` or an absolute URL populated by the daemon.
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct ArtifactListResponse {
+    pub artifacts: Vec<ArtifactSummary>,
+    pub total_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct PublishArtifactResponse {
+    pub artifact: ArtifactSummary,
+    pub url: String,
+}
+
+// ============================================================
 // Projects (v1 Local-first)
 // ============================================================
 
@@ -2003,6 +2103,8 @@ pub struct ProjectSummary {
     pub pr_closed_count: usize,
     pub repo_count: usize,
     pub attention_count: usize,
+    #[serde(default)]
+    pub artifact_count: usize,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -2102,6 +2204,8 @@ pub struct ProjectDetail {
     pub repos: Vec<ProjectRepoSummary>,
     #[serde(default)]
     pub attention: Vec<ProjectAttentionItem>,
+    #[serde(default)]
+    pub artifacts: Vec<ArtifactSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -2111,6 +2215,8 @@ pub struct ProjectDetachPreview {
     pub reason: Option<String>,
     #[serde(default)]
     pub affected_prs: Vec<PrListEntry>,
+    #[serde(default)]
+    pub affected_artifacts: Vec<ArtifactSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

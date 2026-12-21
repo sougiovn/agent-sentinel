@@ -8,6 +8,7 @@ use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
+use crate::config::{SESSION_ID_PLACEHOLDER, ensure_session_id_line};
 use crate::github::is_bot;
 
 const MAX_BODY: usize = 4000;
@@ -147,8 +148,11 @@ pub struct FixGroup {
     pub items: Vec<ActivityItem>,
 }
 
-pub fn render_fix_prompt(template: &str, groups: &[FixGroup]) -> String {
-    groups
+pub fn render_fix_prompt(template: &str, groups: &[FixGroup], session_id: &str) -> String {
+    if groups.is_empty() {
+        return String::new();
+    }
+    let rendered = groups
         .iter()
         .map(|g| {
             let items_str = g
@@ -161,9 +165,11 @@ pub fn render_fix_prompt(template: &str, groups: &[FixGroup]) -> String {
                 .replace("{{prUrl}}", &g.pr_url)
                 .replace("{{reason}}", &g.reason)
                 .replace("{{items}}", &items_str)
+                .replace(SESSION_ID_PLACEHOLDER, session_id.trim())
         })
         .collect::<Vec<_>>()
-        .join("\n\n---\n\n")
+        .join("\n\n---\n\n");
+    ensure_session_id_line(rendered, session_id)
 }
 
 #[async_trait]
@@ -264,7 +270,8 @@ pub fn parse_eval_verdict_text(text: &str, cost_usd: Option<f64>) -> Result<Verd
 }
 
 pub fn parse_claude_eval_json(stdout: &str) -> Result<Verdict> {
-    let val: serde_json::Value = serde_json::from_str(stdout).context("evaluator returned non-JSON")?;
+    let val: serde_json::Value =
+        serde_json::from_str(stdout).context("evaluator returned non-JSON")?;
     let entry: CliEvalResult = if let Some(arr) = val.as_array() {
         let last = arr
             .iter()
@@ -371,7 +378,8 @@ mod tests {
         assert_eq!(v.items, vec!["check:9"]);
         assert_eq!(v.cost_usd, Some(0.004));
 
-        let fenced = "```json\n{\"shouldFix\":false,\"reason\":\"Just an approval\",\"items\":[]}\n```";
+        let fenced =
+            "```json\n{\"shouldFix\":false,\"reason\":\"Just an approval\",\"items\":[]}\n```";
         let v2 = parse_eval_verdict_text(fenced, None).unwrap();
         assert!(!v2.should_fix);
         assert!(v2.items.is_empty());
@@ -384,5 +392,48 @@ mod tests {
 
         assert!(parse_eval_verdict_text("not json at all", None).is_err());
         assert!(parse_eval_verdict_text("   ", None).is_err());
+    }
+
+    #[test]
+    fn render_fix_prompt_injects_session_id_for_default_and_custom_templates() {
+        use crate::config::DEFAULT_FIX_TEMPLATE;
+
+        let group = FixGroup {
+            pr_url: "https://github.com/acme/web/pull/7".into(),
+            reason: "CI failed".into(),
+            items: Vec::new(),
+        };
+        let rendered = render_fix_prompt(
+            DEFAULT_FIX_TEMPLATE,
+            std::slice::from_ref(&group),
+            "sess-fix",
+        );
+        assert!(rendered.contains("https://github.com/acme/web/pull/7"));
+        assert!(rendered.contains("Leash Session ID: sess-fix"));
+        assert!(!rendered.contains("{{sessionId}}"));
+
+        let custom = render_fix_prompt(
+            "Fix {{prUrl}}: {{reason}}",
+            std::slice::from_ref(&group),
+            "sess-fix",
+        );
+        assert_eq!(
+            custom,
+            "Fix https://github.com/acme/web/pull/7: CI failed\n\nLeash Session ID: sess-fix"
+        );
+
+        let two_groups = [
+            group,
+            FixGroup {
+                pr_url: "https://github.com/acme/web/pull/8".into(),
+                reason: "Review comment".into(),
+                items: Vec::new(),
+            },
+        ];
+        let joined = render_fix_prompt("Fix {{prUrl}}", &two_groups, "sess-fix");
+        assert_eq!(joined.matches("Leash Session ID:").count(), 1);
+        assert!(joined.ends_with("Leash Session ID: sess-fix"));
+
+        assert_eq!(render_fix_prompt(DEFAULT_FIX_TEMPLATE, &[], "sess-fix"), "");
     }
 }

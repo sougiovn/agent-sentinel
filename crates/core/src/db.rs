@@ -3,15 +3,15 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OptionalExtension, params};
 use leash_protocol::{
-    ActivityItem, AgentCommandInfo, AgentKind, AgentModelCatalog, BotProfile, DraftRequest,
-    ElicitationAction, HumanCommentRow, PendingApproval, PrEventRow, PrLifecycle, PrListEntry,
-    PrRow, PrScope, ProjectDetachPreview, ProjectOrigin, ProjectPrNode, ProjectStatus, PromptFile,
-    PromptImage, RoomConcurrencyMode, RoomMessage, RoomSenderKind, RoutineItemRow, RoutineRunRow,
-    RuntimeKind, SessionConfigOptionInfo, SessionStatus, SessionSummary, SessionUsage, TimelineItem,
-    TitleSource,
+    ActivityItem, AgentCommandInfo, AgentKind, AgentModelCatalog, ArtifactKind, ArtifactSummary,
+    BotProfile, DraftRequest, ElicitationAction, HumanCommentRow, PendingApproval, PrEventRow,
+    PrLifecycle, PrListEntry, PrRow, PrScope, ProjectDetachPreview, ProjectOrigin, ProjectPrNode,
+    ProjectStatus, PromptFile, PromptImage, RoomConcurrencyMode, RoomMessage, RoomSenderKind,
+    RoutineItemRow, RoutineRunRow, RuntimeKind, SessionConfigOptionInfo, SessionStatus,
+    SessionSummary, SessionUsage, TimelineItem, TitleSource,
 };
+use rusqlite::{Connection, OptionalExtension, params};
 
 pub const EVENTS_PER_PR: usize = 50;
 pub const RUNS_PER_ROUTINE: usize = 20;
@@ -411,6 +411,33 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX sessions_project ON sessions(project_id);
     CREATE INDEX rooms_project ON rooms(project_id);
     "#,
+    // 22 — Agent artifacts: HTML, Markdown, images, videos and download-only files keyed by a
+    // server-generated 128-bit hex id. Links to sessions/rooms/projects clear on delete
+    // (never cascade) so published deliverables survive session/room pruning.
+    r#"
+    CREATE TABLE artifacts (
+      id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      mime_type TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      original_filename TEXT,
+      size_bytes INTEGER NOT NULL,
+      sha256 TEXT NOT NULL,
+      agent TEXT NOT NULL,
+      session_id TEXT REFERENCES sessions(session_id) ON DELETE SET NULL,
+      room_id TEXT REFERENCES rooms(id) ON DELETE SET NULL,
+      project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+      external_session_id TEXT,
+      session_title TEXT,
+      room_title TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX artifacts_created_at ON artifacts(created_at DESC);
+    CREATE INDEX artifacts_session ON artifacts(session_id);
+    CREATE INDEX artifacts_room ON artifacts(room_id);
+    CREATE INDEX artifacts_project ON artifacts(project_id);
+    "#,
 ];
 
 #[derive(Debug, Clone)]
@@ -464,6 +491,74 @@ pub struct PendingItem {
     pub pr_id: String,
     pub item: ActivityItem,
     pub reason: Option<String>,
+}
+
+/// Default page size for `list_artifacts` when the caller omits `limit`.
+pub const DEFAULT_ARTIFACT_LIST_LIMIT: usize = 200;
+/// Maximum page size for `list_artifacts`.
+pub const MAX_ARTIFACT_LIST_LIMIT: usize = 500;
+
+/// One row in the `artifacts` table (migration 22).
+#[derive(Debug, Clone)]
+pub struct ArtifactDbRow {
+    pub id: String,
+    pub title: String,
+    pub kind: ArtifactKind,
+    pub mime_type: String,
+    /// Server-generated filename `<id>.<ext>`.
+    pub filename: String,
+    pub original_filename: Option<String>,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub agent: String,
+    pub session_id: Option<String>,
+    pub room_id: Option<String>,
+    pub project_id: Option<String>,
+    pub external_session_id: Option<String>,
+    pub session_title: Option<String>,
+    pub room_title: Option<String>,
+    pub created_at: i64,
+}
+
+impl ArtifactDbRow {
+    /// Converts the row to the protocol summary with the given `url`.
+    pub fn to_summary(&self, url: impl Into<String>) -> ArtifactSummary {
+        ArtifactSummary {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            kind: self.kind,
+            mime_type: self.mime_type.clone(),
+            original_filename: self.original_filename.clone(),
+            size_bytes: self.size_bytes,
+            sha256: self.sha256.clone(),
+            agent: self.agent.clone(),
+            session_id: self.session_id.clone(),
+            room_id: self.room_id.clone(),
+            project_id: self.project_id.clone(),
+            external_session_id: self.external_session_id.clone(),
+            session_title: self.session_title.clone(),
+            room_title: self.room_title.clone(),
+            created_at: self.created_at,
+            url: url.into(),
+        }
+    }
+}
+
+/// Filters for listing artifacts newest first.
+#[derive(Debug, Clone, Default)]
+pub struct ArtifactListFilter {
+    pub kind: Option<ArtifactKind>,
+    pub agent: Option<String>,
+    pub session_id: Option<String>,
+    pub room_id: Option<String>,
+    /// Matches artifacts linked directly to the project, to one of its sessions (including
+    /// room member sessions) or to one of its rooms.
+    pub project_id: Option<String>,
+    /// Case-insensitive substring search on title, agent, session/room titles, original
+    /// filename and id.
+    pub q: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -1131,10 +1226,7 @@ impl Store {
             "UPDATE prs SET watch_paused = 1 WHERE id = ?1",
             params![pr_id],
         )?;
-        tx.execute(
-            "DELETE FROM pending_items WHERE pr_id = ?1",
-            params![pr_id],
-        )?;
+        tx.execute("DELETE FROM pending_items WHERE pr_id = ?1", params![pr_id])?;
         tx.commit()?;
         Ok(n > 0)
     }
@@ -1170,10 +1262,7 @@ impl Store {
             "#,
             params![pr_id, lifecycle.as_str(), closed_at],
         )?;
-        tx.execute(
-            "DELETE FROM pending_items WHERE pr_id = ?1",
-            params![pr_id],
-        )?;
+        tx.execute("DELETE FROM pending_items WHERE pr_id = ?1", params![pr_id])?;
         tx.commit()?;
         Ok(transitioned)
     }
@@ -1321,6 +1410,7 @@ impl Store {
                 can_detach: false,
                 reason: Some("session not found".into()),
                 affected_prs: Vec::new(),
+                affected_artifacts: Vec::new(),
             });
         };
         if member_project.as_deref() != Some(project_id) {
@@ -1328,6 +1418,7 @@ impl Store {
                 can_detach: false,
                 reason: Some("session is not part of this project".into()),
                 affected_prs: Vec::new(),
+                affected_artifacts: Vec::new(),
             });
         }
         if origin.as_deref().and_then(ProjectOrigin::from_str) != Some(ProjectOrigin::Attached) {
@@ -1335,6 +1426,7 @@ impl Store {
                 can_detach: false,
                 reason: Some("sessions created in a project cannot be detached".into()),
                 affected_prs: Vec::new(),
+                affected_artifacts: Vec::new(),
             });
         }
         let mut stmt = conn.prepare(
@@ -1364,10 +1456,13 @@ impl Store {
                 affected_prs.push(entry);
             }
         }
+        let affected_artifacts =
+            query_affected_artifacts_for_session_detach(&conn, project_id, session_id)?;
         Ok(ProjectDetachPreview {
             can_detach: true,
             reason: None,
             affected_prs,
+            affected_artifacts,
         })
     }
 
@@ -1390,6 +1485,7 @@ impl Store {
                 can_detach: false,
                 reason: Some("room not found".into()),
                 affected_prs: Vec::new(),
+                affected_artifacts: Vec::new(),
             });
         };
         if member_project.as_deref() != Some(project_id) {
@@ -1397,6 +1493,7 @@ impl Store {
                 can_detach: false,
                 reason: Some("room is not part of this project".into()),
                 affected_prs: Vec::new(),
+                affected_artifacts: Vec::new(),
             });
         }
         if origin.as_deref().and_then(ProjectOrigin::from_str) != Some(ProjectOrigin::Attached) {
@@ -1404,6 +1501,7 @@ impl Store {
                 can_detach: false,
                 reason: Some("rooms created in a project cannot be detached".into()),
                 affected_prs: Vec::new(),
+                affected_artifacts: Vec::new(),
             });
         }
         let mut stmt = conn.prepare(
@@ -1433,10 +1531,13 @@ impl Store {
                 affected_prs.push(entry);
             }
         }
+        let affected_artifacts =
+            query_affected_artifacts_for_room_detach(&conn, project_id, room_id)?;
         Ok(ProjectDetachPreview {
             can_detach: true,
             reason: None,
             affected_prs,
+            affected_artifacts,
         })
     }
 
@@ -1948,17 +2049,8 @@ impl Store {
               updated_at = excluded.updated_at
             "#,
             params![
-                routine_id,
-                item_key,
-                title,
-                url,
-                status,
-                reason,
-                session_id,
-                pr_id,
-                cwd,
-                meta_json,
-                now_ms,
+                routine_id, item_key, title, url, status, reason, session_id, pr_id, cwd,
+                meta_json, now_ms,
             ],
         )?;
         conn.query_row(
@@ -2268,7 +2360,13 @@ impl Store {
                 updated_at = ?5
             WHERE id = ?1
             "#,
-            params![id, title, description, status.map(ProjectStatus::as_str), now_ms],
+            params![
+                id,
+                title,
+                description,
+                status.map(ProjectStatus::as_str),
+                now_ms
+            ],
         )?;
         if n == 0 {
             return Ok(None);
@@ -2507,11 +2605,9 @@ impl Store {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
         let exists: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM rooms WHERE id = ?1",
-                params![room_id],
-                |r| r.get(0),
-            )
+            .query_row("SELECT 1 FROM rooms WHERE id = ?1", params![room_id], |r| {
+                r.get(0)
+            })
             .optional()?;
         if exists.is_none() {
             return Ok(false);
@@ -2610,6 +2706,330 @@ impl Store {
         }
         Ok(out)
     }
+
+    // --------------------------------------------------------
+    // Artifacts (migration 22)
+    // --------------------------------------------------------
+
+    pub fn insert_artifact(&self, row: &ArtifactDbRow) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            r#"
+            INSERT INTO artifacts (
+                id, title, kind, mime_type, filename, original_filename, size_bytes, sha256,
+                agent, session_id, room_id, project_id, external_session_id, session_title,
+                room_title, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            "#,
+            params![
+                row.id,
+                row.title,
+                row.kind.as_str(),
+                row.mime_type,
+                row.filename,
+                row.original_filename,
+                row.size_bytes,
+                row.sha256,
+                row.agent,
+                row.session_id,
+                row.room_id,
+                row.project_id,
+                row.external_session_id,
+                row.session_title,
+                row.room_title,
+                row.created_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_artifact(&self, id: &str) -> Result<Option<ArtifactDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!("SELECT {ARTIFACT_COLUMNS} FROM artifacts a WHERE a.id = ?1");
+        conn.query_row(&sql, params![id], map_artifact_row)
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Deletes an artifact row and returns the deleted row when it existed.
+    pub fn delete_artifact(&self, id: &str) -> Result<Option<ArtifactDbRow>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let sql = format!("SELECT {ARTIFACT_COLUMNS} FROM artifacts a WHERE a.id = ?1");
+        let row = tx
+            .query_row(&sql, params![id], map_artifact_row)
+            .optional()?;
+        if row.is_some() {
+            tx.execute("DELETE FROM artifacts WHERE id = ?1", params![id])?;
+        }
+        tx.commit()?;
+        Ok(row)
+    }
+
+    /// Lists artifacts newest first and returns `(rows, total_bytes)` where `total_bytes` is
+    /// the sum of sizes for every row matching the filters (ignoring limit/offset).
+    pub fn list_artifacts(&self, filter: &ArtifactListFilter) -> Result<(Vec<ArtifactDbRow>, i64)> {
+        let conn = self.conn.lock().unwrap();
+        let mut clauses: Vec<String> = Vec::new();
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(kind) = filter.kind {
+            values.push(kind.as_str().to_owned().into());
+            clauses.push(format!("a.kind = ?{}", values.len()));
+        }
+        if let Some(agent) = filter
+            .agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            values.push(agent.to_owned().into());
+            clauses.push(format!("a.agent = ?{}", values.len()));
+        }
+        if let Some(session_id) = filter
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            values.push(session_id.to_owned().into());
+            clauses.push(format!("a.session_id = ?{}", values.len()));
+        }
+        if let Some(room_id) = filter
+            .room_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            values.push(room_id.to_owned().into());
+            clauses.push(format!("a.room_id = ?{}", values.len()));
+        }
+        if let Some(project_id) = filter
+            .project_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            values.push(project_id.to_owned().into());
+            clauses.push(project_artifact_predicate(values.len()));
+        }
+        if let Some(q) = filter
+            .q
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            values.push(format!("%{}%", escape_like(q)).into());
+            let idx = values.len();
+            clauses.push(format!(
+                "(a.title LIKE ?{idx} ESCAPE '\\' \
+                  OR a.agent LIKE ?{idx} ESCAPE '\\' \
+                  OR COALESCE(a.session_title, '') LIKE ?{idx} ESCAPE '\\' \
+                  OR COALESCE(a.room_title, '') LIKE ?{idx} ESCAPE '\\' \
+                  OR COALESCE(a.original_filename, '') LIKE ?{idx} ESCAPE '\\' \
+                  OR a.id LIKE ?{idx} ESCAPE '\\')"
+            ));
+        }
+
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+
+        let total_bytes: i64 = conn.query_row(
+            &format!("SELECT COALESCE(SUM(a.size_bytes), 0) FROM artifacts a{where_sql}"),
+            rusqlite::params_from_iter(values.iter()),
+            |r| r.get(0),
+        )?;
+
+        let limit = filter
+            .limit
+            .unwrap_or(DEFAULT_ARTIFACT_LIST_LIMIT)
+            .clamp(1, MAX_ARTIFACT_LIST_LIMIT) as i64;
+        let offset = filter.offset.unwrap_or(0) as i64;
+        let sql = format!(
+            "SELECT {ARTIFACT_COLUMNS} FROM artifacts a{where_sql} \
+             ORDER BY a.created_at DESC, a.id DESC LIMIT ?{} OFFSET ?{}",
+            values.len() + 1,
+            values.len() + 2
+        );
+        let mut all_values = values;
+        all_values.push(limit.into());
+        all_values.push(offset.into());
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(all_values.iter()),
+                map_artifact_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok((rows, total_bytes))
+    }
+
+    pub fn list_artifacts_for_session(&self, session_id: &str) -> Result<Vec<ArtifactDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "SELECT {ARTIFACT_COLUMNS} FROM artifacts a WHERE a.session_id = ?1 \
+             ORDER BY a.created_at DESC, a.id DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![session_id], map_artifact_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn list_artifacts_for_room(&self, room_id: &str) -> Result<Vec<ArtifactDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "SELECT {ARTIFACT_COLUMNS} FROM artifacts a WHERE a.room_id = ?1 \
+             ORDER BY a.created_at DESC, a.id DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![room_id], map_artifact_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Artifacts belonging to a project via the dynamic union: direct `project_id` link,
+    /// direct project sessions (active or archived), project rooms, and member sessions of
+    /// project rooms.
+    pub fn list_artifacts_for_project(&self, project_id: &str) -> Result<Vec<ArtifactDbRow>> {
+        let conn = self.conn.lock().unwrap();
+        let predicate = project_artifact_predicate(1);
+        let sql = format!(
+            "SELECT {ARTIFACT_COLUMNS} FROM artifacts a WHERE {predicate} \
+             ORDER BY a.created_at DESC, a.id DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![project_id], map_artifact_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+}
+
+const ARTIFACT_COLUMNS: &str = "a.id, a.title, a.kind, a.mime_type, a.filename, a.original_filename, \
+    a.size_bytes, a.sha256, a.agent, a.session_id, a.room_id, a.project_id, a.external_session_id, \
+    a.session_title, a.room_title, a.created_at";
+
+/// Dynamic project membership predicate for artifacts (placeholders numbered from `param`).
+fn project_artifact_predicate(param: usize) -> String {
+    format!(
+        "(a.project_id = ?{param} \
+          OR a.session_id IN (SELECT session_id FROM sessions WHERE project_id = ?{param}) \
+          OR a.room_id IN (SELECT id FROM rooms WHERE project_id = ?{param}) \
+          OR a.session_id IN (SELECT rm.session_id FROM room_members rm \
+                              INNER JOIN rooms r ON r.id = rm.room_id \
+                              WHERE r.project_id = ?{param}))"
+    )
+}
+
+fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(ch, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn artifact_rows_to_summaries(rows: Vec<ArtifactDbRow>) -> Vec<ArtifactSummary> {
+    rows.into_iter()
+        .map(|row| {
+            let url = format!("/artifacts/{}", row.id);
+            row.to_summary(url)
+        })
+        .collect()
+}
+
+/// Artifacts that belong to the project only through `session_id`, so detaching that
+/// session would hide them from the project view (direct project links, project rooms and
+/// project-room membership keep them visible).
+fn query_affected_artifacts_for_session_detach(
+    conn: &Connection,
+    project_id: &str,
+    session_id: &str,
+) -> Result<Vec<ArtifactSummary>> {
+    let sql = format!(
+        r#"
+        SELECT {ARTIFACT_COLUMNS}
+        FROM artifacts a
+        WHERE a.session_id = ?2
+          AND (a.project_id IS NULL OR a.project_id <> ?1)
+          AND (a.room_id IS NULL OR a.room_id NOT IN (
+            SELECT id FROM rooms WHERE project_id = ?1
+          ))
+          AND NOT EXISTS (
+            SELECT 1 FROM room_members rm
+            JOIN rooms r ON r.id = rm.room_id
+            WHERE rm.session_id = a.session_id AND r.project_id = ?1
+          )
+        ORDER BY a.created_at DESC, a.id DESC
+        "#
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params![project_id, session_id], map_artifact_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(artifact_rows_to_summaries(rows))
+}
+
+/// Artifacts that belong to the project only through `room_id` (its own room link or its
+/// member sessions), so detaching that room would hide them from the project view.
+fn query_affected_artifacts_for_room_detach(
+    conn: &Connection,
+    project_id: &str,
+    room_id: &str,
+) -> Result<Vec<ArtifactSummary>> {
+    let sql = format!(
+        r#"
+        SELECT {ARTIFACT_COLUMNS}
+        FROM artifacts a
+        WHERE (
+            a.room_id = ?2
+            OR a.session_id IN (SELECT session_id FROM room_members WHERE room_id = ?2)
+          )
+          AND (a.project_id IS NULL OR a.project_id <> ?1)
+          AND (a.session_id IS NULL OR a.session_id NOT IN (
+            SELECT session_id FROM sessions WHERE project_id = ?1
+          ))
+          AND (a.room_id IS NULL OR a.room_id NOT IN (
+            SELECT id FROM rooms WHERE project_id = ?1 AND id <> ?2
+          ))
+          AND (a.session_id IS NULL OR a.session_id NOT IN (
+            SELECT rm.session_id FROM room_members rm
+            JOIN rooms r ON r.id = rm.room_id
+            WHERE r.project_id = ?1 AND r.id <> ?2
+          ))
+        ORDER BY a.created_at DESC, a.id DESC
+        "#
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(params![project_id, room_id], map_artifact_row)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(artifact_rows_to_summaries(rows))
+}
+
+fn map_artifact_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactDbRow> {
+    let kind_s: String = r.get(2)?;
+    Ok(ArtifactDbRow {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        kind: ArtifactKind::from_str_loose(&kind_s).unwrap_or(ArtifactKind::File),
+        mime_type: r.get(3)?,
+        filename: r.get(4)?,
+        original_filename: r.get(5)?,
+        size_bytes: r.get(6)?,
+        sha256: r.get(7)?,
+        agent: r.get(8)?,
+        session_id: r.get(9)?,
+        room_id: r.get(10)?,
+        project_id: r.get(11)?,
+        external_session_id: r.get(12)?,
+        session_title: r.get(13)?,
+        room_title: r.get(14)?,
+        created_at: r.get(15)?,
+    })
 }
 
 fn map_project_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectDbRow> {
@@ -2806,9 +3226,7 @@ fn map_session_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary
         .unwrap_or_default();
     let project_id: Option<String> = r.get(24)?;
     let project_origin: Option<String> = r.get(25)?;
-    let project_origin = project_origin
-        .as_deref()
-        .and_then(ProjectOrigin::from_str);
+    let project_origin = project_origin.as_deref().and_then(ProjectOrigin::from_str);
     let archived_at: Option<i64> = r.get(26)?;
 
     let agent = AgentKind::from_str_loose(&agent_str).unwrap_or(AgentKind::Claude);
@@ -3475,7 +3893,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -3760,7 +4178,7 @@ mod tests {
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
 
         let bot = BotProfile {
             id: "bot-1".into(),
@@ -4020,7 +4438,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
 
         let migrated = store
             .get_routine_item("jira-tickets", "ENG-42")
@@ -4061,7 +4479,12 @@ mod tests {
             .unwrap();
         assert_eq!(item.item_key, "INC-7");
         assert!(store.dismiss_routine_item("oncall", "INC-7").unwrap());
-        assert!(store.list_routine_items("oncall", false).unwrap().is_empty());
+        assert!(
+            store
+                .list_routine_items("oncall", false)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(store.list_routine_items("oncall", true).unwrap().len(), 1);
 
         // Rich routine_runs with trigger, logs, session_ids
@@ -4112,7 +4535,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
         assert!(
             store
                 .get_session("s1")
@@ -4168,7 +4591,10 @@ mod tests {
         store
             .upsert_pr(
                 id,
-                &format!("https://github.com/acme/web/pull/{}", &id[id.len().saturating_sub(1)..]),
+                &format!(
+                    "https://github.com/acme/web/pull/{}",
+                    &id[id.len().saturating_sub(1)..]
+                ),
                 AgentKind::Claude,
                 session_id,
                 "/tmp/repo",
@@ -4222,6 +4648,40 @@ mod tests {
             .unwrap();
     }
 
+    fn artifact_id(tag: &str) -> String {
+        format!("{tag:0>32}").to_ascii_lowercase()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn artifact_row(
+        id: &str,
+        kind: ArtifactKind,
+        agent: &str,
+        session_id: Option<&str>,
+        room_id: Option<&str>,
+        project_id: Option<&str>,
+        created_at: i64,
+    ) -> ArtifactDbRow {
+        ArtifactDbRow {
+            id: id.to_owned(),
+            title: format!("Title {id}"),
+            kind,
+            mime_type: kind.default_mime_type().to_owned(),
+            filename: format!("{id}.{}", kind.default_extension()),
+            original_filename: Some(format!("{id}.txt")),
+            size_bytes: 10,
+            sha256: "0".repeat(64),
+            agent: agent.to_owned(),
+            session_id: session_id.map(str::to_owned),
+            room_id: room_id.map(str::to_owned),
+            project_id: project_id.map(str::to_owned),
+            external_session_id: None,
+            session_title: None,
+            room_title: None,
+            created_at,
+        }
+    }
+
     #[test]
     fn migration_21_upgrades_v20_with_orphan_pr_backfill() {
         let conn = Connection::open_in_memory().unwrap();
@@ -4248,7 +4708,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 21);
+        assert_eq!(store.schema_version().unwrap(), 22);
 
         // The valid PR is backfilled; the orphan is ignored without violating the FK.
         assert_eq!(
@@ -4278,9 +4738,7 @@ mod tests {
     #[test]
     fn project_of_session_covers_direct_and_room_members_and_transfer() {
         let store = Store::open_in_memory().unwrap();
-        store
-            .create_project("p1", "One", None, 100)
-            .unwrap();
+        store.create_project("p1", "One", None, 100).unwrap();
         store
             .create_project("p2", "Two", Some("second"), 200)
             .unwrap();
@@ -4324,7 +4782,11 @@ mod tests {
             store.project_of_session("s-attached").unwrap().as_deref(),
             Some("p1")
         );
-        assert!(store.detach_session_from_project("s-attached", 400).unwrap());
+        assert!(
+            store
+                .detach_session_from_project("s-attached", 400)
+                .unwrap()
+        );
         assert_eq!(store.project_of_session("s-attached").unwrap(), None);
 
         // `attached` rooms can be detached too.
@@ -4336,7 +4798,11 @@ mod tests {
             .attach_session_to_project("s-direct", "p2", ProjectOrigin::Created, 500)
             .unwrap();
         seed_room(&store, "r2", None, None);
-        assert!(store.transfer_session_project_to_room("s-direct", "r2").unwrap());
+        assert!(
+            store
+                .transfer_session_project_to_room("s-direct", "r2")
+                .unwrap()
+        );
         let room = store.get_room("r2").unwrap().unwrap();
         assert_eq!(room.project_id.as_deref(), Some("p2"));
         assert_eq!(room.project_origin, Some(ProjectOrigin::Created));
@@ -4349,7 +4815,13 @@ mod tests {
 
         // Project CRUD/filtering
         store
-            .update_project("p1", Some("Renamed"), Some(""), Some(ProjectStatus::Completed), 600)
+            .update_project(
+                "p1",
+                Some("Renamed"),
+                Some(""),
+                Some(ProjectStatus::Completed),
+                600,
+            )
             .unwrap()
             .unwrap();
         let updated = store.get_project("p1").unwrap().unwrap();
@@ -4416,7 +4888,9 @@ mod tests {
             None
         );
         assert_eq!(
-            store.resolve_session_by_native(AgentKind::Claude, "s1").unwrap(),
+            store
+                .resolve_session_by_native(AgentKind::Claude, "s1")
+                .unwrap(),
             None
         );
     }
@@ -4616,7 +5090,13 @@ mod tests {
         let archived = store.get_session("s-archive").unwrap().unwrap();
         assert_eq!(archived.status, SessionStatus::Exited);
         assert!(archived.archived_at.is_some());
-        assert!(store.get_pr("github.com/acme/web#1").unwrap().unwrap().watch_paused);
+        assert!(
+            store
+                .get_pr("github.com/acme/web#1")
+                .unwrap()
+                .unwrap()
+                .watch_paused
+        );
 
         // Archived sessions disappear from default lists but stay in project detail.
         assert!(
@@ -4644,7 +5124,13 @@ mod tests {
         let room = store.get_room("r1").unwrap().unwrap();
         assert!(room.archived_at.is_some());
         assert!(store.is_session_archived("s-bot").unwrap());
-        assert!(store.get_pr("github.com/acme/web#2").unwrap().unwrap().watch_paused);
+        assert!(
+            store
+                .get_pr("github.com/acme/web#2")
+                .unwrap()
+                .unwrap()
+                .watch_paused
+        );
         assert!(store.list_rooms().unwrap().iter().all(|r| r.id != "r1"));
         assert_eq!(store.list_project_rooms("p1").unwrap().len(), 1);
         // Membership in a project room still protects the session and resolves its project.
@@ -4680,5 +5166,609 @@ mod tests {
         assert!(!store.delete_pr("github.com/acme/web#999").unwrap());
         // Its PR is now terminal/paused, so it no longer protects the session.
         assert!(store.get_session("s-orphan-active").unwrap().is_none());
+    }
+
+    #[test]
+    fn artifacts_crud_filters_search_pagination_and_total_bytes() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(store.schema_version().unwrap(), 22);
+        seed_session(&store, "s1", AgentKind::Claude, true);
+        seed_session(&store, "s2", AgentKind::Opencode, true);
+        seed_room(&store, "r1", None, None);
+
+        let a1 = artifact_id("a1");
+        let a2 = artifact_id("b2");
+        let a3 = artifact_id("c3");
+        let mut row1 = artifact_row(
+            &a1,
+            ArtifactKind::Html,
+            "claude",
+            Some("s1"),
+            None,
+            None,
+            1000,
+        );
+        row1.title = "Quarterly Report".into();
+        row1.size_bytes = 100;
+        row1.session_title = Some("Auth migration".into());
+        row1.original_filename = Some("quarterly.html".into());
+        let mut row2 = artifact_row(
+            &a2,
+            ArtifactKind::Markdown,
+            "opencode",
+            Some("s2"),
+            None,
+            None,
+            2000,
+        );
+        row2.title = "Release Notes".into();
+        row2.size_bytes = 250;
+        row2.room_title = Some("Design Room".into());
+        row2.original_filename = Some("notes.md".into());
+        let mut row3 = artifact_row(
+            &a3,
+            ArtifactKind::Image,
+            "claude",
+            None,
+            Some("r1"),
+            None,
+            3000,
+        );
+        row3.title = "Architecture Diagram".into();
+        row3.size_bytes = 400;
+        row3.original_filename = Some("diagram.png".into());
+
+        store.insert_artifact(&row1).unwrap();
+        store.insert_artifact(&row2).unwrap();
+        store.insert_artifact(&row3).unwrap();
+
+        let loaded = store.get_artifact(&a1).unwrap().unwrap();
+        assert_eq!(loaded.title, "Quarterly Report");
+        assert_eq!(loaded.kind, ArtifactKind::Html);
+        assert_eq!(loaded.mime_type, "text/html; charset=utf-8");
+        assert_eq!(loaded.filename, format!("{a1}.html"));
+        assert_eq!(loaded.original_filename.as_deref(), Some("quarterly.html"));
+        assert_eq!(loaded.size_bytes, 100);
+        assert_eq!(loaded.session_id.as_deref(), Some("s1"));
+        assert_eq!(loaded.session_title.as_deref(), Some("Auth migration"));
+        assert_eq!(loaded.created_at, 1000);
+        assert!(store.get_artifact(&artifact_id("ff")).unwrap().is_none());
+
+        // Newest first, total_bytes sums the matching rows.
+        let (all, total) = store
+            .list_artifacts(&ArtifactListFilter::default())
+            .unwrap();
+        assert_eq!(
+            all.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec![a3.as_str(), a2.as_str(), a1.as_str()]
+        );
+        assert_eq!(total, 750);
+
+        // Kind and agent filters.
+        let (html, total) = store
+            .list_artifacts(&ArtifactListFilter {
+                kind: Some(ArtifactKind::Html),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(html.len(), 1);
+        assert_eq!(html[0].id, a1);
+        assert_eq!(total, 100);
+        let (by_agent, total) = store
+            .list_artifacts(&ArtifactListFilter {
+                agent: Some("claude".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_agent.len(), 2);
+        assert_eq!(total, 500);
+
+        // Session and room filters.
+        let (by_session, _) = store
+            .list_artifacts(&ArtifactListFilter {
+                session_id: Some("s2".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_session.len(), 1);
+        assert_eq!(by_session[0].id, a2);
+        let (by_room, total) = store
+            .list_artifacts(&ArtifactListFilter {
+                room_id: Some("r1".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(by_room.len(), 1);
+        assert_eq!(by_room[0].id, a3);
+        assert_eq!(total, 400);
+
+        // Text search covers title, agent, session/room titles, original filename and id.
+        for (q, expected) in [
+            ("report", a1.as_str()),
+            ("opencode", a2.as_str()),
+            ("auth migration", a1.as_str()),
+            ("design room", a2.as_str()),
+            ("diagram.png", a3.as_str()),
+            (a2.as_str(), a2.as_str()),
+        ] {
+            let (hits, _) = store
+                .list_artifacts(&ArtifactListFilter {
+                    q: Some(q.into()),
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(
+                hits.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+                vec![expected],
+                "q={q}"
+            );
+        }
+        // LIKE wildcards in the query are matched literally.
+        let (wild, _) = store
+            .list_artifacts(&ArtifactListFilter {
+                q: Some("%".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(wild.is_empty());
+
+        // Pagination keeps total_bytes for the full matching set.
+        let (page, total) = store
+            .list_artifacts(&ArtifactListFilter {
+                limit: Some(1),
+                offset: Some(1),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].id, a2);
+        assert_eq!(total, 750);
+
+        // list_artifacts_for_session / room.
+        assert_eq!(
+            store
+                .list_artifacts_for_session("s1")
+                .unwrap()
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![a1.as_str()]
+        );
+        assert_eq!(
+            store
+                .list_artifacts_for_room("r1")
+                .unwrap()
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![a3.as_str()]
+        );
+
+        // Delete returns the removed row once and None afterwards.
+        let deleted = store.delete_artifact(&a2).unwrap().unwrap();
+        assert_eq!(deleted.id, a2);
+        assert!(store.get_artifact(&a2).unwrap().is_none());
+        assert!(store.delete_artifact(&a2).unwrap().is_none());
+        let (_, total) = store
+            .list_artifacts(&ArtifactListFilter::default())
+            .unwrap();
+        assert_eq!(total, 500);
+    }
+
+    #[test]
+    fn artifacts_for_project_uses_dynamic_union() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .create_project("p1", "Project One", None, 100)
+            .unwrap();
+        store
+            .create_project("p2", "Project Two", None, 100)
+            .unwrap();
+
+        // Direct project session (active) and archived direct project session.
+        seed_session(&store, "s-direct", AgentKind::Claude, true);
+        store
+            .attach_session_to_project("s-direct", "p1", ProjectOrigin::Created, 200)
+            .unwrap();
+        seed_session(&store, "s-arch", AgentKind::Claude, true);
+        store
+            .attach_session_to_project("s-arch", "p2", ProjectOrigin::Created, 200)
+            .unwrap();
+        store.archive_session("s-arch").unwrap();
+
+        // Project room with two member sessions.
+        seed_room(&store, "r1", Some("p1"), Some(ProjectOrigin::Created));
+        seed_session(&store, "s-bot1", AgentKind::Agy, false);
+        seed_session(&store, "s-bot2", AgentKind::Agy, false);
+        add_member(&store, "r1", "s-bot1");
+        add_member(&store, "r1", "s-bot2");
+
+        // Room outside the project.
+        seed_room(&store, "r-out", None, None);
+        seed_session(&store, "s-out", AgentKind::Agy, false);
+        add_member(&store, "r-out", "s-out");
+
+        let direct = artifact_id("01");
+        let session = artifact_id("02");
+        let archived = artifact_id("03");
+        let room = artifact_id("04");
+        let member = artifact_id("05");
+        let outsider = artifact_id("06");
+        let other_project = artifact_id("07");
+
+        store
+            .insert_artifact(&artifact_row(
+                &direct,
+                ArtifactKind::File,
+                "claude",
+                None,
+                None,
+                Some("p1"),
+                1000,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &session,
+                ArtifactKind::Html,
+                "claude",
+                Some("s-direct"),
+                None,
+                None,
+                2000,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &archived,
+                ArtifactKind::Markdown,
+                "claude",
+                Some("s-arch"),
+                None,
+                None,
+                1500,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &room,
+                ArtifactKind::Image,
+                "agy",
+                None,
+                Some("r1"),
+                None,
+                3000,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &member,
+                ArtifactKind::Video,
+                "agy",
+                Some("s-bot1"),
+                None,
+                None,
+                4000,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &outsider,
+                ArtifactKind::File,
+                "agy",
+                Some("s-out"),
+                Some("r-out"),
+                None,
+                5000,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &other_project,
+                ArtifactKind::File,
+                "codex",
+                None,
+                None,
+                Some("p2"),
+                6000,
+            ))
+            .unwrap();
+
+        // Newest first; includes direct, direct session, archived direct session, room link
+        // and room member session link.
+        let ids =
+            |rows: Vec<ArtifactDbRow>| -> Vec<String> { rows.into_iter().map(|r| r.id).collect() };
+        assert_eq!(
+            ids(store.list_artifacts_for_project("p1").unwrap()),
+            vec![
+                member.clone(),
+                room.clone(),
+                session.clone(),
+                direct.clone()
+            ]
+        );
+        assert_eq!(
+            ids(store.list_artifacts_for_project("p2").unwrap()),
+            vec![other_project.clone(), archived.clone()]
+        );
+
+        // Listing with project_id filter uses the same dynamic union (and combines with q).
+        let (listed, total) = store
+            .list_artifacts(&ArtifactListFilter {
+                project_id: Some("p1".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            ids(listed),
+            vec![
+                member.clone(),
+                room.clone(),
+                session.clone(),
+                direct.clone()
+            ]
+        );
+        // 5 bytes each? helper uses size_bytes = 10.
+        assert_eq!(total, 40);
+        let (filtered, _) = store
+            .list_artifacts(&ArtifactListFilter {
+                project_id: Some("p1".into()),
+                kind: Some(ArtifactKind::Html),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(ids(filtered), vec![session]);
+    }
+
+    #[test]
+    fn artifact_deletes_null_links_but_keep_row_and_snapshots() {
+        let store = Store::open_in_memory().unwrap();
+        // Explicitly verify FK enforcement is on for ON DELETE SET NULL.
+        {
+            let conn = store.conn.lock().unwrap();
+            let enabled: i64 = conn
+                .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(enabled, 1);
+        }
+        store.create_project("p1", "Project", None, 100).unwrap();
+        seed_session(&store, "s1", AgentKind::Claude, true);
+        store
+            .attach_session_to_project("s1", "p1", ProjectOrigin::Created, 200)
+            .unwrap();
+        seed_room(&store, "r1", Some("p1"), Some(ProjectOrigin::Created));
+
+        let id = artifact_id("a1");
+        let mut row = artifact_row(
+            &id,
+            ArtifactKind::Html,
+            "claude",
+            Some("s1"),
+            Some("r1"),
+            Some("p1"),
+            500,
+        );
+        row.session_title = Some("Session snapshot".into());
+        row.room_title = Some("Room snapshot".into());
+        row.external_session_id = Some("ext-1".into());
+        store.insert_artifact(&row).unwrap();
+
+        assert!(store.delete_session("s1").unwrap());
+        let after_session = store.get_artifact(&id).unwrap().unwrap();
+        assert_eq!(after_session.session_id, None);
+        assert_eq!(
+            after_session.session_title.as_deref(),
+            Some("Session snapshot")
+        );
+        assert_eq!(after_session.room_id.as_deref(), Some("r1"));
+        assert_eq!(after_session.project_id.as_deref(), Some("p1"));
+        assert_eq!(after_session.title, row.title);
+        assert_eq!(after_session.sha256, row.sha256);
+        assert_eq!(after_session.agent, "claude");
+
+        assert!(store.delete_room("r1").unwrap());
+        let after_room = store.get_artifact(&id).unwrap().unwrap();
+        assert_eq!(after_room.room_id, None);
+        assert_eq!(after_room.room_title.as_deref(), Some("Room snapshot"));
+        assert_eq!(after_room.project_id.as_deref(), Some("p1"));
+
+        {
+            let conn = store.conn.lock().unwrap();
+            conn.execute("DELETE FROM projects WHERE id = 'p1'", [])
+                .unwrap();
+        }
+        let after_project = store.get_artifact(&id).unwrap().unwrap();
+        assert_eq!(after_project.project_id, None);
+        assert_eq!(after_project.external_session_id.as_deref(), Some("ext-1"));
+        assert_eq!(after_project.title, row.title);
+        assert_eq!(
+            after_project.session_title.as_deref(),
+            Some("Session snapshot")
+        );
+        assert_eq!(after_project.room_title.as_deref(), Some("Room snapshot"));
+    }
+
+    #[test]
+    fn detach_preview_reports_affected_artifacts_for_session_and_room() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_project("p1", "Project", None, 100).unwrap();
+
+        // Sessions attached to the project.
+        seed_session(&store, "s1", AgentKind::Claude, true);
+        store
+            .attach_session_to_project("s1", "p1", ProjectOrigin::Attached, 200)
+            .unwrap();
+        seed_session(&store, "s-rm", AgentKind::Claude, true);
+        store
+            .attach_session_to_project("s-rm", "p1", ProjectOrigin::Attached, 200)
+            .unwrap();
+
+        // Project room r1 with member s-rm (also directly attached) and sb1/sb2.
+        seed_room(&store, "r1", Some("p1"), Some(ProjectOrigin::Attached));
+        add_member(&store, "r1", "s-rm");
+        seed_session(&store, "sb1", AgentKind::Agy, false);
+        seed_session(&store, "sb2", AgentKind::Agy, false);
+        add_member(&store, "r1", "sb1");
+        add_member(&store, "r1", "sb2");
+        // sb2 is also directly attached to the project.
+        store
+            .attach_session_to_project("sb2", "p1", ProjectOrigin::Attached, 200)
+            .unwrap();
+
+        // Another project room (created, cannot be detached) keeps its own artifacts.
+        seed_room(&store, "r2", Some("p1"), Some(ProjectOrigin::Created));
+
+        let a_only_session = artifact_id("a1");
+        let a_project_direct = artifact_id("a2");
+        let a_project_room = artifact_id("a3");
+        let a_room_member = artifact_id("a4");
+
+        store
+            .insert_artifact(&artifact_row(
+                &a_only_session,
+                ArtifactKind::Html,
+                "claude",
+                Some("s1"),
+                None,
+                None,
+                1000,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &a_project_direct,
+                ArtifactKind::Html,
+                "claude",
+                Some("s1"),
+                None,
+                Some("p1"),
+                1100,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &a_project_room,
+                ArtifactKind::Html,
+                "claude",
+                Some("s1"),
+                Some("r2"),
+                None,
+                1200,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &a_room_member,
+                ArtifactKind::Markdown,
+                "claude",
+                Some("s-rm"),
+                None,
+                None,
+                1300,
+            ))
+            .unwrap();
+
+        let preview = store.detach_preview_for_session("p1", "s1").unwrap();
+        assert!(preview.can_detach);
+        assert_eq!(
+            preview
+                .affected_artifacts
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![a_only_session.as_str()]
+        );
+        // Summary carries the relative url.
+        assert_eq!(
+            preview.affected_artifacts[0].url,
+            format!("/artifacts/{a_only_session}")
+        );
+
+        // s-rm is also a member of project room r1, so its artifacts stay in the project.
+        let preview = store.detach_preview_for_session("p1", "s-rm").unwrap();
+        assert!(preview.can_detach);
+        assert!(preview.affected_artifacts.is_empty());
+
+        // Room detach: artifacts linked only via r1 (room link or member session) are affected.
+        let b_member = artifact_id("b1");
+        let b_room_link = artifact_id("b2");
+        let b_project_direct = artifact_id("b3");
+        let b_other_room = artifact_id("b4");
+        let b_direct_session = artifact_id("b5");
+
+        store
+            .insert_artifact(&artifact_row(
+                &b_member,
+                ArtifactKind::Html,
+                "agy",
+                Some("sb1"),
+                None,
+                None,
+                2000,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &b_room_link,
+                ArtifactKind::Image,
+                "agy",
+                None,
+                Some("r1"),
+                None,
+                2100,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &b_project_direct,
+                ArtifactKind::File,
+                "agy",
+                Some("sb1"),
+                None,
+                Some("p1"),
+                2200,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &b_other_room,
+                ArtifactKind::File,
+                "agy",
+                Some("sb1"),
+                Some("r2"),
+                None,
+                2300,
+            ))
+            .unwrap();
+        store
+            .insert_artifact(&artifact_row(
+                &b_direct_session,
+                ArtifactKind::Video,
+                "agy",
+                Some("sb2"),
+                None,
+                None,
+                2400,
+            ))
+            .unwrap();
+
+        let preview = store.detach_preview_for_room("p1", "r1").unwrap();
+        assert!(preview.can_detach);
+        assert_eq!(
+            preview
+                .affected_artifacts
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![b_room_link.as_str(), b_member.as_str()]
+        );
+
+        // Failed previews carry an empty affected list.
+        let invalid = store.detach_preview_for_room("p1", "r2").unwrap();
+        assert!(!invalid.can_detach);
+        assert!(invalid.affected_artifacts.is_empty());
+        let missing = store.detach_preview_for_session("p1", "nope").unwrap();
+        assert!(!missing.can_detach);
+        assert!(missing.affected_artifacts.is_empty());
     }
 }

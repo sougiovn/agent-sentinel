@@ -20,7 +20,9 @@ Instructions:
 - For every human comment above, once you've dealt with it, record a draft so the user sees it in Leash's dashboard:
   `leash draft {{prUrl}} <item-id> --summary "<what it asks>" --change "<what you changed, with the commit, or why nothing>" --reply "<reply the user can post>"`
   The item id is the bracketed id, like `inline:123`.
-- If an item doesn't need a code change, explain why instead of changing code."#;
+- If an item doesn't need a code change, explain why instead of changing code.
+
+Leash Session ID: {{sessionId}}"#;
 
 pub const DEFAULT_INTRO_TEMPLATE: &str = r#"Leash started this session to own the pull request {{prUrl}} ({{title}}).
 
@@ -29,7 +31,9 @@ Get familiar with it:
 - Read the PR description and diff so you understand the change.
 
 Then stop and wait. Leash will resume this session with review comments and failing checks that need fixing.
-- Never reply to, react to, or resolve comments written by humans."#;
+- Never reply to, react to, or resolve comments written by humans.
+
+Leash Session ID: {{sessionId}}"#;
 
 pub const DEFAULT_ROUTINE_TEMPLATE: &str = r#"Leash started this session to run the routine "{{name}}" ({{id}}), scheduled `{{schedule}}`. This is the run for {{slot}}.
 {{description}}
@@ -41,7 +45,55 @@ Instructions:
 {{instructions}}
 
 Rules:
-- Never reply to, react to, or resolve comments written by humans."#;
+- Never reply to, react to, or resolve comments written by humans.
+
+Leash Session ID: {{sessionId}}"#;
+
+/// Placeholder for the Leash session id in prompt templates.
+pub const SESSION_ID_PLACEHOLDER: &str = "{{sessionId}}";
+
+/// Prefix of the session context line rendered into prompts.
+pub const SESSION_ID_LINE_PREFIX: &str = "Leash Session ID:";
+
+/// Ensures a rendered prompt carries a `Leash Session ID: <id>` line. Custom templates saved
+/// without `{{sessionId}}` still get the line appended (once), so agents in shared ACP sessions
+/// can pass `--session <id>` to `leash artifact publish`.
+pub fn ensure_session_id_line(mut prompt: String, session_id: &str) -> String {
+    let session_id = session_id.trim();
+    if session_id.is_empty() || prompt.contains(SESSION_ID_LINE_PREFIX) {
+        return prompt;
+    }
+    let len = prompt.trim_end().len();
+    prompt.truncate(len);
+    if !prompt.is_empty() {
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(SESSION_ID_LINE_PREFIX);
+    prompt.push(' ');
+    prompt.push_str(session_id);
+    prompt
+}
+
+/// Renders the PR intro prompt template, filling its placeholders and guaranteeing the session
+/// id line.
+pub fn render_intro_prompt(
+    template: &str,
+    session_id: &str,
+    pr_url: &str,
+    title: &str,
+    repo: &str,
+    number: &str,
+    cwd: &str,
+) -> String {
+    let rendered = template
+        .replace("{{prUrl}}", pr_url)
+        .replace("{{title}}", title)
+        .replace("{{repo}}", repo)
+        .replace("{{number}}", number)
+        .replace("{{cwd}}", cwd)
+        .replace(SESSION_ID_PLACEHOLDER, session_id.trim());
+    ensure_session_id_line(rendered, session_id)
+}
 
 pub const AGENT_DEFAULT: &str = "default";
 
@@ -54,6 +106,9 @@ pub fn agent_pref(value: &str) -> Option<String> {
 /// Most presets the New Session dialog offers; keeps a runaway config from filling the strip.
 pub const MAX_SESSION_PRESETS: usize = 24;
 pub const MAX_SESSION_PRESET_NAME: usize = 60;
+
+/// Upper bound accepted for any `artifacts.max*Bytes` limit (2 GiB).
+pub const MAX_ARTIFACT_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// A saved New Session combination: an agent with its model, thinking level and permission mode.
 /// The dialog shows these as one-click starts; the working directory stays its own field.
@@ -110,6 +165,13 @@ pub struct LeashConfig {
     /// Phase 2: configured remote Leash hosts (Tailscale HTTP or SSH tunnel).
     #[serde(default)]
     pub remotes: Vec<RemoteHostConfig>,
+    /// Public base URL this daemon is reachable at when publishing artifacts (for example
+    /// `https://dev-vps.tailfd4916.ts.net:8449`). Empty uses the daemon's loopback listener.
+    #[serde(default)]
+    pub public_url: String,
+    /// Upload limits and behavior for agent-published artifacts.
+    #[serde(default)]
+    pub artifacts: ArtifactsConfig,
 }
 
 impl Default for LeashConfig {
@@ -138,6 +200,34 @@ impl Default for LeashConfig {
             routines: RoutinesConfig::default(),
             notifications: NotificationsConfig::default(),
             remotes: Vec::new(),
+            public_url: String::new(),
+            artifacts: ArtifactsConfig::default(),
+        }
+    }
+}
+
+/// Size limits (in bytes) enforced while streaming artifact uploads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
+pub struct ArtifactsConfig {
+    /// Maximum size of an HTML or Markdown artifact (default 10 MiB).
+    pub max_text_bytes: u64,
+    /// Maximum size of an image artifact (default 25 MiB).
+    pub max_image_bytes: u64,
+    /// Maximum size of a video artifact (default 200 MiB).
+    pub max_video_bytes: u64,
+    /// Maximum size of a generic file artifact (default 50 MiB).
+    pub max_file_bytes: u64,
+}
+
+impl Default for ArtifactsConfig {
+    fn default() -> Self {
+        Self {
+            max_text_bytes: 10 * 1024 * 1024,
+            max_image_bytes: 25 * 1024 * 1024,
+            max_video_bytes: 200 * 1024 * 1024,
+            max_file_bytes: 50 * 1024 * 1024,
         }
     }
 }
@@ -368,10 +458,53 @@ impl Default for NotificationsConfig {
     }
 }
 
+/// Validates and canonicalizes `publicUrl`: trims surrounding whitespace and trailing `/`,
+/// requires `http://` or `https://` with a non-empty host, and rejects query/fragment parts.
+pub fn normalize_public_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed
+        .chars()
+        .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        bail!("publicUrl must not contain whitespace or control characters");
+    }
+    let rest = if let Some(rest) = trimmed.strip_prefix("https://") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        rest
+    } else {
+        bail!("publicUrl must start with http:// or https://");
+    };
+    if rest.is_empty() || rest.starts_with('/') {
+        bail!("publicUrl must include a host");
+    }
+    if rest.contains('?') || rest.contains('#') {
+        bail!("publicUrl must not include a query string or fragment");
+    }
+    if trimmed.chars().count() > 512 {
+        bail!("publicUrl is too long");
+    }
+    Ok(trimmed.to_string())
+}
+
 impl LeashConfig {
     pub fn validate(&self) -> Result<()> {
         if self.poll_interval_sec < 30 {
             bail!("pollIntervalSec must be >= 30");
+        }
+        normalize_public_url(&self.public_url)?;
+        for (name, value) in [
+            ("maxTextBytes", self.artifacts.max_text_bytes),
+            ("maxImageBytes", self.artifacts.max_image_bytes),
+            ("maxVideoBytes", self.artifacts.max_video_bytes),
+            ("maxFileBytes", self.artifacts.max_file_bytes),
+        ] {
+            if value == 0 || value > MAX_ARTIFACT_LIMIT_BYTES {
+                bail!("artifacts.{name} must be between 1 and {MAX_ARTIFACT_LIMIT_BYTES} bytes");
+            }
         }
         if !(10..=300).contains(&self.routines.tick_sec) {
             bail!("routines.tickSec must be between 10 and 300");
@@ -416,7 +549,8 @@ impl LeashConfig {
 }
 
 pub fn parse_config(text: &str) -> Result<LeashConfig> {
-    let cfg: LeashConfig = serde_json::from_str(text).context("invalid config JSON")?;
+    let mut cfg: LeashConfig = serde_json::from_str(text).context("invalid config JSON")?;
+    cfg.public_url = normalize_public_url(&cfg.public_url)?;
     cfg.validate()?;
     Ok(cfg)
 }
@@ -433,12 +567,14 @@ pub fn load_or_create_config(path: &Path) -> Result<LeashConfig> {
 }
 
 pub fn save_config(path: &Path, cfg: &LeashConfig) -> Result<()> {
+    let mut cfg = cfg.clone();
+    cfg.public_url = normalize_public_url(&cfg.public_url)?;
     cfg.validate()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
-    let serialized = format!("{}\n", serde_json::to_string_pretty(cfg)?);
+    let serialized = format!("{}\n", serde_json::to_string_pretty(&cfg)?);
     fs::write(&tmp, serialized)?;
     fs::rename(&tmp, path)?;
     Ok(())
@@ -560,5 +696,142 @@ mod tests {
     fn rejects_invalid_intervals() {
         assert!(parse_config(r#"{"pollIntervalSec":10}"#).is_err());
         assert!(parse_config(r#"{"routines":{"tickSec":5}}"#).is_err());
+    }
+
+    #[test]
+    fn defaults_public_url_and_artifact_limits() {
+        let cfg = parse_config("{}").unwrap();
+        assert_eq!(cfg.public_url, "");
+        assert_eq!(cfg.artifacts, ArtifactsConfig::default());
+        assert_eq!(cfg.artifacts.max_text_bytes, 10 * 1024 * 1024);
+        assert_eq!(cfg.artifacts.max_image_bytes, 25 * 1024 * 1024);
+        assert_eq!(cfg.artifacts.max_video_bytes, 200 * 1024 * 1024);
+        assert_eq!(cfg.artifacts.max_file_bytes, 50 * 1024 * 1024);
+
+        // Partial artifacts config keeps the other defaults.
+        let partial = parse_config(r#"{"artifacts":{"maxImageBytes":1048576}}"#).unwrap();
+        assert_eq!(partial.artifacts.max_image_bytes, 1_048_576);
+        assert_eq!(partial.artifacts.max_text_bytes, 10 * 1024 * 1024);
+        assert_eq!(partial.artifacts.max_video_bytes, 200 * 1024 * 1024);
+    }
+
+    #[test]
+    fn normalizes_and_validates_public_url() {
+        let cfg =
+            parse_config(r#"{"publicUrl":"  https://dev-vps.example.ts.net:8449///  "}"#).unwrap();
+        assert_eq!(cfg.public_url, "https://dev-vps.example.ts.net:8449");
+
+        let subpath = parse_config(r#"{"publicUrl":"https://example.com/leash/"}"#).unwrap();
+        assert_eq!(subpath.public_url, "https://example.com/leash");
+
+        let local = parse_config(r#"{"publicUrl":"http://127.0.0.1:47821"}"#).unwrap();
+        assert_eq!(local.public_url, "http://127.0.0.1:47821");
+
+        for bad in [
+            r#"{"publicUrl":"ftp://example.com"}"#,
+            r#"{"publicUrl":"javascript:alert(1)"}"#,
+            r#"{"publicUrl":"https://"}"#,
+            r#"{"publicUrl":"https:///path"}"#,
+            r#"{"publicUrl":"https://example.com?x=1"}"#,
+            r#"{"publicUrl":"https://example.com/#frag"}"#,
+            r#"{"publicUrl":"https://exa mple.com"}"#,
+        ] {
+            assert!(parse_config(bad).is_err(), "expected rejection for {bad}");
+        }
+
+        // Validation rejects bad values even without going through parse_config.
+        let cfg = LeashConfig {
+            public_url: "notaurl".into(),
+            ..LeashConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_out_of_range_artifact_limits() {
+        assert!(parse_config(r#"{"artifacts":{"maxTextBytes":0}}"#).is_err());
+        assert!(parse_config(r#"{"artifacts":{"maxVideoBytes":2147483649}}"#).is_err());
+        let ok = parse_config(r#"{"artifacts":{"maxFileBytes":2147483648}}"#);
+        assert!(ok.is_ok());
+    }
+
+    #[test]
+    fn default_prompt_templates_carry_the_session_id_placeholder() {
+        for template in [
+            DEFAULT_FIX_TEMPLATE,
+            DEFAULT_INTRO_TEMPLATE,
+            DEFAULT_ROUTINE_TEMPLATE,
+        ] {
+            assert!(
+                template.contains("Leash Session ID: {{sessionId}}"),
+                "missing session id line in template: {template}"
+            );
+        }
+    }
+
+    #[test]
+    fn render_intro_prompt_injects_session_id_into_default_and_custom_templates() {
+        let rendered = render_intro_prompt(
+            DEFAULT_INTRO_TEMPLATE,
+            "sess-intro",
+            "https://github.com/acme/web/pull/7",
+            "Add tests",
+            "acme/web",
+            "7",
+            "/tmp/repo",
+        );
+        assert!(rendered.contains("https://github.com/acme/web/pull/7"));
+        assert!(rendered.contains("Leash Session ID: sess-intro"));
+        assert!(!rendered.contains("{{sessionId}}"));
+
+        let custom = render_intro_prompt(
+            "Own {{prUrl}} ({{title}}) in {{cwd}}, repo {{repo}} #{{number}}.",
+            "sess-intro",
+            "https://github.com/acme/web/pull/7",
+            "Add tests",
+            "acme/web",
+            "7",
+            "/tmp/repo",
+        );
+        assert_eq!(
+            custom,
+            "Own https://github.com/acme/web/pull/7 (Add tests) in /tmp/repo, repo acme/web #7.\n\nLeash Session ID: sess-intro"
+        );
+
+        let with_placeholder = render_intro_prompt(
+            "Custom\nLeash Session ID: {{sessionId}}",
+            "sess-intro",
+            "https://github.com/acme/web/pull/7",
+            "Add tests",
+            "acme/web",
+            "7",
+            "/tmp/repo",
+        );
+        assert_eq!(with_placeholder.matches("Leash Session ID:").count(), 1);
+        assert!(with_placeholder.contains("Leash Session ID: sess-intro"));
+
+        // A template that already writes its own line is left untouched.
+        let hand_written = render_intro_prompt(
+            "Custom\nLeash Session ID: manual",
+            "sess-intro",
+            "https://github.com/acme/web/pull/7",
+            "Add tests",
+            "acme/web",
+            "7",
+            "/tmp/repo",
+        );
+        assert_eq!(hand_written, "Custom\nLeash Session ID: manual");
+
+        let trailing = render_intro_prompt(
+            "Custom {{number}}\n\n",
+            "sess-intro",
+            "https://github.com/acme/web/pull/7",
+            "Add tests",
+            "acme/web",
+            "7",
+            "/tmp/repo",
+        );
+        assert_eq!(trailing, "Custom 7\n\nLeash Session ID: sess-intro");
+        assert_eq!(ensure_session_id_line("Prompt".into(), "  "), "Prompt");
     }
 }

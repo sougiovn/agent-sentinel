@@ -188,6 +188,8 @@ fn truncate_inline(text: &str, max_chars: usize) -> String {
 pub fn build_catchup_prompt(
     room_title: &str,
     room_cwd: &str,
+    room_id: &str,
+    session_id: &str,
     bot: &BotProfile,
     member_handle: &str,
     last_seen_seq: i64,
@@ -205,6 +207,8 @@ pub fn build_catchup_prompt(
             "You are participating in a multi-agent Leash Room: \"{room_title}\".\n"
         ));
         out.push_str(&format!("Workspace directory: {room_cwd}\n"));
+        out.push_str(&format!("Room ID: {room_id}\n"));
+        out.push_str(&format!("Leash Session ID: {session_id}\n"));
         out.push_str(&format!(
             "Your handle is @{member_handle} (display name: {}).\n",
             bot.name
@@ -636,6 +640,9 @@ impl RoomManager {
             messages,
             approvals,
             elicitations,
+            artifacts: crate::artifacts::summaries_from_rows(
+                self.store.list_artifacts_for_room(room_id)?,
+            ),
         }))
     }
 
@@ -1019,9 +1026,9 @@ impl RoomManager {
             joined_at_ms: now,
         })?;
 
-        let transferred =
-            self.store
-                .transfer_session_project_to_room(session_id, &room_id)?;
+        let transferred = self
+            .store
+            .transfer_session_project_to_room(session_id, &room_id)?;
         if transferred {
             let _ = self
                 .agents
@@ -1265,6 +1272,8 @@ impl RoomManager {
         let prompt_text = build_catchup_prompt(
             &room.title,
             &room.cwd,
+            &room.id,
+            &member.session_id,
             &bot,
             &member.handle,
             member.last_seen_seq,
@@ -1821,6 +1830,7 @@ mod tests {
                 elicitations: Vec::new(),
                 queued_prompts: Vec::new(),
                 todos: None,
+                artifacts: Vec::new(),
             })
         }
 
@@ -2017,6 +2027,8 @@ mod tests {
         let first = build_catchup_prompt(
             "Auth Room",
             "/tmp/app",
+            "r1",
+            "s-rust",
             &bot,
             "rust",
             0,
@@ -2027,6 +2039,8 @@ mod tests {
             16_000,
         );
         assert!(first.contains("<room_context>"));
+        assert!(first.contains("Room ID: r1"));
+        assert!(first.contains("Leash Session ID: s-rust"));
         assert!(first.contains("Write idiomatic Rust."));
         assert!(first.contains("<room_catchup from_seq=\"1\" to_seq=\"1\">"));
         assert!(first.contains("Use JWT. @rust please implement."));
@@ -2035,6 +2049,8 @@ mod tests {
         let second = build_catchup_prompt(
             "Auth Room",
             "/tmp/app",
+            "r1",
+            "s-rust",
             &bot,
             "rust",
             2,
@@ -2226,12 +2242,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let mock = Arc::new(MockAgentRuntime::new(store.clone()));
         let (events_tx, _) = broadcast::channel::<DaemonEvent>(64);
-        let mgr = RoomManager::new(
-            std::env::temp_dir(),
-            store.clone(),
-            mock.clone(),
-            events_tx,
-        );
+        let mgr = RoomManager::new(std::env::temp_dir(), store.clone(), mock.clone(), events_tx);
 
         let b1 = mgr
             .create_bot(CreateBotRequest {

@@ -6,7 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{Local, TimeZone};
-use leash_core::config::{LeashConfig, agent_pref, load_or_create_config, save_config};
+use leash_core::config::{
+    LeashConfig, agent_pref, load_or_create_config, render_intro_prompt, save_config,
+};
 use leash_core::db::Store;
 use leash_core::evaluator::{
     EvalInput, FixGroup, build_eval_prompt, parse_eval_verdict_text, render_fix_prompt,
@@ -16,8 +18,7 @@ use leash_core::github::{
 };
 use leash_core::pr_ref::parse_pr_ref;
 use leash_core::routines::{
-    RoutineDef, RoutineScan, last_fire_today_ms, next_fire_ms, render_routine_prompt,
-    scan_routines,
+    RoutineDef, RoutineScan, last_fire_today_ms, next_fire_ms, render_routine_prompt, scan_routines,
 };
 use leash_core::worktrees::build_repo_view;
 use leash_protocol::{
@@ -363,16 +364,17 @@ impl LeashEngine {
                         .as_ref()
                         .and_then(|r| r.title.clone())
                         .unwrap_or_else(|| pr_id.clone());
-                    let intro = self
-                        .config
-                        .read()
-                        .await
-                        .intro_prompt_template
-                        .replace("{{prUrl}}", &pr_url)
-                        .replace("{{title}}", &title)
-                        .replace("{{repo}}", &format!("{}/{}", parsed.owner, parsed.repo))
-                        .replace("{{number}}", &parsed.number.to_string())
-                        .replace("{{cwd}}", &req.cwd);
+                    let repo = format!("{}/{}", parsed.owner, parsed.repo);
+                    let number = parsed.number.to_string();
+                    let intro = render_intro_prompt(
+                        &self.config.read().await.intro_prompt_template,
+                        &sid,
+                        &pr_url,
+                        &title,
+                        &repo,
+                        &number,
+                        &req.cwd,
+                    );
 
                     let _ = self
                         .agents
@@ -613,7 +615,10 @@ impl LeashEngine {
                 if elapsed < 30 {
                     return RefreshResult {
                         accepted: false,
-                        error: Some(format!("Manual refresh cooldown ({}s remaining)", 30 - elapsed)),
+                        error: Some(format!(
+                            "Manual refresh cooldown ({}s remaining)",
+                            30 - elapsed
+                        )),
                         retry_after_sec: Some(30 - elapsed),
                         checked: Vec::new(),
                         next_poll_at: bk.next_pr_poll_ms,
@@ -695,7 +700,9 @@ impl LeashEngine {
             Ok(a) => a,
             Err(err) => {
                 let msg = err.to_string();
-                let _ = self.store.set_pr_status(pr_id, "error", Some(&msg), Some(now));
+                let _ = self
+                    .store
+                    .set_pr_status(pr_id, "error", Some(&msg), Some(now));
                 let _ = self.store.add_pr_event(
                     pr_id,
                     "error",
@@ -741,15 +748,20 @@ impl LeashEngine {
         let opts = self.filter_options(&pr_ref.host).await;
         let humans = human_items(&all, &opts);
         let resolved = resolved_inline_ids(&activity);
-        let _ = self.store.sync_human_comments(pr_id, &humans, &resolved, now);
+        let _ = self
+            .store
+            .sync_human_comments(pr_id, &humans, &resolved, now);
 
         let seen = self.store.seen_ids(pr_id)?;
         let mut fresh = new_items(&all, &seen, &opts);
         if fresh.is_empty() {
             if pr.last_status != "fix_spawned" && pr.last_status != "fix_running" {
-                let _ = self
-                    .store
-                    .set_pr_status(pr_id, "no_changes", Some("No new activity"), Some(now));
+                let _ = self.store.set_pr_status(
+                    pr_id,
+                    "no_changes",
+                    Some("No new activity"),
+                    Some(now),
+                );
             } else {
                 let _ = self.store.set_pr_status(
                     pr_id,
@@ -866,7 +878,9 @@ impl LeashEngine {
                 }
                 Err(err) => {
                     let msg = err.to_string();
-                    let _ = self.store.set_pr_status(pr_id, "error", Some(&msg), Some(now));
+                    let _ = self
+                        .store
+                        .set_pr_status(pr_id, "error", Some(&msg), Some(now));
                     let _ = self.store.add_pr_event(
                         pr_id,
                         "error",
@@ -908,7 +922,8 @@ impl LeashEngine {
 
         let mut launched_now = 0usize;
         for sid in sessions {
-            if cfg.spawn.max_concurrent > 0 && busy_count + launched_now >= cfg.spawn.max_concurrent {
+            if cfg.spawn.max_concurrent > 0 && busy_count + launched_now >= cfg.spawn.max_concurrent
+            {
                 break;
             }
             let Some(sess) = self.store.get_session(&sid).ok().flatten() else {
@@ -921,7 +936,9 @@ impl LeashEngine {
                 s.id == sid
                     && matches!(
                         s.status,
-                        SessionStatus::Running | SessionStatus::Starting | SessionStatus::WaitingApproval
+                        SessionStatus::Running
+                            | SessionStatus::Starting
+                            | SessionStatus::WaitingApproval
                     )
             }) {
                 continue;
@@ -958,7 +975,7 @@ impl LeashEngine {
                 });
             }
 
-            let prompt = render_fix_prompt(&cfg.fix_prompt_template, &groups);
+            let prompt = render_fix_prompt(&cfg.fix_prompt_template, &groups, &sid);
             match self
                 .agents
                 .send_prompt(&sid, prompt, Vec::new(), Vec::new(), PromptSource::PrFix)
@@ -968,9 +985,12 @@ impl LeashEngine {
                     let _ = self.store.clear_pending(&sid);
                     let now = now_ms();
                     for pr_id in &pr_ids {
-                        let _ = self
-                            .store
-                            .set_pr_status(pr_id, "fix_running", Some("Fix delivered via ACP"), None);
+                        let _ = self.store.set_pr_status(
+                            pr_id,
+                            "fix_running",
+                            Some("Fix delivered via ACP"),
+                            None,
+                        );
                         let _ = self.store.add_pr_event(
                             pr_id,
                             "fix_delivered",
@@ -1018,9 +1038,15 @@ impl LeashEngine {
         for scan in scans {
             match scan {
                 RoutineScan::Valid(def) => {
-                    let db_row = self.store.upsert_routine(&def.id, &def.dir, &def.name, now).ok();
+                    let db_row = self
+                        .store
+                        .upsert_routine(&def.id, &def.dir, &def.name, now)
+                        .ok();
                     let runs = self.store.routine_runs(&def.id).unwrap_or_default();
-                    let items = self.store.list_routine_items(&def.id, false).unwrap_or_default();
+                    let items = self
+                        .store
+                        .list_routine_items(&def.id, false)
+                        .unwrap_or_default();
                     let status = if !def.enabled {
                         "disabled".to_string()
                     } else {
@@ -1065,7 +1091,10 @@ impl LeashEngine {
                     error,
                 } => {
                     let runs = self.store.routine_runs(&id).unwrap_or_default();
-                    let items = self.store.list_routine_items(&id, false).unwrap_or_default();
+                    let items = self
+                        .store
+                        .list_routine_items(&id, false)
+                        .unwrap_or_default();
                     out.push(RoutineListEntry {
                         id: id.clone(),
                         dir,
@@ -1135,8 +1164,14 @@ impl LeashEngine {
             }
         }
         let result = match def.kind {
-            RoutineKind::Markdown => self.run_markdown_routine(&def, manual, slot_ms, trigger).await,
-            RoutineKind::Script => self.run_script_routine_inner(&def, manual, slot_ms, trigger).await,
+            RoutineKind::Markdown => {
+                self.run_markdown_routine(&def, manual, slot_ms, trigger)
+                    .await
+            }
+            RoutineKind::Script => {
+                self.run_script_routine_inner(&def, manual, slot_ms, trigger)
+                    .await
+            }
         };
         self.running_routines.lock().await.remove(&def.id);
         result
@@ -1152,7 +1187,10 @@ impl LeashEngine {
         let now = now_ms();
         let slot = slot_ms.unwrap_or(now);
         let cfg = self.config.read().await.clone();
-        let db_row = self.store.upsert_routine(&def.id, &def.dir, &def.name, now).ok();
+        let db_row = self
+            .store
+            .upsert_routine(&def.id, &def.dir, &def.name, now)
+            .ok();
 
         let reuse_sid = if cfg.routines.session == "reuse" {
             db_row.as_ref().and_then(|r| r.session_id.clone())
@@ -1177,7 +1215,7 @@ impl LeashEngine {
                 .map(|d| d.format("%Y-%m-%d %H:%M").to_string())
                 .unwrap_or_else(|| slot.to_string())
         };
-        let prompt = render_routine_prompt(&cfg.routines.prompt_template, def, &slot_label);
+        let prompt = render_routine_prompt(&cfg.routines.prompt_template, def, &slot_label, &sid);
 
         let model = def.model.clone().or_else(|| {
             if cfg.routines.model == "default" {
@@ -1345,7 +1383,8 @@ impl LeashEngine {
             .iter()
             .map(|e| e.event_type.clone())
             .collect();
-        self.dispatch_emitted_events(outcome.emitted_events, 1).await;
+        self.dispatch_emitted_events(outcome.emitted_events, 1)
+            .await;
 
         RunRoutineResult {
             ok: outcome.ok,
@@ -1496,7 +1535,9 @@ impl LeashEngine {
                 };
                 if due {
                     info!(routine = %def.id, interval_sec, "triggering interval routine");
-                    let _ = self.run_routine(&def.id, false, Some(now), "interval").await;
+                    let _ = self
+                        .run_routine(&def.id, false, Some(now), "interval")
+                        .await;
                 }
             } else if let Some(ref cron) = def.cron {
                 let Some(due_slot) = last_fire_today_ms(cron, now) else {
@@ -1563,15 +1604,7 @@ impl ScriptHost for EngineScriptHost {
         self.engine
             .agents
             .create_session(
-                None,
-                req.agent,
-                req.cwd,
-                req.title,
-                req.mode,
-                req.model,
-                req.effort,
-                None,
-                None,
+                None, req.agent, req.cwd, req.title, req.mode, req.model, req.effort, None, None,
                 false,
             )
             .await
@@ -1581,7 +1614,13 @@ impl ScriptHost for EngineScriptHost {
         let _ = self
             .engine
             .agents
-            .send_prompt(session_id, text, Vec::new(), Vec::new(), PromptSource::Routine)
+            .send_prompt(
+                session_id,
+                text,
+                Vec::new(),
+                Vec::new(),
+                PromptSource::Routine,
+            )
             .await?;
         Ok(())
     }
@@ -1645,8 +1684,7 @@ mod tests {
 
     #[tokio::test]
     async fn routine_emitted_event_triggers_subscribed_routine() {
-        let home =
-            std::env::temp_dir().join(format!("leash-engine-ev-{}", uuid::Uuid::new_v4()));
+        let home = std::env::temp_dir().join(format!("leash-engine-ev-{}", uuid::Uuid::new_v4()));
         let routines_dir = home.join("routines");
         std::fs::create_dir_all(routines_dir.join("detector")).unwrap();
         std::fs::create_dir_all(routines_dir.join("responder")).unwrap();
@@ -1781,8 +1819,7 @@ echo '{}'
     }
 
     fn test_engine(store: Store, script: std::path::PathBuf) -> Arc<LeashEngine> {
-        let home =
-            std::env::temp_dir().join(format!("leash-engine-pr-{}", uuid::Uuid::new_v4()));
+        let home = std::env::temp_dir().join(format!("leash-engine-pr-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&home).unwrap();
         let config = Arc::new(RwLock::new(LeashConfig::default()));
         let config_error = Arc::new(RwLock::new(None));
@@ -1792,14 +1829,7 @@ echo '{}'
             Arc::clone(&config),
             events.clone(),
         ));
-        let mut engine = LeashEngine::new(
-            home,
-            store,
-            config,
-            config_error,
-            agents,
-            events,
-        );
+        let mut engine = LeashEngine::new(home, store, config, config_error, agents, events);
         engine.gh = GhCli::with_bin(script.display().to_string());
         Arc::new(engine)
     }
@@ -1833,12 +1863,20 @@ echo '{}'
 
     #[tokio::test]
     async fn watch_prs_resolves_native_session_id_and_emits_events() {
-        let dir = std::env::temp_dir().join(format!("leash-fake-gh-watch-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("leash-fake-gh-watch-{}", uuid::Uuid::new_v4()));
         let (script, _state) = write_fake_gh(&dir);
         let store = Store::open_in_memory().unwrap();
         seed_session(&store, "leash-uuid", "/tmp/repo");
         store
-            .update_session_runtime_state("leash-uuid", "idle", false, Some("native-123"), None, 1001)
+            .update_session_runtime_state(
+                "leash-uuid",
+                "idle",
+                false,
+                Some("native-123"),
+                None,
+                1001,
+            )
             .unwrap();
         store.create_project("p1", "Project", None, 1000).unwrap();
         store
@@ -1871,18 +1909,25 @@ echo '{}'
         assert!(!pr.watch_paused);
         assert!(pr.closed_at.is_none());
         assert_eq!(
-            store.list_session_ids_for_pr("github.com/acme/web#7").unwrap(),
+            store
+                .list_session_ids_for_pr("github.com/acme/web#7")
+                .unwrap(),
             vec!["leash-uuid".to_string()]
         );
         let events = drain_events(&mut rx);
         assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
-        assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DaemonEvent::ProjectsChanged))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn unwatch_pauses_and_resume_checks_live_github() {
-        let dir = std::env::temp_dir().join(format!("leash-fake-gh-resume-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("leash-fake-gh-resume-{}", uuid::Uuid::new_v4()));
         let (script, state) = write_fake_gh(&dir);
         let store = Store::open_in_memory().unwrap();
         seed_session(&store, "sess-resume", "/tmp/repo");
@@ -1937,7 +1982,11 @@ echo '{}'
         assert!(store.pending_for_session("sess-resume").unwrap().is_empty());
         let events = drain_events(&mut rx);
         assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
-        assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DaemonEvent::ProjectsChanged))
+        );
 
         // Live GitHub state says OPEN: resume re-baselines and re-activates.
         set_gh_state(&state, "OPEN");
@@ -1956,7 +2005,11 @@ echo '{}'
         assert_eq!(entry.pr.session_id, "sess-resume");
         let events = drain_events(&mut rx);
         assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
-        assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DaemonEvent::ProjectsChanged))
+        );
 
         // Live GitHub state says MERGED: resume is rejected and the PR is retained as merged.
         set_gh_state(&state, "MERGED");
@@ -1968,7 +2021,10 @@ echo '{}'
             })
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("MERGED"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("MERGED"),
+            "unexpected error: {err}"
+        );
         let merged = store.get_pr(pr_id).unwrap().unwrap();
         assert_eq!(merged.pr_lifecycle, PrLifecycle::Merged);
         assert!(merged.watch_paused);
@@ -2069,7 +2125,11 @@ echo '{}'
         assert!(paused.watch_paused);
         let events = drain_events(&mut rx);
         assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
-        assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, DaemonEvent::ProjectsChanged))
+        );
 
         // watch_prs always checks live GitHub state and rejects closed/merged PRs.
         let rejected_pr = "github.com/acme/web#14";
@@ -2135,7 +2195,10 @@ echo '{}'
             })
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("archived"), "unexpected error: {err}");
+        assert!(
+            err.to_string().contains("archived"),
+            "unexpected error: {err}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

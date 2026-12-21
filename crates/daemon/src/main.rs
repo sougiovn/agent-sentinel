@@ -1,10 +1,11 @@
 mod acp;
+mod agent_skills;
+mod artifacts;
 mod catalog;
 mod diagnostics;
 mod engine;
 mod mux;
 mod notify;
-mod agent_skills;
 mod projects;
 mod pty;
 mod push;
@@ -19,8 +20,8 @@ mod traits;
 #[cfg(test)]
 mod ws2_tests;
 
-use std::net::SocketAddr;
 use std::io::IsTerminal;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -286,6 +287,23 @@ async fn run(args: Args) -> Result<()> {
         info!(static_dir = %dir.display(), "serving static SPA bundle alongside API/WS");
     }
 
+    // Bind loopback TCP before building the router so artifact URLs can use the real port.
+    let tcp_binding = if let Some(addr) = args.listen {
+        if !addr.ip().is_loopback() {
+            anyhow::bail!("refusing to bind non-loopback address {addr}; bind 127.0.0.1 only");
+        }
+        let listener = TcpListener::bind(addr)
+            .await
+            .with_context(|| format!("failed to bind TCP {addr}"))?;
+        let bound = listener.local_addr().unwrap_or(addr);
+        Some((bound, listener))
+    } else {
+        None
+    };
+    let listen_url = tcp_binding
+        .as_ref()
+        .map(|(bound, _)| format!("http://{bound}"));
+
     let state = AppState {
         version: env!("CARGO_PKG_VERSION").to_string(),
         pid: std::process::id(),
@@ -293,6 +311,7 @@ async fn run(args: Args) -> Result<()> {
         leash_home: leash_home.display().to_string(),
         auth_token: auth_token.clone(),
         static_dir: args.static_dir,
+        listen_url,
         agents,
         catalogs,
         rooms,
@@ -328,15 +347,8 @@ async fn run(args: Args) -> Result<()> {
 
     let conn_path = leash_home.join("daemon-connection.json");
     let _ = std::fs::remove_file(&conn_path);
-    let tcp_handle = if let Some(addr) = args.listen {
-        if !addr.ip().is_loopback() {
-            anyhow::bail!("refusing to bind non-loopback address {addr}; bind 127.0.0.1 only");
-        }
+    let tcp_handle = if let Some((bound, tcp_listener)) = tcp_binding {
         let tcp_router = build_router(state);
-        let tcp_listener = TcpListener::bind(addr)
-            .await
-            .with_context(|| format!("failed to bind TCP {addr}"))?;
-        let bound = tcp_listener.local_addr().unwrap_or(addr);
         info!(addr = %bound, "leash-daemon listening on loopback HTTP/WS");
         let conn = serde_json::json!({
             "url": format!("http://{bound}"),

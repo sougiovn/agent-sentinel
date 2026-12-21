@@ -9,14 +9,14 @@ use agent_client_protocol::v1::schema::{
     AvailableCommand, AvailableCommandInput, CancelNotification, ClientCapabilities, ContentBlock,
     CreateElicitationRequest, CreateElicitationResponse, ElicitationAcceptAction,
     ElicitationAction as AcpElicitationAction, ElicitationCapabilities, ElicitationContentValue,
-    ElicitationFormCapabilities, ElicitationMode, ElicitationSchema, ElicitationScope, ImageContent,
-    InitializeRequest, ListSessionsRequest, LoadSessionRequest, Meta, NewSessionRequest,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption as AcpConfigOption,
-    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionId as AcpSessionId,
-    SessionInfo as AcpSessionInfo, SessionNotification, SessionUpdate,
-    SetSessionConfigOptionRequest as AcpSetConfigOptionRequest, TextContent, Usage as AcpUsage,
-    UsageUpdate,
+    ElicitationFormCapabilities, ElicitationMode, ElicitationSchema, ElicitationScope,
+    ImageContent, InitializeRequest, ListSessionsRequest, LoadSessionRequest, Meta,
+    NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind,
+    SessionConfigOption as AcpConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOptions, SessionId as AcpSessionId, SessionInfo as AcpSessionInfo,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest as AcpSetConfigOptionRequest,
+    TextContent, Usage as AcpUsage, UsageUpdate,
 };
 use agent_client_protocol::{AcpAgent, Agent};
 use anyhow::{Result, anyhow};
@@ -30,9 +30,8 @@ use leash_protocol::{
     AgentAvailability, AgentCommandInfo, AgentCommandKind, AgentKind, DaemonEvent, DeltaKind,
     ElicitationAction, PendingApproval, PendingElicitation, PermissionOptionDto, ProjectOrigin,
     PromptFile, PromptImage, PromptSource, QueuedPrompt, RuntimeKind, SendPromptResult,
-    SessionConfigChoice,
-    SessionConfigOptionInfo, SessionDetail, SessionStatus, SessionSummary, SessionTodos,
-    SessionUsage, TimelineItem, TitleSource, TodoStatus,
+    SessionConfigChoice, SessionConfigOptionInfo, SessionDetail, SessionStatus, SessionSummary,
+    SessionTodos, SessionUsage, TimelineItem, TitleSource, TodoStatus,
 };
 use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 use tracing::{error, info, warn};
@@ -883,6 +882,11 @@ impl AgentRuntime for AcpRuntimeManager {
             map.get(id).map(|s| Arc::clone(&s.state))
         };
         if let Some(state_arc) = live_state {
+            let artifacts = crate::artifacts::summaries_from_rows(
+                self.store
+                    .list_artifacts_for_session(id)
+                    .unwrap_or_default(),
+            );
             let mut detail = {
                 let st = state_arc.lock().await;
                 let mut approvals: Vec<PendingApproval> = st
@@ -904,6 +908,7 @@ impl AgentRuntime for AcpRuntimeManager {
                     elicitations,
                     queued_prompts: st.prompt_queue.iter().cloned().collect(),
                     todos: st.todos.snapshot(),
+                    artifacts,
                 }
             };
             detail.session = with_skills(detail.session);
@@ -912,6 +917,11 @@ impl AgentRuntime for AcpRuntimeManager {
         let persisted = with_skills(self.store.get_session(id).ok()??);
         let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
         let todos = todos::rebuild(persisted.agent, &timeline).snapshot();
+        let artifacts = crate::artifacts::summaries_from_rows(
+            self.store
+                .list_artifacts_for_session(&persisted.id)
+                .unwrap_or_default(),
+        );
         Some(SessionDetail {
             session: persisted,
             timeline,
@@ -919,6 +929,7 @@ impl AgentRuntime for AcpRuntimeManager {
             elicitations: Vec::new(),
             queued_prompts: Vec::new(),
             todos,
+            artifacts,
         })
     }
 
@@ -1277,7 +1288,13 @@ impl AgentRuntime for AcpRuntimeManager {
         {
             return Ok(None);
         }
-        let summary = if let Some(state_arc) = self.sessions.read().await.get(id).map(|m| Arc::clone(&m.state)) {
+        let summary = if let Some(state_arc) = self
+            .sessions
+            .read()
+            .await
+            .get(id)
+            .map(|m| Arc::clone(&m.state))
+        {
             let mut st = state_arc.lock().await;
             st.summary.project_id = project_id.map(str::to_string);
             st.summary.project_origin = if project_id.is_some() { origin } else { None };
@@ -1356,10 +1373,12 @@ impl AgentRuntime for AcpRuntimeManager {
 
         let native_sid = new_sess.session_id;
         let native_str = native_sid.0.to_string();
-        let mut opts = convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
+        let mut opts =
+            convert_acp_config_options(new_sess.config_options.as_deref().unwrap_or(&[]));
 
         if let Some(ref req_model) = req.model
-            && let Some((cfg_id, target_val)) = find_matching_config_value(&opts, "model", req_model)
+            && let Some((cfg_id, target_val)) =
+                find_matching_config_value(&opts, "model", req_model)
             && let Ok(resp) = cx
                 .send_request(AcpSetConfigOptionRequest::new(
                     native_sid.clone(),
@@ -1387,7 +1406,11 @@ impl AgentRuntime for AcpRuntimeManager {
         }
 
         let (tx, mut rx) = mpsc::unbounded_channel::<SessionUpdate>();
-        pooled.eval_routes.write().await.insert(native_str.clone(), tx);
+        pooled
+            .eval_routes
+            .write()
+            .await
+            .insert(native_str.clone(), tx);
 
         let cancel_cx = cx.clone();
         let cancel_sid = native_sid.clone();
@@ -1398,7 +1421,8 @@ impl AgentRuntime for AcpRuntimeManager {
             while let Some(upd) = rx.recv().await {
                 if acc.apply(upd) && !cancelled {
                     cancelled = true;
-                    let _ = cancel_cx.send_notification(CancelNotification::new(cancel_sid.clone()));
+                    let _ =
+                        cancel_cx.send_notification(CancelNotification::new(cancel_sid.clone()));
                 }
             }
             acc
@@ -1928,7 +1952,10 @@ const SECRET_ANSWER_MASK: &str = "••••••";
 
 /// Replaces answers to fields Codex marks `_meta.codex.isSecret`, so they never reach the
 /// timeline, the database or other clients. The agent still gets the real answer.
-fn redact_secret_answers(schema: &serde_json::Value, content: serde_json::Value) -> serde_json::Value {
+fn redact_secret_answers(
+    schema: &serde_json::Value,
+    content: serde_json::Value,
+) -> serde_json::Value {
     let serde_json::Value::Object(mut answers) = content else {
         return content;
     };
@@ -2378,7 +2405,10 @@ async fn run_acp_session(
 
                     let pre_turn_wt_start = {
                         let st = conn_state.lock().await;
-                        st.summary.worktree_path.is_none().then_some(st.timeline.len())
+                        st.summary
+                            .worktree_path
+                            .is_none()
+                            .then_some(st.timeline.len())
                     };
                     let pre_turn_worktrees = match pre_turn_wt_start {
                         Some(start) => Some((start, list_worktrees(&conn_cwd).await)),
@@ -3402,7 +3432,14 @@ fn emit_todos_completed(
     emit_notification(
         events,
         "todosCompleted",
-        format!("{} · {title}", if reached_all { "Tasks done" } else { "Tasks finished" }),
+        format!(
+            "{} · {title}",
+            if reached_all {
+                "Tasks done"
+            } else {
+                "Tasks finished"
+            }
+        ),
         body,
         Some(session_id.to_string()),
         Some(session_route(session_id)),
@@ -3807,18 +3844,22 @@ mod tests {
         use agent_client_protocol::v1::schema::{ContentChunk, Cost};
 
         let mut acc = EvalTurnAccumulator::new(0.05);
-        assert!(!acc.apply(SessionUpdate::AgentMessageChunk(ContentChunk::new(
-            ContentBlock::Text(TextContent::new(r#"{"shouldFix":true,"#)),
-        ))));
+        assert!(
+            !acc.apply(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::Text(TextContent::new(r#"{"shouldFix":true,"#)),
+            )))
+        );
         assert!(!acc.apply(SessionUpdate::UsageUpdate(
             UsageUpdate::new(1000, 200_000).cost(Cost::new(0.02, "USD")),
         )));
         assert_eq!(acc.cost_usd, Some(0.02));
         assert!(!acc.budget_exceeded);
 
-        assert!(!acc.apply(SessionUpdate::AgentMessageChunk(ContentChunk::new(
-            ContentBlock::Text(TextContent::new(r#""reason":"ok","items":[]}"#)),
-        ))));
+        assert!(
+            !acc.apply(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                ContentBlock::Text(TextContent::new(r#""reason":"ok","items":[]}"#)),
+            )))
+        );
         assert!(acc.apply(SessionUpdate::UsageUpdate(
             UsageUpdate::new(4000, 200_000).cost(Cost::new(0.08, "USD")),
         )));
@@ -4481,7 +4522,9 @@ mod tests {
                 title: "git worktree add".into(),
                 kind: "execute".into(),
                 status: "completed".into(),
-                raw_input: Some(serde_json::json!({ "command": "git worktree add -b feat/agent-wt ../agent-wt" })),
+                raw_input: Some(
+                    serde_json::json!({ "command": "git worktree add -b feat/agent-wt ../agent-wt" }),
+                ),
                 raw_output: None,
                 images: Vec::new(),
                 ts_ms: 2,
@@ -4498,7 +4541,13 @@ mod tests {
             todo_created_this_turn: false,
         }));
 
-        run_git(&["worktree", "add", "-b", "feat/agent-wt", &adhoc.display().to_string()]);
+        run_git(&[
+            "worktree",
+            "add",
+            "-b",
+            "feat/agent-wt",
+            &adhoc.display().to_string(),
+        ]);
 
         let updated = detect_and_record_adhoc_worktree(
             Some((0, before)),

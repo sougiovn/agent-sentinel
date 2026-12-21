@@ -1,3 +1,4 @@
+pub mod artifacts;
 pub mod bots;
 pub mod bun_runtime;
 pub mod config;

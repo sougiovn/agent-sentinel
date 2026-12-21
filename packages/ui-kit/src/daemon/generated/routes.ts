@@ -2,6 +2,7 @@
 // Regenerate: UPDATE_BINDINGS=1 cargo test -p leash-daemon --test routes
 
 export const DAEMON_ROUTES = [
+  ["DELETE", "/api/artifacts/{id}"],
   ["DELETE", "/api/bots/{id}"],
   ["DELETE", "/api/prs"],
   ["DELETE", "/api/remotes/{id}"],
@@ -15,6 +16,9 @@ export const DAEMON_ROUTES = [
   ["GET", "/api/agents/catalog"],
   ["GET", "/api/agents/diagnostics"],
   ["GET", "/api/approvals"],
+  ["GET", "/api/artifacts"],
+  ["GET", "/api/artifacts/{id}"],
+  ["GET", "/api/artifacts/{id}/content"],
   ["GET", "/api/bots"],
   ["GET", "/api/bots/{id}"],
   ["GET", "/api/config"],
@@ -46,6 +50,9 @@ export const DAEMON_ROUTES = [
   ["GET", "/api/terminals"],
   ["GET", "/api/terminals/{id}"],
   ["GET", "/api/terminals/{id}/snapshot"],
+  ["GET", "/artifacts/{id}"],
+  ["GET", "/artifacts/{id}/download"],
+  ["GET", "/artifacts/{id}/embed"],
   ["GET", "/index.html"],
   ["GET", "/sw.js"],
   ["GET", "/ws"],
@@ -55,6 +62,7 @@ export const DAEMON_ROUTES = [
   ["PATCH", "/api/rooms/{id}"],
   ["PATCH", "/api/sessions/{id}"],
   ["POST", "/api/agents/{agent}/install-adapter"],
+  ["POST", "/api/artifacts"],
   ["POST", "/api/bots"],
   ["POST", "/api/bots/sync-files"],
   ["POST", "/api/fs/dirs"],

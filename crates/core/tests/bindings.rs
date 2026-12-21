@@ -143,6 +143,10 @@ types!(
     ProjectAttachRequest,
     ProjectDetachRequest,
     ResumePrRequest,
+    ArtifactKind,
+    ArtifactSummary,
+    ArtifactListResponse,
+    PublishArtifactResponse,
     // crates/core/src/config.rs
     LeashConfig,
     SessionPreset,
@@ -153,6 +157,7 @@ types!(
     NewWatchConfig,
     RoutinesConfig,
     NotificationsConfig,
+    ArtifactsConfig,
 );
 
 const HEADER: &str = "// Generated from crates/protocol and crates/core/src/config.rs. Do not edit.\n// Regenerate: UPDATE_BINDINGS=1 cargo test -p leash-core --test bindings\n";

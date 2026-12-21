@@ -29,10 +29,7 @@ impl fmt::Display for ProjectAccessError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(id) => write!(f, "project '{id}' not found"),
-            Self::NotOpen {
-                project_id,
-                status,
-            } => write!(
+            Self::NotOpen { project_id, status } => write!(
                 f,
                 "project '{project_id}' is {}; pass reopen_project=true to reopen it",
                 status.as_str()
@@ -115,6 +112,7 @@ pub fn validate_detach_preview(
                     can_detach: false,
                     reason: Some("session not found".into()),
                     affected_prs: Vec::new(),
+                    affected_artifacts: Vec::new(),
                 });
             };
             if session.project_id.as_deref() != Some(project_id) {
@@ -122,6 +120,7 @@ pub fn validate_detach_preview(
                     can_detach: false,
                     reason: Some("session is not part of this project".into()),
                     affected_prs: Vec::new(),
+                    affected_artifacts: Vec::new(),
                 });
             }
             if session.project_origin != Some(ProjectOrigin::Attached) {
@@ -129,6 +128,7 @@ pub fn validate_detach_preview(
                     can_detach: false,
                     reason: Some("sessions created in a project cannot be detached".into()),
                     affected_prs: Vec::new(),
+                    affected_artifacts: Vec::new(),
                 });
             }
             store.detach_preview_for_session(project_id, sid)
@@ -139,6 +139,7 @@ pub fn validate_detach_preview(
                     can_detach: false,
                     reason: Some("room not found".into()),
                     affected_prs: Vec::new(),
+                    affected_artifacts: Vec::new(),
                 });
             };
             if room.project_id.as_deref() != Some(project_id) {
@@ -146,6 +147,7 @@ pub fn validate_detach_preview(
                     can_detach: false,
                     reason: Some("room is not part of this project".into()),
                     affected_prs: Vec::new(),
+                    affected_artifacts: Vec::new(),
                 });
             }
             if room.project_origin != Some(ProjectOrigin::Attached) {
@@ -153,6 +155,7 @@ pub fn validate_detach_preview(
                     can_detach: false,
                     reason: Some("rooms created in a project cannot be detached".into()),
                     affected_prs: Vec::new(),
+                    affected_artifacts: Vec::new(),
                 });
             }
             store.detach_preview_for_room(project_id, rid)
@@ -161,6 +164,7 @@ pub fn validate_detach_preview(
             can_detach: false,
             reason: Some("provide exactly one of session_id or room_id".into()),
             affected_prs: Vec::new(),
+            affected_artifacts: Vec::new(),
         }),
     }
 }
@@ -498,12 +502,7 @@ async fn build_detail(
             continue;
         }
         let pr_id = pr_node.pr.pr.id.clone();
-        let pr_title = pr_node
-            .pr
-            .pr
-            .title
-            .clone()
-            .unwrap_or_else(|| pr_id.clone());
+        let pr_title = pr_node.pr.pr.title.clone().unwrap_or_else(|| pr_id.clone());
         for comment in store.list_human_comments(&pr_id)? {
             if comment.gh_resolved || comment.resolved_at.is_some() {
                 continue;
@@ -591,6 +590,10 @@ async fn build_detail(
         .filter(|p| p.pr.pr.pr_lifecycle == PrLifecycle::Closed)
         .count();
 
+    let artifacts =
+        crate::artifacts::summaries_from_rows(store.list_artifacts_for_project(&project_id)?);
+    let artifact_count = artifacts.len();
+
     let summary = ProjectSummary {
         id: project.id,
         title: project.title,
@@ -607,6 +610,7 @@ async fn build_detail(
         pr_closed_count,
         repo_count: repo_summaries.len(),
         attention_count: attention.len(),
+        artifact_count,
         created_at: project.created_at,
         updated_at: project.updated_at,
     };
@@ -618,5 +622,6 @@ async fn build_detail(
         prs,
         repos: repo_summaries,
         attention,
+        artifacts,
     })
 }

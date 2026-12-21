@@ -5,11 +5,12 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike};
-use regex::Regex;
 use leash_protocol::{RoutineEmitDef, RoutineKind};
+use regex::Regex;
 use serde::Deserialize;
 
 use crate::bun_runtime::run_bun_install;
+use crate::config::{SESSION_ID_PLACEHOLDER, ensure_session_id_line};
 use crate::worktrees::expand_home;
 
 pub fn is_valid_id(id: &str) -> bool {
@@ -403,9 +404,9 @@ pub fn parse_routine(id: &str, dir: &Path, text: &str) -> Result<RoutineDef> {
     let re = FM_RE.get_or_init(|| {
         Regex::new(r"^\u{feff}?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)").unwrap()
     });
-    let caps = re
-        .captures(text)
-        .ok_or_else(|| anyhow::anyhow!("{ROUTINE_FILE} must start with a \"---\" frontmatter block"))?;
+    let caps = re.captures(text).ok_or_else(|| {
+        anyhow::anyhow!("{ROUTINE_FILE} must start with a \"---\" frontmatter block")
+    })?;
     let yaml_str = &caps[1];
     let body = text[caps[0].len()..].trim().to_string();
     if body.is_empty() {
@@ -418,7 +419,8 @@ pub fn parse_routine(id: &str, dir: &Path, text: &str) -> Result<RoutineDef> {
         bail!("name must not be empty");
     }
     let schedule = fm.schedule.trim().to_string();
-    let cron = parse_cron(&schedule).map_err(|e| anyhow::anyhow!("schedule \"{schedule}\": {e}"))?;
+    let cron =
+        parse_cron(&schedule).map_err(|e| anyhow::anyhow!("schedule \"{schedule}\": {e}"))?;
     let cwd = resolve_cwd(fm.cwd.as_deref(), dir, false);
 
     Ok(RoutineDef {
@@ -431,8 +433,14 @@ pub fn parse_routine(id: &str, dir: &Path, text: &str) -> Result<RoutineDef> {
         cron: Some(cron),
         interval_sec: None,
         timeout_sec: DEFAULT_ROUTINE_TIMEOUT_SEC,
-        model: fm.model.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
-        effort: fm.effort.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        model: fm
+            .model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        effort: fm
+            .effort
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
         cwd,
         enabled: fm.enabled,
         body,
@@ -468,7 +476,12 @@ pub fn parse_script_routine(
         );
     }
 
-    let (schedule, cron) = match manifest.schedule.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let (schedule, cron) = match manifest
+        .schedule
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(sc) => {
             let parsed = parse_cron(sc).map_err(|e| anyhow::anyhow!("schedule \"{sc}\": {e}"))?;
             (Some(sc.to_string()), Some(parsed))
@@ -712,8 +725,13 @@ pub fn install_routine_dependencies(
     Ok(installed)
 }
 
-pub fn render_routine_prompt(template: &str, def: &RoutineDef, slot_label: &str) -> String {
-    template
+pub fn render_routine_prompt(
+    template: &str,
+    def: &RoutineDef,
+    slot_label: &str,
+    session_id: &str,
+) -> String {
+    let rendered = template
         .replace("{{id}}", &def.id)
         .replace("{{name}}", &def.name)
         .replace("{{description}}", &def.description)
@@ -722,6 +740,8 @@ pub fn render_routine_prompt(template: &str, def: &RoutineDef, slot_label: &str)
         .replace("{{dir}}", &def.dir)
         .replace("{{cwd}}", &def.cwd)
         .replace("{{instructions}}", &def.body)
+        .replace(SESSION_ID_PLACEHOLDER, session_id.trim());
+    ensure_session_id_line(rendered, session_id)
 }
 
 #[cfg(test)]
@@ -737,8 +757,12 @@ mod tests {
         assert!(!c.weekdays.contains(&0));
 
         let md = "---\nname: Morning digest\nschedule: \"@daily\"\n---\nCheck PRs.\n";
-        let def =
-            parse_routine("morning-digest", Path::new("/tmp/routines/morning-digest"), md).unwrap();
+        let def = parse_routine(
+            "morning-digest",
+            Path::new("/tmp/routines/morning-digest"),
+            md,
+        )
+        .unwrap();
         assert_eq!(def.name, "Morning digest");
         assert_eq!(def.kind, RoutineKind::Markdown);
         assert_eq!(def.body, "Check PRs.");
@@ -841,5 +865,51 @@ events = ["ticket.picked"]
             "export async function onRun() {}",
         );
         assert!(bad_timeout.is_err());
+    }
+
+    #[test]
+    fn render_routine_prompt_injects_session_id_for_default_and_custom_templates() {
+        use crate::config::DEFAULT_ROUTINE_TEMPLATE;
+
+        let md = "---\nname: Morning digest\nschedule: \"@daily\"\n---\nCheck PRs.\n";
+        let def = parse_routine(
+            "morning-digest",
+            Path::new("/tmp/routines/morning-digest"),
+            md,
+        )
+        .unwrap();
+
+        let rendered = render_routine_prompt(
+            DEFAULT_ROUTINE_TEMPLATE,
+            &def,
+            "2026-01-01 08:00",
+            "sess-routine",
+        );
+        assert!(rendered.contains("Morning digest"));
+        assert!(rendered.contains("Leash Session ID: sess-routine"));
+        assert!(!rendered.contains("{{sessionId}}"));
+
+        let custom = render_routine_prompt(
+            "Run {{name}} ({{id}}) for {{slot}}.",
+            &def,
+            "now",
+            "sess-routine",
+        );
+        assert_eq!(
+            custom,
+            "Run Morning digest (morning-digest) for now.\n\nLeash Session ID: sess-routine"
+        );
+
+        let custom_with_placeholder = render_routine_prompt(
+            "Run {{name}}\nLeash Session ID: {{sessionId}}",
+            &def,
+            "now",
+            "sess-routine",
+        );
+        assert_eq!(
+            custom_with_placeholder.matches("Leash Session ID:").count(),
+            1
+        );
+        assert!(custom_with_placeholder.ends_with("Leash Session ID: sess-routine"));
     }
 }

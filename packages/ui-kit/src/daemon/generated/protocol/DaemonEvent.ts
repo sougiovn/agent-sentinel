@@ -19,7 +19,7 @@ export type DaemonEvent = { "type": "hello", version: string, pid: number, start
 /**
  * The accepted answers, so an open timeline can show them without a refetch.
  */
-content?: JsonValue | null, } | { "type": "queue_updated", session_id: string, queue: Array<QueuedPrompt>, } | { "type": "terminal_updated", terminal: TerminalSummary, } | { "type": "terminal_removed", terminal_id: string, } | { "type": "prs_changed" } | { "type": "projects_changed" } | { "type": "routines_changed" } | { "type": "agent_catalogs_changed" } | { "type": "notification", event: string, title: string, body: string, session_id: string | null, 
+content?: JsonValue | null, } | { "type": "queue_updated", session_id: string, queue: Array<QueuedPrompt>, } | { "type": "terminal_updated", terminal: TerminalSummary, } | { "type": "terminal_removed", terminal_id: string, } | { "type": "prs_changed" } | { "type": "projects_changed" } | { "type": "routines_changed" } | { "type": "artifacts_changed" } | { "type": "agent_catalogs_changed" } | { "type": "notification", event: string, title: string, body: string, session_id: string | null, 
 /**
  * An external page (e.g. a PR on GitHub); in-app targets use `link`.
  */

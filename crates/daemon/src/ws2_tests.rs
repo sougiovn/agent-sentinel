@@ -12,8 +12,7 @@ use leash_core::db::Store;
 use leash_protocol::{
     ActivityItem, AgentKind, CreateBotRequest, CreateTerminalRequest, DaemonEvent,
     ElicitationAction, ItemKind, PendingApproval, PendingElicitation, PromptFile, PromptImage,
-    PromptSource, RuntimeKind, SendPromptResult, SessionDetail, SessionSummary,
-    TerminalSummary,
+    PromptSource, RuntimeKind, SendPromptResult, SessionDetail, SessionSummary, TerminalSummary,
 };
 use serde_json::{Value, json};
 use tokio::sync::{RwLock, broadcast};
@@ -29,9 +28,7 @@ use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
 use crate::rooms::RoomManager;
 use crate::server::{AppState, build_router};
-use crate::traits::{
-    AgentRuntime, TerminalBackend, TerminalSnapshot, TerminalStreamEvent,
-};
+use crate::traits::{AgentRuntime, TerminalBackend, TerminalSnapshot, TerminalStreamEvent};
 
 const TOKEN: &str = "ws2-test-token";
 
@@ -125,6 +122,7 @@ impl AgentRuntime for MockRuntime {
             elicitations: Vec::new(),
             queued_prompts: Vec::new(),
             todos: None,
+            artifacts: Vec::new(),
         })
     }
 
@@ -363,6 +361,7 @@ impl TestCtx {
             leash_home: home.display().to_string(),
             auth_token: Some(TOKEN.into()),
             static_dir: None,
+            listen_url: None,
             agents,
             catalogs,
             rooms,
@@ -392,12 +391,7 @@ impl TestCtx {
         out
     }
 
-    async fn call(
-        &self,
-        method: &str,
-        uri: &str,
-        body: Option<Value>,
-    ) -> (StatusCode, Value) {
+    async fn call(&self, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
         let mut builder = Request::builder()
             .method(method)
             .uri(uri)
@@ -405,16 +399,11 @@ impl TestCtx {
         let req = match body {
             Some(body) => {
                 builder = builder.header("content-type", "application/json");
-                builder
-                    .body(Body::from(body.to_string()))
-                    .unwrap()
+                builder.body(Body::from(body.to_string())).unwrap()
             }
             None => builder.body(Body::empty()).unwrap(),
         };
-        let resp = build_router(self.state.clone())
-            .oneshot(req)
-            .await
-            .unwrap();
+        let resp = build_router(self.state.clone()).oneshot(req).await.unwrap();
         let status = resp.status();
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
@@ -439,7 +428,11 @@ impl TestCtx {
             body["project_id"] = json!(pid);
         }
         let (status, value) = self.call("POST", "/api/sessions", Some(body)).await;
-        assert_eq!(status, StatusCode::CREATED, "create session failed: {value}");
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "create session failed: {value}"
+        );
         value
     }
 
@@ -451,7 +444,11 @@ impl TestCtx {
                 Some(json!({ "title": title, "description": "test project" })),
             )
             .await;
-        assert_eq!(status, StatusCode::CREATED, "create project failed: {value}");
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "create project failed: {value}"
+        );
         value
     }
 }
@@ -513,7 +510,11 @@ async fn projects_crud_attach_detach_and_reopen_guard() {
     let pid = created["project"]["id"].as_str().unwrap().to_string();
     assert_eq!(created["id"].as_str(), Some(pid.as_str()));
     assert_eq!(created["title"], "Alpha");
-    assert!(ctx.drain_events().iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+    assert!(
+        ctx.drain_events()
+            .iter()
+            .any(|e| matches!(e, DaemonEvent::ProjectsChanged))
+    );
 
     let (status, list) = ctx.call("GET", "/api/projects", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -526,7 +527,11 @@ async fn projects_crud_attach_detach_and_reopen_guard() {
     assert_eq!(session["project_id"], pid);
     assert_eq!(session["project_origin"], "created");
     let events = ctx.drain_events();
-    assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, DaemonEvent::ProjectsChanged))
+    );
     assert!(events.iter().any(|e| matches!(
         e,
         DaemonEvent::SessionUpdated { session } if session.id == sid && session.project_id.as_deref() == Some(pid.as_str())
@@ -727,11 +732,12 @@ async fn projects_crud_attach_detach_and_reopen_guard() {
     assert_eq!(body["error"], "project_not_open");
 
     // session_count counts direct sessions and rooms, not room members separately.
-    let (status, detail) = ctx
-        .call("GET", &format!("/api/projects/{pid}"), None)
-        .await;
+    let (status, detail) = ctx.call("GET", &format!("/api/projects/{pid}"), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(detail["sessions"].as_array().unwrap()[0]["session_id"], sid2);
+    assert_eq!(
+        detail["sessions"].as_array().unwrap()[0]["session_id"],
+        sid2
+    );
     assert!(detail["repos"].as_array().unwrap().len() >= 2);
 
     let (status, filtered) = ctx.call("GET", "/api/projects?status=canceled", None).await;
@@ -870,11 +876,7 @@ async fn archive_sessions_and_rooms_in_projects_and_block_mutations() {
     assert_eq!(body["removed"], false);
     let archived = ctx.store.get_session(&sid_in).unwrap().unwrap();
     assert!(archived.archived_at.is_some());
-    let pr = ctx
-        .store
-        .get_pr("github.com/acme/web#9")
-        .unwrap()
-        .unwrap();
+    let pr = ctx.store.get_pr("github.com/acme/web#9").unwrap().unwrap();
     assert!(pr.watch_paused);
     assert!(ctx.store.pending_for_session(&sid_in).unwrap().is_empty());
     let events = ctx.drain_events();
@@ -883,7 +885,11 @@ async fn archive_sessions_and_rooms_in_projects_and_block_mutations() {
         DaemonEvent::SessionRemoved { session_id } if session_id == &sid_in
     )));
     assert!(events.iter().any(|e| matches!(e, DaemonEvent::PrsChanged)));
-    assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, DaemonEvent::ProjectsChanged))
+    );
 
     // Mutations on the archived session are rejected with 409 Conflict.
     for (method, uri, body) in [
@@ -974,7 +980,12 @@ async fn archive_sessions_and_rooms_in_projects_and_block_mutations() {
     let members = ctx.store.list_room_members(&room_id).unwrap();
     assert_eq!(members.len(), 1);
     let member_sid = members[0].session_id.clone();
-    seed_pr(&ctx.store, "github.com/acme/web#10", &member_sid, "/tmp/ws2-room-archive");
+    seed_pr(
+        &ctx.store,
+        "github.com/acme/web#10",
+        &member_sid,
+        "/tmp/ws2-room-archive",
+    );
     let _ = ctx.drain_events();
 
     let (status, body) = ctx
@@ -995,13 +1006,23 @@ async fn archive_sessions_and_rooms_in_projects_and_block_mutations() {
             .watch_paused
     );
     assert_eq!(ctx.store.list_room_members(&room_id).unwrap().len(), 1);
-    assert!(!ctx.store.list_rooms().unwrap().iter().any(|r| r.id == room_id));
+    assert!(
+        !ctx.store
+            .list_rooms()
+            .unwrap()
+            .iter()
+            .any(|r| r.id == room_id)
+    );
     let events = ctx.drain_events();
     assert!(events.iter().any(|e| matches!(
         e,
         DaemonEvent::RoomRemoved { room_id: ev_id } if ev_id == &room_id
     )));
-    assert!(events.iter().any(|e| matches!(e, DaemonEvent::ProjectsChanged)));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, DaemonEvent::ProjectsChanged))
+    );
 
     for (method, uri, body) in [
         (
@@ -1019,16 +1040,8 @@ async fn archive_sessions_and_rooms_in_projects_and_block_mutations() {
             format!("/api/rooms/{room_id}/members/archiver"),
             None,
         ),
-        (
-            "POST",
-            format!("/api/rooms/{room_id}/stop"),
-            None,
-        ),
-        (
-            "POST",
-            format!("/api/rooms/{room_id}/continue"),
-            None,
-        ),
+        ("POST", format!("/api/rooms/{room_id}/stop"), None),
+        ("POST", format!("/api/rooms/{room_id}/continue"), None),
         (
             "PATCH",
             format!("/api/rooms/{room_id}"),
@@ -1123,7 +1136,9 @@ async fn project_repos_and_attention_aggregation() {
 
     let active = ctx.create_session(&repo_str, Some(&pid)).await;
     let active_id = active["id"].as_str().unwrap().to_string();
-    let archived = ctx.create_session("/tmp/ws2-archived-path", Some(&pid)).await;
+    let archived = ctx
+        .create_session("/tmp/ws2-archived-path", Some(&pid))
+        .await;
     let archived_id = archived["id"].as_str().unwrap().to_string();
     ctx.store.archive_session(&archived_id).unwrap();
 
@@ -1269,7 +1284,10 @@ async fn project_repos_and_attention_aggregation() {
     assert_eq!(detail["project"]["attention_count"], 4);
 
     let attention = detail["attention"].as_array().unwrap();
-    let ids: Vec<&str> = attention.iter().map(|a| a["id"].as_str().unwrap()).collect();
+    let ids: Vec<&str> = attention
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
     assert!(ids.contains(&"app-active"));
     assert!(ids.contains(&"el-active"));
     assert!(ids.contains(&"c-open"));
@@ -1288,13 +1306,30 @@ async fn project_repos_and_attention_aggregation() {
         })
         .expect("remote repo discovered from git origin");
     assert_eq!(remote["label"], "acme/web");
-    assert!(remote["session_ids"].as_array().unwrap().contains(&json!(active_id)));
-    assert!(remote["pr_ids"].as_array().unwrap().contains(&json!("github.com/acme/web#1")));
-    assert!(remote["pr_ids"].as_array().unwrap().contains(&json!("github.com/acme/web#2")));
-    assert!(repos.iter().any(|r| r["repo_key"]
-        .as_str()
-        .unwrap()
-        .ends_with("ws2-archived-path")));
+    assert!(
+        remote["session_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(active_id))
+    );
+    assert!(
+        remote["pr_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("github.com/acme/web#1"))
+    );
+    assert!(
+        remote["pr_ids"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("github.com/acme/web#2"))
+    );
+    assert!(repos.iter().any(|r| {
+        r["repo_key"]
+            .as_str()
+            .unwrap()
+            .ends_with("ws2-archived-path")
+    }));
 
     let active_node = detail["sessions"]
         .as_array()
@@ -1302,11 +1337,17 @@ async fn project_repos_and_attention_aggregation() {
         .iter()
         .find(|s| s["session_id"] == active_id.as_str())
         .unwrap();
-    assert!(active_node["repo_keys"].as_array().unwrap().iter().any(|k| {
-        k.as_str()
+    assert!(
+        active_node["repo_keys"]
+            .as_array()
             .unwrap()
-            .eq_ignore_ascii_case("github.com/acme/web")
-    }));
+            .iter()
+            .any(|k| {
+                k.as_str()
+                    .unwrap()
+                    .eq_ignore_ascii_case("github.com/acme/web")
+            })
+    );
     let pr_node = detail["prs"]
         .as_array()
         .unwrap()
