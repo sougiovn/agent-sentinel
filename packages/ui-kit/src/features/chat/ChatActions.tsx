@@ -152,13 +152,11 @@ export function ChatTopbarActions(props: {
         aria-expanded={props.open ? "true" : "false"}
         onClick={() => props.onToggle()}
         class={[
-          "inline-flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-10 pointer-coarse:w-10",
-          props.open
-            ? "border-ring bg-accent text-foreground"
-            : "border-border bg-secondary text-secondary-foreground hover:bg-accent active:bg-accent",
+          "inline-flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-10 pointer-coarse:w-10",
+          props.open ? "text-foreground" : "text-muted-foreground hover:text-foreground active:text-foreground",
         ].join(" ")}
       >
-        <ActionsPanelGlyph class="h-5 w-5" />
+        <ActionsPanelGlyph class="h-9 w-9" />
       </button>
     </div>
   );

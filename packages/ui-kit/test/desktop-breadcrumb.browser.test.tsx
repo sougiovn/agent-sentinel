@@ -380,6 +380,12 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     expect(trigger.closest("[data-shell-header-actions]")).not.toBeNull();
     expect(trigger.className).toContain("h-9");
     expect(trigger.className).toContain("w-9");
+    expect(trigger.className).toContain("bg-transparent");
+    expect(trigger.className).not.toContain("bg-secondary");
+    expect(trigger.className).not.toContain("border-border");
+    const actionsIcon = trigger.querySelector("svg")!;
+    expect(actionsIcon.getAttribute("class")).toContain("h-9");
+    expect(actionsIcon.getAttribute("class")).toContain("w-9");
     expect(context.className).toContain("h-9");
     expect(context.className).toContain("rounded-lg");
     expect(context.getAttribute("title")).toBeNull();
