@@ -16,6 +16,7 @@ This page describes what Leash does today and how each part behaves. The [README
 - [Routines](#routines)
 - [Agent sessions (ACP)](#agent-sessions-acp)
 - [Multi-agent rooms and bots](#multi-agent-rooms-and-bots)
+- [Artifacts](#artifacts)
 - [Worktree isolation](#worktree-isolation)
 - [Git diff](#git-diff)
 - [Embedded terminals](#embedded-terminals)
@@ -78,7 +79,7 @@ leash watch <pr> [<pr>...] [--agent claude|codex|agy|opencode] [--session <id>] 
 
 The desktop app can watch one of your PRs with a new session. It lists your open PRs with `gh search prs --author=@me --state=open` (up to 200; `newWatch.onlyMine: false` uses `--involves=@me`), marking those Leash already watches. The request carries the agent, directory, model and effort, and two switches:
 
-- **Start now:** Leash creates the ACP session right away (in the picked permission mode, titled `repo#number`) and sends it `introPromptTemplate`, which tells the agent to check out the PR branch, read the change and wait. The PR's history records `session_started`. Without it, nothing starts until a poll finds something to fix.
+- **Start now:** Leash creates the ACP session right away (in the picked permission mode, titled `repo#number`) and sends it `introPromptTemplate`, which tells the agent to check out the PR branch, read the change and wait. The rendered prompt includes a `Leash Session ID: <id>` line (from `{{sessionId}}`, or appended when a custom template lacks it) so the agent can link artifacts with `leash artifact publish --session <id>`. The PR's history records `session_started`. Without it, nothing starts until a poll finds something to fix.
 - **Include existing:** the same as `--include-existing`.
 
 ## Polling
@@ -154,7 +155,7 @@ Queued items wait in SQLite (`pending_items`) until their session can take them.
 - **One delivery at a time per session.** A session that is starting, running a turn or waiting for an approval gets nothing new; flagged items pile up and go out together in the next delivery, even if they come from different PRs owned by the same session.
 - **Sessions run in parallel.** `spawn.maxConcurrent` caps how many sessions can be starting or running at once, counting every session the daemon knows; the default 0 means unlimited.
 - **Pause:** a paused session (`POST /api/sessions/{id}/pause`) keeps queueing but receives no PR deliveries until it's resumed. Prompts you send it yourself still go through.
-- **Prompt:** items are grouped by PR, and each group is rendered with `fixPromptTemplate`, which supports `{{prUrl}}`, `{{reason}}` and `{{items}}`. Groups are joined with `---`. The default template asks the agent to fix, commit and push, to reply only to bot comments, never to reply to or resolve human comments, and to record a draft for each human comment.
+- **Prompt:** items are grouped by PR, and each group is rendered with `fixPromptTemplate`, which supports `{{prUrl}}`, `{{reason}}`, `{{items}}` and `{{sessionId}}`. Groups are joined with `---`. Every rendered prompt carries a `Leash Session ID: <id>` line (appended when a custom template lacks it) for `leash artifact publish --session`. The default template asks the agent to fix, commit and push, to reply only to bot comments, never to reply to or resolve human comments, and to record a draft for each human comment.
 - **Sending:** the prompt goes into the session's [prompt queue](#prompts-and-the-queue). If the session's ACP agent isn't running, Leash starts it first. On success the queued items are cleared, each PR's status becomes `fix_running` with "Fix delivered via ACP", and its history gets `fix_delivered`.
 - **When sending fails** (for example the session row is gone or its worker can't be reached): the queued items are dropped and un-marked as seen, and each PR becomes `spawn_failed` with the error. The next poll sees them as new again and evaluates them together with anything newer, so nothing is lost.
 - A failure that happens later inside the session (the adapter can't start, the agent returns an error) shows on the session as `error`, not on the PR.
@@ -418,6 +419,41 @@ The bot's streamed reply is posted to the room when its turn ends. A turn that e
 
 `POST /api/sessions/{id}/promote-room` turns a standalone session into a room. Its user and agent messages are imported as room history, and the session joins as the first member, already caught up, under a bot for its agent (created if needed, handle = the agent name, or `existing_bot_handle`). Other bots can be added in the same request. Promoting a session that is already a room member returns that room. If the session belonged to a Project, the room takes over its Project membership and origin without double-counting it.
 
+## Artifacts
+
+Agents publish deliverables — HTML reports, Markdown documents, images, videos and arbitrary files — directly to the daemon (`crates/core/src/artifacts/`, `crates/daemon/src/artifacts.rs`). Files live under `$LEASH_HOME/artifacts/`, survive session/room deletion, and are viewable from the desktop app, the PWA (including over Tailscale) and remote hosts. `publicUrl` and the `artifacts.*` size limits are configurable in Settings and in the [Configuration](#configuration) table.
+
+### Formats
+
+| `kind` | Extensions / MIME | How it is served | Security |
+| --- | --- | --- | --- |
+| `html` | `.html` (`text/html; charset=utf-8`) | Self-contained HTML5 as-is | CSP `sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox` (**no** `allow-same-origin` → opaque `null` origin), `base-uri 'none'` |
+| `markdown` | `.md` (`text/html; charset=utf-8`) | GFM rendered server-side (`pulldown-cmark`, mobile-first light/dark template, raw HTML escaped) | CSP `sandbox allow-popups allow-popups-to-escape-sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:`, no scripts, `base-uri 'none'` |
+| `image` | `.png`, `.jpg`, `.webp`, `.gif` (validated by magic bytes) | Inline with the sniffed MIME type; viewer supports zoom and download | `default-src 'none'; img-src 'self'; sandbox`. **SVG is never served inline** — it is forced to `file` / attachment to avoid script execution on the daemon origin |
+| `video` | `.mp4`, `.webm` (validated by magic bytes; H.264/AAC recommended) | Streaming with `HEAD`, `Accept-Ranges: bytes`, `206 Partial Content` and `416 Range Not Satisfiable`; player uses `playsinline` for iOS | `default-src 'none'; media-src 'self'; sandbox` |
+| `file` | Any binary (`.pdf`, `.zip`, `.csv`, `.svg`, …) | `Content-Type: application/octet-stream` + `Content-Disposition: attachment` | Download-only; filename sanitized with an ASCII `filename="…"` fallback and RFC 5987 `filename*=UTF-8''…` |
+
+When the caller omits `kind`, the daemon infers it from the filename extension or, for content with no extension, magic bytes/content sniffing; `.svg` always resolves to `file`. Images and videos are only accepted if their leading bytes match one of the supported formats. HTML and Markdown must be valid, non-blank UTF-8. Titles come from `--title`, else a Markdown `# heading` / HTML `<title>`, else the original filename stem, else `Untitled artifact`. Out of scope for v1: an inline PDF viewer, M:N project links, automatic expiry/TTL (artifacts are retained until explicitly deleted).
+
+### Security model
+
+- **Capability URLs.** Each artifact gets a random 128-bit id (32 lowercase hex characters) that doubles as an unguessable bearer capability. Direct document routes are `GET|HEAD /artifacts/{id}` (full-screen view, media streaming, or download for `file`), `GET /artifacts/{id}/embed` (HTML/Markdown for `<iframe>` previews in the apps) and `GET /artifacts/{id}/download` (forced attachment). These routes take no daemon token, have no `?token=` support and there is no `requireAuth` flag; reachability is limited to loopback and whatever private network fronts the daemon (the tailnet). Deleting an artifact removes its file and row, revoking the URL. Management routes under `/api/artifacts*` still require normal daemon auth.
+- **Isolation headers.** Every `/artifacts/{id}*` response sends `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`. The direct route always adds `X-Frame-Options: DENY` and `frame-ancestors 'none'`. The embed route uses the same per-kind `sandbox` CSP but sets `frame-ancestors *` and omits `X-Frame-Options`, so the PWA, Desktop webview and remote-host UIs can frame it without inheriting the parent document's CSP. Every sandbox omits `allow-same-origin`, giving the document an opaque `null` origin: scripts and charts work, but cannot call `/api/*`, read cookies/storage or reach the embedding app.
+- **Storage safety.** Files live in `$LEASH_HOME/artifacts/` (`0750` directory, `0640` files) with server-only names `<id>.<ext>`; caller metadata never influences the path. Uploads stream into `.tmp-<rand>` while bytes are counted against the `kind` size limit and hashed with SHA-256, then undergo UTF-8/magic-byte validation and an atomic `rename`. A database failure removes the stored file. Reads validate the 32-hex id, require a matching `<id>.<allowed-ext>` filename, reject symlinks and non-regular files, and never read outside the artifacts directory.
+
+### Relationship with Sessions, Rooms and Projects
+
+- **Links and survival.** An artifact records `agent`, optional `session_id`, `room_id` and `project_id`, plus `session_title` and `room_title` snapshots. Foreign keys use `ON DELETE SET NULL` (never `CASCADE`): artifacts survive session/room deletion or pruning and archiving, keeping their title snapshots and agent. Publishing from a live session of a `completed` or `canceled` Project is allowed; the reopen guard still applies to creating/attaching sessions/rooms or passing an explicit `--project`.
+- **Context resolution.** `leash artifact publish` accepts `--session`, `--room`, `--project` and `--agent`; when omitted it checks `$LEASH_SESSION_ID`, `$CLAUDE_CODE_SESSION_ID` and `$CODEX_THREAD_ID`, and the daemon resolves the session via `resolve_session_by_native` (exact session id or `(agent, native_session_id)`). Shared ACP adapters have no per-session environment variables, so PR intro/fix and markdown-routine prompts always include a `Leash Session ID: <id>` line — from the `{{sessionId}}` placeholder in the default templates, or appended by the daemon when a custom template lacks it (room prompts already carry `Room ID:` and `Leash Session ID:` in `<room_context>`). A session that is a room member automatically fills `room_id` and `room_title`. If nothing resolves, the CLI never guesses from `cwd`: it publishes unlinked and prints a clear warning. Passing `--session` or `--room` with an ID the daemon cannot resolve also prints a warning on stderr after publishing when the artifact stayed unlinked, while stdout still prints only the URL.
+- **Projects use a dynamic union.** A Project aggregates artifacts where `artifacts.project_id = P`, **or** `session_id` belongs to a session of the Project (direct sessions and room member sessions, active or archived), **or** `room_id` belongs to a room of the Project (active or archived). Attaching a session or room to a Project later automatically brings its artifacts into view; detaching removes them from Project view without drift. `GET /api/projects/{id}/detach-preview` reports `affected_artifacts` alongside `affected_prs`, and `leash project detach` lists them before confirmation (`--yes`).
+- **Protocol.** `SessionDetail.artifacts`, `RoomDetail.artifacts`, `ProjectDetail.artifacts` and `ProjectSummary.artifact_count` carry summaries; `ProjectDetachPreview.affected_artifacts` is additive. Publishing or deleting emits `artifacts_changed` (plus `projects_changed` when a Project is affected) so clients refetch.
+
+### In the apps and CLI
+
+- **Artifacts view.** A lazy `Artifacts` view (`#/artifacts`, `#/artifacts/{id}`, `leash://artifacts/{id}`) lists artifacts with `ListSkeleton` placeholders until loaded, text search, kind filters (`All`, `HTML`, `Markdown`, `Image`, `Video`, `File`), context filters (Project/Room/Session) and total disk usage. The viewer is a split pane on wide screens and stacked on narrow ones, building preview URLs from the active connection's `baseUrl` (plus `platform.basePath` for a subpath PWA) — never from `publicUrl`. HTML/Markdown render in `<iframe sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox" src="{activeBase}/artifacts/{id}/embed">`; images preview via `{activeBase}/artifacts/{id}` with zoom/download; videos use `<video controls playsinline preload="metadata" src="{activeBase}/artifacts/{id}">`; files show metadata and a **Download** button to `{activeBase}/artifacts/{id}/download`. Actions: **Open in full screen**, **Copy link**, **Download**, **Delete** (with confirmation), plus chips jumping to the linked Session, Room or Project. The command palette also offers Artifacts and recent artifacts.
+- **No inline chat card.** Session and Room artifacts appear in the **Actions right rail** (`ChatActionsPanel` — `SessionActionsContent` for sessions, `RoomActionsContent` for rooms; a drawer via **Actions** on narrow screens), fed by `SessionDetail.artifacts` / `RoomDetail.artifacts`, and open the viewer when clicked.
+- **Projects.** Project summary stats gain an **Artifacts** `StatCard` next to Sessions, PRs and Repos (from `ProjectSummary.artifact_count`), and the Project detail shows a dedicated artifacts section listing `ProjectDetail.artifacts` outside the SVG graph so it doesn't clutter the graph.
+
 ## Worktree isolation
 
 A new session can get its own git worktree (`isolate_worktree` on `POST /api/sessions`), so parallel agents don't edit the same checkout (`crates/core/src/worktrees.rs`).
@@ -567,6 +603,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 | Terminals | `GET`/`POST /api/terminals`, `GET`/`DELETE /api/terminals/{id}`, `GET /api/terminals/{id}/snapshot`, `POST /api/terminals/{id}/resize` |
 | PRs and comments | `GET /api/prs` (`?scope=active\|paused\|closed\|all`, default `active`), `DELETE /api/prs?pr=…` (pauses the watcher), `POST /api/prs/watch`, `POST /api/prs/resume`, `GET /api/prs/my`, `POST /api/prs/check` (optional `?pr=`), `POST /api/prs/refresh`, `GET /api/pr-history?pr=…`, `GET /api/pr-comments?pr=…`, `POST /api/pr-draft`, `POST /api/pr-resolve-comment?pr=…` |
 | Projects | `GET`/`POST /api/projects`, `GET`/`PATCH /api/projects/{id}`, `POST /api/projects/{id}/attach`, `GET /api/projects/{id}/detach-preview` (`?session_id=` or `?room_id=`), `POST /api/projects/{id}/detach` |
+| Artifacts | `POST /api/artifacts`, `GET /api/artifacts` (`?kind=&agent=&session_id=&room_id=&project_id=&q=&limit=&offset=`), `GET`/`DELETE /api/artifacts/{id}`, `GET /api/artifacts/{id}/content`; capability routes `GET\|HEAD /artifacts/{id}`, `GET /artifacts/{id}/embed`, `GET /artifacts/{id}/download` |
 | Routines | `GET /api/routines`, `POST /api/routines/{id}/run`, `POST /api/routines/{id}/items/{key}/dismiss` |
 | Repos | `GET /api/repos` |
 | Filesystem | `GET /api/fs/dirs?path=…`, `POST /api/fs/dirs` |
@@ -576,7 +613,8 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 - `PUT /api/config` validates and saves the whole config, then applies it.
 - `GET /api/fs/dirs?path=…` lists a directory for the New Session folder browser: home when `path` is empty, otherwise an absolute path or `~`-relative; it returns the canonical path, its parent, home, and its immediate subdirectories with `hidden` and `git` flags (at most 1000, with `truncated`). `POST /api/fs/dirs` with `{ "path": "…" }` creates one directory under an existing parent and returns `{ ok: true, path }`. Both use the daemon's own permissions and the usual token auth.
 - `POST /api/hook` with `{session_id, signal}` sets a known session's stored state (`busy`, `exit`, anything else counts as idle). Leash doesn't install agent hooks that call it; it backs `leash hook`.
-- `GET /ws` sends a `hello` event, then every daemon event as one JSON text frame with a `type` tag: session, timeline, delta, approval, queue, terminal, room and notification events, plus `prs_changed`, `projects_changed`, `tickets_changed`, `routines_changed` and `bots_changed`, which mean "fetch again". A client that falls behind skips events, so it should refetch after reconnecting. [architecture.md](architecture.md) lists every event. The client may send `{"type":"client_state","focused":true|false}` to say whether its window is focused (see the [focus rule](#notifications)); anything else it sends is ignored.
+- **Artifacts:** `POST /api/artifacts` uploads a raw `application/octet-stream` body in streaming mode, with metadata in the query (`title`, `kind`/`format`, `agent`, `session_id`, `room_id`, `project_id`, `filename`); the `kind`-specific byte limit is enforced during the stream and the response carries the artifact plus the absolute URL built by the daemon that received it. `GET /api/artifacts` lists newest first with `kind`, `agent`, `session_id`, `room_id`, `project_id`, `q`, `limit`, `offset` filters and `total_bytes`; `GET /api/artifacts/{id}` returns metadata plus `url`; `GET /api/artifacts/{id}/content` returns rendered HTML (for API/tests); `DELETE /api/artifacts/{id}` removes the row and file. Publishing and deleting emit `artifacts_changed` (plus `projects_changed` when a Project is affected). All `/api/artifacts*` routes require the daemon token. By contrast `GET|HEAD /artifacts/{id}`, `GET /artifacts/{id}/embed` and `GET /artifacts/{id}/download` are [capability URLs](#artifacts) with no token check — the 32-hex id is the credential.
+- `GET /ws` sends a `hello` event, then every daemon event as one JSON text frame with a `type` tag: session, timeline, delta, approval, queue, terminal, room and notification events, plus `prs_changed`, `projects_changed`, `artifacts_changed`, `tickets_changed`, `routines_changed` and `bots_changed`, which mean "fetch again". A client that falls behind skips events, so it should refetch after reconnecting. [architecture.md](architecture.md) lists every event. The client may send `{"type":"client_state","focused":true|false}` to say whether its window is focused (see the [focus rule](#notifications)); anything else it sends is ignored.
 
 ## CLI reference
 
@@ -604,7 +642,11 @@ Global options go before the command (`leash --host dev status`):
 | `leash project show [<id>] [--json]` | Project summary, sessions/rooms, PRs with lifecycle and pause state, repos and attention items; without `<id>`, uses the current session's Project |
 | `leash project update <id> [--title <text>] [--description <text>] [--status open\|completed\|canceled]` | Update a project's title, description or status |
 | `leash project attach <id> [--session <id> \| --room <id>] [--reopen]` | Attach an existing session or room (defaults to the current session); `--reopen` reopens a `completed`/`canceled` project |
-| `leash project detach <id> [--session <id> \| --room <id>] [--yes]` | Always reads the detach preview first; prints affected PRs and refuses without `--yes` when PRs would lose their link to the Project |
+| `leash project detach <id> [--session <id> \| --room <id>] [--yes]` | Always reads the detach preview first; prints affected PRs (and artifacts) and refuses without `--yes` when PRs would lose their link to the Project |
+| `leash artifact publish [--file <path> \| -] [--kind \| --format html\|markdown\|image\|video\|file] [--title <text>] [--agent <name>] [--session <id>] [--room <id>] [--project <id>] [--filename <name>] [--json]` | Publish an artifact from a file or stdin (`--file -`), streaming the upload. Infers `kind` from the extension/magic bytes and `title` from the `# heading`, `<title>` or filename stem when omitted. Prints the absolute URL returned by the daemon ([Artifacts](#artifacts)) |
+| `leash artifact list [--kind …] [--session <id>] [--room <id>] [--project <id>] [--agent <name>] [--json]` | List artifacts newest first, showing each size and the total size on disk |
+| `leash artifact show <id> [--json]` | Show one artifact's metadata and URL |
+| `leash artifact delete <id>` | Delete an artifact from SQLite and disk, revoking its capability URL |
 | `leash check [<pr>]` | Poll one PR, or all of them, now, then deliver queued fixes |
 | `leash comments <pr> [--json]` | The PR's human comments: item ID, state, author, first line |
 | `leash draft <pr> <item-id> [--summary …] [--change …] [--reply …]` | Record a draft for a human comment. Run by agents; see [Human comments](#human-comments-and-drafts) |
@@ -650,7 +692,7 @@ Desktop app:
 - Before starting the daemon it reads `PATH` from your login shell, since an app opened from Finder only gets `/usr/bin:/bin:/usr/sbin:/sbin` and the daemon would not find `gh`, `claude` or `npx`.
 - The UI asks the shell for the daemon's URL and token, and asks again after every lost connection, since a restarted daemon has a new port and token. The shell reads `daemon-connection.json` fresh each time and never starts a daemon on its own after launch: a daemon you stopped stays stopped until you press **Start daemon**.
 - If the daemon isn't running at startup, the window shows the reason with **Start daemon** and **Retry**, and keeps looking in the background. A daemon started by an older CLI without an HTTP listener is reported as such: run `leash restart`.
-- The app handles the `leash://` URL scheme: `leash://session/{id}`, `leash://room/{id}`, `leash://prs/{id}`, `leash://tickets/{key}`, `leash://routines/{id}` and `leash://{view}` open that item or view (the same routes as `#/…`), raising the window, or launching the app with the link when it isn't running. macOS hands a link to the running app, so there is never a second instance. The scheme is registered by the built `.app` bundle; `cargo tauri dev` doesn't register it on macOS. `open 'leash://session/<id>'` tries it from a terminal.
+- The app handles the `leash://` URL scheme: `leash://session/{id}`, `leash://room/{id}`, `leash://prs/{id}`, `leash://projects/{id}`, `leash://artifacts/{id}`, `leash://tickets/{key}`, `leash://routines/{id}` and `leash://{view}` open that item or view (the same routes as `#/…`), raising the window, or launching the app with the link when it isn't running. macOS hands a link to the running app, so there is never a second instance. The scheme is registered by the built `.app` bundle; `cargo tauri dev` doesn't register it on macOS. `open 'leash://session/<id>'` tries it from a terminal.
 - Opened in a plain browser instead (`bun run dev` in `apps/desktop-ui`, port 5173), the UI uses relative `/api/...` and `/ws` paths, proxied to `LEASH_DAEMON_URL` (default `http://127.0.0.1:47821`), and takes the token from a `?token=` query parameter or the `localStorage` key `leash_token`.
 
 PWA:
@@ -727,6 +769,7 @@ Views and their badges:
 | Approvals (✓) | pending approvals and questions | Permission requests and agent questions across all sessions |
 | PRs (⇄) | open human comments | Watched and retained PRs across lifecycles, their human comments and drafts, and their history |
 | Projects (◫) | attention count (amber) | Local projects: summary, attention panel, interactive graph/grouped list, sessions, PRs and repos |
+| Artifacts | none | [Artifacts](#artifacts): searchable/filterable list, total disk usage and a viewer for HTML, Markdown, images, videos and downloadable files |
 | Routines (⏱) | invalid routines (red) | Markdown and scripted routines, their tracked items, logs and runs |
 | Repos (▦) | none | Repos and worktrees under the repo roots |
 | Terminals (⌨) | open terminals (muted) | Standalone PTY shells, PTY TUI sessions and attached multiplexers |
@@ -739,11 +782,12 @@ The URL hash follows what is on screen, so a link opens the same place, the brow
 
 | Hash | Opens |
 | --- | --- |
-| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `projects`, `routines`, `repos`, `terminals`, `settings`, `remotes` |
+| `#/{view}` | A view: `sessions`, `approvals`, `prs`, `projects`, `artifacts`, `routines`, `repos`, `terminals`, `settings`, `remotes` |
 | `#/session/{id}` | A session in the Sessions view (`#/sessions/{id}` also works) |
 | `#/room/{id}` | A room in the Sessions view (`#/rooms/{id}` also works) |
 | `#/prs/{id}` | A PR (its id is `host/owner/repo#n`) |
 | `#/projects/{id}` | A Project in the Projects view |
+| `#/artifacts/{id}` | An artifact in the [Artifacts](#artifacts) view |
 | `#/routines/{id}` | A routine |
 | `#/repos/{path}` | A repo, by its path |
 | `#/terminals/{id}` | A terminal in the Terminals view |
@@ -772,9 +816,9 @@ On **wide screens**, the top header bar shows a left-aligned breadcrumb:
 - On Sessions with a session open: `Session > [agent icon] [session name]` followed by an ellipsis (`…`) menu. The session name is truncated at 250 characters and also truncates responsively with ellipsis when the window narrows (full name on hover). Clicking **Edit** in the menu — or double-clicking the session name — turns it into an inline input with the whole title focused and selected so typing immediately replaces it (`Enter` or blur saves, `Escape` cancels). Clicking **Remove** opens the delete confirmation dialog, showing the opt-in worktree removal checkbox only when the session has a Leash-created or agent-created worktree.
 - On Sessions with a room open: `Session > [room icon] [room name]` followed by the same ellipsis menu and inline rename behavior (double-click or **Edit**, saved with `PATCH /api/rooms/{id}` and `{ "title": … }`); **Remove** opens the room delete confirmation.
 - On Sessions with no session or room open, the breadcrumb is empty; on **Terminals** with a terminal open it shows `Terminals > [terminal icon] [terminal title]`; on other top-level views (**Approvals**, **PRs**, **Routines**, **Repos**, or **Terminals** when none is selected), the breadcrumb shows that view's name as its root.
-- Inside the chat pane (sessions and rooms), there is no floating title pill or floating Chat / Diff / Term bar. On wide screens the actions button sits at the right of the topbar, next to a muted context indicator: a small ring showing the context consumed (amber from 70%, red from 90%) followed by the rounded percentage (for example `79%`); sessions show their own usage and rooms aggregate their members' usage. Clicking the context ring opens an anchored popover with the token statistics (context window bar, used/size tokens, cost, and input/output/total/cache read/cache write/reasoning counts; rooms show the room total and each bot's stats). Clicking the actions button opens an inline right-hand actions rail inside the chat's main section (not an overlay dialog), sliding open and closed with the same eased width/opacity/transform transition as the sidebar rail: resizable from its left edge, double-click or `0`/`Backspace` resets its width, arrow keys resize it, the width is persisted in `localStorage`, and it closes from its × button or Escape. It provides Workspace switching (**View diff**, **Terminal**, **Back to chat**), the room controls for rooms, and for sessions the full session metadata (context window bar, cost, token breakdown, working directory with Copy, status, agent, runtime, worktree, native ID, last error) and session actions (**+ Add bots**, **Pause/Resume**, **Cleanup worktree**, **Delete session**). Linked PR or ticket chips float at the top of the chat.
+- Inside the chat pane (sessions and rooms), there is no floating title pill or floating Chat / Diff / Term bar. On wide screens the actions button sits at the right of the topbar, next to a muted context indicator: a small ring showing the context consumed (amber from 70%, red from 90%) followed by the rounded percentage (for example `79%`); sessions show their own usage and rooms aggregate their members' usage. Clicking the context ring opens an anchored popover with the token statistics (context window bar, used/size tokens, cost, and input/output/total/cache read/cache write/reasoning counts; rooms show the room total and each bot's stats). Clicking the actions button opens an inline right-hand actions rail inside the chat's main section (not an overlay dialog), sliding open and closed with the same eased width/opacity/transform transition as the sidebar rail: resizable from its left edge, double-click or `0`/`Backspace` resets its width, arrow keys resize it, the width is persisted in `localStorage`, and it closes from its × button or Escape. It provides Workspace switching (**View diff**, **Terminal**, **Back to chat**), the session's or room's [artifacts](#artifacts) list, the room controls for rooms, and for sessions the full session metadata (context window bar, cost, token breakdown, working directory with Copy, status, agent, runtime, worktree, native ID, last error) and session actions (**+ Add bots**, **Pause/Resume**, **Cleanup worktree**, **Delete session**). Linked PR or ticket chips float at the top of the chat.
 
-On **narrow screens**, the header floats over the chat as a transparent overlay: a centred, rounded title pill (tap it for the [session info sheet](#session-info-sheet)) with the title, agent and status, and a paused badge, flanked by the round back and actions buttons (the actions ring shows context usage). Linked PRs and tickets float as chips under it and jump to them. The actions drawer (round button, or swipe left on the chat) offers **View diff**, **Terminal** (a green dot means a shell is attached), **Back to chat** while one of those is open, and the agent's permission modes. The timeline runs behind the header and fades and blurs out at the top, mirroring the composer.
+On **narrow screens**, the header floats over the chat as a transparent overlay: a centred, rounded title pill (tap it for the [session info sheet](#session-info-sheet)) with the title, agent and status, and a paused badge, flanked by the round back and actions buttons (the actions ring shows context usage). Linked PRs and tickets float as chips under it and jump to them. The actions drawer (round button, or swipe left on the chat) offers **View diff**, **Terminal** (a green dot means a shell is attached), **Back to chat** while one of those is open, the session's or room's [artifacts](#artifacts) list, and the agent's permission modes. The timeline runs behind the header and fades and blurs out at the top, mirroring the composer.
 
 Timeline:
 
@@ -937,6 +981,7 @@ Cmd+K on macOS, Ctrl+K elsewhere, opens it from anywhere (also while typing), an
 | Actions | New session, Open approvals (with the pending count), Refresh PRs and tickets, New shell |
 | Appearance | Switch theme between **System**, **Light (Sable)** and **Dark (Black-and-Tan)** |
 | Views | Go to each view |
+| Artifacts | Open Artifacts and recent artifacts, with kind and context |
 | Sessions | Every session, with agent, directory, branch and status or approval count |
 | Rooms | Every room, with its bots and directory |
 | Terminals | Every terminal, with its directory and running or exited |
@@ -1024,8 +1069,8 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `spawn.busyTimeoutMin` | integer | `60` | Legacy; not used by the daemon |
 | `spawn.startTimeoutSec` | integer | `300` | Legacy; not used by the daemon |
 | `spawn.sessionName` | string | `"leash"` | Legacy; not used by the daemon |
-| `fixPromptTemplate` | string | built-in | Placeholders `{{prUrl}}`, `{{reason}}`, `{{items}}` |
-| `introPromptTemplate` | string | built-in | First prompt for a session started with a PR watch. Placeholders `{{prUrl}}`, `{{title}}`, `{{repo}}`, `{{number}}`, `{{cwd}}` |
+| `fixPromptTemplate` | string | built-in | Placeholders `{{prUrl}}`, `{{reason}}`, `{{items}}`, `{{sessionId}}`. A `Leash Session ID: <id>` line is appended if the rendered prompt lacks one |
+| `introPromptTemplate` | string | built-in | First prompt for a session started with a PR watch. Placeholders `{{prUrl}}`, `{{title}}`, `{{repo}}`, `{{number}}`, `{{cwd}}`, `{{sessionId}}`. A `Leash Session ID: <id>` line is appended if the rendered prompt lacks one |
 | `newWatch.onlyMine` | boolean | `true` | PR picker lists only PRs you authored; `false` = any open PR involving you |
 | `newWatch.repoRoots` | string list | `["~/work"]` | Scanned two levels deep for the [repos view](#worktree-isolation) |
 | `newWatch.model` / `newWatch.effort` | string | `"default"` / `"default"` | Defaults for the watch form in the apps; Settings picks them from Claude Code's [model catalog](#model-effort-and-other-options) |
@@ -1039,7 +1084,7 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `routines.overlap` | string | `"skip"` | `skip` or `queue`. Validated, but the daemon doesn't use it yet |
 | `routines.model` / `routines.effort` | string | `"default"` / `"default"` | Used when `ROUTINE.md` sets none; `default` keeps the agent's own; Settings picks them from Claude Code's model catalog |
 | `routines.agentMode` | string | `"default"` | The permission mode routine sessions start in; `default` keeps Claude Code's own |
-| `routines.promptTemplate` | string | built-in | Placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}`, `{{dir}}`, `{{cwd}}`, `{{instructions}}` |
+| `routines.promptTemplate` | string | built-in | Placeholders `{{id}}`, `{{name}}`, `{{description}}`, `{{schedule}}`, `{{slot}}`, `{{dir}}`, `{{cwd}}`, `{{instructions}}`, `{{sessionId}}`. A `Leash Session ID: <id>` line is appended if the rendered prompt lacks one |
 | `notifications.enabled` | boolean | `true` | Native OS [notifications](#notifications) |
 | `notifications.method` | string | `"auto"` | macOS only. `auto` sends as the desktop app, falling back to `osascript`; `osascript` always uses Script Editor. Any other value (such as the old `terminal-notifier`) means `auto` |
 | `notifications.events` | object of booleans | 12 event names, all `true` | `false` turns that event's OS notification off; an event that isn't listed is on. The daemon emits `approvalNeeded`, `elicitationNeeded`, `turnFinished`, `todosCompleted`, `room_human_mention` and `room_handoff_paused`; the other names in the default (`prWatched`, `ticketFound`, `ticketTransitioned`, `ticketDone`, `mergeConflict`, `fixNeeded`, `humanComments`, `routineStarted`, `routineSkipped`, `routineFailed`, `routineInvalid`) aren't emitted yet |
@@ -1051,6 +1096,11 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `remotes[].remotePort` | integer | `47821` | The remote daemon's loopback port, for `ssh_tunnel` |
 | `remotes[].token` | string | unset | Bearer token for that host |
 | `remotes[].tokenEnv` | string | unset | Environment variable holding the token; wins over `token` |
+| `publicUrl` | string | `""` | Public base URL this daemon is reachable at, used to build absolute artifact URLs on publish (for example `https://dev-vps.tailfd4916.ts.net:8449`, or a subpath). Empty uses the daemon's loopback listener (`http://127.0.0.1:<port>`) or relative `/artifacts/<id>`. Must be empty or `http(s)://…` with a host; whitespace, query strings and fragments are rejected and trailing `/` is trimmed |
+| `artifacts.maxTextBytes` | integer | `10485760` (10 MiB) | Maximum size of an `html` or `markdown` artifact. Range 1 byte to 2 GiB |
+| `artifacts.maxImageBytes` | integer | `26214400` (25 MiB) | Maximum size of an `image` artifact. Range 1 byte to 2 GiB |
+| `artifacts.maxVideoBytes` | integer | `209715200` (200 MiB) | Maximum size of a `video` artifact. Range 1 byte to 2 GiB |
+| `artifacts.maxFileBytes` | integer | `52428800` (50 MiB) | Maximum size of a `file` artifact. Range 1 byte to 2 GiB |
 
 **Saving and reloading:**
 - `PUT /api/config` (the apps' settings) validates the new config, writes it through a temporary file and applies it.
@@ -1076,6 +1126,7 @@ Everything lives in `~/.config/leash/`, or in `$LEASH_HOME` if that's set.
 | `.runtime/` | Auto-materialized Bun runner (`runner.ts`) and ambient TypeScript types (`leash.d.ts`) |
 | `bots/<slug>.md` | Global [bot](#bots) files |
 | `worktrees/` | [Isolated worktrees](#worktree-isolation) created for sessions |
+| `artifacts/` | [Artifacts](#artifacts) stored as `<id>.<ext>` (`0750` directory, `0640` files) |
 
 Bot files can also live in a repository at `.leash/bots/<slug>.md`.
 
@@ -1085,6 +1136,7 @@ Database tables (`crates/core/src/db.rs`, versioned migrations in `meta.schema_v
 | --- | --- |
 | `prs` | One row per PR, retained after close/merge: URL, title, agent, active watcher session, directory, registration and last check time, poll/fix status, reason, mergeable state, base branch, evaluator cost, GitHub lifecycle (`pr_lifecycle`, `closed_at`) and `watch_paused` |
 | `projects` | Local project: title, description, `status` (`open`/`completed`/`canceled`), timestamps |
+| `artifacts` | Agent-published artifacts: id, title, kind, MIME type, stored/original filename, size, SHA-256, agent, nullable session/room/project links (`ON DELETE SET NULL`) with title snapshots, creation time |
 | `seen_items` | Item IDs already handled, per PR |
 | `pending_items` | Flagged items waiting for delivery, with the evaluator's reason |
 | `sessions` | Per session: agent, runtime, directory, title and who gave it (`title_source`), state, paused, the agent's permission mode (`mode`; `permission_mode` is no longer used), model, effort, native ACP session id, worktree, whether you started it by hand, usage, config options, evaluator cost, last error, Project link (`project_id`, `project_origin`) and `archived_at` |
@@ -1114,6 +1166,7 @@ The database is open for inspection, for example `sqlite3 ~/.config/leash/leash.
 - **Background sessions ask for permission:** PR, ticket and routine sessions start in `ask` mode, so they wait at their first tool request until you answer or change the mode.
 - **Human comments:** deleted comments aren't dropped and edits don't update the stored body.
 - **Projects (v1):** local-first only — no local tickets and no ticket or worktree-reporting CLI commands (third-party links are planned for a later phase), and Projects cannot be physically deleted.
+- **Artifacts (v1):** no inline PDF viewer, no M:N project links and no automatic expiry/TTL; SVG files are download-only and always served as attachments.
 - **Jira:** a ticket whose session failed to start stays `spawn_failed`; it isn't retried. Deleting its row (with the daemon stopped) is the only way to have Leash pick it up again. A ticket whose PR was closed unmerged isn't moved to review again by a new hand-off.
 - **Routines:** `routines.overlap` and `spawn.maxConcurrent` don't apply to routines, a manual run isn't refused while the previous run is busy, and a run that failed to start is tried again on every tick for the rest of the day.
 - **Rooms:** turns are always serial; the room's `concurrency_mode` and a bot's `can_edit` are stored but not enforced.

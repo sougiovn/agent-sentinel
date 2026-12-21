@@ -69,6 +69,7 @@ leash project list | create <title> | show [<id>] | update <id> | attach <id> | 
 leash comments <pr>         # human comments on a PR and the agent's drafts
 leash draft <pr> <item> --summary … --change … --reply …   # from inside an agent session
 leash routines [run <id> | check | install [<id>] | dismiss <routine> <key>]
+leash artifact publish|list|show|delete   # agent-published artifacts (HTML, Markdown, image, video, file)
 leash repos | agents | mux | remotes | diff [<dir>]
 leash --host <remote-id|url> <command>                    # run against a remote daemon
 ```
@@ -113,6 +114,7 @@ Human comments are for you: agents never answer them, and record a proposed repl
 | `vapid.json` | Web Push keys (`0600`) |
 | `routines/` | Routine definitions (`ROUTINE.md` or `routine.toml` + `routine.ts`/`routine.js`) |
 | `worktrees/` | Isolated git worktrees for sessions started with worktree isolation |
+| `artifacts/` | Agent-published [artifacts](docs/features.md#artifacts) (HTML, Markdown, images, videos and downloadable files), stored as `<id>.<ext>` (`0750` dir, `0640` files) |
 
 The config reference is in [docs/features.md](docs/features.md#configuration).
 

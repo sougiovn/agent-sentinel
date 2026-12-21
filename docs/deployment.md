@@ -24,6 +24,7 @@ Read this before exposing anything.
 - **A token is always required unless you opt out.** With `--listen` and no `--token`, the daemon generates one at start and writes it to `$LEASH_HOME/daemon-connection.json` (mode `0600`). On a server, pass a fixed `--token` (or `LEASH_DAEMON_TOKEN`) so the URL you saved on your phone survives restarts. `--no-auth` turns the check off; use it only behind a proxy that authenticates every request itself.
 - **The token is accepted as `?token=` as well as `Authorization: Bearer`.** The PWA and WebSockets use the query form, so the token can end up in proxy access logs and browser history. Keep the proxy private to your tailnet or your own users, and don't turn on request logging with full URLs.
 - **The Unix socket has no token.** `leash.sock` is `0600`; anyone who can open it already runs as you.
+- **Artifact URL is a bearer capability.** Published artifacts are reachable at `/artifacts/{id}` without the daemon token. The 32-hex-character id carries 128 bits of entropy and is unguessable, but anyone in your tailnet who has the URL can view or download the artifact until you delete it (`leash artifact delete <id>` or the app's Delete action), which revokes the URL immediately. Management routes (`/api/artifacts*`) still require the token. Keep the tailnet (or your authenticated proxy) private; never use `tailscale funnel`.
 
 ## 1. Install on the server
 
@@ -87,7 +88,7 @@ tailscale serve --bg 47821
 tailscale serve status          # shows the https://<host>.<tailnet>.ts.net URL
 ```
 
-Don't use `tailscale funnel`: it publishes the daemon to the internet.
+Don't use `tailscale funnel`: it publishes the daemon — and its artifact capability URLs — to the public internet. Only `tailscale serve` keeps access inside your tailnet.
 
 Any other reverse proxy works the same way: terminate TLS, forward to `http://127.0.0.1:47821`, and pass WebSocket upgrades through (`/ws`, `/ws/terminals/*`).
 
@@ -131,6 +132,38 @@ leash --host https://<host>.<tailnet>.ts.net --token "$LEASH_SERVER_TOKEN" list
 ```
 
 `LEASH_HOST` and `LEASH_TOKEN` set the same thing for every command.
+
+## 6. Hosting artifacts (`publicUrl`)
+
+Each daemon hosts its own artifacts in `$LEASH_HOME/artifacts/` (`~/.config/leash/artifacts/` by default). When an agent publishes an artifact, the daemon that received the publish returns the URL and stores the file locally; the desktop app and CLI only use the local daemon or the remote hosts configured in Leash.
+
+- **On a server**, set `publicUrl` to the HTTPS address where this daemon's artifact routes are reachable — normally the `tailscale serve` origin, including a non-default port if you use one, for example `https://<host>.<tailnet>.ts.net:8449` (or `https://<host>.<tailnet>.ts.net` on port 443). It also accepts a subpath such as `https://example.com/apps/leash` (matching the PWA base path and proxy prefix; a trailing `/` is trimmed). The value must be `http://` or `https://` with a host and no query string or fragment. Published URLs then look like `<publicUrl>/artifacts/<id>`.
+- **On a local machine**, leave `publicUrl` empty. The daemon returns `http://127.0.0.1:<port>/artifacts/<id>` using its loopback HTTP listener (the desktop app and CLI start it with `--listen 127.0.0.1:0`), or relative `/artifacts/<id>` when the daemon runs with only the Unix socket. Previews in the apps always go through the active connection (local or remote host), not `publicUrl`.
+
+```jsonc
+// ~/.config/leash/config.json on the server (then `leash reload`)
+"publicUrl": "https://<host>.<tailnet>.ts.net:8449",
+"artifacts": {
+  "maxTextBytes": 10485760,    // HTML and Markdown, 10 MiB
+  "maxImageBytes": 26214400,   // PNG/JPEG/WebP/GIF, 25 MiB
+  "maxVideoBytes": 209715200,  // MP4/WebM, 200 MiB
+  "maxFileBytes": 52428800     // generic download-only files, 50 MiB
+}
+```
+
+All four limits accept 1 byte to 2 GiB; tighten them to control upload size and disk use.
+
+### Backups and disk usage
+
+The artifact metadata lives in `leash.db` (Migration 22) while the bytes live in `$LEASH_HOME/artifacts/`, so **back up `$LEASH_HOME/artifacts/` alongside `leash.db`**. A database-only backup leaves `artifacts` rows pointing at missing files. For a consistent copy, stop the daemon (or use `sqlite3 ~/.config/leash/leash.db ".backup …"`) and copy `artifacts/` (for example with `rsync -a`, preserving the `0750` directory and `0640` files), plus `config.json`.
+
+Artifacts are kept until explicitly deleted (no TTL/expiry in v1), and videos can be large — up to 200 MiB each by default, given the `artifacts.maxVideoBytes` limit. Watch disk usage with `du -sh ~/.config/leash/artifacts` (or `leash artifact list`, which prints the total size on disk) and delete artifacts you no longer need with `leash artifact delete <id>` or from the Artifacts view in the app. Deleting an artifact removes both the database row and the file on disk and revokes its capability URL.
+
+### Security reminders for artifacts
+
+- Capability URLs (`/artifacts/{id}`, `/artifacts/{id}/embed`, `/artifacts/{id}/download`) are bearer credentials: there is no token on those routes (`requireAuth` doesn't exist, and there is no `?token=` option). Anyone in your tailnet who obtains a URL can open or download the artifact until it is deleted; deletion revokes it. Treat published URLs as secrets and avoid logging full URLs in reverse proxies.
+- Keep artifact sharing inside the tailnet. Never use `tailscale funnel`: a funneled daemon exposes these capability URLs to the public internet. If you put another reverse proxy in front, require authentication or keep it tailnet-only, in addition to the capability id's 128-bit unguessability.
+- The `/api/artifacts*` management routes (publish, list, show, delete, content) remain behind the daemon token like the rest of the API.
 
 ## Upgrading
 
