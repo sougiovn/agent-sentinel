@@ -34,6 +34,8 @@ export interface ShellView {
   badgeTone?: BadgeTone;
   /** Tapping the active item again, e.g. to pop back to a list. */
   onReselect?: () => void;
+  /** Replaces the view-name top-bar breadcrumb while this view is active. */
+  breadcrumb?: () => JSX.Element;
 }
 
 export interface LeashProvidersProps {

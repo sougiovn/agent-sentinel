@@ -3,13 +3,17 @@ import { createRouteSelection } from "../../app/route-selection";
 import type { ShellView } from "../../app/LeashApp";
 import { Deferred } from "../../components/Deferred";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
-import { useProjects } from "../../daemon/context";
+import { useDaemon, useProjects } from "../../daemon/context";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { ProjectBreadcrumb } from "./ProjectBreadcrumb";
+import { createProjectHeaderController } from "./projectHeader";
 
 const ProjectsView = lazy(() => import("./ProjectsView"), { export: "ProjectsView" });
 
 export function projectsShellView(): ShellView {
   const selection = createRouteSelection("projects");
+  const daemon = useDaemon();
+  const header = createProjectHeaderController(selection, daemon);
   const bp = useBreakpoint();
   const projects = useProjects();
   return {
@@ -21,9 +25,10 @@ export function projectsShellView(): ShellView {
     onReselect: () => {
       if (selection.selected() && !bp.isWide()) selection.back();
     },
+    breadcrumb: () => <ProjectBreadcrumb selection={selection} controller={header} />,
     render: () => (
       <Deferred>
-        <ProjectsView selection={selection} />
+        <ProjectsView selection={selection} header={header} />
       </Deferred>
     ),
   };

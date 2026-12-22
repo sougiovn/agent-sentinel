@@ -293,11 +293,34 @@ function TerminalBreadcrumb(props: { terminal: TerminalSummary }) {
   );
 }
 
+function ViewBreadcrumb(props: { view: ShellView }) {
+  const custom = createMemo(() => props.view.breadcrumb);
+  return (
+    <Show
+      when={custom()}
+      fallback={
+        <nav
+          aria-label="Breadcrumb"
+          data-header-breadcrumb={props.view.id}
+          class="flex min-w-0 flex-1 items-center gap-1.5 text-xs"
+        >
+          <span data-breadcrumb-root={props.view.id} class="truncate font-medium text-foreground">
+            {props.view.label}
+          </span>
+        </nav>
+      }
+    >
+      {(render) => render()()}
+    </Show>
+  );
+}
+
 /**
  * Top-bar breadcrumb for desktop/wide screens:
  * - On Sessions: `Session > [agent icon] [session name] [...]` (or empty when nothing is open).
  * - On Rooms: `Session > [room icon] [room name] [...]`.
  * - On Terminals: `Terminals > [terminal icon] [terminal title]` (or `Terminals` when none open).
+ * - On Projects: the view's own breadcrumb (`Projects > [icon] title [status] [...]`) or `Projects`.
  * - On other top-level views: shows the active view label as the breadcrumb root.
  */
 export function HeaderBreadcrumb(props: { views: ShellView[] }) {
@@ -341,17 +364,7 @@ export function HeaderBreadcrumb(props: { views: ShellView[] }) {
         {(term) => <TerminalBreadcrumb terminal={term()} />}
       </Match>
       <Match when={activeView() && activeView()!.id !== "sessions" ? activeView() : null}>
-        {(view) => (
-          <nav
-            aria-label="Breadcrumb"
-            data-header-breadcrumb={view().id}
-            class="flex min-w-0 flex-1 items-center gap-1.5 text-xs"
-          >
-            <span data-breadcrumb-root={view().id} class="truncate font-medium text-foreground">
-              {view().label}
-            </span>
-          </nav>
-        )}
+        {(view) => <ViewBreadcrumb view={view()} />}
       </Match>
     </Switch>
   );

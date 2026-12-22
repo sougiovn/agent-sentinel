@@ -1,10 +1,8 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { prHash, type RouteSelection } from "../../app/route-selection";
-import { useToasts } from "../../app/toasts";
-import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
-import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
+import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, listRowState } from "../../components/panes";
 import { useDaemon, useProjects } from "../../daemon/context";
@@ -20,8 +18,11 @@ import {
   ProjectDetachDialog,
   ReopenConfirmOverlay,
 } from "./ProjectDialogs";
+import { ProjectBreadcrumb } from "./ProjectBreadcrumb";
+import { ProjectDescription } from "./ProjectDescription";
 import { ProjectGraph, ProjectGroupedList } from "./ProjectGraph";
 import { ProjectNodePanel } from "./ProjectNodePanel";
+import type { ProjectHeaderController } from "./projectHeader";
 import {
   attentionKindLabel,
   attentionKindVariant,
@@ -183,15 +184,14 @@ function StatCard(props: { label: string; value: string; sub?: string; attr: str
   );
 }
 
-export function ProjectsView(props: { selection: RouteSelection }) {
+export function ProjectsView(props: { selection: RouteSelection; header: ProjectHeaderController }) {
   const daemon = useDaemon();
   const nav = useNavigation();
-  const toasts = useToasts();
   const bp = useBreakpoint();
   const newSession = useFeatures().newSession;
   const sel = props.selection;
+  const detail = props.header.detail;
 
-  const [detail, setDetail] = createSignal<ProjectDetail | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [createOpen, setCreateOpen] = createSignal(false);
@@ -206,10 +206,6 @@ export function ProjectsView(props: { selection: RouteSelection }) {
   } | null>(null);
   const [reopenAction, setReopenAction] = createSignal<{ mode: "acp" | "room"; action: string } | null>(null);
   const [viewMode, setViewMode] = createSignal<"graph" | "list">("graph");
-  const [titleDraft, setTitleDraft] = createSignal("");
-  const [descriptionDraft, setDescriptionDraft] = createSignal("");
-  const [saving, setSaving] = createSignal(false);
-  const [statusBusy, setStatusBusy] = createSignal(false);
   const [detailEl, setDetailEl] = createSignal<HTMLDivElement | null>(null);
   const [detailWidth, setDetailWidth] = createSignal(0);
 
@@ -257,7 +253,7 @@ export function ProjectsView(props: { selection: RouteSelection }) {
   async function loadDetail(id: string | null, options: { silent?: boolean } = {}) {
     const current = ++seq;
     if (!id) {
-      setDetail(null);
+      props.header.setDetail(null);
       setError(null);
       setLoading(false);
       return;
@@ -267,11 +263,11 @@ export function ProjectsView(props: { selection: RouteSelection }) {
     try {
       const next = await daemon.api.getProject(id);
       if (current !== seq) return;
-      setDetail(next);
+      props.header.setDetail(next);
     } catch (err) {
       if (current !== seq) return;
       if (!options.silent) {
-        setDetail(null);
+        props.header.setDetail(null);
         setError(errorMessage(err));
       }
     } finally {
@@ -284,6 +280,7 @@ export function ProjectsView(props: { selection: RouteSelection }) {
     (id) => {
       setSelectedNode(null);
       setPendingNodeKey(null);
+      props.header.resetDescriptionEditing();
       void loadDetail(id);
     },
   );
@@ -311,64 +308,7 @@ export function ProjectsView(props: { selection: RouteSelection }) {
     }),
   );
 
-  createEffect(
-    () => detail()?.project.id,
-    () => {
-      const p = untrack(detail)?.project;
-      if (!p) return;
-      setTitleDraft(p.title);
-      setDescriptionDraft(p.description);
-    },
-  );
-
-  const dirty = () => {
-    const p = detail()?.project;
-    if (!p) return false;
-    return titleDraft().trim() !== p.title || descriptionDraft().trim() !== p.description;
-  };
-
-  function applyDetail(updated: ProjectDetail) {
-    if (sel.selected() === updated.project.id) setDetail(updated);
-    void daemon.refreshProjects();
-  }
-
-  async function saveDetails() {
-    const p = detail()?.project;
-    if (!p || saving() || !dirty()) return;
-    const title = titleDraft().trim();
-    if (!title) {
-      toasts.error("Project title is required");
-      return;
-    }
-    setSaving(true);
-    try {
-      const updated = await daemon.api.updateProject(p.id, {
-        title,
-        description: descriptionDraft().trim(),
-      });
-      applyDetail(updated);
-      setTitleDraft(updated.project.title);
-      setDescriptionDraft(updated.project.description);
-    } catch (err) {
-      toasts.error(errorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function changeStatus(status: ProjectStatus) {
-    const p = detail()?.project;
-    if (!p || statusBusy() || status === p.status) return;
-    setStatusBusy(true);
-    try {
-      const updated = await daemon.api.updateProject(p.id, { status });
-      applyDetail(updated);
-    } catch (err) {
-      toasts.error(errorMessage(err));
-    } finally {
-      setStatusBusy(false);
-    }
-  }
+  const applyDetail = (updated: ProjectDetail) => props.header.applyDetail(updated);
 
   function launchNew(mode: "acp" | "room", reopen: boolean) {
     const d = detail();
@@ -499,116 +439,43 @@ export function ProjectsView(props: { selection: RouteSelection }) {
                   ].join(" ")}
                 >
                   <div data-project-main="" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                    <header class="safe-top-header shrink-0 space-y-2.5 border-b border-border bg-card px-3.5 pb-3 pointer-fine:pb-2.5">
-                    <div class="flex items-center gap-2">
-                      <Show when={!bp.isWide()}>
-                        <button
-                          type="button"
-                          onClick={() => sel.back()}
-                          class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground hover:bg-accent active:bg-accent"
-                          aria-label="Back"
-                        >
-                          <PhosphorIcon name="arrow-left" class="h-4 w-4" />
-                        </button>
-                      </Show>
-                      <div class="min-w-0 flex-1">
-                        <div class="font-mono text-[11px] text-muted-foreground">Project</div>
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={projectStatusVariant(d().project.status)}>
-                            {projectStatusLabel(d().project.status)}
-                          </Badge>
-                          <Show when={d().project.attention_count > 0}>
-                            <Badge variant="warning">{d().project.attention_count} needs attention</Badge>
-                          </Show>
-                        </div>
-                      </div>
-                      <div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-                        <UiButton variant="secondary" size="sm" disabled={statusBusy()} onClick={() => void loadDetail(d().project.id, { silent: true })}>
-                          <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
-                        </UiButton>
-                      </div>
-                    </div>
-
-                    <div class="space-y-2">
-                      <div class="flex flex-wrap items-end gap-2">
-                        <label class="min-w-[180px] flex-1 space-y-1">
-                          <span class="block text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Title</span>
-                          <input
-                            type="text"
-                            aria-label="Project title"
-                            data-project-title-input=""
-                            value={titleDraft()}
-                            onInput={(e) => setTitleDraft(e.currentTarget.value)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                void saveDetails();
-                              }
-                            }}
-                            maxlength={200}
-                            class={INPUT_CLS}
-                          />
-                        </label>
-                        <label class="space-y-1">
-                          <span class="block text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Status</span>
-                          <select
-                            aria-label="Project status"
-                            data-project-status-select=""
-                            value={d().project.status}
-                            disabled={statusBusy()}
-                            onChange={(e) => void changeStatus(e.currentTarget.value as ProjectStatus)}
-                            class="h-[34px] rounded-md border border-input bg-background px-2.5 text-[16px] text-foreground pointer-fine:text-xs pointer-coarse:h-10"
-                          >
-                            <option value="open">Open</option>
-                            <option value="completed">Completed</option>
-                            <option value="canceled">Canceled</option>
-                          </select>
-                        </label>
-                      </div>
-                      <label class="block space-y-1">
-                        <span class="block text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Description</span>
-                        <textarea
-                          aria-label="Project description"
-                          data-project-description-input=""
-                          value={descriptionDraft()}
-                          onInput={(e) => setDescriptionDraft(e.currentTarget.value)}
-                          rows={2}
-                          placeholder="Add a short description…"
-                          class={TEXTAREA_CLS}
-                        />
-                      </label>
-                      <Show when={dirty()}>
-                        <div class="flex justify-end gap-1.5">
-                          <UiButton
-                            variant="ghost"
-                            size="sm"
-                            disabled={saving()}
-                            onClick={() => {
-                              setTitleDraft(d().project.title);
-                              setDescriptionDraft(d().project.description);
-                            }}
-                          >
-                            Cancel
-                          </UiButton>
+                    <header class="safe-top-header shrink-0 border-b border-border bg-card px-3.5 pb-3 pointer-fine:pb-2.5">
+                      <div class="flex items-start gap-2">
+                        <Show when={!bp.isWide()}>
                           <button
                             type="button"
-                            data-project-save=""
-                            disabled={saving()}
-                            onClick={() => void saveDetails()}
-                            class="inline-flex h-7 cursor-pointer touch-manipulation items-center justify-center gap-1.5 rounded-md bg-action px-2.5 text-xs font-medium text-action-foreground shadow-xs transition-colors hover:bg-action-hover active:bg-action-hover disabled:pointer-events-none disabled:opacity-50 pointer-coarse:h-8"
+                            onClick={() => sel.back()}
+                            class="flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-secondary text-base text-foreground hover:bg-accent active:bg-accent"
+                            aria-label="Back"
                           >
-                            {saving() ? (
-                              <>
-                                <LeashLoader class="h-4 w-4" /> Saving…
-                              </>
-                            ) : (
-                              "Save"
-                            )}
+                            <PhosphorIcon name="arrow-left" class="h-4 w-4" />
                           </button>
+                        </Show>
+                        <div class="min-w-0 flex-1 space-y-2">
+                          <Show when={!bp.isWide()}>
+                            <ProjectBreadcrumb compact selection={sel} controller={props.header} />
+                          </Show>
+                          <div class="flex items-start gap-2">
+                            <div class="min-w-0 flex-1">
+                              <ProjectDescription project={d().project} controller={props.header} />
+                            </div>
+                            <Show when={d().project.attention_count > 0}>
+                              <Badge variant="warning" class="shrink-0">
+                                {d().project.attention_count} needs attention
+                              </Badge>
+                            </Show>
+                            <UiButton
+                              variant="secondary"
+                              size="sm"
+                              title="Refresh project"
+                              onClick={() => void loadDetail(d().project.id, { silent: true })}
+                            >
+                              <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
+                            </UiButton>
+                          </div>
                         </div>
-                      </Show>
-                    </div>
-                  </header>
+                      </div>
+                    </header>
 
                   <div class="scroll-touch min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3">
                     <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-2">
