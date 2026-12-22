@@ -763,11 +763,47 @@ describe("projects", () => {
     flush();
     expect($("[data-project-node-panel]", pane)).not.toBeNull();
 
+    // Actions opens as a stacked inline rail beside the embedded chat, not an overlay panel.
+    tap(await find("[data-chat-actions-trigger]", aside));
+    const sessionActionsRail = await find("[data-chat-actions-rail]", aside);
+    expect($('[role="dialog"]')).toBeNull();
+    expect(sessionActionsRail.getAttribute("data-open")).toBe("true");
+    expect($("[data-session-actions-content]", sessionActionsRail)).not.toBeNull();
+    // Same eased width + content slide/fade animation as the Project session rail.
+    expect(sessionActionsRail.className).toContain("transition-[width]");
+    expect(sessionActionsRail.className).toContain("duration-300");
+    expect(getComputedStyle(sessionActionsRail).transitionProperty).toContain("width");
+    expect(getComputedStyle(sessionActionsRail).transitionDuration).toContain("0.3s");
+    const sessionActionsSlide = $("[data-chat-actions-slide]", sessionActionsRail)!;
+    expect(sessionActionsSlide.className).toContain("transition-[opacity,transform]");
+    expect(sessionActionsSlide.className).toContain("opacity-100");
+    expect(sessionActionsSlide.className).toContain("translate-x-0");
+    const chatMain = $("[data-chat-main]", sessionChat)!;
+    await vi.waitFor(() => expect(sessionActionsRail.getBoundingClientRect().width).toBeGreaterThan(0));
+    expect(sessionActionsRail.getBoundingClientRect().left).toBeGreaterThanOrEqual(chatMain.getBoundingClientRect().right - 2);
+    tap($("[data-chat-actions-close]", sessionActionsRail)!);
+    await vi.waitFor(() => expect(sessionActionsRail.getAttribute("data-open")).toBe("false"));
+    expect(sessionActionsRail.style.width).toBe("0px");
+    const closedSessionActionsSlide = $("[data-chat-actions-slide]", sessionActionsRail)!;
+    expect(closedSessionActionsSlide.className).toContain("opacity-0");
+    expect(closedSessionActionsSlide.className).toContain("translate-x-3");
+
     // Switching to a room swaps the embedded chat in place.
     tap($('[data-project-node="room:r1"]', pane)!);
     await find('[data-room-chat="r1"]', aside);
     expect($$("[data-project-node-panel]")).toHaveLength(1);
     expect($('[data-session-chat="s1"]', aside)).toBeNull();
+
+    // Rooms use the same stacked inline actions rail when embedded.
+    tap(await find("[data-chat-actions-trigger]", aside));
+    const roomActionsRail = await find("[data-chat-actions-rail]", aside);
+    expect($('[role="dialog"]')).toBeNull();
+    expect(roomActionsRail.getAttribute("data-open")).toBe("true");
+    expect($("[data-room-actions-content]", roomActionsRail)).not.toBeNull();
+    expect(roomActionsRail.className).toContain("transition-[width]");
+    expect($("[data-chat-actions-slide]", roomActionsRail)!.className).toContain("transition-[opacity,transform]");
+    tap($("[data-chat-actions-close]", roomActionsRail)!);
+    await vi.waitFor(() => expect(roomActionsRail.getAttribute("data-open")).toBe("false"));
 
     // Chat rail resize persists under CHAT_PANEL_WIDTH_KEY with chat limits.
     const handle = await find("[data-project-node-resize]", aside);
