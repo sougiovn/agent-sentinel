@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import { useToasts } from "../../app/toasts";
-import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
+import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { ElicitationAction, JsonValue, PendingElicitation } from "../../daemon/generated/protocol";
 import {
@@ -54,6 +54,7 @@ export function ElicitationCard(props: {
     Object.fromEntries(formFields().map((field) => [field.key, initialValue(field.schema)])),
   );
   const [other, setOther] = createSignal<Record<string, boolean>>({});
+  let focusOtherNext = false;
   const session = createMemo(
     () => daemon.state.sessions.find((s) => s.id === props.elicitation.session_id) ?? null,
   );
@@ -86,6 +87,7 @@ export function ElicitationCard(props: {
   }
 
   function selectOther(step: ElicitationStep): void {
+    focusOtherNext = true;
     setValue(step.key, step.schema.type === "array" ? [] : "");
     setOther((current) => ({ ...current, [step.key]: true }));
   }
@@ -306,9 +308,15 @@ export function ElicitationCard(props: {
                         <span class="font-medium leading-snug">Other</span>
                       </label>
                       <Show when={isOther(step())}>
-                        <input
-                          type="text"
-                          class={INPUT_CLS}
+                        <textarea
+                          ref={(el) => {
+                            if (focusOtherNext) {
+                              focusOtherNext = false;
+                              queueMicrotask(() => el.focus());
+                            }
+                          }}
+                          rows={2}
+                          class={TEXTAREA_CLS}
                           placeholder="Type your own answer"
                           value={String(values()[step().customKey!] ?? "")}
                           onInput={(e) => {
@@ -319,9 +327,9 @@ export function ElicitationCard(props: {
                       </Show>
                     </Show>
                     <Show when={step().schema.type === "array"}>
-                      <input
-                        type="text"
-                        class={INPUT_CLS}
+                      <textarea
+                        rows={2}
+                        class={TEXTAREA_CLS}
                         placeholder="Add your own answer (optional)"
                         value={String(values()[step().customKey!] ?? "")}
                         onInput={(e) => setValue(step().customKey!, e.currentTarget.value)}

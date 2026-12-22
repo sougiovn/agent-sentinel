@@ -1337,6 +1337,7 @@ describe("questions", () => {
     expect(card.textContent).toContain("Toppings");
     expect(card.textContent).toContain("2 of 2");
     expect(card.querySelector('input[type="checkbox"]')).not.toBeNull();
+    expect(card.querySelector('textarea[placeholder="Add your own answer (optional)"]')).not.toBeNull();
     expect(buttons("Next", card)).toHaveLength(0);
     expect(button("Submit", card)).not.toBeNull();
 
@@ -1367,16 +1368,19 @@ describe("questions", () => {
     );
   });
 
-  test("uses the Other field as a free-text answer", async () => {
+  test("uses the Other field as a focused multi-line free-text answer", async () => {
     await openQuestions([twoQuestions]);
     const card = $('[data-elicitation="q1"]')!;
     tap(labelWith("Other", card));
-    typeInto(card.querySelector('input[type="text"]')!, "Purple");
+    const other = card.querySelector<HTMLTextAreaElement>("textarea")!;
+    expect(other).not.toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(other));
+    typeInto(other, "Purple\nDeeper");
     tap(button("Next", card));
     tap(button("Submit", card));
     await vi.waitFor(() =>
       expect(answers()).toEqual([
-        ["/api/sessions/s1/elicitations/q1", { action: "accept", content: { q0_custom: "Purple" } }],
+        ["/api/sessions/s1/elicitations/q1", { action: "accept", content: { q0_custom: "Purple\nDeeper" } }],
       ]),
     );
   });
@@ -1480,7 +1484,9 @@ describe("questions", () => {
     expect($("[data-elicitation-countdown]", card)!.textContent).toMatch(/Expires in 1:[0-3]\d/);
 
     tap(labelWith("Other", card));
-    typeInto(card.querySelector('input[type="text"]')!, "Local");
+    const other = card.querySelector<HTMLTextAreaElement>("textarea")!;
+    await vi.waitFor(() => expect(document.activeElement).toBe(other));
+    typeInto(other, "Local");
     tap(button("Next", card));
     expect(card.textContent).toContain("Deploy token");
     tap(button("Submit", card));
