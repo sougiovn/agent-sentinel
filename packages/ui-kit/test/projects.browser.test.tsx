@@ -766,6 +766,50 @@ describe("projects", () => {
     expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
   });
 
+  test("project reload button sits in the global topbar on wide screens and stays in the detail header on narrow screens", async () => {
+    const detail = makeDetail({ attention: [] });
+    const data = {
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+    };
+    h.mount(data, { hash: "#/projects/p1" });
+    const pane = await find('[data-project-detail="p1"]');
+    await find("[data-project-graph]", pane);
+
+    const before = h.sent("GET", "/api/projects/p1").length;
+    if (wide()) {
+      const header = await find("[data-shell-header]");
+      const actions = await find("[data-shell-header-actions]");
+      const breadcrumb = await find("[data-project-breadcrumb]");
+      const refresh = await find("[data-project-refresh]", actions);
+      expect(refresh.closest("[data-shell-header]")).toBe(header);
+      expect(refresh.closest("[data-shell-header-actions]")).toBe(actions);
+      expect(pane.querySelector("[data-project-refresh]")).toBeNull();
+      expect(refresh.getAttribute("aria-label")).toBe("Refresh project");
+      const headerRect = header.getBoundingClientRect();
+      const actionsRect = actions.getBoundingClientRect();
+      const refreshRect = refresh.getBoundingClientRect();
+      expect(actionsRect.right).toBeLessThanOrEqual(headerRect.right);
+      expect(headerRect.right - actionsRect.right).toBeLessThanOrEqual(20);
+      expect(refreshRect.left).toBeGreaterThan(breadcrumb.getBoundingClientRect().right);
+      expect(headerRect.right - refreshRect.right).toBeLessThanOrEqual(24);
+      tap(refresh);
+    } else {
+      expect($("[data-shell-header]")).toBeNull();
+      const refresh = await find("[data-project-refresh]", pane);
+      const header = refresh.closest("header");
+      expect(header).not.toBeNull();
+      expect(refresh.getAttribute("aria-label")).toBe("Refresh project");
+      expect(header!.getBoundingClientRect().right - refresh.getBoundingClientRect().right).toBeLessThanOrEqual(24);
+      tap(refresh);
+    }
+    await vi.waitFor(() => expect(h.sent("GET", "/api/projects/p1").length).toBe(before + 1));
+
+    // Leaving Projects releases the topbar action registration (and unmounts the narrow detail header).
+    tap($('[data-nav] [data-view="prs"]')!);
+    await vi.waitFor(() => expect($("[data-project-refresh]")).toBeNull());
+  });
+
   test("project status pill opens a dropdown and the options menu also changes status", async () => {
     const detail = makeDetail({ attention: [] });
     const data = {
