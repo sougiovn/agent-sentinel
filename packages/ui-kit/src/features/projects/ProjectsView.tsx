@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { prHash, type RouteSelection } from "../../app/route-selection";
+import { useHeaderActions } from "../../components/chrome";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -169,6 +170,21 @@ function ProjectsList(props: { selection: RouteSelection; onNew: () => void }) {
         </Show>
       </div>
     </div>
+  );
+}
+
+function ProjectRefreshButton(props: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      data-project-refresh=""
+      aria-label="Refresh project"
+      title="Refresh project"
+      onClick={() => props.onClick()}
+      class="inline-flex h-7 w-7 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-md border border-border bg-secondary text-secondary-foreground shadow-xs transition-colors hover:bg-accent active:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-8 pointer-coarse:w-8"
+    >
+      <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
+    </button>
   );
 }
 
@@ -350,6 +366,17 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
     return d && d.project.id === activeId() ? d : null;
   };
 
+  const refreshProject = () => {
+    const d = projectDetail();
+    if (d) void loadDetail(d.project.id, { silent: true });
+  };
+
+  useHeaderActions(() => (
+    <Show when={bp.isWide() ? projectDetail() : null}>
+      <ProjectRefreshButton onClick={refreshProject} />
+    </Show>
+  ));
+
   // Clear the selected node when a refresh removes it from the detail. A freshly created
   // session or room stays selected while its detail refresh is still in flight.
   createEffect(
@@ -464,14 +491,9 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                                 {d().project.attention_count} needs attention
                               </Badge>
                             </Show>
-                            <UiButton
-                              variant="secondary"
-                              size="sm"
-                              title="Refresh project"
-                              onClick={() => void loadDetail(d().project.id, { silent: true })}
-                            >
-                              <PhosphorIcon name="arrows-clockwise" class="h-3.5 w-3.5" />
-                            </UiButton>
+                            <Show when={!bp.isWide()}>
+                              <ProjectRefreshButton onClick={refreshProject} />
+                            </Show>
                           </div>
                         </div>
                       </div>
