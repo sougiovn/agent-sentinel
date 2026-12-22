@@ -14,17 +14,19 @@ import { botColorStyle } from "../../lib/mentions";
 import { useOpenBotsManager } from "../bots/controller";
 import { ROOM_HOP_CHOICES } from "./RoomInfo";
 
-/** Creates a room, puts it in the store before the daemon's event arrives, and opens it. */
+/** Creates a room, puts it in the store before the daemon's event arrives, and opens it unless told not to navigate. */
 export function useCreateRoom() {
   const daemon = useDaemon();
   const nav = useNavigation();
-  return async (body: CreateRoomBody): Promise<RoomSummary> => {
+  return async (body: CreateRoomBody, options: { navigate?: boolean } = {}): Promise<RoomSummary> => {
     const room = await daemon.api.createRoom(body);
     daemon.update((d) => {
       upsertRoom(d, room);
       d.roomDetails[room.id] ??= { room, messages: [], approvals: [], elicitations: [], artifacts: [] };
     });
-    nav.select({ kind: "room", id: room.id }, { replace: nav.selection() !== null });
+    if (options.navigate !== false) {
+      nav.select({ kind: "room", id: room.id }, { replace: nav.selection() !== null });
+    }
     return room;
   };
 }

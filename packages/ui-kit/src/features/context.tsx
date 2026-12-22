@@ -36,6 +36,8 @@ export interface NewSessionRequest {
   projectId?: string;
   /** Ask the daemon to reopen a completed/canceled project when creating it. */
   reopenProject?: boolean;
+  /** Called after creation instead of navigating to the new item (e.g. open it in a Project rail). */
+  onCreated?: (created: { kind: "session" | "room"; id: string }) => void;
 }
 
 export interface NewSessionController {
