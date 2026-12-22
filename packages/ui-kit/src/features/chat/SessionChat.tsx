@@ -71,8 +71,8 @@ export function SessionChat(props: {
   onSegmentChange?: (segment: ChatSegment) => void;
   /**
    * Rendered inside a parent surface (e.g. the Projects right rail): does not claim global topbar
-   * actions, uses a SideDrawer for Actions instead of a nested inline rail, and reports its topbar
-   * actions via `onHeaderActions`.
+   * actions and reports its topbar actions via `onHeaderActions`. Wide layouts keep the stacked
+   * inline Actions rail beside the chat; narrow layouts use the overlay SideDrawer.
    */
   embedded?: boolean;
   onHeaderActions?: (render: () => JSX.Element) => () => void;
@@ -391,7 +391,7 @@ function LoadedSessionChat(props: {
   const contextPercent = createMemo(() => contextUsagePercent(session().usage ?? null));
   const chatWidth = useElementWidth(rootEl);
   const inlineActions = () =>
-    !props.embedded && bp.isWide() && (chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
+    bp.isWide() && (props.embedded || chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
   const entries = createMemo(() => groupTimelineItems(props.detail.timeline()));
   const commandNames = createMemo(
     () => session().available_commands?.map((command) => command.name) ?? [],

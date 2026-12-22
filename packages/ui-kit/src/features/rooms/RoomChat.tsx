@@ -492,7 +492,7 @@ function LoadedRoomChat(props: {
   const roomUsage = createMemo(() => aggregateRoomUsage(room()));
   const chatWidth = useElementWidth(rootEl);
   const inlineActions = () =>
-    !props.embedded && bp.isWide() && (chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
+    bp.isWide() && (props.embedded || chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
   const messages = createMemo(() => props.detail.detail()?.messages ?? []);
   const approvals = createMemo(() => {
     const memberSessions = new Set(room().members.map((m) => m.session_id));
