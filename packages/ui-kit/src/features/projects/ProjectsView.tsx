@@ -197,6 +197,7 @@ export function ProjectsView(props: { selection: RouteSelection }) {
   const [createOpen, setCreateOpen] = createSignal(false);
   const [attachExistingOpen, setAttachExistingOpen] = createSignal(false);
   const [selectedNode, setSelectedNode] = createSignal<ProjectNodeRef | null>(null);
+  const [pendingNodeKey, setPendingNodeKey] = createSignal<string | null>(null);
   const [detachTarget, setDetachTarget] = createSignal<{
     projectId: string;
     kind: "session" | "room";
@@ -282,6 +283,7 @@ export function ProjectsView(props: { selection: RouteSelection }) {
     () => sel.selected(),
     (id) => {
       setSelectedNode(null);
+      setPendingNodeKey(null);
       void loadDetail(id);
     },
   );
@@ -371,12 +373,19 @@ export function ProjectsView(props: { selection: RouteSelection }) {
   function launchNew(mode: "acp" | "room", reopen: boolean) {
     const d = detail();
     if (!d) return;
+    const projectId = d.project.id;
     const cwd = d.repos.flatMap((r) => r.local_paths)[0];
     newSession.open({
-      projectId: d.project.id,
+      projectId,
       mode,
       reopenProject: reopen || undefined,
       cwd,
+      onCreated: (created) => {
+        setPendingNodeKey(projectNodeKey(created.kind, created.id));
+        setSelectedNode(created);
+        void loadDetail(projectId, { silent: true });
+        void daemon.refreshProjects();
+      },
     });
   }
 
@@ -401,11 +410,22 @@ export function ProjectsView(props: { selection: RouteSelection }) {
     return d && d.project.id === activeId() ? d : null;
   };
 
-  // Clear the selected node when a refresh removes it from the detail.
+  // Clear the selected node when a refresh removes it from the detail. A freshly created
+  // session or room stays selected while its detail refresh is still in flight.
   createEffect(
     () => ({ detail: projectDetail(), node: selectedNode() }),
     ({ detail: d, node }) => {
-      if (d && node && !nodeExistsInDetail(d, node)) setSelectedNode(null);
+      if (!node) {
+        setPendingNodeKey(null);
+        return;
+      }
+      if (!d) return;
+      if (nodeExistsInDetail(d, node)) {
+        setPendingNodeKey(null);
+        return;
+      }
+      if (pendingNodeKey() === projectNodeKey(node.kind, node.id)) return;
+      setSelectedNode(null);
     },
   );
 

@@ -607,12 +607,29 @@ describe("projects", () => {
     });
     detail.project = { ...detail.project, status: "completed" };
     const created = session("s-new", { title: "New session", cwd: "/work/api", project_id: "p1", project_origin: "created" });
+    const sessions = [session("s1", { cwd: "/work/api" })];
+    const projectDetails: Record<string, ProjectDetail> = { p1: detail };
     const data = {
-      sessions: [session("s1", { cwd: "/work/api" })],
+      sessions,
       projects: [detail.project],
-      projectDetails: { p1: detail },
+      projectDetails,
       handle: (req: { method: string; path: string }) => {
-        if (req.method === "POST" && req.path === "/api/sessions") return created;
+        if (req.method === "POST" && req.path === "/api/sessions") {
+          sessions.push(created);
+          projectDetails.p1 = {
+            ...detail,
+            sessions: [
+              ...detail.sessions,
+              projectSessionNode("s-new", {
+                title: "New session",
+                cwd: "/work/api",
+                status: "idle",
+                project_origin: "created",
+              }),
+            ],
+          };
+          return created;
+        }
         return undefined;
       },
     };
@@ -626,7 +643,7 @@ describe("projects", () => {
     expect(reopen.textContent).toContain("completed");
     tap(button("Reopen project"));
 
-    const form = await find("[data-new-session]");
+    await find("[data-new-session]");
     tap(button("Start ACP session"));
     await vi.waitFor(() => expect(h.sent("POST", "/api/sessions")).toHaveLength(1));
     expect(h.sent("POST", "/api/sessions")[0]!.body).toMatchObject({
@@ -634,7 +651,18 @@ describe("projects", () => {
       reopen_project: true,
       cwd: "/work/api",
     });
-    expect(form).not.toBeNull();
+    await vi.waitFor(() => expect($("[data-new-session]")).toBeNull());
+
+    // Stays on the project and opens the created session in the Project right rail.
+    expect(location.hash).toBe("#/projects/p1");
+    await find('[data-session-chat="s-new"]');
+    if (wide()) {
+      const aside = await find('[data-project-node-panel][data-project-panel-kind="chat"]');
+      await vi.waitFor(() => expect(aside.textContent).toContain("New session"));
+    } else {
+      const cover = await find('[data-project-chat-cover="session:s-new"]');
+      expect(cover.querySelector('[data-session-chat="s-new"]')).not.toBeNull();
+    }
   });
 
   test("project detail edits title, description and status", async () => {
@@ -879,17 +907,40 @@ describe("projects", () => {
       project: projectSummary("p1", { title: "Atlas", status: "completed", attention_count: 0 }),
       attention: [],
     });
-    const createdRoom = room("r-new", { title: "Fresh room", cwd: "/work/api" });
+    const createdRoom = room("r-new", {
+      title: "Fresh room",
+      cwd: "/work/api",
+      project_id: "p1",
+      project_origin: "created",
+    });
+    const rooms: ReturnType<typeof room>[] = [];
+    const projectDetails: Record<string, ProjectDetail> = { p1: detail };
     const data = {
       sessions: [session("s1", { cwd: "/work/api" })],
+      rooms,
       projects: [detail.project],
-      projectDetails: { p1: detail },
+      projectDetails,
       handle: (req: { method: string; path: string }) => {
-        if (req.method === "POST" && req.path === "/api/rooms") return createdRoom;
+        if (req.method === "POST" && req.path === "/api/rooms") {
+          rooms.push(createdRoom);
+          projectDetails.p1 = {
+            ...detail,
+            rooms: [
+              ...detail.rooms,
+              projectRoomNode("r-new", {
+                name: "Fresh room",
+                cwd: "/work/api",
+                member_count: 0,
+                project_origin: "created",
+              }),
+            ],
+          };
+          return createdRoom;
+        }
         return undefined;
       },
     };
-    h.mount(data, { hash: "#/projects/p1" });
+    h.mount(data, { hash: "#/projects/p1", slots: withRooms });
     const pane = await find('[data-project-detail="p1"]');
     await find("[data-project-graph]", pane);
     tap(button("New Room", pane));
@@ -904,5 +955,17 @@ describe("projects", () => {
       reopen_project: true,
       cwd: "/work/api",
     });
+    await vi.waitFor(() => expect($("[data-new-session]")).toBeNull());
+
+    // Stays on the project and opens the created room in the Project right rail.
+    expect(location.hash).toBe("#/projects/p1");
+    await find('[data-room-chat="r-new"]');
+    if (wide()) {
+      const aside = await find('[data-project-node-panel][data-project-panel-kind="chat"]');
+      await vi.waitFor(() => expect(aside.textContent).toContain("Fresh room"));
+    } else {
+      const cover = await find('[data-project-chat-cover="room:r-new"]');
+      expect(cover.querySelector('[data-room-chat="r-new"]')).not.toBeNull();
+    }
   });
 });

@@ -453,19 +453,24 @@ export function NewSessionOverlay() {
       return;
     }
     setSubmitting(true);
+    const createdHandler = newSession.request()?.onCreated;
     try {
       if (mode() === "room") {
-        await createRoom({
-          title: title().trim() || undefined,
-          cwd: dir,
-          bot_ids: botIds(),
-          concurrency_mode: "serial",
-          max_bot_hops: maxHops(),
-          project_id: projectId() ?? undefined,
-          reopen_project: reopenProject() || undefined,
-        });
+        const created = await createRoom(
+          {
+            title: title().trim() || undefined,
+            cwd: dir,
+            bot_ids: botIds(),
+            concurrency_mode: "serial",
+            max_bot_hops: maxHops(),
+            project_id: projectId() ?? undefined,
+            reopen_project: reopenProject() || undefined,
+          },
+          { navigate: !createdHandler },
+        );
         newSession.close();
         reset();
+        createdHandler?.({ kind: "room", id: created.id });
         return;
       }
       const acp = mode() === "acp";
@@ -494,6 +499,10 @@ export function NewSessionOverlay() {
         d.timelines[created.id] ??= [];
         d.loadedSessions[created.id] = true;
       });
+      if (createdHandler) {
+        createdHandler({ kind: "session", id: created.id });
+        return;
+      }
       nav.select({ kind: "session", id: created.id }, { replace: nav.selection() !== null });
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : String(err));
