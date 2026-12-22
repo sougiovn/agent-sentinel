@@ -60,6 +60,9 @@ const CHAT_PANEL_SPEC: PanelWidthSpec = {
   defaultMax: 560,
 };
 
+const PANEL_EASE = "duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]";
+const PANEL_EXIT_MS = 300;
+
 function readSavedWidth(storageKey: string): number | null {
   try {
     const raw = window.localStorage.getItem(storageKey);
@@ -300,8 +303,18 @@ export function ProjectNodePanel(props: {
   const [scrollEl, setScrollEl] = createSignal<HTMLDivElement | null>(null);
   const [chatHeaderActions, setChatHeaderActions] = createSignal<{ id: number; render: () => JSX.Element } | null>(null);
   const [swipeBack, setSwipeBack] = createSignal(true);
+  const [exitDoneTick, setExitDoneTick] = createSignal(0);
   let nextChatActionsId = 0;
   let stopDrag: (() => void) | null = null;
+  let exitTimer: number | null = null;
+  let lastExitTick = 0;
+
+  const clearExitTimer = () => {
+    if (exitTimer !== null) {
+      window.clearTimeout(exitTimer);
+      exitTimer = null;
+    }
+  };
 
   const registerChatHeaderActions = (render: () => JSX.Element) => {
     const id = ++nextChatActionsId;
@@ -311,9 +324,40 @@ export function ProjectNodePanel(props: {
     };
   };
 
-  onCleanup(() => stopDrag?.());
+  onCleanup(() => {
+    stopDrag?.();
+    clearExitTimer();
+  });
 
-  const isChat = () => isChatNodeRef(props.node);
+  const open = () => props.node !== null;
+
+  // Keep the last selected node mounted through the closing slide, then unmount it.
+  const displayNode = createMemo<ProjectNodeRef | null>((prev) => {
+    const tick = exitDoneTick();
+    const next = props.node;
+    if (next) {
+      clearExitTimer();
+      lastExitTick = tick;
+      return next;
+    }
+    if (tick !== lastExitTick) {
+      lastExitTick = tick;
+      return null;
+    }
+    if (prev) {
+      if (exitTimer === null) {
+        exitTimer = window.setTimeout(() => {
+          exitTimer = null;
+          setExitDoneTick((n) => n + 1);
+        }, PANEL_EXIT_MS);
+      }
+      return prev;
+    }
+    return null;
+  });
+  const shownNode = () => (props.mode === "inline" ? displayNode() : props.node);
+
+  const isChat = () => isChatNodeRef(shownNode());
   const spec = () => (isChat() ? CHAT_PANEL_SPEC : NODE_PANEL_SPEC);
 
   const savedWidth = () => (isChat() ? savedChatWidth() : savedNodeWidth());
@@ -359,7 +403,7 @@ export function ProjectNodePanel(props: {
 
     const activeSpec = spec();
     const hostWidth = liveHostWidth();
-    const startWidth = asideEl()?.getBoundingClientRect().width ?? resolvedWidth();
+    const startWidth = resolvedWidth();
     const startX = e.clientX;
     let current = clampWidth(startWidth, hostWidth, activeSpec);
     let moved = false;
@@ -442,19 +486,19 @@ export function ProjectNodePanel(props: {
   };
 
   const sessionNode = createMemo<ProjectSessionNode | null>(() => {
-    const node = props.node;
+    const node = shownNode();
     if (!node || node.kind !== "session") return null;
     return props.detail.sessions.find((s) => s.session_id === node.id) ?? null;
   });
 
   const roomNode = createMemo<ProjectRoomNode | null>(() => {
-    const node = props.node;
+    const node = shownNode();
     if (!node || node.kind !== "room") return null;
     return props.detail.rooms.find((r) => r.room_id === node.id) ?? null;
   });
 
   const title = createMemo(() => {
-    const node = props.node;
+    const node = shownNode();
     if (!node) return "";
     switch (node.kind) {
       case "project":
@@ -475,7 +519,7 @@ export function ProjectNodePanel(props: {
   });
 
   const description = () => {
-    const node = props.node;
+    const node = shownNode();
     if (!node) return undefined;
     if (node.kind === "session") return "Session";
     if (node.kind === "room") return "Room";
@@ -485,7 +529,7 @@ export function ProjectNodePanel(props: {
   };
 
   const detachHandler = createMemo<(() => void) | undefined>(() => {
-    const node = props.node;
+    const node = shownNode();
     if (!node) return undefined;
     if (node.kind === "session") {
       const s = sessionNode();
@@ -501,7 +545,7 @@ export function ProjectNodePanel(props: {
   });
 
   const openFullHandler = () => {
-    const node = props.node;
+    const node = shownNode();
     if (!isChatNodeRef(node)) return;
     props.onClose();
     nav.select({ kind: node.kind, id: node.id });
@@ -509,10 +553,13 @@ export function ProjectNodePanel(props: {
 
   // Reset transient state when switching nodes.
   createEffect(
-    () => ({
-      key: props.node ? projectNodeKey(props.node.kind, props.node.id) : null,
-      el: scrollEl(),
-    }),
+    () => {
+      const node = shownNode();
+      return {
+        key: node ? projectNodeKey(node.kind, node.id) : null,
+        el: scrollEl(),
+      };
+    },
     ({ key, el }) => {
       setSwipeBack(true);
       if (!key) setChatHeaderActions(null);
@@ -539,7 +586,7 @@ export function ProjectNodePanel(props: {
   );
 
   const nodeDetailsContent = () => (
-    <Show when={props.node && !isChat() ? props.node : null} fallback={null}>
+    <Show when={shownNode() && !isChat() ? shownNode() : null} fallback={null}>
       {(node) => (
         <NodeDetails
           node={node()}
@@ -552,7 +599,10 @@ export function ProjectNodePanel(props: {
     </Show>
   );
 
-  const chatNode = () => (isChatNodeRef(props.node) ? props.node : null);
+  const chatNode = () => {
+    const node = shownNode();
+    return isChatNodeRef(node) ? node : null;
+  };
 
   return (
     <Show
@@ -614,7 +664,7 @@ export function ProjectNodePanel(props: {
                   <div
                     data-project-chat-drawer-backdrop=""
                     onClick={() => props.onClose()}
-                    class="fixed inset-0 z-30 bg-black/45 backdrop-blur-xs dark:bg-black/75"
+                    class="fixed inset-0 z-30 animate-backdrop-fade-in bg-black/45 backdrop-blur-xs dark:bg-black/75"
                   />
                   <aside
                     data-project-node-panel=""
@@ -624,7 +674,7 @@ export function ProjectNodePanel(props: {
                       top: "var(--app-offset-top, 0px)",
                       height: "var(--app-height, 100dvh)",
                     }}
-                    class="fixed right-0 z-30 flex w-[min(92vw,560px)] flex-col border-l border-border bg-card shadow-2xl safe-top safe-bottom safe-right"
+                    class="fixed right-0 z-30 flex w-[min(92vw,560px)] animate-drawer-in-right flex-col border-l border-border bg-card shadow-2xl safe-top safe-bottom safe-right"
                   >
                     <EmbeddedWorkHeader
                       node={node()}
@@ -653,99 +703,115 @@ export function ProjectNodePanel(props: {
         </Show>
       }
     >
-      <Show when={props.node}>
-        {(node) => (
-          <aside
-            ref={setAsideEl}
-            data-project-node-panel=""
-            data-project-panel-kind={isChat() ? "chat" : "node"}
-            data-resizing={resizing() ? "true" : undefined}
+      <aside
+        ref={setAsideEl}
+        data-project-node-panel=""
+        data-project-panel-kind={isChat() ? "chat" : "node"}
+        data-open={open() ? "true" : "false"}
+        data-resizing={resizing() ? "true" : undefined}
+        aria-hidden={!open() ? "true" : undefined}
+        inert={!open() ? true : undefined}
+        style={{ width: open() ? `${resolvedWidth()}px` : "0px" }}
+        class={[
+          "relative flex h-full min-h-0 shrink-0 flex-col",
+          open() ? "border-l border-border bg-card" : "pointer-events-none border-l-0",
+          resizing() ? "" : `transition-[width] ${PANEL_EASE}`,
+        ].join(" ")}
+      >
+        <Show when={open()}>
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={isChat() ? "Resize session panel" : "Resize node details panel"}
+            aria-valuemin={spec().minWidth}
+            aria-valuemax={maxWidth()}
+            aria-valuenow={Math.round(resolvedWidth())}
+            tabindex={0}
+            data-project-node-resize=""
+            onPointerDown={onResizePointerDown}
+            onDblClick={onResizeDblClick}
+            onKeyDown={onResizeKeyDown}
+            class="group/resize absolute inset-y-0 left-0 z-10 w-2.5 -translate-x-1/2 cursor-col-resize touch-none select-none focus-visible:outline-none"
+          >
+            <span
+              aria-hidden="true"
+              class={[
+                "mx-auto block h-full w-0.5 transition-colors duration-150",
+                resizing()
+                  ? "bg-ring"
+                  : "bg-transparent group-hover/resize:bg-ring/60 group-focus-visible/resize:bg-ring/70",
+              ].join(" ")}
+            />
+          </div>
+        </Show>
+
+        <div class="flex h-full min-h-0 min-w-0 flex-1 overflow-hidden">
+          <div
+            data-project-node-slide=""
             style={{ width: `${resolvedWidth()}px` }}
             class={[
-              "relative flex h-full min-h-0 shrink-0 flex-col border-l border-border bg-card",
-              resizing() ? "" : "transition-[width] duration-200 ease-out",
+              "flex h-full min-h-0 shrink-0 flex-col transition-[opacity,transform]",
+              PANEL_EASE,
+              open() ? "translate-x-0 opacity-100" : "pointer-events-none translate-x-3 opacity-0",
             ].join(" ")}
           >
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              aria-label={isChat() ? "Resize session panel" : "Resize node details panel"}
-              aria-valuemin={spec().minWidth}
-              aria-valuemax={maxWidth()}
-              aria-valuenow={Math.round(resolvedWidth())}
-              tabindex={0}
-              data-project-node-resize=""
-              onPointerDown={onResizePointerDown}
-              onDblClick={onResizeDblClick}
-              onKeyDown={onResizeKeyDown}
-              class="group/resize absolute inset-y-0 left-0 z-10 w-2.5 -translate-x-1/2 cursor-col-resize touch-none select-none focus-visible:outline-none"
-            >
-              <span
-                aria-hidden="true"
-                class={[
-                  "mx-auto block h-full w-0.5 transition-colors duration-150",
-                  resizing()
-                    ? "bg-ring"
-                    : "bg-transparent group-hover/resize:bg-ring/60 group-focus-visible/resize:bg-ring/70",
-                ].join(" ")}
-              />
-            </div>
-
-            <Show
-              when={chatNode()}
-              fallback={
-                <>
-                  <div class="flex shrink-0 items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
-                    <div class="min-w-0">
-                      <div class="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-                        {description()}
+            <Show when={shownNode()}>
+              <Show
+                when={chatNode()}
+                fallback={
+                  <>
+                    <div class="flex shrink-0 items-start justify-between gap-3 border-b border-border/70 px-4 py-3">
+                      <div class="min-w-0">
+                        <div class="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                          {description()}
+                        </div>
+                        <div class="truncate text-base font-semibold text-foreground" title={title()}>
+                          {title()}
+                        </div>
                       </div>
-                      <div class="truncate text-base font-semibold text-foreground" title={title()}>
-                        {title()}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={props.onClose}
+                        class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
+                        aria-label="Close"
+                      >
+                        <PhosphorIcon name="x" class="h-4 w-4" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={props.onClose}
-                      class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
-                      aria-label="Close"
-                    >
-                      <PhosphorIcon name="x" class="h-4 w-4" />
-                    </button>
-                  </div>
-                  <div ref={setScrollEl} data-project-node-scroll="" class="scroll-touch min-h-0 flex-1 overflow-y-auto px-4 py-3">
-                    {nodeDetailsContent()}
-                  </div>
-                </>
-              }
-            >
-              {(chat) => (
-                <>
-                  <EmbeddedWorkHeader
-                    node={chat()}
-                    sessionNode={sessionNode()}
-                    roomNode={roomNode()}
-                    title={title()}
-                    chatActions={chatHeaderActions()?.render ?? null}
-                    onOpenFull={openFullHandler}
-                    onDetach={detachHandler()}
-                    onClose={props.onClose}
-                  />
-                  <EmbeddedWorkChat
-                    node={chat()}
-                    sessionNode={sessionNode()}
-                    roomNode={roomNode()}
-                    onClose={props.onClose}
-                    onHeaderActions={registerChatHeaderActions}
-                    onOpenFull={openFullHandler}
-                    onDetach={detachHandler()}
-                  />
-                </>
-              )}
+                    <div ref={setScrollEl} data-project-node-scroll="" class="scroll-touch min-h-0 flex-1 overflow-y-auto px-4 py-3">
+                      {nodeDetailsContent()}
+                    </div>
+                  </>
+                }
+              >
+                {(chat) => (
+                  <>
+                    <EmbeddedWorkHeader
+                      node={chat()}
+                      sessionNode={sessionNode()}
+                      roomNode={roomNode()}
+                      title={title()}
+                      chatActions={chatHeaderActions()?.render ?? null}
+                      onOpenFull={openFullHandler}
+                      onDetach={detachHandler()}
+                      onClose={props.onClose}
+                    />
+                    <EmbeddedWorkChat
+                      node={chat()}
+                      sessionNode={sessionNode()}
+                      roomNode={roomNode()}
+                      onClose={props.onClose}
+                      onHeaderActions={registerChatHeaderActions}
+                      onOpenFull={openFullHandler}
+                      onDetach={detachHandler()}
+                    />
+                  </>
+                )}
+              </Show>
             </Show>
-          </aside>
-        )}
-      </Show>
+          </div>
+        </div>
+      </aside>
     </Show>
   );
 }

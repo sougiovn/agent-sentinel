@@ -710,14 +710,22 @@ describe("projects", () => {
     const aside = await find('[data-project-node-panel][data-project-panel-kind="chat"]', pane);
     expect(aside.closest("[data-project-detail]")).toBe(pane);
     expect($('[role="dialog"]')).toBeNull();
+    // Matching the left rail animation: width eases while the content slides and fades.
+    expect(aside.dataset.open).toBe("true");
+    expect(aside.className).toContain("transition-[width]");
+    expect(aside.className).toContain("duration-300");
+    const slide = $("[data-project-node-slide]", aside)!;
+    expect(slide.className).toContain("transition-[opacity,transform]");
+    expect(slide.className).toContain("opacity-100");
+    expect(slide.className).toContain("translate-x-0");
     const sessionChat = await find('[data-session-chat="s1"]', aside);
 
     // Left project pane and right chat rail sit side by side without overlapping.
     const main = $("[data-project-main]", pane)!;
+    await vi.waitFor(() => expect(aside.getBoundingClientRect().width).toBeGreaterThan(0));
     const mainRect = main.getBoundingClientRect();
     const asideRect = aside.getBoundingClientRect();
     expect(mainRect.width).toBeGreaterThan(0);
-    expect(asideRect.width).toBeGreaterThan(0);
     expect(asideRect.left).toBeGreaterThanOrEqual(mainRect.right - 2);
 
     // Escape inside the chat composer does not close the right rail.
@@ -787,7 +795,12 @@ describe("projects", () => {
     nodeHandle.focus();
     nodeHandle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     flush();
-    await vi.waitFor(() => expect($("[data-project-node-panel]")).toBeNull());
+    expect(aside.dataset.open).toBe("false");
+    expect(aside.style.width).toBe("0px");
+    const closedSlide = $("[data-project-node-slide]", aside)!;
+    expect(closedSlide.className).toContain("opacity-0");
+    expect(closedSlide.className).toContain("translate-x-3");
+    await vi.waitFor(() => expect(aside.querySelector("[data-project-node-detail]")).toBeNull());
 
     // Double-click resets chat width too.
     tap($('[data-project-node="session:s1"]', pane)!);
