@@ -25,6 +25,7 @@ import type {
 } from "../src/daemon/generated/protocol";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
 import type { FeatureSlots } from "../src/features/context";
+import { HeaderBreadcrumb } from "../src/features/HeaderBreadcrumb";
 import { LeashFeatures } from "../src/features/LeashFeatures";
 import { projectsShellView } from "../src/features/projects/view";
 import { prsShellView } from "../src/features/prs/view";
@@ -230,7 +231,8 @@ const slots: FeatureSlots = {
 
 function WorkShell() {
   const views = [sessionsShellView(), projectsShellView(), prsShellView(), routinesShellView(), reposShellView()];
-  return createComponent(LeashShell, { views });
+  const headerLeft = wide() ? createComponent(HeaderBreadcrumb, { views }) : undefined;
+  return createComponent(LeashShell, { views, headerLeft });
 }
 
 export interface WorkHarness {

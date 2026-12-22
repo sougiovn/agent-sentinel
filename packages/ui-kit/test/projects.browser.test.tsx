@@ -665,7 +665,7 @@ describe("projects", () => {
     }
   });
 
-  test("project detail edits title, description and status", async () => {
+  test("project breadcrumb edits the title by double-click and the options menu", async () => {
     const detail = makeDetail({ attention: [] });
     const data = {
       projects: [detail.project],
@@ -675,18 +675,247 @@ describe("projects", () => {
     const pane = await find('[data-project-detail="p1"]');
     await find("[data-project-graph]", pane);
 
-    const title = $('input[aria-label="Project title"]', pane) as HTMLInputElement;
-    typeInto(title, "Atlas v2");
-    tap($("[data-project-save]")!);
-    await vi.waitFor(() => expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(1));
-    expect(h.sent("PATCH", "/api/projects/p1")[0]!.body).toMatchObject({ title: "Atlas v2" });
-    await vi.waitFor(() => expect(($('input[aria-label="Project title"]', pane) as HTMLInputElement).value).toBe("Atlas v2"));
+    const breadcrumb = await find("[data-project-breadcrumb]");
+    if (wide()) {
+      expect(breadcrumb.closest("[data-shell-header]")).not.toBeNull();
+      expect($('[data-breadcrumb-root="projects"]', breadcrumb)?.textContent).toBe("Projects");
+    } else {
+      expect(pane.contains(breadcrumb)).toBe(true);
+    }
+    const name = await find("[data-breadcrumb-project-name]", breadcrumb);
+    expect(name.textContent).toBe("Atlas");
+    expect($('select[aria-label="Project status"]', pane)).toBeNull();
+    expect($('[data-project-status-select]')).toBeNull();
 
-    const status = $('select[aria-label="Project status"]', pane) as HTMLSelectElement;
-    status.value = "completed";
-    status.dispatchEvent(new Event("change", { bubbles: true }));
+    // Double-click turns the title into a focused, selected input; Enter saves.
+    name.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    const input = await vi.waitFor(() => {
+      const el = $("[data-project-title-input]") as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      expect(document.activeElement).toBe(el);
+      expect(el!.selectionStart).toBe(0);
+      expect(el!.selectionEnd).toBe("Atlas".length);
+      return el!;
+    });
+    expect(input.getAttribute("aria-label")).toBe("Project title");
+    typeInto(input, "Atlas v2");
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    flush();
+    await vi.waitFor(() => expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(1));
+    expect(h.sent("PATCH", "/api/projects/p1")[0]!.body).toEqual({ title: "Atlas v2" });
+    await vi.waitFor(() => expect($("[data-breadcrumb-project-name]")?.textContent).toBe("Atlas v2"));
+
+    // Escape discards an inline title edit without patching.
+    $("[data-breadcrumb-project-name]")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    const input2 = await vi.waitFor(() => {
+      const el = $("[data-project-title-input]") as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    typeInto(input2, "Discarded title");
+    input2.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    flush();
+    await vi.waitFor(() => expect($("[data-breadcrumb-project-name]")?.textContent).toBe("Atlas v2"));
+    expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(1);
+
+    // The … options menu offers Edit title, Edit description and status choices.
+    $("[data-project-menu-trigger]")!.click();
+    flush();
+    const editTitle = await find("[data-project-menu-edit-title]");
+    expect($("[data-project-menu-edit-description]")).not.toBeNull();
+    expect($('[data-project-menu-status="open"]')).not.toBeNull();
+    expect($('[data-project-menu-status="completed"]')).not.toBeNull();
+    expect($('[data-project-menu-status="canceled"]')).not.toBeNull();
+    tap(editTitle);
+    const input3 = await vi.waitFor(() => {
+      const el = $("[data-project-title-input]") as HTMLInputElement | null;
+      expect(el).not.toBeNull();
+      expect(document.activeElement).toBe(el);
+      return el!;
+    });
+    typeInto(input3, "Atlas via menu");
+    input3.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    flush();
     await vi.waitFor(() => expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(2));
-    expect(h.sent("PATCH", "/api/projects/p1")[1]!.body).toEqual({ status: "completed" });
+    expect(h.sent("PATCH", "/api/projects/p1")[1]!.body).toEqual({ title: "Atlas via menu" });
+    await vi.waitFor(() => expect($("[data-breadcrumb-project-name]")?.textContent).toBe("Atlas via menu"));
+  });
+
+  test("project breadcrumb truncates long titles at 250 characters", async () => {
+    const longTitle = "Refactor project breadcrumb header ".repeat(10).trim();
+    expect(longTitle.length).toBeGreaterThan(250);
+    const detail = makeDetail({
+      attention: [],
+      project: projectSummary("p1", {
+        title: longTitle,
+        description: "Project graph work",
+        attention_count: 0,
+      }),
+    });
+    const data = {
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+    };
+    h.mount(data, { hash: "#/projects/p1" });
+    await find('[data-project-detail="p1"]');
+    const name = await find("[data-breadcrumb-project-name]");
+    expect(name.textContent).toBe(`${longTitle.slice(0, 250)}…`);
+    expect(name.getAttribute("title")).toBe(longTitle);
+    expect(getComputedStyle(name).textOverflow).toBe("ellipsis");
+  });
+
+  test("project status pill opens a dropdown and the options menu also changes status", async () => {
+    const detail = makeDetail({ attention: [] });
+    const data = {
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+    };
+    h.mount(data, { hash: "#/projects/p1" });
+    const pane = await find('[data-project-detail="p1"]');
+    await find("[data-project-graph]", pane);
+
+    const breadcrumb = await find("[data-project-breadcrumb]");
+    const pill = await find("[data-project-status-pill]", breadcrumb);
+    expect(pill.textContent).toContain("Open");
+    tap(pill);
+    const completed = await find('[data-project-status-option="completed"]');
+    tap(completed);
+    await vi.waitFor(() => expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(1));
+    expect(h.sent("PATCH", "/api/projects/p1")[0]!.body).toEqual({ status: "completed" });
+    await vi.waitFor(() => expect($("[data-project-status-pill]")?.textContent).toContain("Completed"));
+
+    tap($("[data-project-menu-trigger]")!);
+    const canceled = await find('[data-project-menu-status="canceled"]');
+    tap(canceled);
+    await vi.waitFor(() => expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(2));
+    expect(h.sent("PATCH", "/api/projects/p1")[1]!.body).toEqual({ status: "canceled" });
+    await vi.waitFor(() => expect($("[data-project-status-pill]")?.textContent).toContain("Canceled"));
+  });
+
+  test("long project descriptions show 250 characters with Show more", async () => {
+    const longDescription = `${"a".repeat(250)}TAIL`;
+    const detail = makeDetail({
+      attention: [],
+      project: projectSummary("p1", { title: "Atlas", description: longDescription, attention_count: 0 }),
+    });
+    const data = {
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+    };
+    h.mount(data, { hash: "#/projects/p1" });
+    const pane = await find('[data-project-detail="p1"]');
+    await find("[data-project-graph]", pane);
+
+    const description = await find("[data-project-description-text]", pane);
+    expect(description.textContent).toBe(`${"a".repeat(250)}…`);
+    expect(description.textContent).not.toContain("TAIL");
+    const more = await find("[data-project-description-more]", pane);
+    expect(more.textContent).toBe("Show more");
+    tap(more);
+    await vi.waitFor(() => expect($("[data-project-description-text]", pane)?.textContent).toBe(longDescription));
+    expect($("[data-project-description-more]", pane)?.textContent).toBe("Show less");
+    tap($("[data-project-description-more]", pane)!);
+    await vi.waitFor(() => expect($("[data-project-description-text]", pane)?.textContent).toBe(`${"a".repeat(250)}…`));
+  });
+
+  test("project description edits in place, keeps drafts after blur, and saves or cancels explicitly", async () => {
+    const detail = makeDetail({ attention: [] });
+    const data = {
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+    };
+    h.mount(data, { hash: "#/projects/p1" });
+    const pane = await find('[data-project-detail="p1"]');
+    await find("[data-project-graph]", pane);
+
+    expect($("[data-project-description-input]", pane)).toBeNull();
+    expect($("[data-project-description-text]", pane)?.textContent).toBe("Project graph work");
+
+    // Double-click swaps the read-only text for a textarea.
+    $("[data-project-description-text]", pane)!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    const textarea = await vi.waitFor(() => {
+      const el = $("[data-project-description-input]", pane) as HTMLTextAreaElement | null;
+      expect(el).not.toBeNull();
+      expect(document.activeElement).toBe(el);
+      return el!;
+    });
+    expect(textarea.value).toBe("Project graph work");
+    expect(textarea.getAttribute("aria-label")).toBe("Project description");
+    typeInto(textarea, "Unsaved local draft");
+    textarea.blur();
+    flush();
+
+    // Blur returns to the saved read-only text without patching, but keeps the draft locally.
+    await vi.waitFor(() => expect($("[data-project-description-input]", pane)).toBeNull());
+    expect($("[data-project-description-text]", pane)?.textContent).toBe("Project graph work");
+    expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(0);
+
+    // The … menu's Edit description resumes the local draft.
+    tap($("[data-project-menu-trigger]")!);
+    tap(await find("[data-project-menu-edit-description]"));
+    const resumed = await vi.waitFor(() => {
+      const el = $("[data-project-description-input]", pane) as HTMLTextAreaElement | null;
+      expect(el).not.toBeNull();
+      expect(el!.value).toBe("Unsaved local draft");
+      expect(document.activeElement).toBe(el);
+      return el!;
+    });
+    expect(resumed.value).toBe("Unsaved local draft");
+
+    // Cancel clears the draft and returns to the saved text.
+    tap($("[data-project-description-cancel]", pane)!);
+    await vi.waitFor(() => expect($("[data-project-description-input]", pane)).toBeNull());
+    expect($("[data-project-description-text]", pane)?.textContent).toBe("Project graph work");
+    expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(0);
+
+    $("[data-project-description-text]", pane)!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    const fresh = await vi.waitFor(() => {
+      const el = $("[data-project-description-input]", pane) as HTMLTextAreaElement | null;
+      expect(el).not.toBeNull();
+      expect(el!.value).toBe("Project graph work");
+      return el!;
+    });
+    typeInto(fresh, "Updated description");
+    tap($("[data-project-description-save]", pane)!);
+    await vi.waitFor(() => expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(1));
+    expect(h.sent("PATCH", "/api/projects/p1")[0]!.body).toEqual({ description: "Updated description" });
+    await vi.waitFor(() => expect($("[data-project-description-input]", pane)).toBeNull());
+    await vi.waitFor(() => expect($("[data-project-description-text]", pane)?.textContent).toBe("Updated description"));
+
+    // Escape cancels the editor; Cmd/Ctrl+Enter saves it.
+    $("[data-project-description-text]", pane)!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    const escapeAttempt = await vi.waitFor(() => {
+      const el = $("[data-project-description-input]", pane) as HTMLTextAreaElement | null;
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    typeInto(escapeAttempt, "Discard via escape");
+    escapeAttempt.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    flush();
+    await vi.waitFor(() => expect($("[data-project-description-input]", pane)).toBeNull());
+    expect($("[data-project-description-text]", pane)?.textContent).toBe("Updated description");
+    expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(1);
+
+    $("[data-project-description-text]", pane)!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    flush();
+    const shortcut = await vi.waitFor(() => {
+      const el = $("[data-project-description-input]", pane) as HTMLTextAreaElement | null;
+      expect(el).not.toBeNull();
+      expect(el!.value).toBe("Updated description");
+      return el!;
+    });
+    typeInto(shortcut, "Saved via shortcut");
+    shortcut.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    flush();
+    await vi.waitFor(() => expect(h.sent("PATCH", "/api/projects/p1")).toHaveLength(2));
+    expect(h.sent("PATCH", "/api/projects/p1")[1]!.body).toEqual({ description: "Saved via shortcut" });
+    await vi.waitFor(() => expect($("[data-project-description-input]", pane)).toBeNull());
+    expect($("[data-project-description-text]", pane)?.textContent).toBe("Saved via shortcut");
   });
 
   test("attaching an existing session to a completed project asks to reopen it", async () => {
