@@ -86,6 +86,28 @@ function tap(el: HTMLElement) {
   flush();
 }
 
+function dispatchTouch(el: HTMLElement, type: "touchstart" | "touchmove" | "touchend", clientX: number, clientY: number) {
+  const touch = new Touch({
+    identifier: 1,
+    target: el,
+    clientX,
+    clientY,
+    pageX: clientX,
+    pageY: clientY,
+  });
+  const active = type === "touchend" ? [] : [touch];
+  el.dispatchEvent(
+    new TouchEvent(type, {
+      touches: active,
+      targetTouches: active,
+      changedTouches: [touch],
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  flush();
+}
+
 function choose(el: HTMLSelectElement, value: string) {
   el.value = value;
   el.dispatchEvent(new Event("change", { bubbles: true }));
@@ -371,7 +393,7 @@ describe("sessions", () => {
     expect($('[data-session-id="s-b"] [data-session-status-slot="dot"]')?.className).toContain("bg-status-idle");
   });
 
-  test("right-click opens the Remove menu and Escape closes it", async () => {
+  test("right-click opens the Remove menu on wide screens but is suppressed on mobile", async () => {
     mount({ sessions: [session("s1", { title: "Only", cwd: "/work/a" })] });
     const row = await vi.waitFor(() => {
       const el = $('[data-session-id="s1"]');
@@ -380,13 +402,17 @@ describe("sessions", () => {
     });
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 24, clientY: 24 }));
     flush();
-    expect($("[data-context-menu]")).not.toBeNull();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    flush();
-    expect($("[data-context-menu]")).toBeNull();
+    if (wide) {
+      expect($("[data-context-menu]")).not.toBeNull();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      flush();
+      expect($("[data-context-menu]")).toBeNull();
+    } else {
+      expect($("[data-context-menu]")).toBeNull();
+    }
   });
 
-  test("long-press opens the Remove menu on touch", async () => {
+  test("long-press opens the Remove menu on touch only on wide screens", async () => {
     mount({ sessions: [session("s1", { title: "Touch", cwd: "/work/a" })] });
     const row = await vi.waitFor(() => {
       const el = $('[data-session-id="s1"]');
@@ -396,12 +422,61 @@ describe("sessions", () => {
     row.dispatchEvent(
       new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch", pointerId: 1, clientX: 20, clientY: 20 }),
     );
-    await vi.waitFor(() => expect($("[data-context-menu]")).not.toBeNull(), { timeout: 1500 });
-    row.dispatchEvent(
-      new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", pointerId: 1, clientX: 20, clientY: 20 }),
-    );
+    if (wide) {
+      await vi.waitFor(() => expect($("[data-context-menu]")).not.toBeNull(), { timeout: 1500 });
+      row.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", pointerId: 1, clientX: 20, clientY: 20 }),
+      );
+      flush();
+      expect($("[data-context-menu] [data-context-remove]")?.textContent).toContain("Remove");
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      flush();
+      expect($("[data-context-menu]")).toBeNull();
+      row.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, pointerType: "touch", pointerId: 1, clientX: 20, clientY: 20 }),
+      );
+    }
+  });
+
+  test("mobile rows reveal actions by swiping left instead of a long-press menu", async () => {
+    if (wide) return;
+    mount({
+      sessions: [session("s1", { title: "Swipe", cwd: "/work/a" })],
+      rooms: [],
+    });
+    const row = await vi.waitFor(() => {
+      const el = $('[data-session-id="s1"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const wrapper = row.closest<HTMLElement>("[data-swipe-row]")!;
+    expect(wrapper).not.toBeNull();
+    expect(wrapper.dataset.swipeOpen).toBe("false");
+
+    dispatchTouch(row, "touchstart", 300, 120);
+    dispatchTouch(row, "touchmove", 200, 121);
+    dispatchTouch(row, "touchend", 200, 121);
+    await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("true"));
+    expect($('[data-swipe-action="create-project"]')).not.toBeNull();
+    expect($('[data-swipe-action="attach-project"]')).not.toBeNull();
+    expect($('[data-swipe-action="remove"]')).not.toBeNull();
+
+    // Tapping the opened card closes it without selecting the session.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    $('[data-session-id="s1"] button')!.click();
     flush();
-    expect($("[data-context-menu] [data-context-remove]")?.textContent).toContain("Remove");
+    await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("false"));
+    expect($("[data-session-chat]")).toBeNull();
+
+    // Swipe again and remove through the revealed action.
+    dispatchTouch(row, "touchstart", 300, 120);
+    dispatchTouch(row, "touchmove", 200, 121);
+    dispatchTouch(row, "touchend", 200, 121);
+    await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("true"));
+    $('[data-swipe-action="remove"]')!.click();
+    flush();
+    await vi.waitFor(() => expect($('[data-delete-session="s1"]')).not.toBeNull());
   });
 
   test(wide ? "selecting a session shows its chat beside the list" : "selecting a session pushes its chat", async () => {

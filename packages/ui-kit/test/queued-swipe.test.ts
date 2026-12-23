@@ -2,9 +2,11 @@ import { describe, expect, test } from "vitest";
 import {
   QUEUED_SWIPE_REVEAL_PX,
   clampQueuedSwipeOffset,
+  clampRevealSwipeOffset,
   decideQueuedSwipeAxis,
   queuedSwipeFullThreshold,
   resolveQueuedSwipeOutcome,
+  resolveRevealSwipeOutcome,
 } from "../src/lib/queued-swipe";
 
 describe("queued swipe math", () => {
@@ -92,5 +94,46 @@ describe("queued swipe math", () => {
     const over = clampQueuedSwipeOffset(400, 360);
     expect(over).toBeLessThan(400);
     expect(over).toBeGreaterThan(queuedSwipeFullThreshold(360));
+  });
+
+  test("reveal-only swipes rubber-band past the actions width and never remove", () => {
+    expect(clampRevealSwipeOffset(-12, 176)).toBe(0);
+    expect(clampRevealSwipeOffset(90, 176)).toBe(90);
+    const over = clampRevealSwipeOffset(300, 176);
+    expect(over).toBeGreaterThan(176);
+    expect(over).toBeLessThan(300);
+
+    expect(
+      resolveRevealSwipeOutcome({
+        offsetX: 90,
+        revealWidth: 176,
+        velocityLeftPxPerMs: 0.05,
+        wasOpen: false,
+      }),
+    ).toBe("open");
+    expect(
+      resolveRevealSwipeOutcome({
+        offsetX: 30,
+        revealWidth: 176,
+        velocityLeftPxPerMs: 0.05,
+        wasOpen: false,
+      }),
+    ).toBe("closed");
+    expect(
+      resolveRevealSwipeOutcome({
+        offsetX: 170,
+        revealWidth: 176,
+        velocityLeftPxPerMs: 0.9,
+        wasOpen: false,
+      }),
+    ).toBe("open");
+    expect(
+      resolveRevealSwipeOutcome({
+        offsetX: 40,
+        revealWidth: 176,
+        velocityLeftPxPerMs: -0.2,
+        wasOpen: true,
+      }),
+    ).toBe("closed");
   });
 });

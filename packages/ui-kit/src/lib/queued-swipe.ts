@@ -40,6 +40,36 @@ export function clampQueuedSwipeOffset(rawOffset: number, rowWidth: number): num
   return max + (rawOffset - max) * 0.25;
 }
 
+/** Clamps a reveal-only row swipe (positive px = shifted left), rubber-banding past the actions width. */
+export function clampRevealSwipeOffset(rawOffset: number, revealWidth: number): number {
+  if (rawOffset <= 0) return 0;
+  if (rawOffset <= revealWidth) return rawOffset;
+  return revealWidth + (rawOffset - revealWidth) * 0.2;
+}
+
+/** Resolves whether a reveal-only row swipe snaps open or closed (it never removes on full swipe). */
+export function resolveRevealSwipeOutcome(params: {
+  offsetX: number;
+  revealWidth: number;
+  /** Positive = moving left (opening); negative = moving right (closing). */
+  velocityLeftPxPerMs: number;
+  wasOpen: boolean;
+  cancelled?: boolean;
+}): "closed" | "open" {
+  const { offsetX, revealWidth, velocityLeftPxPerMs, wasOpen, cancelled } = params;
+  if (cancelled) return wasOpen ? "open" : "closed";
+  if (wasOpen) {
+    if (offsetX <= revealWidth * 0.65 || velocityLeftPxPerMs <= -QUEUED_SWIPE_FLICK_VELOCITY) {
+      return "closed";
+    }
+    return "open";
+  }
+  if (offsetX >= revealWidth * 0.45 || (offsetX >= 28 && velocityLeftPxPerMs >= QUEUED_SWIPE_FLICK_VELOCITY)) {
+    return "open";
+  }
+  return "closed";
+}
+
 /** Resolves whether releasing a swipe closes, snaps open (Edit + Remove), or immediately removes. */
 export function resolveQueuedSwipeOutcome(params: {
   offsetX: number;

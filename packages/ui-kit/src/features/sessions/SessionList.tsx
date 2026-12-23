@@ -1,10 +1,10 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { useNavigation, type Selection } from "../../app/navigation";
 import { projectHash, routineHash } from "../../app/route-selection";
 import { AgentIcon } from "../../components/AgentIcon";
 import { ExternalLink } from "../../components/links";
-import { PhosphorIcon } from "../../components/PhosphorIcon";
+import { PhosphorIcon, type PhosphorIconName } from "../../components/PhosphorIcon";
 import { ListSkeleton } from "../../components/panes";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
@@ -20,6 +20,13 @@ import {
 } from "../../lib/format";
 import { composerDraftKey, hasDraft, onDraftChange } from "../../lib/composer-drafts";
 import { botColorStyle } from "../../lib/mentions";
+import {
+  clampRevealSwipeOffset,
+  decideQueuedSwipeAxis,
+  resolveRevealSwipeOutcome,
+} from "../../lib/queued-swipe";
+import type { SwipeAxisDecision } from "../../lib/swipe";
+import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useFeatures, useNewSession } from "../context";
 import {
   AttachToProjectOverlay,
@@ -324,6 +331,274 @@ function QueuedIndicator(props: { count: number }) {
   );
 }
 
+const SWIPE_ACTION_WIDTH_PX = 52;
+const SWIPE_ACTION_GAP_PX = 6;
+const SWIPE_ACTION_LEFT_PAD_PX = 8;
+
+type SwipeAction = {
+  key: "open-project" | "create-project" | "attach-project" | "remove";
+  label: string;
+  ariaLabel: string;
+  icon: PhosphorIconName;
+  danger?: boolean;
+  onClick: () => void;
+};
+
+function swipeActionsForRow(params: {
+  projectId?: string | null;
+  onOpenProject: (projectId: string) => void;
+  onCreateProject: () => void;
+  onAttachProject: () => void;
+  onRemove: () => void;
+}): SwipeAction[] {
+  const projectActions: SwipeAction[] = params.projectId
+    ? [
+        {
+          key: "open-project",
+          label: "Open",
+          ariaLabel: "Open Project",
+          icon: "kanban",
+          onClick: () => params.onOpenProject(params.projectId!),
+        },
+      ]
+    : [
+        {
+          key: "create-project",
+          label: "New Project",
+          ariaLabel: "Create Project from this",
+          icon: "kanban",
+          onClick: params.onCreateProject,
+        },
+        {
+          key: "attach-project",
+          label: "Attach",
+          ariaLabel: "Attach to Project",
+          icon: "plus",
+          onClick: params.onAttachProject,
+        },
+      ];
+  return [
+    ...projectActions,
+    {
+      key: "remove",
+      label: "Remove",
+      ariaLabel: "Remove",
+      icon: "trash",
+      danger: true,
+      onClick: params.onRemove,
+    },
+  ];
+}
+
+/** Mobile row wrapper: swipe left to reveal the row actions behind the card. */
+function MobileSwipeRow(props: {
+  kind: "session" | "room";
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  actions: SwipeAction[];
+  children: JSX.Element;
+}) {
+  const [rowEl, setRowEl] = createSignal<HTMLDivElement | undefined>();
+  const [offset, setOffset] = createSignal(0);
+  const [dragging, setDragging] = createSignal(false);
+  const revealWidth = () => {
+    const count = Math.max(1, props.actions.length);
+    return count * SWIPE_ACTION_WIDTH_PX + (count - 1) * SWIPE_ACTION_GAP_PX + SWIPE_ACTION_LEFT_PAD_PX;
+  };
+  const actionsVisible = () => props.open || offset() > 4;
+
+  createEffect(
+    () => props.open,
+    (isOpen) => {
+      if (untrack(dragging)) return;
+      setOffset(isOpen ? revealWidth() : 0);
+    },
+  );
+
+  createEffect(rowEl, (el) => {
+    if (!el) return;
+    let tracking = false;
+    let axis: SwipeAxisDecision = "pending";
+    let startX = 0;
+    let startY = 0;
+    let startOffset = 0;
+    let lastX = 0;
+    let lastTime = 0;
+    let velocityLeft = 0;
+    let suppressClick = false;
+    let suppressTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearSuppressTimer = () => {
+      if (suppressTimer !== null) {
+        clearTimeout(suppressTimer);
+        suppressTimer = null;
+      }
+    };
+    const suppressNextClick = () => {
+      suppressClick = true;
+      clearSuppressTimer();
+      suppressTimer = setTimeout(() => {
+        suppressClick = false;
+        suppressTimer = null;
+      }, 120);
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      if (e.target instanceof Element && e.target.closest("[data-swipe-actions]")) return;
+      const touch = e.touches[0]!;
+      tracking = true;
+      axis = "pending";
+      suppressClick = false;
+      clearSuppressTimer();
+      startX = lastX = touch.clientX;
+      startY = touch.clientY;
+      startOffset = offset();
+      lastTime = performance.now();
+      velocityLeft = 0;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!tracking || e.touches.length !== 1) return;
+      const touch = e.touches[0]!;
+      const dx = touch.clientX - startX;
+      if (axis === "pending") {
+        const decision = decideQueuedSwipeAxis(dx, touch.clientY - startY, startOffset > 0);
+        if (decision === "pending") return;
+        axis = decision;
+        if (axis === "vertical") {
+          tracking = false;
+          return;
+        }
+        setDragging(true);
+        suppressNextClick();
+      }
+      if (e.cancelable) e.preventDefault();
+      const now = performance.now();
+      const dt = now - lastTime;
+      if (dt > 0) {
+        velocityLeft = velocityLeft * 0.35 + (-(touch.clientX - lastX) / dt) * 0.65;
+        lastX = touch.clientX;
+        lastTime = now;
+      }
+      setOffset(clampRevealSwipeOffset(startOffset - dx, revealWidth()));
+    };
+
+    const finish = (cancelled: boolean) => {
+      if (!tracking) return;
+      tracking = false;
+      const wasHorizontal = axis === "horizontal";
+      axis = "pending";
+      setDragging(false);
+      if (!wasHorizontal) return;
+      suppressNextClick();
+      const outcome = resolveRevealSwipeOutcome({
+        offsetX: offset(),
+        revealWidth: revealWidth(),
+        velocityLeftPxPerMs: velocityLeft,
+        wasOpen: startOffset > 0,
+        cancelled,
+      });
+      if (outcome === "open") {
+        setOffset(revealWidth());
+        props.onOpenChange(true);
+      } else {
+        setOffset(0);
+        props.onOpenChange(false);
+      }
+    };
+
+    const onTouchEnd = () => finish(false);
+    const onTouchCancel = () => finish(true);
+
+    const onClickCapture = (e: MouseEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (target?.closest?.("[data-swipe-actions]")) return;
+      if (suppressClick) {
+        suppressClick = false;
+        clearSuppressTimer();
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (props.open) {
+        e.preventDefault();
+        e.stopPropagation();
+        props.onOpenChange(false);
+      }
+    };
+
+    el.addEventListener("touchstart", onTouchStart, { passive: true });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd, { passive: true });
+    el.addEventListener("touchcancel", onTouchCancel, { passive: true });
+    el.addEventListener("click", onClickCapture, true);
+    onCleanup(() => {
+      clearSuppressTimer();
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      el.removeEventListener("touchcancel", onTouchCancel);
+      el.removeEventListener("click", onClickCapture, true);
+    });
+  });
+
+  return (
+    <div
+      ref={setRowEl}
+      data-swipe-row={props.kind}
+      data-swipe-ignore="true"
+      data-swipe-open={props.open ? "true" : "false"}
+      class="relative"
+    >
+      <div
+        data-swipe-actions=""
+        aria-hidden={!props.open ? "true" : undefined}
+        class={[
+          "absolute inset-y-0 right-0 z-0 flex items-center gap-1.5 pl-2 transition-opacity duration-150",
+          actionsVisible() ? "opacity-100" : "opacity-0",
+          props.open ? "pointer-events-auto" : "pointer-events-none",
+        ].join(" ")}
+      >
+        <For each={props.actions}>
+          {(action) => (
+            <button
+              type="button"
+              data-swipe-action={action.key}
+              aria-label={action.ariaLabel}
+              tabindex={props.open ? 0 : -1}
+              onClick={() => {
+                props.onOpenChange(false);
+                action.onClick();
+              }}
+              class={[
+                "flex h-14 max-h-full cursor-pointer touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 text-center text-[10px] font-medium leading-tight active:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                action.danger
+                  ? "bg-status-error text-white active:bg-status-error/85"
+                  : "border border-border bg-secondary text-foreground active:bg-accent",
+              ].join(" ")}
+              style={{ width: `${SWIPE_ACTION_WIDTH_PX}px` }}
+            >
+              <PhosphorIcon name={action.icon} class="h-4 w-4" />
+              <span>{action.label}</span>
+            </button>
+          )}
+        </For>
+      </div>
+      <div
+        data-swipe-surface=""
+        class="relative z-10 bg-background"
+        style={{
+          transform: offset() > 0 ? `translateX(-${offset()}px)` : "translateX(0px)",
+          transition: dragging() ? "none" : "transform 240ms cubic-bezier(0.32, 0.72, 0, 1)",
+        }}
+      >
+        {props.children}
+      </div>
+    </div>
+  );
+}
+
 type ContextMenuButtonProps = {
   kind: "session" | "room";
   x: number;
@@ -417,7 +692,7 @@ function ContextMenuButton(props: ContextMenuButtonProps) {
 }
 
 /** Context menu + long-press handlers shared by session and room rows. */
-function rowHandlers(select: () => void, openMenu: (x: number, y: number) => void) {
+function rowHandlers(select: () => void, openMenu: (x: number, y: number) => void, isMobile: () => boolean) {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let origin: { x: number; y: number } | null = null;
   let suppressClick = false;
@@ -444,10 +719,11 @@ function rowHandlers(select: () => void, openMenu: (x: number, y: number) => voi
     onContextMenu: (e: MouseEvent) => {
       e.preventDefault();
       clear();
+      if (isMobile()) return;
       openMenu(e.clientX, e.clientY);
     },
     onPointerDown: (e: PointerEvent) => {
-      if (e.pointerType === "mouse") return;
+      if (e.pointerType === "mouse" || isMobile()) return;
       const x = e.clientX;
       const y = e.clientY;
       origin = { x, y };
@@ -564,6 +840,13 @@ function SessionRow(props: {
   selected: boolean;
   onSelect: () => void;
   openMenu: (x: number, y: number) => void;
+  mobile: boolean;
+  swipeOpen: boolean;
+  onSwipeOpenChange: (open: boolean) => void;
+  onRemove: () => void;
+  onCreateProject: () => void;
+  onAttachProject: () => void;
+  onOpenProject: (projectId: string) => void;
 }) {
   const title = () => props.session.title || folderName(props.session.cwd);
   const approvals = () => Math.max(props.session.pending_approvals, props.approvals);
@@ -575,9 +858,17 @@ function SessionRow(props: {
     if (elicitations() > 0) parts.push(`${elicitations()} question${elicitations() === 1 ? "" : "s"}`);
     return parts.join(" · ");
   };
-  const handlers = rowHandlers(props.onSelect, props.openMenu);
+  const handlers = rowHandlers(props.onSelect, props.openMenu, () => props.mobile);
+  const actions = () =>
+    swipeActionsForRow({
+      projectId: props.projectId,
+      onOpenProject: props.onOpenProject,
+      onCreateProject: props.onCreateProject,
+      onAttachProject: props.onAttachProject,
+      onRemove: props.onRemove,
+    });
 
-  return (
+  const card = () => (
     <div
       data-session-id={props.session.id}
       data-session-status={props.session.status}
@@ -655,6 +946,23 @@ function SessionRow(props: {
       </div>
     </div>
   );
+
+  return (
+    <>
+      {props.mobile ? (
+        <MobileSwipeRow
+          kind="session"
+          open={props.swipeOpen}
+          onOpenChange={props.onSwipeOpenChange}
+          actions={actions()}
+        >
+          {card()}
+        </MobileSwipeRow>
+      ) : (
+        card()
+      )}
+    </>
+  );
 }
 
 function RoomChips(props: { room: RoomSummary }) {
@@ -703,6 +1011,13 @@ function RoomRow(props: {
   selected: boolean;
   onSelect: () => void;
   openMenu: (x: number, y: number) => void;
+  mobile: boolean;
+  swipeOpen: boolean;
+  onSwipeOpenChange: (open: boolean) => void;
+  onRemove: () => void;
+  onCreateProject: () => void;
+  onAttachProject: () => void;
+  onOpenProject: (projectId: string) => void;
 }) {
   const title = () => props.room.title || folderName(props.room.cwd);
   const approvals = () => Math.max(props.room.pending_approvals, props.approvals);
@@ -726,9 +1041,17 @@ function RoomRow(props: {
       : props.room.active_handle
         ? "running"
         : "idle";
-  const handlers = rowHandlers(props.onSelect, props.openMenu);
+  const handlers = rowHandlers(props.onSelect, props.openMenu, () => props.mobile);
+  const actions = () =>
+    swipeActionsForRow({
+      projectId: props.projectId,
+      onOpenProject: props.onOpenProject,
+      onCreateProject: props.onCreateProject,
+      onAttachProject: props.onAttachProject,
+      onRemove: props.onRemove,
+    });
 
-  return (
+  const card = () => (
     <div
       data-room-id={props.room.id}
       aria-current={props.selected ? "true" : undefined}
@@ -806,6 +1129,23 @@ function RoomRow(props: {
       </div>
     </div>
   );
+
+  return (
+    <>
+      {props.mobile ? (
+        <MobileSwipeRow
+          kind="room"
+          open={props.swipeOpen}
+          onOpenChange={props.onSwipeOpenChange}
+          actions={actions()}
+        >
+          {card()}
+        </MobileSwipeRow>
+      ) : (
+        card()
+      )}
+    </>
+  );
 }
 
 /** Sessions (and rooms) grouped by folder, with search and a collapsible "Done" group. */
@@ -814,12 +1154,15 @@ export function SessionList() {
   const nav = useNavigation();
   const newSession = useNewSession();
   const { slots } = useFeatures();
+  const bp = useBreakpoint();
+  const mobile = () => !bp.isWide();
   const s = daemon.state;
   const [query, setQuery] = createSignal("");
   const [doneOpen, setDoneOpen] = createSignal(false);
   const [deleteSessionId, setDeleteSessionId] = createSignal<string | null>(null);
   const [deleteRoomId, setDeleteRoomId] = createSignal<string | null>(null);
   const [menu, setMenu] = createSignal<{ kind: "session" | "room"; id: string; x: number; y: number } | null>(null);
+  const [swipeOpenKey, setSwipeOpenKey] = createSignal<string | null>(null);
   const [createProjectTarget, setCreateProjectTarget] = createSignal<{ kind: "session" | "room"; id: string } | null>(null);
   const [attachProjectTarget, setAttachProjectTarget] = createSignal<{ kind: "session" | "room"; id: string } | null>(null);
   const [readMarks, setReadMarks] = createSignal<Record<string, number>>(loadReadMarks());
@@ -848,7 +1191,10 @@ export function SessionList() {
     const cur = nav.selection();
     return cur?.kind === sel.kind && cur.id === sel.id;
   };
-  const select = (sel: Selection) => nav.select(sel, { replace: nav.selection() !== null });
+  const select = (sel: Selection) => {
+    setSwipeOpenKey(null);
+    nav.select(sel, { replace: nav.selection() !== null });
+  };
   const pendingDelete = createMemo(() => s.sessions.find((x) => x.id === deleteSessionId()) ?? null);
   const pendingDeleteRoom = createMemo(() => s.rooms.find((r) => r.id === deleteRoomId()) ?? null);
   const home = () => s.status?.home ?? "";
@@ -923,27 +1269,52 @@ export function SessionList() {
     },
   );
 
-  const openMenu = (kind: "session" | "room", id: string, x: number, y: number) => setMenu({ kind, id, x, y });
+  const openMenu = (kind: "session" | "room", id: string, x: number, y: number) => {
+    setSwipeOpenKey(null);
+    setMenu({ kind, id, x, y });
+  };
+  const swipeKey = (kind: "session" | "room", id: string) => `${kind}:${id}`;
+  const isSwipeOpen = (kind: "session" | "room", id: string) => swipeOpenKey() === swipeKey(kind, id);
+  const setSwipeOpen = (kind: "session" | "room", id: string, open: boolean) =>
+    setSwipeOpenKey((current) => {
+      const key = swipeKey(kind, id);
+      return open ? key : current === key ? null : current;
+    });
+  const removeTarget = (kind: "session" | "room", id: string) => {
+    setSwipeOpenKey(null);
+    if (kind === "session") setDeleteSessionId(id);
+    else setDeleteRoomId(id);
+  };
+  const beginCreateProject = (kind: "session" | "room", id: string) => {
+    setSwipeOpenKey(null);
+    setCreateProjectTarget({ kind, id });
+  };
+  const beginAttachProject = (kind: "session" | "room", id: string) => {
+    setSwipeOpenKey(null);
+    setAttachProjectTarget({ kind, id });
+  };
+  const openProject = (projectId: string) => {
+    setSwipeOpenKey(null);
+    nav.open(projectHash(projectId));
+  };
   const removeMenuTarget = () => {
     const target = menu();
     setMenu(null);
-    if (!target) return;
-    if (target.kind === "session") setDeleteSessionId(target.id);
-    else setDeleteRoomId(target.id);
+    if (target) removeTarget(target.kind, target.id);
   };
   const createProjectFromMenu = () => {
     const target = menu();
     setMenu(null);
-    if (target) setCreateProjectTarget({ kind: target.kind, id: target.id });
+    if (target) beginCreateProject(target.kind, target.id);
   };
   const attachMenuTargetToProject = () => {
     const target = menu();
     setMenu(null);
-    if (target) setAttachProjectTarget({ kind: target.kind, id: target.id });
+    if (target) beginAttachProject(target.kind, target.id);
   };
   const openProjectFromMenu = (projectId: string) => {
     setMenu(null);
-    nav.open(projectHash(projectId));
+    openProject(projectId);
   };
 
   const sessionRow = (session: () => SessionSummary, divided: () => boolean) => {
@@ -964,6 +1335,13 @@ export function SessionList() {
         selected={isSelected({ kind: "session", id: session().id })}
         onSelect={() => select({ kind: "session", id: session().id })}
         openMenu={(x, y) => openMenu("session", session().id, x, y)}
+        mobile={mobile()}
+        swipeOpen={isSwipeOpen("session", session().id)}
+        onSwipeOpenChange={(open) => setSwipeOpen("session", session().id, open)}
+        onRemove={() => removeTarget("session", session().id)}
+        onCreateProject={() => beginCreateProject("session", session().id)}
+        onAttachProject={() => beginAttachProject("session", session().id)}
+        onOpenProject={openProject}
       />
     );
   };
@@ -986,6 +1364,13 @@ export function SessionList() {
             selected={isSelected({ kind: "room", id: room().id })}
             onSelect={() => select({ kind: "room", id: room().id })}
             openMenu={(x, y) => openMenu("room", room().id, x, y)}
+            mobile={mobile()}
+            swipeOpen={isSwipeOpen("room", room().id)}
+            onSwipeOpenChange={(open) => setSwipeOpen("room", room().id, open)}
+            onRemove={() => removeTarget("room", room().id)}
+            onCreateProject={() => beginCreateProject("room", room().id)}
+            onAttachProject={() => beginAttachProject("room", room().id)}
+            onOpenProject={openProject}
           />
         )}
       </Match>
@@ -1041,7 +1426,10 @@ export function SessionList() {
         </div>
       </header>
 
-      <div class="scroll-touch min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-3.5 py-3 pointer-fine:px-2.5">
+      <div
+        class="scroll-touch min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-3.5 py-3 pointer-fine:px-2.5"
+        onScroll={() => setSwipeOpenKey(null)}
+      >
         <Show
           when={!isEmpty()}
           fallback={

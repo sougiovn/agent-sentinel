@@ -34,6 +34,37 @@ function tap(el: Element | null) {
   flush();
 }
 
+function dispatchTouch(el: HTMLElement, type: "touchstart" | "touchmove" | "touchend", clientX: number, clientY: number) {
+  const touch = new Touch({
+    identifier: 1,
+    target: el,
+    clientX,
+    clientY,
+    pageX: clientX,
+    pageY: clientY,
+  });
+  const active = type === "touchend" ? [] : [touch];
+  el.dispatchEvent(
+    new TouchEvent(type, {
+      touches: active,
+      targetTouches: active,
+      changedTouches: [touch],
+      bubbles: true,
+      cancelable: true,
+    }),
+  );
+  flush();
+}
+
+async function swipeRowOpen(row: HTMLElement): Promise<HTMLElement> {
+  dispatchTouch(row, "touchstart", 300, 120);
+  dispatchTouch(row, "touchmove", 200, 121);
+  dispatchTouch(row, "touchend", 200, 121);
+  const wrapper = row.closest<HTMLElement>("[data-swipe-row]")!;
+  await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("true"));
+  return wrapper;
+}
+
 async function find(selector: string): Promise<HTMLElement> {
   return vi.waitFor(() => {
     const el = $(selector);
@@ -238,18 +269,32 @@ describe("LeashUi", () => {
     expect(location.hash).toBe(`#/prs/${encodeURIComponent("acme/api#7")}`);
   });
 
-  test("opens a room from the sessions list and offers Remove via right-click", async () => {
+  test("opens a room from the sessions list and offers Remove via right-click or swipe-left", async () => {
     mount();
     const row = await find('[data-room-id="r1"]');
     expect($('[data-room-id="r1"] [aria-label^="Delete room"]')).toBeNull();
     row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
     flush();
-    const remove = await find("[data-context-menu] [data-context-remove]");
-    expect(remove.textContent).toContain("Remove");
-    expect($('[data-phosphor-icon="trash"]', remove)).not.toBeNull();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    flush();
-    expect($("[data-context-menu]")).toBeNull();
+    if (wide()) {
+      const remove = await find("[data-context-menu] [data-context-remove]");
+      expect(remove.textContent).toContain("Remove");
+      expect($('[data-phosphor-icon="trash"]', remove)).not.toBeNull();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      flush();
+      expect($("[data-context-menu]")).toBeNull();
+    } else {
+      expect($("[data-context-menu]")).toBeNull();
+      const wrapper = await swipeRowOpen(row);
+      const remove = wrapper.querySelector<HTMLElement>('[data-swipe-action="remove"]')!;
+      expect(remove.textContent).toContain("Remove");
+      expect($('[data-phosphor-icon="trash"]', remove)).not.toBeNull();
+      // Swipe right to close, then open the room.
+      dispatchTouch(row, "touchstart", 200, 120);
+      dispatchTouch(row, "touchmove", 300, 121);
+      dispatchTouch(row, "touchend", 300, 121);
+      await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("false"));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
 
     tap(await find('[data-room-id="r1"] button'));
     await find('[data-room-chat="r1"]');
@@ -258,13 +303,15 @@ describe("LeashUi", () => {
   test("room Remove action opens the Delete room confirmation", async () => {
     mount();
     const row = await find('[data-room-id="r1"]');
-    row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-    flush();
-    const remove = await find("[data-context-menu] [data-context-remove]");
-    tap(remove);
-    await vi.waitFor(() =>
-      expect([...document.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Delete room")).toBe(true),
-    );
+    if (wide()) {
+      row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+      flush();
+      tap(await find("[data-context-menu] [data-context-remove]"));
+    } else {
+      const wrapper = await swipeRowOpen(row);
+      tap(wrapper.querySelector('[data-swipe-action="remove"]'));
+    }
+    await vi.waitFor(() => expect($('[data-delete-room="r1"]')).not.toBeNull());
   });
 
   test("paused rooms show a filled pause icon, abbreviated cwd and the overflowing approvals counter", async () => {
