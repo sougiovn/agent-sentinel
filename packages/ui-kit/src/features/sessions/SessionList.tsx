@@ -331,9 +331,7 @@ function QueuedIndicator(props: { count: number }) {
   );
 }
 
-const SWIPE_ACTION_WIDTH_PX = 52;
-const SWIPE_ACTION_GAP_PX = 6;
-const SWIPE_ACTION_LEFT_PAD_PX = 8;
+const SWIPE_ACTION_WIDTH_PX = 72;
 
 type SwipeAction = {
   key: "open-project" | "create-project" | "attach-project" | "remove";
@@ -403,7 +401,7 @@ function MobileSwipeRow(props: {
   const [dragging, setDragging] = createSignal(false);
   const revealWidth = () => {
     const count = Math.max(1, props.actions.length);
-    return count * SWIPE_ACTION_WIDTH_PX + (count - 1) * SWIPE_ACTION_GAP_PX + SWIPE_ACTION_LEFT_PAD_PX;
+    return count * SWIPE_ACTION_WIDTH_PX;
   };
   const actionsVisible = () => props.open || offset() > 4;
 
@@ -555,7 +553,7 @@ function MobileSwipeRow(props: {
         data-swipe-actions=""
         aria-hidden={!props.open ? "true" : undefined}
         class={[
-          "absolute inset-y-0 right-0 z-0 flex items-center gap-1.5 pl-2 transition-opacity duration-150",
+          "absolute inset-y-0 right-0 z-0 flex items-stretch transition-opacity duration-150",
           actionsVisible() ? "opacity-100" : "opacity-0",
           props.open ? "pointer-events-auto" : "pointer-events-none",
         ].join(" ")}
@@ -572,7 +570,7 @@ function MobileSwipeRow(props: {
                 action.onClick();
               }}
               class={[
-                "flex h-14 max-h-full cursor-pointer touch-manipulation flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 text-center text-[10px] font-medium leading-tight active:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                "flex h-full cursor-pointer touch-manipulation flex-col items-center justify-center gap-0.5 px-1 text-center text-[10px] font-medium leading-tight active:opacity-85 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
                 action.danger
                   ? "bg-status-error text-white active:bg-status-error/85"
                   : "border border-border bg-secondary text-foreground active:bg-accent",

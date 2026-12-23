@@ -58,8 +58,8 @@ function dispatchTouch(el: HTMLElement, type: "touchstart" | "touchmove" | "touc
 
 async function swipeRowOpen(row: HTMLElement): Promise<HTMLElement> {
   dispatchTouch(row, "touchstart", 300, 120);
-  dispatchTouch(row, "touchmove", 200, 121);
-  dispatchTouch(row, "touchend", 200, 121);
+  dispatchTouch(row, "touchmove", 120, 121);
+  dispatchTouch(row, "touchend", 120, 121);
   const wrapper = row.closest<HTMLElement>("[data-swipe-row]")!;
   await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("true"));
   return wrapper;
@@ -290,8 +290,8 @@ describe("LeashUi", () => {
       expect($('[data-phosphor-icon="trash"]', remove)).not.toBeNull();
       // Swipe right to close, then open the room.
       dispatchTouch(row, "touchstart", 200, 120);
-      dispatchTouch(row, "touchmove", 300, 121);
-      dispatchTouch(row, "touchend", 300, 121);
+      dispatchTouch(row, "touchmove", 340, 121);
+      dispatchTouch(row, "touchend", 340, 121);
       await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("false"));
       await new Promise((resolve) => setTimeout(resolve, 150));
     }

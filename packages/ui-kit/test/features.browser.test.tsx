@@ -455,8 +455,8 @@ describe("sessions", () => {
     expect(wrapper.dataset.swipeOpen).toBe("false");
 
     dispatchTouch(row, "touchstart", 300, 120);
-    dispatchTouch(row, "touchmove", 200, 121);
-    dispatchTouch(row, "touchend", 200, 121);
+    dispatchTouch(row, "touchmove", 120, 121);
+    dispatchTouch(row, "touchend", 120, 121);
     await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("true"));
     expect($('[data-swipe-action="create-project"]')).not.toBeNull();
     expect($('[data-swipe-action="attach-project"]')).not.toBeNull();
@@ -471,8 +471,8 @@ describe("sessions", () => {
 
     // Swipe again and remove through the revealed action.
     dispatchTouch(row, "touchstart", 300, 120);
-    dispatchTouch(row, "touchmove", 200, 121);
-    dispatchTouch(row, "touchend", 200, 121);
+    dispatchTouch(row, "touchmove", 120, 121);
+    dispatchTouch(row, "touchend", 120, 121);
     await vi.waitFor(() => expect(wrapper.dataset.swipeOpen).toBe("true"));
     $('[data-swipe-action="remove"]')!.click();
     flush();
