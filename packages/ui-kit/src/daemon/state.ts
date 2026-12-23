@@ -221,7 +221,44 @@ export function removeSession(s: DaemonState, sessionId: string): void {
   delete s.queues[sessionId];
 }
 
-export function applySessionDetail(s: DaemonState, detail: SessionDetail): void {
+/** Moves a session into the archived map immediately, keeping its loaded timeline for read-only chat. */
+export function archiveSessionLocally(s: DaemonState, sessionId: string, archivedAt: number): void {
+  const base = s.sessions.find((x) => x.id === sessionId) ?? s.archivedSessions[sessionId];
+  if (!base) return;
+  s.archivedSessions[sessionId] = {
+    ...base,
+    archived_at: base.archived_at ?? archivedAt,
+    status: "exited",
+    pending_approvals: 0,
+    pending_elicitations: 0,
+  };
+  s.sessions = s.sessions.filter((x) => x.id !== sessionId);
+}
+
+/** Undoes an optimistic archive when the request fails. */
+export function restoreSessionLocally(s: DaemonState, session: SessionSummary): void {
+  delete s.archivedSessions[session.id];
+  upsertSession(s, session);
+}
+
+/** Moves a room into its loaded detail as archived immediately, keeping messages for read-only chat. */
+export function archiveRoomLocally(s: DaemonState, roomId: string, archivedAt: number): void {
+  const detail = s.roomDetails[roomId];
+  const base = s.rooms.find((r) => r.id === roomId) ?? detail?.room;
+  if (!base) return;
+  const archived = { ...base, archived_at: base.archived_at ?? archivedAt };
+  s.rooms = s.rooms.filter((r) => r.id !== roomId);
+  if (detail) detail.room = archived;
+  s.roomStreams[roomId] = null;
+}
+
+/** Undoes an optimistic archive when the request fails. */
+export function restoreRoomLocally(s: DaemonState, room: RoomSummary): void {
+  upsertRoom(s, room);
+}
+
+/** Applies the non-timeline part of a session detail response, preserving any loaded window. */
+export function applySessionMetadata(s: DaemonState, detail: SessionDetail): void {
   const sid = detail.session.id;
   if (detail.session.archived_at != null) {
     s.archivedSessions[sid] = detail.session;

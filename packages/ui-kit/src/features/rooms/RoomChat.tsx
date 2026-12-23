@@ -20,6 +20,7 @@ import type {
 } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { useHotkeys } from "../../hooks/useHotkeys";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
 import { folderName } from "../../lib/format";
 import { botColorStyle } from "../../lib/mentions";
@@ -475,6 +476,17 @@ function LoadedRoomChat(props: {
   let headerEl: HTMLElement | undefined;
 
   const room = () => props.room;
+  // Header actions outlive this component briefly when a room is removed/archived, so they
+  // read the stable store by id instead of the disposed <Show> accessor.
+  const headerRoomId = room().id;
+  const headerRoom = () =>
+    daemon.state.rooms.find((r) => r.id === headerRoomId) ??
+    daemon.state.roomDetails[headerRoomId]?.room ??
+    null;
+  const headerRoomUsage = () => {
+    const current = headerRoom();
+    return current ? aggregateRoomUsage(current) : null;
+  };
   const archived = () => room().archived_at != null;
   const roomArtifacts = createMemo(() => {
     const state = daemon.state as { artifacts?: ArtifactSummary[] };
@@ -493,6 +505,18 @@ function LoadedRoomChat(props: {
   const chatWidth = useElementWidth(rootEl);
   const inlineActions = () =>
     bp.isWide() && (props.embedded || chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
+  useHotkeys([
+    {
+      combo: "escape",
+      allowInEditable: true,
+      when: (e) =>
+        !e.defaultPrevented &&
+        drawerOpen() &&
+        inlineActions() &&
+        !document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]'),
+      handler: () => setDrawerOpen(false),
+    },
+  ]);
   const messages = createMemo(() => props.detail.detail()?.messages ?? []);
   const approvals = createMemo(() => {
     const memberSessions = new Set(room().members.map((m) => m.session_id));
@@ -556,8 +580,11 @@ function LoadedRoomChat(props: {
     <ChatTopbarActions
       open={drawerOpen()}
       onToggle={() => setDrawerOpen((open) => !open)}
-      usage={roomUsage() ?? undefined}
-      contextContent={() => <RoomContextUsageContent room={room()} />}
+      usage={headerRoomUsage() ?? undefined}
+      contextContent={() => {
+        const current = headerRoom();
+        return current ? <RoomContextUsageContent room={current} /> : null;
+      }}
     />
   );
 

@@ -7,12 +7,13 @@ import { BottomSheet } from "../../components/BottomSheet";
 import { ExternalLink } from "../../components/links";
 import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
-import { Badge, UiButton } from "../../components/primitives";
+import { Badge, TOPBAR_ICON_BUTTON_CLS, UiButton } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
 import { SwipeBackView } from "../../components/SwipeBackView";
 import { useDaemon } from "../../daemon/context";
 import type { ProjectDetail, ProjectRoomNode, ProjectSessionNode } from "../../daemon/generated/protocol";
 import { errorMessage, formatRelativeTime, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
+import { hasOpenInlineActionsRail } from "../chat/ChatActions";
 import { SessionChat } from "../chat/SessionChat";
 import { useFeatures } from "../context";
 import { isPrWatchPaused, prLifecycleOf } from "../prs/grouping";
@@ -172,7 +173,7 @@ function EmbeddedWorkHeader(props: {
             onClick={() => props.onOpenFull()}
             title={props.node.kind === "room" ? "Open room in Sessions" : "Open chat in Sessions"}
             aria-label={props.node.kind === "room" ? "Open room in Sessions" : "Open chat in Sessions"}
-            class="inline-flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent"
+            class={`${TOPBAR_ICON_BUTTON_CLS} text-muted-foreground hover:text-foreground active:text-foreground`}
           >
             <PhosphorIcon name="arrow-square-out" class="h-4 w-4" />
           </button>
@@ -185,7 +186,7 @@ function EmbeddedWorkHeader(props: {
               onClick={() => detach()()}
               title="Detach from project"
               aria-label="Detach from project"
-              class="inline-flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground active:bg-accent"
+              class={`${TOPBAR_ICON_BUTTON_CLS} text-muted-foreground hover:text-foreground active:text-foreground`}
             >
               <PhosphorIcon name="link-break" class="h-4 w-4" />
             </button>
@@ -194,7 +195,7 @@ function EmbeddedWorkHeader(props: {
         <button
           type="button"
           onClick={() => props.onClose()}
-          class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
+          class={`${TOPBAR_ICON_BUTTON_CLS} text-muted-foreground hover:text-foreground active:text-foreground`}
           aria-label="Close"
         >
           <PhosphorIcon name="x" class="h-4 w-4" />
@@ -501,8 +502,6 @@ export function ProjectNodePanel(props: {
     const node = shownNode();
     if (!node) return "";
     switch (node.kind) {
-      case "project":
-        return props.detail.project.title;
       case "session": {
         const session = sessionNode();
         return session ? projectSessionTitle(session) : node.id;
@@ -524,8 +523,7 @@ export function ProjectNodePanel(props: {
     if (node.kind === "session") return "Session";
     if (node.kind === "room") return "Room";
     if (node.kind === "pr") return "Pull request node";
-    if (node.kind === "repo") return "Repository node";
-    return "Project root";
+    return "Repository node";
   };
 
   const detachHandler = createMemo<(() => void) | undefined>(() => {
@@ -567,16 +565,15 @@ export function ProjectNodePanel(props: {
     },
   );
 
-  // Escape closes the narrow desktop overlay drawer for embedded chats (unless inside a dialog/input).
+  // Escape closes the narrow desktop overlay drawer for embedded chats unless an actions rail or dialog is open.
   createEffect(
     () => props.mode === "drawer" && isChat(),
     (active) => {
       if (!active) return;
       const onKey = (e: KeyboardEvent) => {
-        if (e.key !== "Escape") return;
+        if (e.key !== "Escape" || e.defaultPrevented) return;
         if (document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]')) return;
-        const target = e.target as HTMLElement | null;
-        if (target?.isContentEditable || target?.closest("input, textarea, select, [contenteditable]")) return;
+        if (hasOpenInlineActionsRail()) return;
         e.preventDefault();
         props.onClose();
       };
@@ -772,7 +769,7 @@ export function ProjectNodePanel(props: {
                       <button
                         type="button"
                         onClick={props.onClose}
-                        class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
+                        class={`${TOPBAR_ICON_BUTTON_CLS} text-muted-foreground hover:text-foreground active:text-foreground`}
                         aria-label="Close"
                       >
                         <PhosphorIcon name="x" class="h-4 w-4" />
@@ -854,25 +851,6 @@ function NodeDetails(props: {
 
   return (
     <div data-project-node-detail={`${props.node.kind}:${props.node.id}`} class="space-y-4 pb-3">
-      <Show when={props.node.kind === "project"}>
-        <div class="space-y-2 text-xs">
-          <div class="text-muted-foreground">Root of this project.</div>
-          <div class="flex flex-wrap gap-1.5">
-            <Badge variant={props.detail.project.status === "open" ? "info" : props.detail.project.status === "completed" ? "success" : "secondary"}>
-              {props.detail.project.status}
-            </Badge>
-            <Badge variant="secondary">{props.detail.project.session_count} sessions</Badge>
-            <Badge variant="secondary">{props.detail.project.repo_count} repos</Badge>
-          </div>
-          <Show when={props.detail.project.description}>
-            <p class="whitespace-pre-wrap break-words text-muted-foreground">{props.detail.project.description}</p>
-          </Show>
-          <div class="font-mono text-[10px] text-muted-foreground">
-            Created {formatRelativeTime(props.detail.project.created_at)} · updated {formatRelativeTime(props.detail.project.updated_at)}
-          </div>
-        </div>
-      </Show>
-
       <Show when={props.node.kind === "pr" ? props.detail.prs.find((p) => p.pr.id === props.node.id) : null}>
         {(item) => {
           const pr = () => item().pr;

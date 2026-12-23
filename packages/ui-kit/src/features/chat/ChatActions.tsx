@@ -2,6 +2,7 @@ import { Show, createEffect, createMemo, createSignal, onCleanup } from "solid-j
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
+import { TOPBAR_CONTROL_CLS, TOPBAR_ICON_BUTTON_CLS } from "../../components/primitives";
 import type { SessionUsage } from "../../daemon/generated/protocol";
 import { contextUsagePercent, formatTokenCount } from "../../lib/format";
 import { contextStrokeColor } from "./SessionInfo";
@@ -9,6 +10,12 @@ import { contextStrokeColor } from "./SessionInfo";
 export const CHAT_ACTIONS_PANEL_STORAGE_KEY = "leash_chat_actions_panel_width";
 export const CHAT_ACTIONS_INLINE_MIN_WIDTH = 600;
 const PANEL_EASE = "duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]";
+
+/** True while an inline actions rail is open, so host panels let Escape close it first. */
+export function hasOpenInlineActionsRail(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector('[data-chat-actions-rail][data-open="true"]'));
+}
 
 const PANEL_MIN_WIDTH = 280;
 const PANEL_MIN_LEFT = 320;
@@ -95,9 +102,9 @@ export function ChatContextIndicator(props: {
         data-chat-context=""
         data-chat-context-trigger=""
         aria-label={`${title()}. Show token stats`}
-        class="inline-flex h-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center gap-2 rounded-lg border border-transparent px-3 text-xs text-muted-foreground transition-colors select-none hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 active:bg-accent data-[open]:bg-accent data-[open]:text-foreground"
+        class={`${TOPBAR_CONTROL_CLS} gap-2 px-3 text-sm text-muted-foreground select-none hover:text-foreground active:text-foreground data-[open]:text-foreground`}
       >
-        <svg viewBox="0 0 16 16" class="h-4 w-4 shrink-0" aria-hidden="true">
+        <svg viewBox="0 0 16 16" class="h-5 w-5 shrink-0" aria-hidden="true">
           <circle cx="8" cy="8" r={radius} fill="none" stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5" />
           <Show when={ratio() > 0}>
             <circle
@@ -152,7 +159,7 @@ export function ChatTopbarActions(props: {
         aria-expanded={props.open ? "true" : "false"}
         onClick={() => props.onToggle()}
         class={[
-          "inline-flex h-9 w-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-10 pointer-coarse:w-10",
+          TOPBAR_ICON_BUTTON_CLS,
           props.open ? "text-foreground" : "text-muted-foreground hover:text-foreground active:text-foreground",
         ].join(" ")}
       >
@@ -369,7 +376,7 @@ export function ChatActionsPanel(props: {
               type="button"
               onClick={props.onClose}
               data-chat-actions-close=""
-              class="flex h-8 w-8 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-full bg-secondary text-muted-foreground hover:bg-accent active:bg-accent"
+              class={`${TOPBAR_ICON_BUTTON_CLS} text-muted-foreground hover:text-foreground active:text-foreground`}
               aria-label="Close actions"
             >
               <PhosphorIcon name="x" class="h-4 w-4" />

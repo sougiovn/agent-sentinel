@@ -65,14 +65,22 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
     case "hello":
       return [];
 
-    case "session_updated":
+    case "session_updated": {
+      // A late update from before an archive must not bring the session back into the active list.
+      if (s.archivedSessions[ev.session.id]?.archived_at != null) return [refresh("projects")];
       // Room member sessions update while their bot works, but stay out of the session list.
       if (!isRoomMemberSession(s, ev.session.id)) upsertSession(s, ev.session);
       // Project summaries/details include live session status and archived state.
       return [refresh("projects")];
+    }
 
     case "session_removed":
-      removeSession(s, ev.session_id);
+      if (s.archivedSessions[ev.session_id]?.archived_at != null) {
+        // Archived project sessions keep their loaded read-only detail.
+        s.sessions = s.sessions.filter((x) => x.id !== ev.session_id);
+      } else {
+        removeSession(s, ev.session_id);
+      }
       return [];
 
     case "timeline_item": {
@@ -173,7 +181,12 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
       return [];
 
     case "room_removed":
-      removeRoom(s, ev.room_id);
+      if (s.roomDetails[ev.room_id]?.room.archived_at != null) {
+        // Archived project rooms keep their loaded read-only detail.
+        s.rooms = s.rooms.filter((r) => r.id !== ev.room_id);
+      } else {
+        removeRoom(s, ev.room_id);
+      }
       return [];
 
     case "room_message_added": {

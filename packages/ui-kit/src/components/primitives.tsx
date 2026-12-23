@@ -84,3 +84,10 @@ export const INPUT_CLS =
 
 export const TEXTAREA_CLS =
   "w-full rounded-md pointer-coarse:rounded-lg border border-input bg-background px-2.5 py-2 pointer-coarse:px-3 text-[16px] leading-snug pointer-fine:text-xs text-foreground placeholder:text-ink-muted focus:outline-none focus:ring-2 focus:ring-ring/60 disabled:opacity-50";
+
+// Bare header controls match the chat topbar actions trigger: transparent background,
+// 36px square hit area, and text-color-only hover feedback.
+export const TOPBAR_CONTROL_CLS =
+  "inline-flex h-9 shrink-0 cursor-pointer touch-manipulation items-center justify-center rounded-lg bg-transparent transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-10";
+
+export const TOPBAR_ICON_BUTTON_CLS = `${TOPBAR_CONTROL_CLS} w-9 pointer-coarse:w-10`;

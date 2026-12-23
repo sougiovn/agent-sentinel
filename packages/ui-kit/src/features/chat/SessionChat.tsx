@@ -12,6 +12,7 @@ import { useDaemon, useSessionDetail } from "../../daemon/context";
 import type { ArtifactSummary, QueuedPrompt, SessionSummary, TimelineItem } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { useHotkeys } from "../../hooks/useHotkeys";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
 import {
   agentShortName,
@@ -392,6 +393,13 @@ function LoadedSessionChat(props: {
   let lastSessionId = "";
 
   const session = () => props.session;
+  // Header actions outlive this component briefly when a session is removed/archived, so they
+  // read the stable store by id instead of the disposed <Show> accessor.
+  const headerSessionId = session().id;
+  const headerSession = () =>
+    daemon.state.sessions.find((s) => s.id === headerSessionId) ??
+    daemon.state.archivedSessions[headerSessionId] ??
+    null;
   const archived = () => session().archived_at != null;
   const model = sessionModel(session);
   const controls = useSessionControls(session);
@@ -399,6 +407,18 @@ function LoadedSessionChat(props: {
   const chatWidth = useElementWidth(rootEl);
   const inlineActions = () =>
     bp.isWide() && (props.embedded || chatWidth() === 0 || chatWidth() >= CHAT_ACTIONS_INLINE_MIN_WIDTH);
+  useHotkeys([
+    {
+      combo: "escape",
+      allowInEditable: true,
+      when: (e) =>
+        !e.defaultPrevented &&
+        actionsOpen() &&
+        inlineActions() &&
+        !document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]'),
+      handler: () => setActionsOpen(false),
+    },
+  ]);
   const entries = createMemo(() => groupTimelineItems(props.detail.timeline()));
   const commandNames = createMemo(
     () => session().available_commands?.map((command) => command.name) ?? [],
