@@ -6,6 +6,7 @@ import {
   resolveSwipeTabIndex,
   shouldCompleteDrawerSwipe,
   shouldCompleteSwipeBack,
+  shouldCompleteSwipeDown,
 } from "../../src/lib/swipe";
 
 describe("swipe-back gesture logic", () => {
@@ -43,6 +44,26 @@ describe("swipe-back gesture logic", () => {
       shouldCompleteSwipeBack({
         offsetX: 200,
         viewportWidth: 390,
+        velocityPxPerMs: 0.9,
+        cancelled: true,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("image lightbox swipe-down gesture logic", () => {
+  test("completes on sufficient downward distance or quick flick", () => {
+    expect(shouldCompleteSwipeDown({ offsetY: 120, viewportHeight: 800, velocityPxPerMs: 0.1 })).toBe(true);
+    expect(shouldCompleteSwipeDown({ offsetY: 48, viewportHeight: 800, velocityPxPerMs: 0.6 })).toBe(true);
+  });
+
+  test("ignores short, upward or cancelled drags", () => {
+    expect(shouldCompleteSwipeDown({ offsetY: 30, viewportHeight: 800, velocityPxPerMs: 0.1 })).toBe(false);
+    expect(shouldCompleteSwipeDown({ offsetY: -120, viewportHeight: 800, velocityPxPerMs: 0.9 })).toBe(false);
+    expect(
+      shouldCompleteSwipeDown({
+        offsetY: 200,
+        viewportHeight: 800,
         velocityPxPerMs: 0.9,
         cancelled: true,
       }),

@@ -110,6 +110,24 @@ export function shouldCompleteDrawerSwipe(params: {
   return false;
 }
 
+export function shouldCompleteSwipeDown(params: {
+  offsetY: number;
+  viewportHeight: number;
+  velocityPxPerMs: number;
+  cancelled?: boolean;
+}): boolean {
+  if (params.cancelled || params.offsetY <= 0) return false;
+  const threshold = Math.min(
+    SWIPE_COMPLETE_MIN_PX,
+    Math.max(64, params.viewportHeight * SWIPE_COMPLETE_RATIO),
+  );
+  if (params.offsetY >= threshold) return true;
+  return (
+    params.offsetY >= SWIPE_FLICK_MIN_PX &&
+    params.velocityPxPerMs >= SWIPE_FLICK_VELOCITY_PX_MS
+  );
+}
+
 export function resolveSwipeTabIndex(params: {
   currentIndex: number;
   tabCount: number;

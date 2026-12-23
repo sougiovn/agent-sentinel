@@ -1024,11 +1024,18 @@ describe("chat", () => {
       const match = /scale\(([\d.]+)\)/.exec(full.style.transform);
       return match ? Number(match[1]) : 1;
     };
-    const pointer = (type: string, pointerId: number, x: number, y: number) => {
-      full.dispatchEvent(
+    const pointerOn = (
+      el: Element,
+      pointerType: string,
+      type: string,
+      pointerId: number,
+      x: number,
+      y: number,
+    ) => {
+      el.dispatchEvent(
         new PointerEvent(type, {
           pointerId,
-          pointerType: "touch",
+          pointerType,
           clientX: x,
           clientY: y,
           bubbles: true,
@@ -1037,6 +1044,8 @@ describe("chat", () => {
       );
       flush();
     };
+    const pointer = (type: string, pointerId: number, x: number, y: number) =>
+      pointerOn(full, "touch", type, pointerId, x, y);
     const rect = full.getBoundingClientRect();
     const cx = rect.left + rect.width / 2;
     const cy = rect.top + rect.height / 2;
@@ -1069,6 +1078,34 @@ describe("chat", () => {
     await vi.waitFor(() => expect(zoom()).toBeGreaterThan(2.5));
 
     tap($('button[aria-label="Close image preview"]')!);
+    await vi.waitFor(() => expect($("[data-image-lightbox]")).toBeNull());
+
+    // Escape closes the preview too.
+    tap(image);
+    await vi.waitFor(() => expect($("[data-image-lightbox]")).not.toBeNull());
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    flush();
+    await vi.waitFor(() => expect($("[data-image-lightbox]")).toBeNull());
+
+    // A downward touch swipe at 1× closes the preview; a short drag snaps back instead.
+    tap(image);
+    const swipedLightbox = await vi.waitFor(() => {
+      const el = $("[data-image-lightbox]");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const swipeImg = $("img", swipedLightbox) as HTMLImageElement;
+    const swipeRect = swipeImg.getBoundingClientRect();
+    const swipeX = swipeRect.left + swipeRect.width / 2;
+    const swipeY = swipeRect.top + swipeRect.height / 2;
+    const swipe = (type: string, y: number) => pointerOn(swipeImg, "touch", type, 7, swipeX, y);
+    swipe("pointerdown", swipeY);
+    swipe("pointermove", swipeY + 20);
+    swipe("pointerup", swipeY + 20);
+    expect($("[data-image-lightbox]")).not.toBeNull();
+    swipe("pointerdown", swipeY);
+    swipe("pointermove", swipeY + 160);
+    swipe("pointerup", swipeY + 160);
     await vi.waitFor(() => expect($("[data-image-lightbox]")).toBeNull());
   });
 
