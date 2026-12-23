@@ -4,6 +4,7 @@ import "../../../apps/desktop-ui/src/index.css";
 import type { ProjectDetail } from "../src/daemon/generated/protocol";
 import { prHash } from "../src/app/route-selection";
 import { roomsSlot } from "../src/features/rooms/RoomDetailPane";
+import { FakeWebSocket } from "./fake-daemon";
 import {
   attentionItem,
   projectDetail,
@@ -217,7 +218,8 @@ describe("projects", () => {
     expect(h.sent("POST", "/api/projects")[0]!.body).toEqual({ title: "Fresh project", description: "A fresh description" });
     await find('[data-project-detail="p-new"]');
     expect(location.hash).toBe("#/projects/p-new");
-    expect($('[data-project-detail="p-new"]')!.textContent).toContain("Fresh project");
+    expect($('[data-project-detail="p-new"]')!.textContent).toContain("A fresh description");
+    await vi.waitFor(() => expect($('[data-project-breadcrumb]')?.textContent).toContain("Fresh project"));
   });
 
   test("project detail opens sessions and rooms in-page while PR and repo nodes open node details", async () => {
@@ -301,15 +303,25 @@ describe("projects", () => {
     expect($('[data-project-stat="repos"]', pane)!.textContent).toContain("1");
     expect($$("[data-project-attention-item]", pane)).toHaveLength(3);
 
-    expect($('[data-project-node="project:p1"]', pane)).not.toBeNull();
+    expect($('[data-project-node="project:p1"]', pane)).toBeNull();
     expect($('[data-project-node="session:s1"]', pane)).not.toBeNull();
     expect($('[data-project-node="room:r1"]', pane)).not.toBeNull();
     expect($(`[data-project-node="pr:${CSS.escape(PR_OPEN)}"]`, pane)).not.toBeNull();
     expect($(`[data-project-node="repo:${CSS.escape(REPO)}"]`, pane)).not.toBeNull();
+    // Archived sessions and rooms start collapsed into a bottom stack.
+    const initialStack = $("[data-project-archived-stack]", pane)!;
+    expect(initialStack.dataset.count).toBe("2");
+    expect(initialStack.dataset.expanded).toBe("false");
+    expect($('[data-project-node="session:s2"]', pane)).toBeNull();
+    expect(parseFloat(initialStack.style.top)).toBeGreaterThan(
+      parseFloat($('[data-project-node="session:s1"]', pane)!.style.top),
+    );
+    tap($("[data-project-archived-stack-toggle]", initialStack)!);
+    flush();
+    expect($("[data-project-archived-stack]", pane)!.dataset.expanded).toBe("true");
     expect($('[data-project-node="session:s2"]', pane)!.dataset.archived).toBe("true");
-    expect($(`[data-project-edge="project:p1->session:s1"]`, pane)).not.toBeNull();
+    expect($(`[data-project-edge="project:p1->session:s1"]`, pane)).toBeNull();
     expect($$("[data-project-graph] svg text", pane).map((el) => el.textContent?.trim())).toEqual([
-      "Project",
       "Sessions & Rooms",
       "Repos",
       "PRs",
@@ -327,9 +339,22 @@ describe("projects", () => {
     await vi.waitFor(() => expect(activeChat.textContent).toContain("Hello active session"));
     expect($("textarea", activeChat)).not.toBeNull();
     if (wide()) {
-      expect($("[data-project-chat-header]", pane)!.textContent).toContain("feat/graph");
-      expect($("[data-project-panel-open-full]", pane)).not.toBeNull();
-      expect($("[data-project-panel-detach]", pane)).not.toBeNull();
+      const header = $("[data-project-chat-header]", pane)!;
+      expect(header.textContent).toContain("feat/graph");
+      const openFull = $("[data-project-panel-open-full]", pane);
+      const detach = $("[data-project-panel-detach]", pane);
+      const close = $('[data-project-chat-header] button[aria-label="Close"]', pane);
+      expect(openFull).not.toBeNull();
+      expect(detach).not.toBeNull();
+      expect(close).not.toBeNull();
+      for (const control of [openFull!, detach!, close!]) {
+        expect(control.className).toContain("h-9");
+        expect(control.className).toContain("w-9");
+        expect(control.className).toContain("bg-transparent");
+        expect(control.className).not.toContain("bg-secondary");
+        expect(control.className).not.toContain("hover:bg-accent");
+        expect(control.className).toContain("hover:text-foreground");
+      }
     }
     closeTopPanel();
     await vi.waitFor(() => expect($('[data-session-chat="s1"]')).toBeNull());
@@ -397,11 +422,36 @@ describe("projects", () => {
     expect(repoPanel.textContent).toContain("/work/api");
     closeTopPanel();
 
-    // Grouped list view opens sessions in-page too.
+    // Grouped list view groups archived sessions/rooms at the bottom with the same expandable
+    // stack behavior as the graph, while active items stay in their normal sections.
     tap($('[data-project-view-mode="list"]', pane)!);
-    await find("[data-project-grouped-list]", pane);
+    const grouped = await find("[data-project-grouped-list]", pane);
     expect($("[data-project-graph]", pane)).toBeNull();
-    expect($("[data-project-grouped-list]", pane)!.textContent).toContain("Archived API session");
+    expect(grouped.textContent).toContain("Active API session");
+    expect(grouped.textContent).not.toContain("Archived API session");
+    const listStack = $("[data-project-archived-stack]", grouped)!;
+    expect(listStack.dataset.count).toBe("2");
+    expect(listStack.dataset.expanded).toBe("false");
+    expect($('[data-project-list-node="session:s2"]', grouped)).toBeNull();
+    expect($('[data-project-list-node="room:r2"]', grouped)).toBeNull();
+    tap($("[data-project-archived-stack-toggle]", listStack)!);
+    flush();
+    expect($("[data-project-archived-stack]", grouped)!.dataset.expanded).toBe("true");
+    expect(grouped.textContent).toContain("Archived API session");
+    expect($('[data-project-list-node="session:s2"]', grouped)!.dataset.archived).toBe("true");
+    expect($('[data-project-list-node="room:r2"]', grouped)!.dataset.archived).toBe("true");
+    tap($('[data-project-list-node="session:s2"]', grouped)!);
+    const listArchivedChat = await find('[data-session-chat="s2"][data-archived="true"]');
+    await vi.waitFor(() => expect(listArchivedChat.textContent).toContain("Archived timeline message"));
+    expect($("[data-chat-archived-banner]", listArchivedChat)).not.toBeNull();
+    expect($("textarea", listArchivedChat)).toBeNull();
+    closeTopPanel();
+    await vi.waitFor(() => expect($('[data-session-chat="s2"]')).toBeNull());
+    tap($("[data-project-archived-stack-toggle]", grouped)!);
+    flush();
+    expect($("[data-project-archived-stack]", grouped)!.dataset.expanded).toBe("false");
+    expect($('[data-project-list-node="session:s2"]', grouped)).toBeNull();
+    expect($('[data-project-list-node="room:r2"]', grouped)).toBeNull();
     tap($('[data-project-list-node="session:s1"]', pane)!);
     await find('[data-session-chat="s1"]');
     closeTopPanel();
@@ -420,6 +470,432 @@ describe("projects", () => {
     // PR human comment attention items still navigate to the PR view.
     tap($('[data-project-attention-item="human_comment:c-1"]', pane)!);
     await vi.waitFor(() => expect(location.hash).toBe(prHash(PR_OPEN)));
+  });
+
+  test("graph controls are icon-only with tooltips and fullscreen stays inside the project details pane", async () => {
+    const detail = makeDetail();
+    const s1 = session("s1", {
+      title: "Active API session",
+      cwd: "/work/api",
+      status: "running",
+      project_id: "p1",
+      project_origin: "attached",
+    });
+    const data = {
+      sessions: [s1],
+      timelines: { s1: [{ type: "user_message" as const, id: "m1", text: "Hello fullscreen", ts_ms: 1 }] },
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+    };
+    h.mount(data, { hash: "#/projects/p1" });
+    const pane = await find('[data-project-detail="p1"]');
+    const graph = await find("[data-project-graph]", pane);
+    const main = $("[data-project-main]", pane)!;
+
+    const controls = $("[data-graph-control]", pane)!;
+    expect($$("button[data-graph-control]", controls).map((b) => b.dataset.graphControl)).toEqual([
+      "zoom-in",
+      "zoom-out",
+      "fit",
+      "fullscreen",
+    ]);
+    for (const control of $$("button[data-graph-control]", controls)) {
+      expect(control.textContent?.trim()).toBe("");
+      expect(control.getAttribute("title")).toBeTruthy();
+      expect(control.getAttribute("aria-label")).toBeTruthy();
+    }
+    expect($('[data-graph-control="zoom-in"] [data-phosphor-icon="plus"]', controls)).not.toBeNull();
+    expect($('[data-graph-control="zoom-out"] [data-phosphor-icon="minus"]', controls)).not.toBeNull();
+    expect($('[data-graph-control="fit"] [data-phosphor-icon="frame-corners"]', controls)).not.toBeNull();
+    expect($('[data-graph-control="fit"]', controls)!.getAttribute("title")).toBe("Fit to view");
+    expect($('[data-graph-control="fullscreen"] [data-phosphor-icon="corners-out"]', controls)).not.toBeNull();
+    expect($('[data-graph-control="fullscreen"]', controls)!.getAttribute("title")).toBe("Full screen");
+
+    const viewModes = $$("[data-project-view-mode]", pane);
+    expect(viewModes.map((b) => b.dataset.projectViewMode)).toEqual(["graph", "list"]);
+    for (const mode of viewModes) {
+      expect(mode.textContent?.trim()).toBe("");
+      expect(mode.getAttribute("title")).toBeTruthy();
+      expect(mode.getAttribute("aria-label")).toBe(mode.getAttribute("title"));
+    }
+    expect($('[data-project-view-mode="graph"] [data-phosphor-icon="graph"]', pane)).not.toBeNull();
+    expect($('[data-project-view-mode="list"] [data-phosphor-icon="list"]', pane)).not.toBeNull();
+
+    const canvas = $("[data-graph-canvas]", graph)!;
+    const scaleOf = () => {
+      const match = /scale\(([^)]+)\)/.exec(canvas.style.transform);
+      expect(match).not.toBeNull();
+      return Number(match![1]);
+    };
+    const initialScale = scaleOf();
+    tap($('[data-graph-control="zoom-in"]', controls)!);
+    expect(scaleOf()).toBeCloseTo(initialScale * 1.2, 4);
+    tap($('[data-graph-control="zoom-out"]', controls)!);
+    expect(scaleOf()).toBeCloseTo(initialScale, 4);
+    tap($('[data-graph-control="fit"]', controls)!);
+    expect(scaleOf()).toBeCloseTo(initialScale, 4);
+
+    if (wide()) {
+      tap($('[data-project-node="session:s1"]', pane)!);
+      const aside = await find('[data-project-node-panel][data-project-panel-kind="chat"]', pane);
+      await find('[data-session-chat="s1"]', aside);
+    }
+
+    const beforeHeight = graph.getBoundingClientRect().height;
+    tap($('[data-graph-control="fullscreen"]', controls)!);
+    await vi.waitFor(() => expect(graph.dataset.fullscreen).toBe("true"));
+    expect(graph.closest("[data-project-detail]")).toBe(pane);
+    expect(graph.closest("[data-project-main]")).toBe(main);
+    expect($("[data-project-stat]", pane)).toBeNull();
+    expect($("header", main)!.classList.contains("hidden")).toBe(true);
+    expect($('[data-graph-control="fullscreen"]', graph)!.getAttribute("title")).toBe("Exit full screen");
+    expect($('[data-graph-control="fullscreen"] [data-phosphor-icon="corners-in"]', graph)).not.toBeNull();
+
+    await vi.waitFor(() => {
+      const graphRect = graph.getBoundingClientRect();
+      const mainRect = main.getBoundingClientRect();
+      expect(graphRect.height).toBeGreaterThan(beforeHeight);
+      expect(Math.abs(graphRect.height - mainRect.height)).toBeLessThanOrEqual(2);
+    });
+
+    if (wide()) {
+      const aside = $('[data-project-node-panel][data-project-panel-kind="chat"]', pane)!;
+      expect(aside).not.toBeNull();
+      expect($('[data-session-chat="s1"]', aside)).not.toBeNull();
+      expect(aside.getBoundingClientRect().left).toBeGreaterThanOrEqual(main.getBoundingClientRect().right - 2);
+    }
+
+    // Escape exits fullscreen first and leaves an open session panel visible.
+    graph.focus();
+    graph.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    await vi.waitFor(() => expect(graph.dataset.fullscreen).toBeUndefined());
+    await find('[data-project-stat="sessions"]', pane);
+    if (wide()) expect($('[data-session-chat="s1"]', pane)).not.toBeNull();
+
+    // The fullscreen button toggles fullscreen on and off.
+    tap($('[data-graph-control="fullscreen"]', controls)!);
+    await vi.waitFor(() => expect(graph.dataset.fullscreen).toBe("true"));
+    tap($('[data-graph-control="fullscreen"]', controls)!);
+    await vi.waitFor(() => expect(graph.dataset.fullscreen).toBeUndefined());
+  });
+
+  test("archived session and room nodes are stacked at the bottom and expand on click", async () => {
+    const detail = makeDetail({
+      sessions: [
+        projectSessionNode("s1", { title: "Active session" }),
+        projectSessionNode("s2", { title: "Archived one", status: "exited", archived_at: 5000, repo_keys: [REPO] }),
+        projectSessionNode("s3", { title: "Archived two", status: "exited", archived_at: 6000, repo_keys: [REPO] }),
+      ],
+      rooms: [
+        projectRoomNode("r1", { name: "Active room", member_count: 2 }),
+        projectRoomNode("r2", { name: "Archived room", member_count: 1, archived_at: 7000, repo_keys: [REPO] }),
+      ],
+      prs: [],
+      repos: [projectRepo(REPO, { label: REPO_LABEL, local_paths: ["/work/api"], session_ids: ["s2", "s3"], room_ids: ["r2"] })],
+      attention: [],
+    });
+    const archivedS2 = session("s2", {
+      title: "Archived one",
+      cwd: "/work/api",
+      status: "exited",
+      archived_at: 5000,
+    });
+    const data = {
+      sessions: [session("s1", { title: "Active session", cwd: "/work/api" })],
+      archivedSessions: [archivedS2],
+      timelines: {
+        s2: [{ type: "user_message" as const, id: "m2", text: "Archived one history", ts_ms: 1 }],
+      },
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+    };
+    h.mount(data, { hash: "#/projects/p1", slots: withRooms });
+    const pane = await find('[data-project-detail="p1"]');
+    await find("[data-project-graph]", pane);
+
+    expect($('[data-project-node="session:s2"]', pane)).toBeNull();
+    expect($('[data-project-node="session:s3"]', pane)).toBeNull();
+    expect($('[data-project-node="room:r2"]', pane)).toBeNull();
+    const stack = await find("[data-project-archived-stack]", pane);
+    const toggle = $("[data-project-archived-stack-toggle]", stack)!;
+    expect(stack.dataset.count).toBe("3");
+    expect(stack.dataset.expanded).toBe("false");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const stackTop = parseFloat(stack.style.top);
+    for (const key of ["session:s1", "room:r1"]) {
+      expect(parseFloat($(`[data-project-node="${key}"]`, pane)!.style.top)).toBeLessThan(stackTop);
+    }
+
+    // Archived edges still show while collapsed, anchored to the stack.
+    const archivedEdgeSelectors = [
+      `data-project-edge="session:s2->repo:${CSS.escape(REPO)}"`,
+      `data-project-edge="session:s3->repo:${CSS.escape(REPO)}"`,
+      `data-project-edge="room:r2->repo:${CSS.escape(REPO)}"`,
+    ];
+    for (const selector of archivedEdgeSelectors) {
+      const path = $(`[${selector}]`, pane);
+      expect(path, selector).not.toBeNull();
+      expect(path!.getAttribute("d")).toBeTruthy();
+    }
+
+    // Clicking the stack expands all archived nodes below it, still at the bottom.
+    tap(toggle);
+    flush();
+    expect(stack.dataset.expanded).toBe("true");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const archivedNodes = $$('[data-project-node][data-archived="true"]', pane);
+    expect(archivedNodes.map((n) => n.dataset.projectNode).sort()).toEqual([
+      "room:r2",
+      "session:s2",
+      "session:s3",
+    ]);
+    for (const node of archivedNodes) {
+      expect(parseFloat(node.style.top)).toBeGreaterThan(stackTop);
+      expect(parseFloat(node.style.left)).toBe(parseFloat(stack.style.left));
+    }
+
+    // Clicking an archived session opens its read-only chat.
+    tap($('[data-project-node="session:s2"]', pane)!);
+    const chat = await find('[data-session-chat="s2"][data-archived="true"]', pane);
+    await vi.waitFor(() => expect(chat.textContent).toContain("Archived one history"));
+    expect($("[data-chat-archived-banner]", chat)).not.toBeNull();
+    expect($("textarea", chat)).toBeNull();
+    closeTopPanel();
+    await vi.waitFor(() => expect($('[data-session-chat="s2"]')).toBeNull());
+
+    // Clicking the stack header collapses the archived nodes again.
+    tap($("[data-project-archived-stack-toggle]", pane)!);
+    flush();
+    expect($("[data-project-archived-stack]", pane)!.dataset.expanded).toBe("false");
+    expect($('[data-project-node="session:s2"]', pane)).toBeNull();
+    expect($('[data-project-node="session:s3"]', pane)).toBeNull();
+    expect($('[data-project-node="room:r2"]', pane)).toBeNull();
+  });
+
+  test("archiving a session opened in the project page immediately shows it archived and hides the composer", async () => {
+    const detail = makeDetail();
+    const s1 = session("s1", {
+      title: "Active API session",
+      cwd: "/work/api",
+      status: "running",
+      project_id: "p1",
+      project_origin: "attached",
+    });
+    let releaseArchive: (() => void) | null = null;
+    const data = {
+      sessions: [s1],
+      timelines: { s1: [{ type: "user_message" as const, id: "m1", text: "Hello archived", ts_ms: 1 }] },
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+      handle: (req: { method: string; path: string }) => {
+        if (req.method === "DELETE" && req.path === "/api/sessions/s1") {
+          s1.archived_at = 9000;
+          const node = detail.sessions.find((s) => s.session_id === "s1");
+          if (node) node.archived_at = 9000;
+          return new Promise((resolve) => {
+            releaseArchive = () => {
+              FakeWebSocket.latest()?.emit({ type: "session_removed", session_id: "s1" });
+              FakeWebSocket.latest()?.emit({ type: "prs_changed" });
+              FakeWebSocket.latest()?.emit({ type: "projects_changed" });
+              resolve({ ok: true, removed: false, archived: true });
+            };
+          });
+        }
+        return undefined;
+      },
+    };
+    h.mount(data, { hash: "#/projects/p1" });
+    const pane = await find('[data-project-detail="p1"]');
+    await find("[data-project-graph]", pane);
+    tap($('[data-project-node="session:s1"]', pane)!);
+    const chat = await find('[data-session-chat="s1"]', pane);
+    await find("textarea", chat);
+    await vi.waitFor(() => expect(chat.textContent).toContain("Hello archived"));
+    expect(chat.dataset.archived).toBeUndefined();
+
+    $('[data-project-node="session:s1"]', pane)!.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 140 }),
+    );
+    flush();
+    tap(await find('[data-graph-node-action="archive"]'));
+    await vi.waitFor(() => expect(releaseArchive).not.toBeNull());
+
+    // Even while the DELETE request is still pending, the open chat is archived with no composer.
+    const archivedChat = $('[data-session-chat="s1"]', pane)!;
+    expect(archivedChat.dataset.archived).toBe("true");
+    expect($("[data-chat-archived-banner]", archivedChat)).not.toBeNull();
+    expect($("textarea", archivedChat)).toBeNull();
+    expect(archivedChat.textContent).toContain("Hello archived");
+
+    releaseArchive!();
+    await vi.waitFor(() => expect($("[data-project-archived-stack]", pane)?.dataset.count).toBe("2"));
+    expect($('[data-project-node="session:s1"]', pane)).toBeNull();
+    tap($("[data-project-archived-stack-toggle]", pane)!);
+    flush();
+    await vi.waitFor(() => expect($('[data-project-node="session:s1"]', pane)?.dataset.archived).toBe("true"));
+    const settledChat = $('[data-session-chat="s1"]', pane)!;
+    expect(settledChat.dataset.archived).toBe("true");
+    expect($("[data-chat-archived-banner]", settledChat)).not.toBeNull();
+    expect($("textarea", settledChat)).toBeNull();
+  });
+
+  test("right-clicking graph session and room nodes offers edit name and archive actions", async () => {
+    const detail = makeDetail();
+    const s1 = session("s1", {
+      title: "Active API session",
+      cwd: "/work/api",
+      status: "idle",
+      project_id: "p1",
+      project_origin: "attached",
+    });
+    const r1 = room("r1", {
+      title: "Review room",
+      cwd: "/work/api",
+      project_id: "p1",
+      project_origin: "attached",
+    });
+    const data = {
+      sessions: [s1],
+      rooms: [r1],
+      projects: [detail.project],
+      projectDetails: { p1: detail },
+      handle: (req: { method: string; path: string; body: unknown }) => {
+        if (req.method === "PATCH" && req.path === "/api/sessions/s1") {
+          const body = req.body as { title: string };
+          s1.title = body.title;
+          const node = detail.sessions.find((s) => s.session_id === "s1");
+          if (node) node.title = body.title;
+          return s1;
+        }
+        if (req.method === "PATCH" && req.path === "/api/rooms/r1") {
+          const body = req.body as { title?: string | null };
+          const title = body.title ?? "";
+          r1.title = title;
+          const node = detail.rooms.find((r) => r.room_id === "r1");
+          if (node) node.name = title;
+          return r1;
+        }
+        if (req.method === "DELETE" && req.path === "/api/sessions/s1") {
+          s1.archived_at = 9000;
+          const node = detail.sessions.find((s) => s.session_id === "s1");
+          if (node) node.archived_at = 9000;
+          FakeWebSocket.latest()?.emit({ type: "session_removed", session_id: "s1" });
+          FakeWebSocket.latest()?.emit({ type: "prs_changed" });
+          FakeWebSocket.latest()?.emit({ type: "projects_changed" });
+          return { ok: true, removed: false, archived: true };
+        }
+        if (req.method === "DELETE" && req.path === "/api/rooms/r1") {
+          r1.archived_at = 9000;
+          const node = detail.rooms.find((r) => r.room_id === "r1");
+          if (node) node.archived_at = 9000;
+          FakeWebSocket.latest()?.emit({ type: "room_removed", room_id: "r1" });
+          FakeWebSocket.latest()?.emit({ type: "prs_changed" });
+          FakeWebSocket.latest()?.emit({ type: "projects_changed" });
+          return { ok: true, deleted: false, archived: true };
+        }
+        return undefined;
+      },
+    };
+    h.mount(data, { hash: "#/projects/p1", slots: withRooms });
+    const pane = await find('[data-project-detail="p1"]');
+    await find("[data-project-graph]", pane);
+
+    const openMenu = (selector: string) => {
+      $(selector, pane)!.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 120, clientY: 140 }),
+      );
+      flush();
+    };
+
+    openMenu('[data-project-node="session:s1"]');
+    const sessionMenu = await find("[data-graph-node-menu]");
+    expect(sessionMenu.getAttribute("role")).toBe("menu");
+    expect(sessionMenu.getAttribute("aria-label")).toBe("Session actions");
+    expect($('[data-graph-node-action="edit-name"]', sessionMenu)!.textContent).toContain("Edit name");
+    expect($('[data-graph-node-action="archive"]', sessionMenu)!.textContent).toContain("Archive");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    expect($("[data-graph-node-menu]")).toBeNull();
+
+    // Edit session name through the dialog; the focus lands in the name input.
+    openMenu('[data-project-node="session:s1"]');
+    tap(await find('[data-graph-node-action="edit-name"]'));
+    const sessionForm = await find("[data-project-node-rename]");
+    const sessionInput = $("[data-project-node-rename-input]", sessionForm) as HTMLInputElement;
+    expect(sessionInput.value).toBe("Active API session");
+    await vi.waitFor(() => expect(document.activeElement).toBe(sessionInput));
+    typeInto(sessionInput, "Renamed API session");
+    tap(buttons("Save").at(-1)!);
+    await vi.waitFor(() => expect(h.sent("PATCH", "/api/sessions/s1")).toHaveLength(1));
+    expect(h.sent("PATCH", "/api/sessions/s1")[0]!.body).toEqual({ title: "Renamed API session" });
+    await vi.waitFor(() =>
+      expect($('[data-project-node="session:s1"]', pane)!.textContent).toContain("Renamed API session"),
+    );
+    await vi.waitFor(() => expect($("[data-project-node-rename]")).toBeNull());
+
+    // Edit room name.
+    openMenu('[data-project-node="room:r1"]');
+    expect((await find("[data-graph-node-menu]")).getAttribute("aria-label")).toBe("Room actions");
+    tap(await find('[data-graph-node-action="edit-name"]'));
+    const roomForm = await find("[data-project-node-rename]");
+    const roomInput = $("[data-project-node-rename-input]", roomForm) as HTMLInputElement;
+    expect(roomInput.value).toBe("Review room");
+    typeInto(roomInput, "Renamed room");
+    tap(buttons("Save").at(-1)!);
+    await vi.waitFor(() => expect(h.sent("PATCH", "/api/rooms/r1")).toHaveLength(1));
+    expect(h.sent("PATCH", "/api/rooms/r1")[0]!.body).toEqual({ title: "Renamed room" });
+    await vi.waitFor(() =>
+      expect($('[data-project-node="room:r1"]', pane)!.textContent).toContain("Renamed room"),
+    );
+    await vi.waitFor(() => expect($("[data-project-node-rename]")).toBeNull());
+
+    // Archive the session and the room while fullscreen; both stay in the graph as archived
+    // read-only nodes, and the UI remains responsive.
+    tap($('[data-graph-control="fullscreen"]', pane)!);
+    await vi.waitFor(() => expect($('[data-project-graph]', pane)!.dataset.fullscreen).toBe("true"));
+    if (wide()) {
+      tap($('[data-project-node="session:s1"]', pane)!);
+      await find('[data-project-node-panel][data-project-panel-kind="chat"]', pane);
+      await find('[data-session-chat="s1"]', pane);
+    }
+
+    openMenu('[data-project-node="session:s1"]');
+    tap(await find('[data-graph-node-action="archive"]'));
+    await vi.waitFor(() => expect(h.sent("DELETE", "/api/sessions/s1")).toHaveLength(1));
+    await vi.waitFor(() => expect($("[data-project-archived-stack]", pane)?.dataset.count).toBe("2"));
+    expect($('[data-project-node="session:s1"]', pane)).toBeNull();
+    tap($("[data-project-archived-stack-toggle]", pane)!);
+    flush();
+    expect($('[data-project-node="session:s1"]', pane)!.dataset.archived).toBe("true");
+    if (wide()) {
+      await find('[data-session-chat="s1"][data-archived="true"]', pane);
+      // Opening another chat still works after archiving the first one.
+      tap($('[data-project-node="room:r1"]', pane)!);
+      await find('[data-room-chat="r1"]', pane);
+    }
+
+    openMenu('[data-project-node="room:r1"]');
+    tap(await find('[data-graph-node-action="archive"]'));
+    await vi.waitFor(() => expect(h.sent("DELETE", "/api/rooms/r1")).toHaveLength(1));
+    await vi.waitFor(() => expect($("[data-project-archived-stack]", pane)?.dataset.count).toBe("3"));
+    await vi.waitFor(() => expect($('[data-project-node="room:r1"]', pane)!.dataset.archived).toBe("true"));
+    if (wide()) await find('[data-room-chat="r1"][data-archived="true"]', pane);
+
+    // Archived nodes no longer offer the actions menu.
+    openMenu('[data-project-node="session:s1"]');
+    expect($("[data-graph-node-menu]")).toBeNull();
+
+    // Fullscreen still closes and the list rail still toggles after archiving.
+    tap($('[data-graph-control="fullscreen"]', pane)!);
+    await vi.waitFor(() => expect($('[data-project-graph]', pane)!.dataset.fullscreen).toBeUndefined());
+    if (wide()) {
+      const toggle = $('[data-list-rail-toggle="projects"]')!;
+      tap(toggle);
+      await vi.waitFor(() => expect($('[data-split-list]')!.dataset.collapsed).toBe("true"));
+      tap($('[data-list-rail-toggle="projects"]')!);
+      await vi.waitFor(() => expect($('[data-split-list]')!.dataset.collapsed).toBe("false"));
+    }
   });
 
   test("detach confirmation lists affected PRs and created sessions cannot detach", async () => {
@@ -1029,13 +1505,6 @@ describe("projects", () => {
     expect(mainRect.width).toBeGreaterThan(0);
     expect(asideRect.left).toBeGreaterThanOrEqual(mainRect.right - 2);
 
-    // Escape inside the chat composer does not close the right rail.
-    const composer = await find("textarea", sessionChat);
-    composer.focus();
-    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-    flush();
-    expect($("[data-project-node-panel]", pane)).not.toBeNull();
-
     // Actions opens as a stacked inline rail beside the embedded chat, not an overlay panel.
     tap(await find("[data-chat-actions-trigger]", aside));
     const sessionActionsRail = await find("[data-chat-actions-rail]", aside);
@@ -1054,12 +1523,27 @@ describe("projects", () => {
     const chatMain = $("[data-chat-main]", sessionChat)!;
     await vi.waitFor(() => expect(sessionActionsRail.getBoundingClientRect().width).toBeGreaterThan(0));
     expect(sessionActionsRail.getBoundingClientRect().left).toBeGreaterThanOrEqual(chatMain.getBoundingClientRect().right - 2);
-    tap($("[data-chat-actions-close]", sessionActionsRail)!);
+    // Escape closes the actions rail first and leaves the Project session rail open.
+    const sessionActionsTrigger = $("[data-chat-actions-trigger]", aside)!;
+    sessionActionsTrigger.focus();
+    sessionActionsTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
     await vi.waitFor(() => expect(sessionActionsRail.getAttribute("data-open")).toBe("false"));
+    expect($("[data-project-node-panel]", pane)).not.toBeNull();
+    expect($('[data-session-chat="s1"]', aside)).not.toBeNull();
     expect(sessionActionsRail.style.width).toBe("0px");
     const closedSessionActionsSlide = $("[data-chat-actions-slide]", sessionActionsRail)!;
     expect(closedSessionActionsSlide.className).toContain("opacity-0");
     expect(closedSessionActionsSlide.className).toContain("translate-x-3");
+
+    // With the actions rail closed, Escape continues and closes the session rail too.
+    const composer = await find("textarea", sessionChat);
+    composer.focus();
+    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    expect(aside.dataset.open).toBe("false");
+    expect(aside.style.width).toBe("0px");
+    await vi.waitFor(() => expect(aside.querySelector('[data-session-chat="s1"]')).toBeNull());
 
     // Switching to a room swaps the embedded chat in place.
     tap($('[data-project-node="room:r1"]', pane)!);
@@ -1075,8 +1559,13 @@ describe("projects", () => {
     expect($("[data-room-actions-content]", roomActionsRail)).not.toBeNull();
     expect(roomActionsRail.className).toContain("transition-[width]");
     expect($("[data-chat-actions-slide]", roomActionsRail)!.className).toContain("transition-[opacity,transform]");
-    tap($("[data-chat-actions-close]", roomActionsRail)!);
+    const roomActionsTrigger = $("[data-chat-actions-trigger]", aside)!;
+    roomActionsTrigger.focus();
+    roomActionsTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
     await vi.waitFor(() => expect(roomActionsRail.getAttribute("data-open")).toBe("false"));
+    expect($("[data-project-node-panel]", pane)).not.toBeNull();
+    expect($('[data-room-chat="r1"]', aside)).not.toBeNull();
 
     // Chat rail resize persists under CHAT_PANEL_WIDTH_KEY with chat limits.
     const handle = await find("[data-project-node-resize]", aside);

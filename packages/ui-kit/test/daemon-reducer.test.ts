@@ -398,6 +398,35 @@ describe("reduceDaemonEvent", () => {
     expect(reduceDaemonEvent(s, { type: "from_the_future" } as unknown as DaemonEvent)).toEqual([]);
     expect(s).toEqual(initialDaemonState());
   });
+
+  test("removal and late update events keep archived project details read-only", () => {
+    const s = initialDaemonState();
+    s.archivedSessions.a = session("a", { archived_at: 12345, status: "exited" });
+    s.timelines.a = [{ type: "user_message", id: "u1", text: "history", ts_ms: 1 }];
+    s.loadedSessions.a = true;
+
+    reduceDaemonEvent(s, { type: "session_removed", session_id: "a" });
+    expect(s.archivedSessions.a?.archived_at).toBe(12345);
+    expect(s.timelines.a).toHaveLength(1);
+    expect(s.loadedSessions.a).toBe(true);
+
+    reduceDaemonEvent(s, { type: "session_updated", session: session("a") });
+    expect(s.sessions).toEqual([]);
+    expect(s.archivedSessions.a?.archived_at).toBe(12345);
+
+    const archivedRoom = room("r", { archived_at: 67890 });
+    s.roomDetails.r = {
+      room: archivedRoom,
+      messages: [roomMessage("r", "m1", "human")],
+      approvals: [],
+      elicitations: [],
+      artifacts: [],
+    };
+    reduceDaemonEvent(s, { type: "room_removed", room_id: "r" });
+    expect(s.rooms).toEqual([]);
+    expect(s.roomDetails.r?.room.archived_at).toBe(67890);
+    expect(s.roomDetails.r?.messages).toHaveLength(1);
+  });
 });
 
 describe("replay after a refresh", () => {

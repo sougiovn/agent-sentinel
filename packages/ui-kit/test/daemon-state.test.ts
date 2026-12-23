@@ -5,13 +5,17 @@ import {
   applyRoomDetail,
   applySessionDetail,
   applySnapshot,
+  archiveRoomLocally,
+  archiveSessionLocally,
   initialDaemonState,
   pendingApprovalCount,
   resetDaemonState,
+  restoreRoomLocally,
+  restoreSessionLocally,
   upsertSession,
   upsertTerminal,
 } from "../src/daemon/state";
-import { approval, room, session, terminal } from "./fixtures";
+import { approval, room, roomMessage, session, terminal } from "./fixtures";
 
 describe("daemon state", () => {
   test("a snapshot replaces the lists and groups approvals by session", () => {
@@ -106,6 +110,45 @@ describe("daemon state", () => {
     });
     expect(s.rooms).toEqual([]);
     expect(s.roomDetails.r?.room.archived_at).toBe(67890);
+  });
+
+  test("optimistic archive keeps loaded read-only chat state and can be restored", () => {
+    const s = initialDaemonState();
+    const activeSession = session("a");
+    s.sessions = [activeSession];
+    s.timelines.a = [{ type: "user_message", id: "u1", text: "history", ts_ms: 1 }];
+    s.loadedSessions.a = true;
+
+    archiveSessionLocally(s, "a", 12345);
+    expect(s.sessions).toEqual([]);
+    expect(s.archivedSessions.a?.archived_at).toBe(12345);
+    expect(s.archivedSessions.a?.status).toBe("exited");
+    expect(s.timelines.a).toHaveLength(1);
+    expect(s.loadedSessions.a).toBe(true);
+
+    restoreSessionLocally(s, activeSession);
+    expect(s.sessions.map((x) => x.id)).toEqual(["a"]);
+    expect(s.archivedSessions.a).toBeUndefined();
+    expect(s.timelines.a).toHaveLength(1);
+
+    const activeRoom = room("r");
+    s.rooms = [activeRoom];
+    s.roomDetails.r = {
+      room: activeRoom,
+      messages: [roomMessage("r", "m1", "human")],
+      approvals: [],
+      elicitations: [],
+      artifacts: [],
+    };
+    archiveRoomLocally(s, "r", 67890);
+    expect(s.rooms).toEqual([]);
+    expect(s.roomDetails.r?.room.archived_at).toBe(67890);
+    expect(s.roomDetails.r?.messages).toHaveLength(1);
+
+    restoreRoomLocally(s, activeRoom);
+    expect(s.rooms.map((r) => r.id)).toEqual(["r"]);
+    expect(s.roomDetails.r?.room.archived_at).toBeUndefined();
+    expect(s.roomDetails.r?.messages).toHaveLength(1);
   });
 
   test("approvals: oldest first, and the badge count takes the larger source", () => {

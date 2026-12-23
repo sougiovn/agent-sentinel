@@ -388,6 +388,11 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     expect(actionsIcon.getAttribute("class")).toContain("w-9");
     expect(context.className).toContain("h-9");
     expect(context.className).toContain("rounded-lg");
+    expect(context.className).toContain("text-sm");
+    expect(context.querySelector("svg")?.getAttribute("class")).toContain("h-5 w-5");
+    expect(context.className).toContain("bg-transparent");
+    expect(context.className).not.toContain("hover:bg-accent");
+    expect(context.className).not.toContain("data-[open]:bg-accent");
     expect(context.getAttribute("title")).toBeNull();
 
     // Clicking the context ring opens an anchored popover (not a centered dialog).
@@ -439,6 +444,24 @@ describe("desktop top-bar breadcrumb & right-rail layout", () => {
     expect(panel.textContent).toContain("/work/my-repo");
     expect(panel.textContent).toContain("feat/rail");
     expect(panel.textContent).toContain("Pause session");
+    const panelClose = $("[data-chat-actions-close]", panel)!;
+    expect(panelClose.className).toContain("h-9");
+    expect(panelClose.className).toContain("w-9");
+    expect(panelClose.className).toContain("bg-transparent");
+    expect(panelClose.className).not.toContain("bg-secondary");
+    expect(panelClose.className).not.toContain("hover:bg-accent");
+    expect(panelClose.className).toContain("hover:text-foreground");
+
+    // Escape closes the open actions rail even when focus is in the chat composer.
+    const composer = $("textarea", chat)!;
+    composer.focus();
+    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    flush();
+    await vi.waitFor(() => expect($("[data-chat-actions-panel]", chat)).toBeNull());
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    flush();
+    await vi.waitFor(() => expect($("[data-chat-actions-panel]", chat)).not.toBeNull());
 
     // Closing from the panel header and reopening works; the topbar button reflects state.
     expect(trigger.getAttribute("aria-expanded")).toBe("true");

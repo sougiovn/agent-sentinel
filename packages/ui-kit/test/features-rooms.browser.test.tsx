@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { createSignal } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import "../../../apps/desktop-ui/src/index.css";
 import { CreateRoomOverlay } from "../src/features/rooms/CreateRoomOverlay";
 import { mentionSuggestions, roomTargetHandles } from "../src/features/rooms/mentions";
@@ -468,6 +468,14 @@ describe("room chat", () => {
       tap($("[data-chat-actions-trigger]")!);
       expect($('[data-room-chat="r1"] [data-chat-actions-panel]')).not.toBeNull();
       expect($('[role="dialog"]')).toBeNull();
+      // Escape closes the open actions rail from the room composer.
+      const input = await roomInput();
+      input.focus();
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      flush();
+      await waitFor(() => expect($('[data-room-chat="r1"] [data-chat-actions-panel]')).toBeNull());
+      tap($("[data-chat-actions-trigger]")!);
+      expect($('[data-room-chat="r1"] [data-chat-actions-panel]')).not.toBeNull();
       tap(await findButton("+ Add / manage room bots"));
     } else {
       tap($('[data-room-chat="r1"] [data-room-title-trigger]')!);
