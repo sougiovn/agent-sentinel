@@ -25,7 +25,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use leash_core::config::{LeashConfig, agent_pref};
 use leash_core::db::Store;
-use leash_core::timeline_cursor::{TimelinePageQuery, UNKNOWN_TIMELINE_CURSOR, slice_timeline};
+use leash_core::timeline_cursor::{TimelinePageQuery, UNKNOWN_TIMELINE_CURSOR, slice_timeline, timeline_item_cursor};
 use leash_core::worktrees::{Worktree, detect_added_worktree, list_worktrees};
 use leash_protocol::{
     AgentAvailability, AgentCommandInfo, AgentCommandKind, AgentKind, DaemonEvent, DeltaKind,
@@ -156,6 +156,10 @@ struct ElicitationReply {
 struct SessionState {
     summary: SessionSummary,
     timeline: Vec<TimelineItem>,
+    /// Timeline items already stored in `acp_events` (a prefix of `timeline`).
+    persisted_len: usize,
+    /// Cursors of stored items whose in-memory payload changed since the last sync.
+    dirty_cursors: HashSet<String>,
     approvals: HashMap<String, ApprovalSlot>,
     elicitations: HashMap<String, ElicitationSlot>,
     prompt_queue: VecDeque<QueuedPrompt>,
@@ -173,6 +177,44 @@ struct SessionState {
 struct ManagedSession {
     state: Arc<Mutex<SessionState>>,
     cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+}
+
+impl SessionState {
+    /// Marks a stored item as changed in memory, so the next sync rewrites just that row.
+    fn mark_dirty_cursor(&mut self, cursor: String) {
+        self.dirty_cursors.insert(cursor);
+    }
+}
+
+/// Persists what changed in the timeline since the last sync: new items are appended and
+/// mutated items are updated in place. A failed write keeps the bookkeeping, so the next
+/// checkpoint retries instead of dropping events.
+fn persist_timeline(store: &Store, session_id: &str, st: &mut SessionState) {
+    if st.persisted_len >= st.timeline.len() && st.dirty_cursors.is_empty() {
+        return;
+    }
+    let updated: Vec<(String, String)> = st
+        .dirty_cursors
+        .iter()
+        .filter_map(|cursor| {
+            st.timeline
+                .iter()
+                .rev()
+                .find(|item| timeline_item_cursor(item) == *cursor)
+                .and_then(|item| serde_json::to_string(item).ok())
+                .map(|payload| (cursor.clone(), payload))
+        })
+        .collect();
+    let appended = &st.timeline[st.persisted_len..];
+    match store.sync_acp_timeline(session_id, appended, &updated) {
+        Ok(()) => {
+            st.persisted_len = st.timeline.len();
+            st.dirty_cursors.clear();
+        }
+        Err(err) => {
+            tracing::warn!(session_id, error = %err, "failed to persist timeline increment");
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -484,7 +526,9 @@ impl AcpRuntimeManager {
         let todos = todos::rebuild(summary.agent, &timeline);
         let state = Arc::new(Mutex::new(SessionState {
             summary: summary.clone(),
+            persisted_len: timeline.len(),
             timeline,
+            dirty_cursors: HashSet::new(),
             approvals: HashMap::new(),
             elicitations: HashMap::new(),
             prompt_queue: VecDeque::new(),
@@ -1231,13 +1275,14 @@ impl AgentRuntime for AcpRuntimeManager {
                     break;
                 }
             }
+            st.mark_dirty_cursor(format!("perm:{request_id}"));
 
             st.summary.pending_approvals = st.approvals.len();
             if st.approvals.is_empty() && st.summary.status == SessionStatus::WaitingApproval {
                 st.summary.status = SessionStatus::Running;
             }
             st.summary.updated_at_ms = now;
-            let _ = self.store.replace_acp_timeline(session_id, &st.timeline);
+            persist_timeline(&self.store, session_id, &mut st);
             (slot.responder_tx, st.summary.clone())
         };
 
@@ -1304,10 +1349,11 @@ impl AgentRuntime for AcpRuntimeManager {
                     break;
                 }
             }
+            st.mark_dirty_cursor(format!("ask:{request_id}"));
 
             st.summary.pending_elicitations = st.elicitations.len();
             st.summary.updated_at_ms = now;
-            let _ = self.store.replace_acp_timeline(session_id, &st.timeline);
+            persist_timeline(&self.store, session_id, &mut st);
             (slot.responder_tx, st.summary.clone(), stored_content)
         };
 
@@ -1639,11 +1685,11 @@ async fn handle_permission_request(
         st.summary.pending_approvals = st.approvals.len();
         st.summary.status = SessionStatus::WaitingApproval;
         st.summary.updated_at_ms = ts;
+        persist_timeline(store, &target.leash_session_id, &mut st);
         st.summary.clone()
     };
 
     let _ = store.save_approval(&approval);
-    let _ = store.append_acp_event(&target.leash_session_id, &timeline_item, ts);
     let _ = store.update_session_runtime_state(
         &target.leash_session_id,
         "waiting_approval",
@@ -1749,10 +1795,10 @@ async fn handle_elicitation_request(
         st.timeline.push(timeline_item.clone());
         st.summary.pending_elicitations = st.elicitations.len();
         st.summary.updated_at_ms = ts;
+        persist_timeline(store, &target.leash_session_id, &mut st);
         st.summary.clone()
     };
 
-    let _ = store.append_acp_event(&target.leash_session_id, &timeline_item, ts);
     let _ = events.send(DaemonEvent::TimelineItem {
         session_id: target.leash_session_id.clone(),
         item: timeline_item,
@@ -1888,7 +1934,10 @@ async fn cancel_pending_approvals(
         }
         st.summary.updated_at_ms = now;
         let session_id = st.summary.id.clone();
-        let _ = store.replace_acp_timeline(&session_id, &st.timeline);
+        for request_id in &request_ids {
+            st.mark_dirty_cursor(format!("perm:{request_id}"));
+        }
+        persist_timeline(store, &session_id, &mut st);
         let summary = st.summary.clone();
         let entries: Vec<(String, Option<oneshot::Sender<Option<String>>>)> = drained
             .into_iter()
@@ -1936,7 +1985,10 @@ async fn cancel_pending_elicitations(
         st.summary.pending_elicitations = 0;
         st.summary.updated_at_ms = now;
         let session_id = st.summary.id.clone();
-        let _ = store.replace_acp_timeline(&session_id, &st.timeline);
+        for (request_id, _) in &drained {
+            st.mark_dirty_cursor(format!("ask:{request_id}"));
+        }
+        persist_timeline(store, &session_id, &mut st);
         let summary = st.summary.clone();
         let mut request_ids = Vec::with_capacity(drained.len());
         let mut senders = Vec::with_capacity(drained.len());
@@ -1995,7 +2047,8 @@ async fn withdraw_elicitation(
         st.summary.pending_elicitations = st.elicitations.len();
         st.summary.updated_at_ms = now;
         let session_id = st.summary.id.clone();
-        let _ = store.replace_acp_timeline(&session_id, &st.timeline);
+        st.mark_dirty_cursor(format!("ask:{request_id}"));
+        persist_timeline(store, &session_id, &mut st);
         (session_id, st.summary.clone())
     };
     let _ = events.send(DaemonEvent::ElicitationResolved {
@@ -2393,9 +2446,9 @@ async fn run_acp_session(
                         st.summary.status = SessionStatus::Running;
                         st.summary.last_error = None;
                         st.summary.updated_at_ms = ts;
+                        persist_timeline(&conn_store, &conn_sid, &mut st);
                         st.summary.clone()
                     };
-                    let _ = conn_store.append_acp_event(&conn_sid, &user_item, ts);
                     let _ = conn_store
                         .update_session_runtime_state(&conn_sid, "busy", true, None, None, ts);
                     let _ = conn_events.send(DaemonEvent::TimelineItem {
@@ -2421,7 +2474,7 @@ async fn run_acp_session(
                             st.summary.status = SessionStatus::Idle;
                             st.summary.last_error = Some(msg);
                             st.summary.updated_at_ms = err_ts;
-                            let _ = conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
+                            persist_timeline(&conn_store, &conn_sid, &mut st);
                             st.summary.clone()
                         };
                         let _ = conn_store.update_session_runtime_state(
@@ -2595,8 +2648,7 @@ async fn run_acp_session(
                                     };
                                     st.summary.queued_prompts = st.prompt_queue.len();
                                     st.summary.updated_at_ms = ts;
-                                    let _ =
-                                        conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
+                                    persist_timeline(&conn_store, &conn_sid, &mut st);
                                     (st.summary.clone(), has_more)
                                 };
 
@@ -2714,8 +2766,7 @@ async fn run_acp_session(
                                     st.summary.last_error = Some(err_msg.clone());
                                     st.summary.queued_prompts = st.prompt_queue.len();
                                     st.summary.updated_at_ms = ts;
-                                    let _ =
-                                        conn_store.replace_acp_timeline(&conn_sid, &st.timeline);
+                                    persist_timeline(&conn_store, &conn_sid, &mut st);
                                     st.summary.clone()
                                 };
                                 if let Some(fresh) = detect_and_record_adhoc_worktree(
@@ -2899,9 +2950,9 @@ async fn mark_error(
         st.summary.status = SessionStatus::Error;
         st.summary.last_error = Some(message.clone());
         st.summary.updated_at_ms = ts;
+        persist_timeline(store, session_id, &mut st);
         st.summary.clone()
     };
-    let _ = store.append_acp_event(session_id, &err_item, ts);
     let _ =
         store.update_session_runtime_state(session_id, "error", false, None, Some(&message), ts);
     let _ = events.send(DaemonEvent::TimelineItem {
@@ -3116,6 +3167,7 @@ async fn handle_session_update(
                         {
                             text.push_str(&delta);
                         }
+                        st.mark_dirty_cursor(format!("agent:{id}"));
                         id
                     } else {
                         let id = Uuid::new_v4().to_string();
@@ -3153,6 +3205,7 @@ async fn handle_session_update(
                         {
                             text.push_str(&delta);
                         }
+                        st.mark_dirty_cursor(format!("thought:{id}"));
                         id
                     } else {
                         let id = Uuid::new_v4().to_string();
@@ -3240,7 +3293,7 @@ async fn handle_session_update(
                 let mut st = state.lock().await;
                 st.active_message_id = None;
                 st.active_thought_id = None;
-                if let Some(existing) = st.timeline.iter_mut().rev().find(|i| {
+                let out = if let Some(existing) = st.timeline.iter_mut().rev().find(|i| {
                     matches!(i, TimelineItem::ToolCall { tool_call_id, .. } if *tool_call_id == tc_id)
                 }) {
                     if let TimelineItem::ToolCall {
@@ -3290,7 +3343,9 @@ async fn handle_session_update(
                     };
                     st.timeline.push(item.clone());
                     item
-                }
+                };
+                st.mark_dirty_cursor(format!("tool:{tc_id}"));
+                out
             };
 
             if let TimelineItem::ToolCall {
@@ -3320,6 +3375,7 @@ async fn handle_session_update(
                     {
                         *stored = found;
                     }
+                    st.mark_dirty_cursor(format!("tool:{tc_id}"));
                 }
             }
 
@@ -4019,6 +4075,8 @@ mod tests {
             Arc::new(Mutex::new(SessionState {
                 summary: store.get_session(id).unwrap().unwrap(),
                 timeline: Vec::new(),
+                persisted_len: 0,
+                dirty_cursors: HashSet::new(),
                 approvals: HashMap::new(),
                 elicitations: HashMap::new(),
                 prompt_queue: VecDeque::new(),
@@ -4086,6 +4144,8 @@ mod tests {
         let state = Arc::new(Mutex::new(SessionState {
             summary: store.get_session("s1").unwrap().unwrap(),
             timeline: Vec::new(),
+            persisted_len: 0,
+            dirty_cursors: HashSet::new(),
             approvals: HashMap::new(),
             elicitations: HashMap::new(),
             prompt_queue: VecDeque::new(),
@@ -4468,6 +4528,8 @@ mod tests {
         let state = Arc::new(Mutex::new(SessionState {
             summary,
             timeline: vec![timeline_item("q1"), timeline_item("q2")],
+            persisted_len: 0,
+            dirty_cursors: HashSet::new(),
             approvals: HashMap::new(),
             elicitations: ["q1", "q2"]
                 .into_iter()
@@ -4511,6 +4573,8 @@ mod tests {
                 .collect();
             assert_eq!(actions, vec![Some(ElicitationAction::Cancel), None]);
         }
+        // The resolution reached SQLite without duplicating the already-persisted items.
+        assert_eq!(store.load_acp_timeline("s1").unwrap().len(), 2);
         match rx.try_recv().unwrap() {
             DaemonEvent::ElicitationResolved {
                 request_id, action, ..
@@ -4588,6 +4652,8 @@ mod tests {
                 images: Vec::new(),
                 ts_ms: 2,
             }],
+            persisted_len: 0,
+            dirty_cursors: HashSet::new(),
             approvals: HashMap::new(),
             elicitations: HashMap::new(),
             prompt_queue: VecDeque::new(),
@@ -4656,6 +4722,8 @@ mod tests {
         let state = Arc::new(Mutex::new(SessionState {
             summary,
             timeline: Vec::new(),
+            persisted_len: 0,
+            dirty_cursors: HashSet::new(),
             approvals: HashMap::new(),
             elicitations: HashMap::new(),
             prompt_queue: VecDeque::new(),
@@ -4700,6 +4768,8 @@ mod tests {
         let live_state = Arc::new(Mutex::new(SessionState {
             summary: live_summary,
             timeline: Vec::new(),
+            persisted_len: 0,
+            dirty_cursors: HashSet::new(),
             approvals: HashMap::new(),
             elicitations: HashMap::new(),
             prompt_queue: VecDeque::new(),
@@ -4869,6 +4939,8 @@ mod tests {
         let state = Arc::new(Mutex::new(SessionState {
             summary: live_summary,
             timeline: live_timeline,
+            persisted_len: 0,
+            dirty_cursors: HashSet::new(),
             approvals: HashMap::new(),
             elicitations: HashMap::new(),
             prompt_queue: VecDeque::new(),
@@ -4960,5 +5032,79 @@ mod tests {
         );
         assert_eq!(state.lock().await.timeline.len(), 6);
         assert_eq!(UNKNOWN_TIMELINE_CURSOR, "unknown timeline cursor");
+    }
+
+    #[test]
+    fn persist_timeline_writes_only_new_and_changed_rows() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_session_titled(
+                "s1",
+                AgentKind::Claude,
+                RuntimeKind::Acp,
+                "/tmp",
+                Some("t"),
+                TitleSource::Default,
+                None,
+                None,
+                None,
+                None,
+                None,
+                true,
+                1,
+            )
+            .unwrap();
+        let summary = store.get_session("s1").unwrap().unwrap();
+        let mut st = SessionState {
+            summary,
+            timeline: vec![TimelineItem::AgentMessage {
+                id: "m1".into(),
+                text: "one".into(),
+                ts_ms: 1,
+            }],
+            persisted_len: 0,
+            dirty_cursors: HashSet::new(),
+            approvals: HashMap::new(),
+            elicitations: HashMap::new(),
+            prompt_queue: VecDeque::new(),
+            turn_active: false,
+            replaying_load: false,
+            active_message_id: None,
+            active_thought_id: None,
+            todos: Default::default(),
+            todo_nudge_allowed: false,
+            todo_created_this_turn: false,
+        };
+
+        persist_timeline(&store, "s1", &mut st);
+        assert_eq!(st.persisted_len, 1);
+        assert!(st.dirty_cursors.is_empty());
+        assert_eq!(store.load_acp_timeline("s1").unwrap().len(), 1);
+
+        // A streamed update to the stored item, then a new item.
+        if let TimelineItem::AgentMessage { text, .. } = &mut st.timeline[0] {
+            text.push_str(" more");
+        }
+        st.mark_dirty_cursor("agent:m1".into());
+        st.timeline.push(TimelineItem::AgentMessage {
+            id: "m2".into(),
+            text: "two".into(),
+            ts_ms: 2,
+        });
+        persist_timeline(&store, "s1", &mut st);
+
+        let loaded = store.load_acp_timeline("s1").unwrap();
+        assert_eq!(loaded.len(), 2, "the stored item is updated, not inserted again");
+        assert!(matches!(
+            &loaded[0],
+            TimelineItem::AgentMessage { id, text, .. } if id == "m1" && text == "one more"
+        ));
+        assert!(matches!(&loaded[1], TimelineItem::AgentMessage { id, .. } if id == "m2"));
+        assert_eq!(st.persisted_len, 2);
+        assert!(st.dirty_cursors.is_empty());
+
+        // Nothing changed: no work, no rows.
+        persist_timeline(&store, "s1", &mut st);
+        assert_eq!(store.load_acp_timeline("s1").unwrap().len(), 2);
     }
 }

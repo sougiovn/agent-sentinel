@@ -1036,20 +1036,50 @@ impl Store {
         for item in timeline {
             let payload = serde_json::to_string(item)?;
             let cursor = timeline_item_cursor(item);
-            let ts = match item {
-                TimelineItem::UserMessage { ts_ms, .. }
-                | TimelineItem::AgentMessage { ts_ms, .. }
-                | TimelineItem::AgentThought { ts_ms, .. }
-                | TimelineItem::ToolCall { ts_ms, .. }
-                | TimelineItem::PermissionRequest { ts_ms, .. }
-                | TimelineItem::ElicitationRequest { ts_ms, .. }
-                | TimelineItem::TurnFinished { ts_ms, .. }
-                | TimelineItem::Error { ts_ms, .. } => *ts_ms,
-            };
+            let ts = timeline_item_ts(item);
             tx.execute(
                 "INSERT INTO acp_events (session_id, ts, payload, cursor) VALUES (?1, ?2, ?3, ?4)",
                 params![session_id, ts, payload, cursor],
             )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Persists a session timeline incrementally: inserts `appended` after the rows already
+    /// stored and rewrites only the rows whose in-memory item changed (`updated` carries the
+    /// cursor and the latest payload). The whole-timeline rewrite stays available as
+    /// `replace_acp_timeline` for resets.
+    pub fn sync_acp_timeline(
+        &self,
+        session_id: &str,
+        appended: &[TimelineItem],
+        updated: &[(String, String)],
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO acp_events (session_id, ts, payload, cursor) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for item in appended {
+                insert.execute(params![
+                    session_id,
+                    timeline_item_ts(item),
+                    serde_json::to_string(item)?,
+                    timeline_item_cursor(item),
+                ])?;
+            }
+        }
+        {
+            // A cursor can repeat (identical turn-finished items); every occurrence holds the
+            // same item, so updating all of them keeps the stored timeline consistent.
+            let mut update = tx.prepare(
+                "UPDATE acp_events SET payload = ?3 WHERE session_id = ?1 AND cursor = ?2",
+            )?;
+            for (cursor, payload) in updated {
+                update.execute(params![session_id, cursor, payload])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -3209,10 +3239,23 @@ fn backfill_acp_event_cursors(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// The timestamp a timeline item is stored with.
+fn timeline_item_ts(item: &TimelineItem) -> i64 {
+    match item {
+        TimelineItem::UserMessage { ts_ms, .. }
+        | TimelineItem::AgentMessage { ts_ms, .. }
+        | TimelineItem::AgentThought { ts_ms, .. }
+        | TimelineItem::ToolCall { ts_ms, .. }
+        | TimelineItem::PermissionRequest { ts_ms, .. }
+        | TimelineItem::ElicitationRequest { ts_ms, .. }
+        | TimelineItem::TurnFinished { ts_ms, .. }
+        | TimelineItem::Error { ts_ms, .. } => *ts_ms,
+    }
+}
+
 /// A pending question has no live ACP responder after a reload, so stored pages show it as
 /// cancelled rather than leaving it waiting forever.
-fn normalize_stored_timeline_item(mut item: TimelineItem) -> TimelineItem {
-    if let TimelineItem::ElicitationRequest {
+fn normalize_stored_timeline_item(mut item: TimelineItem) -> TimelineItem {    if let TimelineItem::ElicitationRequest {
         resolved_action, ..
     } = &mut item
         && resolved_action.is_none()
@@ -6507,5 +6550,36 @@ mod tests {
             .unwrap();
         assert_eq!(page_ids(&page), vec!["b1"]);
         assert_eq!(page.newer_offset.as_deref(), Some("agent:b1"));
+    }
+
+    #[test]
+    fn sync_acp_timeline_appends_and_updates_without_duplicating() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .replace_acp_timeline("s1", &[agent_msg("a1", 1), agent_msg("a2", 2)])
+            .unwrap();
+        let edited = TimelineItem::AgentMessage {
+            id: "a2".into(),
+            text: "edited".into(),
+            ts_ms: 2,
+        };
+        let payload = serde_json::to_string(&edited).unwrap();
+        store
+            .sync_acp_timeline("s1", &[agent_msg("a3", 3)], &[("agent:a2".into(), payload)])
+            .unwrap();
+
+        let loaded = store.load_acp_timeline("s1").unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert!(matches!(
+            &loaded[1],
+            TimelineItem::AgentMessage { id, text, .. } if id == "a2" && text == "edited"
+        ));
+        assert!(matches!(&loaded[2], TimelineItem::AgentMessage { id, .. } if id == "a3"));
+
+        // An unknown cursor updates nothing and inserts nothing.
+        store
+            .sync_acp_timeline("s1", &[], &[("agent:nope".into(), "{}".into())])
+            .unwrap();
+        assert_eq!(store.load_acp_timeline("s1").unwrap().len(), 3);
     }
 }
