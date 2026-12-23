@@ -1,5 +1,7 @@
 import type { DaemonEvent } from "./generated/protocol";
 import {
+  applyLiveMessageDelta,
+  applyLiveTimelineItem,
   isRoomMemberSession,
   removeRoom,
   removeSession,
@@ -74,34 +76,12 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
       return [];
 
     case "timeline_item": {
-      const incoming = ev.item;
-      const list = (s.timelines[ev.session_id] ??= []);
-      if (incoming.type === "tool_call") {
-        const idx = list.findIndex(
-          (x) => x.type === "tool_call" && x.tool_call_id === incoming.tool_call_id,
-        );
-        if (idx >= 0) {
-          list[idx] = incoming;
-          return [];
-        }
-      }
-      list.push(incoming);
+      applyLiveTimelineItem(s, ev.session_id, ev.item);
       return [];
     }
 
     case "message_delta": {
-      const list = (s.timelines[ev.session_id] ??= []);
-      const existing = list.find(
-        (x) =>
-          (x.type === "agent_message" || x.type === "agent_thought") &&
-          x.type === ev.kind &&
-          x.id === ev.message_id,
-      );
-      if (existing?.type === "agent_message" || existing?.type === "agent_thought") {
-        existing.text += ev.delta;
-      } else {
-        list.push({ type: ev.kind, id: ev.message_id, text: ev.delta, ts_ms: ev.ts_ms });
-      }
+      applyLiveMessageDelta(s, ev.session_id, ev);
       return [];
     }
 

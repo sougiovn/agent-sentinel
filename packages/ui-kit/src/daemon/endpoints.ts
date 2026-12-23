@@ -143,6 +143,16 @@ export type PauseBody = { paused: boolean };
 export type ResizeBody = { cols: number; rows: number };
 
 export type ListSessionsQuery = { include_room_members?: boolean };
+export type SessionTimelineQuery = {
+  /** Page size; omitted means the full legacy timeline, `0` means timeline not requested. */
+  limit?: number;
+  /** Cursor to fetch items older than it. */
+  before?: string;
+  /** Cursor to fetch items newer than it. */
+  after?: string;
+  /** Cursor to fetch a window around it. */
+  around?: string;
+};
 export type DiffQuery = { scope?: DiffScope; base?: string };
 export type GitDiffQuery = DiffQuery & { cwd: string };
 export type ListArtifactsQuery = {
@@ -363,7 +373,8 @@ export function createDaemonApi(client: DaemonClient) {
     listSessions: (query: ListSessionsQuery = {}): Promise<SessionSummary[]> => call(E.listSessions, { query }),
     createSession: (body: CreateSessionBody): Promise<SessionSummary | TerminalSummary> =>
       call(E.createSession, { body }),
-    getSession: (id: string): Promise<SessionDetail> => call(E.getSession, { params: { id } }),
+    getSession: (id: string, query?: SessionTimelineQuery): Promise<SessionDetail> =>
+      call(E.getSession, { params: { id }, query }),
     stopSession: (id: string): Promise<RemovedResult> => call(E.stopSession, { params: { id } }),
     sendPrompt: (id: string, body: PromptBody): Promise<SendPromptResult> =>
       call(E.sendPrompt, { params: { id }, body }),

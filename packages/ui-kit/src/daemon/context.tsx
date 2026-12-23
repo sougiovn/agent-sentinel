@@ -288,6 +288,18 @@ export interface SessionDetailView {
   /** True until the first detail fetch for the session lands (and not after it failed). */
   loading: Accessor<boolean>;
   error: Accessor<string | null>;
+  hasOlder: Accessor<boolean>;
+  hasNewer: Accessor<boolean>;
+  loadingOlder: Accessor<boolean>;
+  loadingNewer: Accessor<boolean>;
+  olderError: Accessor<string | null>;
+  newerError: Accessor<string | null>;
+  /** Cursor the initial window was opened around (from a saved bookmark), if any. */
+  anchorCursor: Accessor<string | null>;
+  loadOlder(): Promise<void>;
+  loadNewer(): Promise<void>;
+  /** Replaces the loaded window with the live tail and resumes following it. */
+  jumpToLatest(): Promise<void>;
   reload(): void;
 }
 
@@ -332,9 +344,49 @@ export function useSessionDetail(id: Accessor<string | null | undefined>): Sessi
       const sid = id();
       return sid ? (daemon.sessionLoad(sid)?.error ?? null) : null;
     },
+    hasOlder: () => {
+      const sid = id();
+      return sid ? Boolean(s.timelinePages[sid]?.olderOffset) : false;
+    },
+    hasNewer: () => {
+      const sid = id();
+      return sid ? Boolean(s.timelinePages[sid]?.newerOffset) : false;
+    },
+    loadingOlder: () => {
+      const sid = id();
+      return sid ? Boolean(s.timelinePages[sid]?.loadingOlder) : false;
+    },
+    loadingNewer: () => {
+      const sid = id();
+      return sid ? Boolean(s.timelinePages[sid]?.loadingNewer) : false;
+    },
+    olderError: () => {
+      const sid = id();
+      return sid ? (s.timelinePages[sid]?.olderError ?? null) : null;
+    },
+    newerError: () => {
+      const sid = id();
+      return sid ? (s.timelinePages[sid]?.newerError ?? null) : null;
+    },
+    anchorCursor: () => {
+      const sid = id();
+      return sid ? (s.timelinePages[sid]?.anchorCursor ?? null) : null;
+    },
+    loadOlder: () => {
+      const sid = id();
+      return sid ? daemon.loadOlder(sid) : Promise.resolve();
+    },
+    loadNewer: () => {
+      const sid = id();
+      return sid ? daemon.loadNewer(sid) : Promise.resolve();
+    },
+    jumpToLatest: () => {
+      const sid = id();
+      return sid ? daemon.jumpToLatest(sid) : Promise.resolve();
+    },
     reload: () => {
       const sid = id();
-      if (sid) void daemon.loadSession(sid);
+      if (sid) void daemon.reloadSession(sid);
     },
   };
 }

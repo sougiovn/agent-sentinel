@@ -4,15 +4,18 @@ import { PromptFileChips } from "../../components/PromptFileChips";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { CopyIconButton } from "../../components/links";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { useHotkeys } from "../../hooks/useHotkeys";
 import { Badge, UiButton } from "../../components/primitives";
 import { LeashIcon } from "../../components/LeashIcon";
 import type { PromptImage, TimelineItem } from "../../daemon/generated/protocol";
 import { formatTimeShort, sessionStatusVariant, statusDotClass, stringifyCompact } from "../../lib/format";
 import { elicitationAnswers, elicitationHeadline } from "../../lib/elicitations";
 import { promptImageDataUrl } from "../../lib/image";
+import { shouldCompleteSwipeDown } from "../../lib/swipe";
 import {
   formatActivityGroupSummary,
   leashPromptLabel,
+  timelineEntryCursor,
   type ActivityGroupEntry,
   type ActivityStepItem,
   type DisplayTimelineEntry,
@@ -533,14 +536,16 @@ export function TimelineEntries(props: {
   return (
     <For each={props.entries} keyed={(entry) => entry.id}>
       {(entry, idx) => (
-        <TimelineEntry
-          entry={entry()}
-          isLast={idx() === props.entries.length - 1}
-          running={props.running}
-          commands={props.commands}
-          onOpenGroup={props.onOpenGroup}
-          onOpenImage={props.onOpenImage}
-        />
+        <div data-timeline-entry-cursor={timelineEntryCursor(entry())} data-timeline-entry-id={entry().id}>
+          <TimelineEntry
+            entry={entry()}
+            isLast={idx() === props.entries.length - 1}
+            running={props.running}
+            commands={props.commands}
+            onOpenGroup={props.onOpenGroup}
+            onOpenImage={props.onOpenImage}
+          />
+        </div>
       )}
     </For>
   );
@@ -724,6 +729,22 @@ function ImageLightboxViewer(props: { url: string; onClose: () => void }) {
   } | null = null;
   let down: { at: number; x: number; y: number; moved: boolean } | null = null;
   let lastTap: { at: number; x: number; y: number } | null = null;
+  let swipeDown: {
+    startX: number;
+    startY: number;
+    lastY: number;
+    lastTime: number;
+    velocity: number;
+  } | null = null;
+
+  useHotkeys([
+    {
+      combo: "escape",
+      allowInEditable: true,
+      when: (e) => !e.defaultPrevented,
+      handler: () => props.onClose(),
+    },
+  ]);
 
   /** The image's untransformed centre, independent of the current scale and translation. */
   function baseCentre(): { x: number; y: number } | null {
@@ -787,6 +808,16 @@ function ImageLightboxViewer(props: { url: string; onClose: () => void }) {
       panStart = { x: e.clientX, y: e.clientY, tx: tx(), ty: ty() };
       down = { at: performance.now(), x: e.clientX, y: e.clientY, moved: false };
       pinchStart = null;
+      swipeDown =
+        e.pointerType !== "mouse" && scale() <= 1.001
+          ? {
+              startX: e.clientX,
+              startY: e.clientY,
+              lastY: e.clientY,
+              lastTime: performance.now(),
+              velocity: 0,
+            }
+          : null;
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       const centre = baseCentre();
@@ -804,6 +835,7 @@ function ImageLightboxViewer(props: { url: string; onClose: () => void }) {
       panStart = null;
       down = null;
       lastTap = null;
+      swipeDown = null;
       setDragging(true);
     }
   }
@@ -837,6 +869,28 @@ function ImageLightboxViewer(props: { url: string; onClose: () => void }) {
       return;
     }
 
+    if (pointers.size === 1 && swipeDown && scale() <= 1.001) {
+      const now = performance.now();
+      const dt = now - swipeDown.lastTime;
+      if (dt > 0) {
+        const instantV = (e.clientY - swipeDown.lastY) / dt;
+        swipeDown.velocity = swipeDown.velocity * 0.35 + instantV * 0.65;
+        swipeDown.lastY = e.clientY;
+        swipeDown.lastTime = now;
+      }
+      const dx = e.clientX - swipeDown.startX;
+      const dy = e.clientY - swipeDown.startY;
+      if (dy > 0 && dy > Math.abs(dx)) {
+        setAnimate(false);
+        setTy(dy);
+        e.preventDefault();
+      } else if (ty() !== 0) {
+        setAnimate(false);
+        setTy(0);
+      }
+      return;
+    }
+
     if (pointers.size === 1 && panStart && scale() > 1.001) {
       const dx = e.clientX - panStart.x;
       const dy = e.clientY - panStart.y;
@@ -866,6 +920,21 @@ function ImageLightboxViewer(props: { url: string; onClose: () => void }) {
     if (pointers.size > 0) return;
 
     const tap = !cancelled && down !== null && !down.moved && performance.now() - down.at < 300;
+    const swipe = swipeDown;
+    swipeDown = null;
+    const dx = swipe ? e.clientX - swipe.startX : 0;
+    const dy = swipe ? e.clientY - swipe.startY : 0;
+    const swipeClosed =
+      !cancelled &&
+      swipe !== null &&
+      dy > 0 &&
+      dy > Math.abs(dx) &&
+      shouldCompleteSwipeDown({
+        offsetY: dy,
+        viewportHeight: stageEl?.clientHeight ?? window.innerHeight,
+        velocityPxPerMs: swipe.velocity,
+        cancelled,
+      });
     const s = scale();
     if (s < 1.02) collapse(true);
     else {
@@ -877,6 +946,12 @@ function ImageLightboxViewer(props: { url: string; onClose: () => void }) {
     setDragging(false);
     panStart = null;
     pinchStart = null;
+    if (swipeClosed) {
+      down = null;
+      lastTap = null;
+      props.onClose();
+      return;
+    }
 
     if (tap && down) {
       const now = performance.now();

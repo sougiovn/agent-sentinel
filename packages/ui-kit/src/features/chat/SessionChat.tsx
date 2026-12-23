@@ -20,7 +20,14 @@ import {
   repoGroupFromPrId,
   statusDotClass,
 } from "../../lib/format";
-import { groupTimelineItems, type ActivityGroupEntry } from "../../lib/timeline";
+import {
+  groupTimelineItems,
+  timelineEntryContainsCursor,
+  timelineEntryCursor,
+  timelineItemCursor,
+  type ActivityGroupEntry,
+} from "../../lib/timeline";
+import { writeSessionBookmark } from "../../lib/session-bookmarks";
 import { ApprovalCard } from "../approvals/ApprovalCard";
 import { ElicitationCard } from "../elicitations/ElicitationCard";
 import { useFeatures } from "../context";
@@ -412,7 +419,7 @@ function LoadedSessionChat(props: {
   let artifactsSeq = 0;
   const loadSessionArtifacts = (id = session().id) => {
     const current = ++artifactsSeq;
-    daemon.api.getSession(id).then(
+    daemon.api.getSession(id, { limit: 0 }).then(
       (detail) => {
         if (current === artifactsSeq) setDetailArtifacts(detail.artifacts ?? []);
       },
@@ -554,20 +561,321 @@ function LoadedSessionChat(props: {
   const stick = useStickToBottom({
     active: () => segment() === "chat",
     trigger: scrollSignature,
+    auto: () => !props.detail.hasNewer(),
   });
+
+  let disposed = false;
+  onCleanup(() => {
+    disposed = true;
+  });
+
+  // --- Timeline pagination ---
+
+  let pendingOlderAnchor: {
+    el: HTMLDivElement;
+    height: number;
+    scrollTop: number;
+    pinned: boolean;
+    firstCursor: string | null;
+  } | null = null;
+
+  function timelineFirstCursor(): string | null {
+    const first = props.detail.timeline()[0];
+    return first ? timelineItemCursor(first) : null;
+  }
+
+  async function loadOlderWithAnchor() {
+    const el = stick.scrollElement();
+    if (!el || pendingOlderAnchor || props.detail.loadingOlder() || !props.detail.hasOlder()) return;
+    const anchor = {
+      el,
+      height: el.scrollHeight,
+      scrollTop: el.scrollTop,
+      pinned: stick.pinned(),
+      firstCursor: timelineFirstCursor(),
+    };
+    pendingOlderAnchor = anchor;
+    try {
+      await props.detail.loadOlder();
+    } finally {
+      // If no older page landed (error/no change), don't keep the pending anchor around.
+      setTimeout(() => {
+        if (pendingOlderAnchor === anchor) pendingOlderAnchor = null;
+      }, 0);
+    }
+  }
+
+  // After older items prepend, adjust scrollTop by the added height so the visible message stays put.
+  createEffect(
+    () => ({ items: props.detail.timeline(), first: timelineFirstCursor() }),
+    () => {
+      const anchor = pendingOlderAnchor;
+      if (!anchor) return;
+      if (timelineFirstCursor() === anchor.firstCursor) return;
+      pendingOlderAnchor = null;
+      const { el, height, scrollTop, pinned } = anchor;
+      if (!el.isConnected) return;
+      if (pinned) {
+        stick.scrollToBottom(false);
+      } else {
+        el.scrollTop = scrollTop + (el.scrollHeight - height);
+        stick.syncFromDom();
+      }
+    },
+  );
+
+  function maybeLoadFromScroll() {
+    const el = stick.scrollElement();
+    if (!el || segment() !== "chat") return;
+    if (
+      el.scrollTop <= 160 &&
+      props.detail.hasOlder() &&
+      !props.detail.loadingOlder() &&
+      !props.detail.olderError()
+    ) {
+      void loadOlderWithAnchor();
+    }
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (
+      distance <= 200 &&
+      props.detail.hasNewer() &&
+      !props.detail.loadingNewer() &&
+      !props.detail.newerError()
+    ) {
+      void props.detail.loadNewer();
+    }
+  }
+
+  // A page that doesn't fill the viewport would leave nothing to scroll; fetch the next page.
+  let autoFillQueued = false;
+  let autoFillAttempts = 0;
+  let lastAutoFillKey = "";
+  function autoFillIfNeeded() {
+    autoFillQueued = false;
+    if (disposed || segment() !== "chat") return;
+    const el = stick.scrollElement();
+    if (!el || el.clientHeight <= 0) return;
+    if (el.scrollHeight > el.clientHeight + 4) return;
+    const key = [
+      props.detail.timeline().length,
+      props.detail.olderError(),
+      props.detail.newerError(),
+      props.detail.loadingOlder(),
+      props.detail.loadingNewer(),
+      props.detail.hasOlder(),
+      props.detail.hasNewer(),
+    ].join(":");
+    if (key === lastAutoFillKey) return;
+    lastAutoFillKey = key;
+    if (autoFillAttempts >= 10) return;
+    if (props.detail.hasNewer() && !props.detail.loadingNewer() && !props.detail.newerError()) {
+      autoFillAttempts++;
+      void props.detail.loadNewer();
+    } else if (props.detail.hasOlder() && !props.detail.loadingOlder() && !props.detail.olderError()) {
+      autoFillAttempts++;
+      void loadOlderWithAnchor();
+    }
+  }
+  createEffect(
+    () => ({
+      count: props.detail.timeline().length,
+      hasOlder: props.detail.hasOlder(),
+      hasNewer: props.detail.hasNewer(),
+      loadingOlder: props.detail.loadingOlder(),
+      loadingNewer: props.detail.loadingNewer(),
+      olderError: props.detail.olderError(),
+      newerError: props.detail.newerError(),
+    }),
+    () => {
+      if (autoFillQueued) return;
+      autoFillQueued = true;
+      queueMicrotask(() => {
+        if (!disposed) autoFillIfNeeded();
+      });
+    },
+  );
+
+  // --- Bookmarked read position ---
+
+  const BOOKMARK_DEBOUNCE_MS = 150;
+  let bookmarkTimer: ReturnType<typeof setTimeout> | null = null;
+  let bookmarkCursor: string | null = null;
+  let trackedSessionId = session().id;
+  let bookmarkSessionId = trackedSessionId;
+  let bookmarkHostId = daemon.activeHost().id;
+  let suppressBookmarkScroll = false;
+
+  function bottomVisibleCursor(): string | null {
+    if (segment() !== "chat" || document.visibilityState === "hidden") return null;
+    const root = rootEl();
+    if (!root || !root.isConnected) return null;
+    const el = stick.scrollElement();
+    if (!el || el.clientHeight <= 0) return null;
+    const scrollRect = el.getBoundingClientRect();
+    if (scrollRect.height <= 0) return null;
+    const top = scrollRect.top + Math.min(headerHeight(), scrollRect.height);
+    const bottom = scrollRect.bottom - Math.min(dockHeight(), scrollRect.height);
+    if (bottom <= top) return null;
+    const nodes = el.querySelectorAll<HTMLElement>("[data-timeline-entry-cursor]");
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const node = nodes[i]!;
+      const rect = node.getBoundingClientRect();
+      if (rect.bottom > top + 1 && rect.top < bottom - 1) {
+        return node.dataset.timelineEntryCursor ?? null;
+      }
+    }
+    return null;
+  }
+
+  function writeBookmark() {
+    if (bookmarkCursor && bookmarkSessionId) {
+      writeSessionBookmark(bookmarkHostId, bookmarkSessionId, bookmarkCursor);
+    }
+  }
+
+  function flushBookmark() {
+    if (bookmarkTimer !== null) {
+      clearTimeout(bookmarkTimer);
+      bookmarkTimer = null;
+    }
+    writeBookmark();
+  }
+
+  function trackBookmarkOnScroll() {
+    if (suppressBookmarkScroll) return;
+    if (segment() !== "chat" || document.visibilityState === "hidden") return;
+    const cursor = bottomVisibleCursor();
+    if (!cursor) return;
+    bookmarkCursor = cursor;
+    bookmarkSessionId = session().id;
+    bookmarkHostId = daemon.activeHost().id;
+    if (bookmarkTimer !== null) clearTimeout(bookmarkTimer);
+    bookmarkTimer = setTimeout(() => {
+      bookmarkTimer = null;
+      if (segment() !== "chat" || document.visibilityState === "hidden") return;
+      writeBookmark();
+    }, BOOKMARK_DEBOUNCE_MS);
+  }
+
+  function handleScroll() {
+    stick.onScroll();
+    maybeLoadFromScroll();
+    trackBookmarkOnScroll();
+  }
+
+  const anchorEntryCursor = createMemo(() => {
+    const anchor = props.detail.anchorCursor();
+    if (!anchor) return null;
+    const match = entries().find((entry) => timelineEntryContainsCursor(entry, anchor));
+    return match ? timelineEntryCursor(match) : null;
+  });
+
+  let positionedAnchor: string | null = null;
+  let anchorRaf: number | null = null;
+
+  function positionBookmarkAnchor(): boolean {
+    const anchor = props.detail.anchorCursor();
+    if (!anchor || !props.detail.hasNewer()) return false;
+    if (positionedAnchor === anchor) return true;
+    const el = stick.scrollElement();
+    const cursor = anchorEntryCursor();
+    if (!el || !cursor) return false;
+    const target = Array.from(el.querySelectorAll<HTMLElement>("[data-timeline-entry-cursor]")).find(
+      (node) => node.dataset.timelineEntryCursor === cursor,
+    );
+    if (!target) return false;
+    if (el.scrollHeight <= el.clientHeight) return false;
+    const scrollRect = el.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const targetTop = targetRect.top - scrollRect.top + el.scrollTop;
+    const paddingTop = parseFloat(getComputedStyle(el).paddingTop) || 0;
+    suppressBookmarkScroll = true;
+    el.scrollTop = Math.max(0, targetTop - paddingTop);
+    stick.syncFromDom();
+    stick.setPinned(false);
+    positionedAnchor = anchor;
+    setTimeout(() => {
+      suppressBookmarkScroll = false;
+    }, 60);
+    return true;
+  }
+
+  createEffect(
+    () => ({
+      anchor: props.detail.anchorCursor(),
+      newer: props.detail.hasNewer(),
+      count: props.detail.timeline().length,
+      entries: entries().length,
+    }),
+    ({ anchor }) => {
+      if (!anchor || !props.detail.hasNewer()) return;
+      if (positionedAnchor === anchor) return;
+      if (positionBookmarkAnchor()) return;
+      if (anchorRaf === null && typeof requestAnimationFrame !== "undefined") {
+        anchorRaf = requestAnimationFrame(() => {
+          anchorRaf = null;
+          if (!disposed) positionBookmarkAnchor();
+        });
+      }
+    },
+  );
+  onCleanup(() => {
+    if (anchorRaf !== null && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(anchorRaf);
+    anchorRaf = null;
+  });
+
+  createEffect(
+    () => session().id,
+    (id) => {
+      if (id === trackedSessionId) return;
+      flushBookmark();
+      trackedSessionId = id;
+      bookmarkCursor = null;
+      bookmarkTimer = null;
+      bookmarkSessionId = id;
+      bookmarkHostId = daemon.activeHost().id;
+      positionedAnchor = null;
+      pendingOlderAnchor = null;
+      autoFillAttempts = 0;
+      lastAutoFillKey = "";
+    },
+  );
+
+  onSettled(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushBookmark();
+      else trackBookmarkOnScroll();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  });
+
+  onCleanup(() => flushBookmark());
+
+  async function jumpToLatest() {
+    if (props.detail.hasNewer()) {
+      await props.detail.jumpToLatest();
+      stick.scrollToBottom(true);
+    } else {
+      stick.scrollToBottom(true);
+    }
+  }
 
   const renderTopbarActions = () => (
     <ChatTopbarActions
       open={actionsOpen()}
       onToggle={() => setActionsOpen((open) => !open)}
-      usage={session().usage}
-      contextContent={() => (
-        <ContextUsageStats
-          usage={session().usage ?? null}
-          evalCostUsd={session().eval_cost_usd}
-          evalCount={session().eval_count}
-        />
-      )}
+      usage={headerSession()?.usage}
+      contextContent={() => {
+        const current = headerSession();
+        return current ? (
+          <ContextUsageStats
+            usage={current.usage ?? null}
+            evalCostUsd={current.eval_cost_usd}
+            evalCount={current.eval_count}
+          />
+        ) : null;
+      }}
     />
   );
 
@@ -747,7 +1055,7 @@ function LoadedSessionChat(props: {
           <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
             <div
               ref={stick.scrollRef}
-              onScroll={stick.onScroll}
+              onScroll={handleScroll}
               onWheel={stick.onWheel}
               onTouchStart={stick.onTouchStart}
               class="scroll-touch min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3"
@@ -789,6 +1097,40 @@ function LoadedSessionChat(props: {
                   )}
                 </Show>
 
+                <Show when={props.detail.hasOlder() || props.detail.loadingOlder() || props.detail.olderError()}>
+                  <div
+                    data-timeline-page="older"
+                    class="flex flex-col items-center gap-1.5 py-1 text-xs text-muted-foreground"
+                  >
+                    <Show
+                      when={!props.detail.loadingOlder()}
+                      fallback={
+                        <span role="status" data-timeline-loading="older">
+                          Loading earlier messages…
+                        </span>
+                      }
+                    >
+                      <Show
+                        when={props.detail.olderError()}
+                        fallback={
+                          <UiButton variant="secondary" size="sm" onClick={() => void loadOlderWithAnchor()}>
+                            Load earlier messages
+                          </UiButton>
+                        }
+                      >
+                        {(err) => (
+                          <div class="flex flex-col items-center gap-1.5">
+                            <span class="text-status-error">{err()}</span>
+                            <UiButton variant="secondary" size="sm" onClick={() => void loadOlderWithAnchor()}>
+                              Retry
+                            </UiButton>
+                          </div>
+                        )}
+                      </Show>
+                    </Show>
+                  </div>
+                </Show>
+
                 <Show
                   when={entries().length > 0 || props.detail.queue().length > 0}
                   fallback={
@@ -817,6 +1159,40 @@ function LoadedSessionChat(props: {
                   />
                 </Show>
 
+                <Show when={props.detail.hasNewer() || props.detail.loadingNewer() || props.detail.newerError()}>
+                  <div
+                    data-timeline-page="newer"
+                    class="flex flex-col items-center gap-1.5 py-1 text-xs text-muted-foreground"
+                  >
+                    <Show
+                      when={!props.detail.loadingNewer()}
+                      fallback={
+                        <span role="status" data-timeline-loading="newer">
+                          Loading newer messages…
+                        </span>
+                      }
+                    >
+                      <Show
+                        when={props.detail.newerError()}
+                        fallback={
+                          <UiButton variant="secondary" size="sm" onClick={() => void props.detail.loadNewer()}>
+                            Load newer messages
+                          </UiButton>
+                        }
+                      >
+                        {(err) => (
+                          <div class="flex flex-col items-center gap-1.5">
+                            <span class="text-status-error">{err()}</span>
+                            <UiButton variant="secondary" size="sm" onClick={() => void props.detail.loadNewer()}>
+                              Retry
+                            </UiButton>
+                          </div>
+                        )}
+                      </Show>
+                    </Show>
+                  </div>
+                </Show>
+
                 <Show when={!archived() && session().status === "running" && props.detail.elicitations().length === 0}>
                   <div data-chat-working="" class="flex items-center gap-1.5 px-1 text-xs text-foreground/75">
                     <LeashLoader class="h-6 w-6" />
@@ -842,10 +1218,10 @@ function LoadedSessionChat(props: {
               </div>
             </div>
 
-            <Show when={!stick.pinned()}>
+            <Show when={!stick.pinned() || props.detail.hasNewer()}>
               <button
                 type="button"
-                onClick={() => stick.scrollToBottom(true)}
+                onClick={() => void jumpToLatest()}
                 style={{ bottom: "calc(var(--chat-dock-height, 0px) + 0.75rem)" }}
                 class="absolute right-3 z-20 cursor-pointer rounded-full border border-border bg-card/95 px-3 py-1.5 text-xs font-semibold text-foreground shadow-lg hover:bg-accent active:bg-accent"
               >

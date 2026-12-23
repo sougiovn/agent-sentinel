@@ -1,5 +1,6 @@
 import { createDaemonConnection } from "../src/daemon/connection";
 import { PROTOCOL_VERSION } from "../src/daemon/generated/protocol";
+import { timelineItemCursor } from "../src/lib/timeline";
 import type {
   AgentModelCatalog,
   ArtifactKind,
@@ -318,13 +319,63 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
       const id = decodeURIComponent(detail[1]!);
       const session = options.sessions?.find((s) => s.id === id);
       if (!session) return json(404, { error: `session not found: ${id}` });
-      return json(200, {
+      const base = {
         session,
-        timeline: options.timeline ?? [],
         approvals: options.approvals?.filter((a) => a.session_id === id) ?? [],
         elicitations: options.elicitations?.filter((e) => e.session_id === id) ?? [],
         queued_prompts: [],
         todos: options.todos ?? null,
+      };
+      const timeline = options.timeline ?? [];
+      const rawLimit = url.searchParams.get("limit");
+      // No limit keeps the legacy full-timeline response without pagination offsets.
+      if (rawLimit === null) return json(200, { ...base, timeline });
+
+      const limit = Number(rawLimit);
+      if (!Number.isFinite(limit) || limit < 0) return json(400, { error: "invalid timeline limit" });
+      if (limit === 0) {
+        return json(200, { ...base, timeline: [], timeline_older_offset: null, timeline_newer_offset: null });
+      }
+      const pageSize = Math.floor(limit);
+      const cursors = timeline.map(timelineItemCursor);
+      const around = url.searchParams.get("around");
+      const before = url.searchParams.get("before");
+      const after = url.searchParams.get("after");
+      const cursorIndex = (cursor: string): number => {
+        const idx = cursors.indexOf(cursor);
+        if (idx < 0) throw new Error("invalid cursor");
+        return idx;
+      };
+      let start = 0;
+      let end = timeline.length;
+      try {
+        if (around !== null) {
+          const idx = cursorIndex(around);
+          const half = Math.floor(pageSize / 2);
+          start = Math.max(0, idx - half);
+          end = Math.min(timeline.length, start + pageSize);
+          // If clamped near the end, slide back so the window still has `pageSize` items when possible.
+          if (end - start < pageSize) start = Math.max(0, end - pageSize);
+        } else if (before !== null) {
+          end = cursorIndex(before);
+          start = Math.max(0, end - pageSize);
+        } else if (after !== null) {
+          start = cursorIndex(after) + 1;
+          end = Math.min(timeline.length, start + pageSize);
+        } else {
+          start = Math.max(0, timeline.length - pageSize);
+          end = timeline.length;
+        }
+      } catch {
+        return json(400, { error: "invalid timeline cursor" });
+      }
+      const window = timeline.slice(start, end);
+      const windowCursors = cursors.slice(start, end);
+      return json(200, {
+        ...base,
+        timeline: window,
+        timeline_older_offset: start > 0 ? (windowCursors[0] ?? cursors[start] ?? null) : null,
+        timeline_newer_offset: end < timeline.length ? (windowCursors[windowCursors.length - 1] ?? null) : null,
       });
     }
     const projectPath = /^\/api\/projects\/([^/]+)$/.exec(url.pathname);

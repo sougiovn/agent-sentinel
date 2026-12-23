@@ -18,6 +18,50 @@ import type {
   TerminalSummary,
   TimelineItem,
 } from "./generated/protocol";
+import { timelineItemCursor } from "../lib/timeline";
+
+/** Pagination window state for one session's timeline. */
+export interface TimelinePageState {
+  /** Cursor to pass as `before` for the next older page, or null when the start is loaded. */
+  olderOffset: string | null;
+  /** Cursor to pass as `after` for the next newer page, or null when the live tail is loaded. */
+  newerOffset: string | null;
+  loadingOlder: boolean;
+  loadingNewer: boolean;
+  olderError: string | null;
+  newerError: string | null;
+  /** Cursor a window was opened around, so the UI can position it. */
+  anchorCursor: string | null;
+}
+
+function emptyTimelinePage(anchorCursor: string | null = null): TimelinePageState {
+  return {
+    olderOffset: null,
+    newerOffset: null,
+    loadingOlder: false,
+    loadingNewer: false,
+    olderError: null,
+    newerError: null,
+    anchorCursor,
+  };
+}
+
+/** The pagination fields the daemon adds to SessionDetail; older daemons omit them. */
+export interface SessionDetailPaginationFields {
+  timeline_older_offset?: string | null;
+  timeline_newer_offset?: string | null;
+}
+
+export function sessionDetailPageOffsets(detail: SessionDetail): {
+  olderOffset: string | null;
+  newerOffset: string | null;
+} {
+  const fields = detail as SessionDetail & SessionDetailPaginationFields;
+  return {
+    olderOffset: fields.timeline_older_offset ?? null,
+    newerOffset: fields.timeline_newer_offset ?? null,
+  };
+}
 
 /** What a room's active bot is saying right now, before its reply lands as a room message. */
 export interface LiveRoomBotStream {
@@ -43,6 +87,8 @@ export interface DaemonState {
   archivedSessions: Record<string, SessionSummary>;
   /** Filled by session detail loads and by streamed timeline events. */
   timelines: Record<string, TimelineItem[]>;
+  /** Pagination window per loaded session timeline. */
+  timelinePages: Record<string, TimelinePageState>;
   /** Sessions whose full detail has been fetched at least once. */
   loadedSessions: Record<string, boolean>;
   queues: Record<string, QueuedPrompt[]>;
@@ -73,6 +119,7 @@ export function initialDaemonState(): DaemonState {
     sessions: [],
     archivedSessions: {},
     timelines: {},
+    timelinePages: {},
     loadedSessions: {},
     queues: {},
     approvals: {},
@@ -166,6 +213,7 @@ export function removeSession(s: DaemonState, sessionId: string): void {
   s.sessions = s.sessions.filter((x) => x.id !== sessionId);
   delete s.archivedSessions[sessionId];
   delete s.timelines[sessionId];
+  delete s.timelinePages[sessionId];
   delete s.loadedSessions[sessionId];
   delete s.approvals[sessionId];
   delete s.elicitations[sessionId];
@@ -182,12 +230,204 @@ export function applySessionDetail(s: DaemonState, detail: SessionDetail): void 
     delete s.archivedSessions[sid];
     upsertSession(s, detail.session);
   }
-  s.timelines[sid] = detail.timeline;
-  s.loadedSessions[sid] = true;
   s.approvals[sid] = detail.approvals;
   s.elicitations[sid] = detail.elicitations ?? [];
   s.todos[sid] = detail.todos ?? null;
   s.queues[sid] = detail.queued_prompts ?? [];
+}
+
+export function applySessionDetail(
+  s: DaemonState,
+  detail: SessionDetail,
+  options: { anchorCursor?: string | null } = {},
+): void {
+  const sid = detail.session.id;
+  applySessionMetadata(s, detail);
+  const offsets = sessionDetailPageOffsets(detail);
+  s.timelines[sid] = detail.timeline;
+  s.loadedSessions[sid] = true;
+  s.timelinePages[sid] = {
+    ...emptyTimelinePage(options.anchorCursor ?? null),
+    olderOffset: offsets.olderOffset,
+    newerOffset: offsets.newerOffset,
+  };
+}
+
+/** True while the loaded window stops before the live tail. */
+export function isTimelineGap(s: Pick<DaemonState, "timelinePages">, sessionId: string): boolean {
+  return s.timelinePages[sessionId]?.newerOffset != null;
+}
+
+export function findTimelineItemIndex(list: TimelineItem[], item: TimelineItem): number {
+  const cursor = timelineItemCursor(item);
+  return list.findIndex((existing) => timelineItemCursor(existing) === cursor);
+}
+
+/** Replaces the item with the same cursor in place, or appends it. */
+export function upsertTimelineItem(list: TimelineItem[], item: TimelineItem): void {
+  const idx = findTimelineItemIndex(list, item);
+  if (idx >= 0) list[idx] = item;
+  else list.push(item);
+}
+
+/** Prepend an older page without overwriting live changes to items already in the window. */
+export function applyOlderTimelinePage(s: DaemonState, sessionId: string, detail: SessionDetail): void {
+  const existing = s.timelines[sessionId] ?? [];
+  const seen = new Set(existing.map(timelineItemCursor));
+  const fresh: TimelineItem[] = [];
+  for (const item of detail.timeline) {
+    const cursor = timelineItemCursor(item);
+    if (seen.has(cursor)) continue;
+    seen.add(cursor);
+    fresh.push(item);
+  }
+  s.timelines[sessionId] = [...fresh, ...existing];
+  const offsets = sessionDetailPageOffsets(detail);
+  const page = s.timelinePages[sessionId];
+  if (page) {
+    page.olderOffset = offsets.olderOffset;
+    page.loadingOlder = false;
+    page.olderError = null;
+  } else {
+    s.timelinePages[sessionId] = {
+      ...emptyTimelinePage(),
+      olderOffset: offsets.olderOffset,
+      newerOffset: offsets.newerOffset,
+    };
+  }
+}
+
+/** Append a newer page, keeping the older boundary and any live updates to loaded items. */
+export function applyNewerTimelinePage(s: DaemonState, sessionId: string, detail: SessionDetail): void {
+  const existing = s.timelines[sessionId] ?? [];
+  const seen = new Set(existing.map(timelineItemCursor));
+  const appended: TimelineItem[] = [];
+  for (const item of detail.timeline) {
+    const cursor = timelineItemCursor(item);
+    if (seen.has(cursor)) continue;
+    seen.add(cursor);
+    appended.push(item);
+  }
+  s.timelines[sessionId] = [...existing, ...appended];
+  const offsets = sessionDetailPageOffsets(detail);
+  const page = s.timelinePages[sessionId];
+  if (page) {
+    page.newerOffset = offsets.newerOffset;
+    page.loadingNewer = false;
+    page.newerError = null;
+  } else {
+    s.timelinePages[sessionId] = {
+      ...emptyTimelinePage(),
+      olderOffset: offsets.olderOffset,
+      newerOffset: offsets.newerOffset,
+    };
+  }
+}
+
+/**
+ * Merge a latest window into already loaded history (catch-up fallback): existing items update
+ * in place and new items append, so older scrolled pages are not dropped.
+ */
+export function mergeLatestTimelinePage(s: DaemonState, sessionId: string, detail: SessionDetail): void {
+  const existing = s.timelines[sessionId] ?? [];
+  const hadItems = existing.length > 0;
+  for (const item of detail.timeline) upsertTimelineItem(existing, item);
+  s.timelines[sessionId] = existing;
+  const offsets = sessionDetailPageOffsets(detail);
+  const page = s.timelinePages[sessionId];
+  if (page) {
+    if (!hadItems) page.olderOffset = offsets.olderOffset;
+    page.newerOffset = offsets.newerOffset;
+    page.loadingNewer = false;
+    page.newerError = null;
+  } else {
+    s.timelinePages[sessionId] = {
+      ...emptyTimelinePage(),
+      olderOffset: offsets.olderOffset,
+      newerOffset: offsets.newerOffset,
+    };
+  }
+}
+
+/** Applies a live timeline item: updates loaded items, never splices across a gap. */
+export function applyLiveTimelineItem(s: DaemonState, sessionId: string, item: TimelineItem): void {
+  if (isTimelineGap(s, sessionId)) {
+    const list = s.timelines[sessionId];
+    if (!list) return;
+    const idx = findTimelineItemIndex(list, item);
+    if (idx >= 0) list[idx] = item;
+    return;
+  }
+  const list = (s.timelines[sessionId] ??= []);
+  upsertTimelineItem(list, item);
+}
+
+/** Applies a live message delta: updates loaded messages, never splices across a gap. */
+export function applyLiveMessageDelta(
+  s: DaemonState,
+  sessionId: string,
+  delta: { kind: "agent_message" | "agent_thought"; message_id: string; delta: string; ts_ms: number },
+): void {
+  const list = s.timelines[sessionId];
+  const existing = list?.find(
+    (x) => (x.type === "agent_message" || x.type === "agent_thought") && x.type === delta.kind && x.id === delta.message_id,
+  );
+  if (existing?.type === "agent_message" || existing?.type === "agent_thought") {
+    existing.text += delta.delta;
+    return;
+  }
+  if (isTimelineGap(s, sessionId)) return;
+  (s.timelines[sessionId] ??= []).push({
+    type: delta.kind,
+    id: delta.message_id,
+    text: delta.delta,
+    ts_ms: delta.ts_ms,
+  });
+}
+
+/** True when a live timeline event refers to an item/message already present in the window. */
+export function timelineEventMatchesLoaded(
+  s: DaemonState,
+  sessionId: string,
+  event:
+    | { type: "timeline_item"; item: TimelineItem }
+    | { type: "message_delta"; kind: "agent_message" | "agent_thought"; message_id: string },
+): boolean {
+  const list = s.timelines[sessionId];
+  if (!list) return false;
+  if (event.type === "timeline_item") return findTimelineItemIndex(list, event.item) >= 0;
+  return list.some(
+    (x) =>
+      (x.type === "agent_message" || x.type === "agent_thought") &&
+      x.type === event.kind &&
+      x.id === event.message_id,
+  );
+}
+
+/**
+ * Applies deferred deltas after their message was fetched with a page. A page snapshot may
+ * already contain some or all of the streamed text, so avoid duplicating what is there.
+ */
+export function applyReconciledMessageDelta(
+  s: DaemonState,
+  sessionId: string,
+  delta: { kind: "agent_message" | "agent_thought"; message_id: string; delta: string; ts_ms: number },
+): void {
+  const list = (s.timelines[sessionId] ??= []);
+  const existing = list.find(
+    (x) => (x.type === "agent_message" || x.type === "agent_thought") && x.type === delta.kind && x.id === delta.message_id,
+  );
+  if (existing?.type === "agent_message" || existing?.type === "agent_thought") {
+    if (!delta.delta) return;
+    if (existing.text.endsWith(delta.delta)) return;
+    if (delta.delta.startsWith(existing.text)) {
+      existing.text = delta.delta;
+      return;
+    }
+    existing.text += delta.delta;
+    return;
+  }
+  list.push({ type: delta.kind, id: delta.message_id, text: delta.delta, ts_ms: delta.ts_ms });
 }
 
 export function upsertTerminal(s: DaemonState, terminal: TerminalSummary, where: "start" | "end" = "end"): void {

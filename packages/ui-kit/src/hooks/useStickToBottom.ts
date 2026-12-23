@@ -5,6 +5,8 @@ export interface UseStickToBottomOptions {
   active: Accessor<boolean>;
   /** Reactive value whose changes should re-snap to bottom when pinned. */
   trigger?: Accessor<unknown>;
+  /** When false, stop auto-pinning (e.g. while the loaded window has a newer gap). Defaults true. */
+  auto?: Accessor<boolean>;
 }
 
 /**
@@ -36,10 +38,19 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
   }
   onCleanup(clearPending);
 
+  function canAutoSnap(): boolean {
+    return !opts.auto || untrack(opts.auto);
+  }
+
   function syncSnapshot(el: HTMLDivElement) {
     lastClientHeight = el.clientHeight;
     lastScrollHeight = el.scrollHeight;
     lastScrollTop = el.scrollTop;
+  }
+
+  function syncFromDom() {
+    const el = untrack(scrollEl);
+    if (el) syncSnapshot(el);
   }
 
   function snapNow() {
@@ -53,13 +64,14 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
     });
   }
 
-  function scheduleSnap() {
+  function scheduleSnap(force = false) {
+    if (!force && !canAutoSnap()) return;
     snapNow();
     if (typeof requestAnimationFrame === "undefined") return;
     if (rafId !== null) cancelAnimationFrame(rafId);
     rafId = requestAnimationFrame(() => {
       rafId = null;
-      if (untrack(pinned) && untrack(opts.active)) snapNow();
+      if (untrack(pinned) && untrack(opts.active) && canAutoSnap()) snapNow();
     });
   }
 
@@ -77,7 +89,7 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
         if (untrack(pinned) && untrack(opts.active)) snapNow();
       }, 600);
     } else {
-      scheduleSnap();
+      scheduleSnap(true);
     }
   }
 
@@ -102,13 +114,15 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
     const el = untrack(scrollEl);
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const auto = canAutoSnap();
 
     // A container resize (e.g. iOS keyboard or window resize) is not the user scrolling away.
     if (lastClientHeight > 0 && el.clientHeight !== lastClientHeight) {
-      if (untrack(pinned)) {
+      if (untrack(pinned) && auto) {
         snapNow();
         return;
       }
+      if (!auto) setPinned(false);
       syncSnapshot(el);
       return;
     }
@@ -129,10 +143,11 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
 
     // Content grew while scrollTop did not change: keep sticking if pinned.
     if (el.scrollHeight > lastScrollHeight && Math.abs(el.scrollTop - lastScrollTop) < 2) {
-      if (untrack(pinned)) {
+      if (untrack(pinned) && auto) {
         snapNow();
         return;
       }
+      if (!auto) setPinned(false);
       syncSnapshot(el);
       return;
     }
@@ -140,7 +155,9 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
     const scrolledUp = el.scrollTop < lastScrollTop - 1;
     syncSnapshot(el);
 
-    if (scrolledUp && distance > 24) {
+    if (!auto) {
+      setPinned(false);
+    } else if (scrolledUp && distance > 24) {
       setPinned(false);
     } else if (distance < 24) {
       setPinned(true);
@@ -149,11 +166,21 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
     }
   }
 
+  createEffect(
+    () => opts.auto?.(),
+    (auto) => {
+      if (opts.auto && !auto) {
+        clearPending();
+        setPinned(false);
+      }
+    },
+  );
+
   // Re-snap whenever tracked reactive content/status/dock state changes while pinned.
   createEffect(
     () => ({ active: opts.active(), trigger: opts.trigger?.() }),
     ({ active }) => {
-      if (active && untrack(pinned)) scheduleSnap();
+      if (active && untrack(pinned) && canAutoSnap()) scheduleSnap();
     },
   );
 
@@ -169,9 +196,10 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
       if (typeof ResizeObserver === "undefined") return;
       const ro = new ResizeObserver(() => {
         if (!untrack(opts.active)) return;
-        if (untrack(pinned)) {
+        if (untrack(pinned) && canAutoSnap()) {
           snapNow();
         } else {
+          if (!canAutoSnap()) setPinned(false);
           syncSnapshot(el);
         }
       });
@@ -184,8 +212,10 @@ export function useStickToBottom(opts: UseStickToBottomOptions) {
   return {
     pinned,
     setPinned,
+    scrollElement: scrollEl,
     scrollRef: (el: HTMLDivElement) => setScrollEl(el),
     contentRef: (el: HTMLDivElement) => setContentEl(el),
+    syncFromDom,
     scrollToBottom,
     onScroll,
     onWheel,
