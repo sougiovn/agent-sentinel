@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { prHash, type RouteSelection } from "../../app/route-selection";
+import { useToasts } from "../../app/toasts";
 import { useHeaderActions } from "../../components/chrome";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
@@ -8,16 +9,26 @@ import { SplitView } from "../../components/SplitView";
 import { DetailHeader, EmptyState, LIST_ROW_CLS, ListHeader, ListSkeleton, listRowState } from "../../components/panes";
 import { useDaemon, useProjects } from "../../daemon/context";
 import type { ProjectDetail, ProjectStatus, ProjectSummary } from "../../daemon/generated/protocol";
+import {
+  archiveRoomLocally,
+  archiveSessionLocally,
+  restoreRoomLocally,
+  restoreSessionLocally,
+} from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
+import { useHotkeys } from "../../hooks/useHotkeys";
 import { errorMessage, formatRelativeTime, repoGroupFromPrId } from "../../lib/format";
 import { ArtifactSection, artifactDeepLink } from "../chat/ArtifactList";
+import { hasOpenInlineActionsRail } from "../chat/ChatActions";
 import { useFeatures } from "../context";
 import { prLifecycleOf } from "../prs/grouping";
 import {
   AttachExistingOverlay,
   CreateProjectOverlay,
   ProjectDetachDialog,
+  ProjectNodeRenameOverlay,
   ReopenConfirmOverlay,
+  type ProjectNodeRenameTarget,
 } from "./ProjectDialogs";
 import { ProjectBreadcrumb } from "./ProjectBreadcrumb";
 import { ProjectDescription } from "./ProjectDescription";
@@ -29,6 +40,8 @@ import {
   attentionKindVariant,
   filterProjectsByStatus,
   projectNodeKey,
+  projectRoomTitle,
+  projectSessionTitle,
   projectStatusLabel,
   projectStatusVariant,
   type ProjectNodeRef,
@@ -39,8 +52,6 @@ const MIN_INLINE_DETAIL_WIDTH = 600;
 
 function nodeExistsInDetail(detail: ProjectDetail, node: ProjectNodeRef): boolean {
   switch (node.kind) {
-    case "project":
-      return detail.project.id === node.id;
     case "session":
       return detail.sessions.some((s) => s.session_id === node.id);
     case "room":
@@ -203,6 +214,7 @@ function StatCard(props: { label: string; value: string; sub?: string; attr: str
 export function ProjectsView(props: { selection: RouteSelection; header: ProjectHeaderController }) {
   const daemon = useDaemon();
   const nav = useNavigation();
+  const toasts = useToasts();
   const bp = useBreakpoint();
   const newSession = useFeatures().newSession;
   const sel = props.selection;
@@ -222,6 +234,8 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
   } | null>(null);
   const [reopenAction, setReopenAction] = createSignal<{ mode: "acp" | "room"; action: string } | null>(null);
   const [viewMode, setViewMode] = createSignal<"graph" | "list">("graph");
+  const [graphFullscreen, setGraphFullscreen] = createSignal(false);
+  const [renameTarget, setRenameTarget] = createSignal<ProjectNodeRenameTarget | null>(null);
   const [detailEl, setDetailEl] = createSignal<HTMLDivElement | null>(null);
   const [detailWidth, setDetailWidth] = createSignal(0);
 
@@ -249,22 +263,24 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
   const inlineLayout = () =>
     bp.isWide() && (detailWidth() === 0 || detailWidth() >= MIN_INLINE_DETAIL_WIDTH);
 
-  const onDetailKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || !inlineLayout() || !selectedNode()) return;
-    if (document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]')) return;
-    const target = e.target as HTMLElement | null;
-    if (!target) return;
-    if (target.isContentEditable || target.closest("input, textarea, select, [contenteditable]")) return;
-    if (
-      target.closest("[data-project-node-panel]") ||
-      target.closest("[data-project-graph]") ||
-      target.closest("[data-project-grouped-list]")
-    ) {
-      e.preventDefault();
-      e.stopPropagation();
-      setSelectedNode(null);
-    }
-  };
+  useHotkeys([
+    {
+      combo: "escape",
+      allowInEditable: true,
+      when: (e) =>
+        !e.defaultPrevented &&
+        !document.querySelector('[role="dialog"], [role="listbox"], [role="menu"]') &&
+        !hasOpenInlineActionsRail() &&
+        (graphFullscreen() || (inlineLayout() && selectedNode() !== null)),
+      handler: () => {
+        if (graphFullscreen()) {
+          setGraphFullscreen(false);
+          return;
+        }
+        setSelectedNode(null);
+      },
+    },
+  ]);
 
   async function loadDetail(id: string | null, options: { silent?: boolean } = {}) {
     const current = ++seq;
@@ -296,6 +312,8 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
     (id) => {
       setSelectedNode(null);
       setPendingNodeKey(null);
+      setGraphFullscreen(false);
+      setRenameTarget(null);
       props.header.resetDescriptionEditing();
       void loadDetail(id);
     },
@@ -369,6 +387,75 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
   const refreshProject = () => {
     const d = projectDetail();
     if (d) void loadDetail(d.project.id, { silent: true });
+  };
+
+  const beginRenameNode = (node: { kind: "session" | "room"; id: string }) => {
+    const d = projectDetail();
+    if (!d) return;
+    if (node.kind === "session") {
+      const session = d.sessions.find((s) => s.session_id === node.id);
+      if (session) setRenameTarget({ kind: "session", id: node.id, title: projectSessionTitle(session) });
+    } else {
+      const room = d.rooms.find((r) => r.room_id === node.id);
+      if (room) setRenameTarget({ kind: "room", id: node.id, title: projectRoomTitle(room) });
+    }
+  };
+
+  const markProjectNodeArchived = (
+    node: { kind: "session" | "room"; id: string },
+    archivedAt: number,
+  ) => {
+    const current = projectDetail();
+    if (!current) return;
+    props.header.setDetail({
+      ...current,
+      sessions:
+        node.kind === "session"
+          ? current.sessions.map((s) =>
+              s.session_id === node.id
+                ? { ...s, archived_at: s.archived_at ?? archivedAt, status: "exited" }
+                : s,
+            )
+          : current.sessions,
+      rooms:
+        node.kind === "room"
+          ? current.rooms.map((r) => (r.room_id === node.id ? { ...r, archived_at: r.archived_at ?? archivedAt } : r))
+          : current.rooms,
+    });
+  };
+
+  const archiveProjectNode = async (node: { kind: "session" | "room"; id: string }) => {
+    const d = projectDetail();
+    if (!d) return;
+    const archivedAt = Date.now();
+    const previousSession =
+      node.kind === "session" ? daemon.state.sessions.find((s) => s.id === node.id) : undefined;
+    const previousRoom = node.kind === "room" ? daemon.state.rooms.find((r) => r.id === node.id) : undefined;
+    // Switch an open chat to its archived read-only state right away; the graph and detail refresh
+    // once the daemon confirms the archive.
+    if (node.kind === "session") {
+      daemon.update((state) => archiveSessionLocally(state, node.id, archivedAt));
+    } else {
+      daemon.update((state) => archiveRoomLocally(state, node.id, archivedAt));
+    }
+    try {
+      if (node.kind === "session") {
+        await daemon.api.stopSession(node.id);
+      } else {
+        await daemon.api.deleteRoom(node.id);
+      }
+      markProjectNodeArchived(node, archivedAt);
+      void daemon.refreshProjects();
+      await loadDetail(d.project.id, { silent: true });
+    } catch (err) {
+      if (node.kind === "session") {
+        if (previousSession) daemon.update((state) => restoreSessionLocally(state, previousSession));
+      } else if (previousRoom) {
+        daemon.update((state) => restoreRoomLocally(state, previousRoom));
+      }
+      toasts.error(errorMessage(err));
+      void loadDetail(d.project.id, { silent: true });
+    }
   };
 
   useHeaderActions(() => (
@@ -457,7 +544,6 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                 <div
                   ref={setDetailEl}
                   data-project-detail={d().project.id}
-                  onKeyDown={onDetailKeyDown}
                   class={[
                     "min-w-0",
                     inlineLayout()
@@ -466,7 +552,12 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                   ].join(" ")}
                 >
                   <div data-project-main="" class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                    <header class="safe-top-header shrink-0 border-b border-border bg-card px-3.5 pb-3 pointer-fine:pb-2.5">
+                    <header
+                      class={[
+                        "safe-top-header shrink-0 border-b border-border bg-card px-3.5 pb-3 pointer-fine:pb-2.5",
+                        graphFullscreen() ? "hidden" : "",
+                      ].join(" ")}
+                    >
                       <div class="flex items-start gap-2">
                         <Show when={!bp.isWide()}>
                           <button
@@ -499,8 +590,16 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                       </div>
                     </header>
 
-                  <div class="scroll-touch min-h-0 flex-1 space-y-4 overflow-y-auto px-3.5 py-3">
-                    <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-2">
+                  <div
+                    class={[
+                      "scroll-touch min-h-0 flex-1",
+                      graphFullscreen()
+                        ? "flex min-w-0 flex-col overflow-hidden"
+                        : "space-y-4 overflow-y-auto px-3.5 py-3",
+                    ].join(" ")}
+                  >
+                    <Show when={!graphFullscreen()}>
+                      <div class="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-2">
                       <StatCard
                         attr="sessions"
                         label="Sessions"
@@ -571,30 +670,43 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                       emptyText="No artifacts linked to this project yet."
                       onOpen={(artifact) => nav.open(artifactDeepLink(artifact))}
                     />
+                    </Show>
 
-                    <section class="space-y-2">
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Project map</h2>
-                        <div role="tablist" aria-label="Project view mode" class="inline-flex rounded-lg border border-border bg-background p-0.5">
-                          <For each={["graph", "list"] as const}>
-                            {(mode) => (
-                              <button
-                                type="button"
-                                role="tab"
-                                data-project-view-mode={mode}
-                                aria-selected={viewMode() === mode ? "true" : "false"}
-                                onClick={() => setViewMode(mode)}
-                                class={[
-                                  "cursor-pointer touch-manipulation rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
-                                  viewMode() === mode ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground",
-                                ].join(" ")}
-                              >
-                                {mode === "graph" ? "Graph" : "Grouped List"}
-                              </button>
-                            )}
-                          </For>
+                    <section class={graphFullscreen() ? "flex min-h-0 min-w-0 flex-1 flex-col" : "space-y-2"}>
+                      <Show when={!graphFullscreen()}>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <h2 class="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Project map</h2>
+                          <div role="tablist" aria-label="Project view mode" class="inline-flex rounded-lg border border-border bg-background p-0.5">
+                            <For each={["graph", "list"] as const}>
+                              {(mode) => {
+                                const label = mode === "graph" ? "Graph" : "Grouped list";
+                                return (
+                                  <button
+                                    type="button"
+                                    role="tab"
+                                    data-project-view-mode={mode}
+                                    aria-label={label}
+                                    title={label}
+                                    aria-selected={viewMode() === mode ? "true" : "false"}
+                                    onClick={() => {
+                                      setViewMode(mode);
+                                      if (mode === "list") setGraphFullscreen(false);
+                                    }}
+                                    class={[
+                                      "flex h-8 w-8 cursor-pointer touch-manipulation items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-9 pointer-coarse:w-9",
+                                      viewMode() === mode
+                                        ? "bg-accent text-foreground"
+                                        : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                                    ].join(" ")}
+                                  >
+                                    <PhosphorIcon name={mode === "graph" ? "graph" : "list"} class="h-4 w-4" />
+                                  </button>
+                                );
+                              }}
+                            </For>
+                          </div>
                         </div>
-                      </div>
+                      </Show>
                       <Show
                         when={viewMode() === "graph"}
                         fallback={
@@ -609,6 +721,10 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                           detail={d()}
                           selectedKey={selectedNode() ? projectNodeKey(selectedNode()!.kind, selectedNode()!.id) : null}
                           onSelect={setSelectedNode}
+                          fullscreen={graphFullscreen()}
+                          onToggleFullscreen={() => setGraphFullscreen((v) => !v)}
+                          onRenameNode={beginRenameNode}
+                          onArchiveNode={(node) => void archiveProjectNode(node)}
                         />
                       </Show>
                     </section>
@@ -648,6 +764,13 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
         onOpenChange={setAttachExistingOpen}
         detail={projectDetail()}
         onAttached={applyDetail}
+      />
+      <ProjectNodeRenameOverlay
+        target={renameTarget()}
+        onOpenChange={(open) => {
+          if (!open) setRenameTarget(null);
+        }}
+        onRenamed={refreshProject}
       />
       <Show when={detachTarget()}>
         {(target) => (

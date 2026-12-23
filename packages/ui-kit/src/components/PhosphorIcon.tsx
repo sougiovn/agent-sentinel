@@ -1,4 +1,5 @@
 import pauseFill from "@phosphor-icons/core/assets/fill/pause-fill.svg?raw";
+import archive from "@phosphor-icons/core/assets/regular/archive.svg?raw";
 import arrowDown from "@phosphor-icons/core/assets/regular/arrow-down.svg?raw";
 import arrowLeft from "@phosphor-icons/core/assets/regular/arrow-left.svg?raw";
 import arrowRight from "@phosphor-icons/core/assets/regular/arrow-right.svg?raw";
@@ -17,15 +18,19 @@ import clockCountdown from "@phosphor-icons/core/assets/regular/clock-countdown.
 import code from "@phosphor-icons/core/assets/regular/code.svg?raw";
 import command from "@phosphor-icons/core/assets/regular/command.svg?raw";
 import copy from "@phosphor-icons/core/assets/regular/copy.svg?raw";
+import cornersIn from "@phosphor-icons/core/assets/regular/corners-in.svg?raw";
+import cornersOut from "@phosphor-icons/core/assets/regular/corners-out.svg?raw";
 import desktop from "@phosphor-icons/core/assets/regular/desktop.svg?raw";
 import dotsThree from "@phosphor-icons/core/assets/regular/dots-three.svg?raw";
 import fastForward from "@phosphor-icons/core/assets/regular/fast-forward.svg?raw";
 import file from "@phosphor-icons/core/assets/regular/file.svg?raw";
 import folders from "@phosphor-icons/core/assets/regular/folders.svg?raw";
+import frameCorners from "@phosphor-icons/core/assets/regular/frame-corners.svg?raw";
 import gearSix from "@phosphor-icons/core/assets/regular/gear-six.svg?raw";
 import gitBranch from "@phosphor-icons/core/assets/regular/git-branch.svg?raw";
 import gitDiff from "@phosphor-icons/core/assets/regular/git-diff.svg?raw";
 import gitPullRequest from "@phosphor-icons/core/assets/regular/git-pull-request.svg?raw";
+import graph from "@phosphor-icons/core/assets/regular/graph.svg?raw";
 import hardDrives from "@phosphor-icons/core/assets/regular/hard-drives.svg?raw";
 import image from "@phosphor-icons/core/assets/regular/image.svg?raw";
 import kanban from "@phosphor-icons/core/assets/regular/kanban.svg?raw";
@@ -33,6 +38,7 @@ import keyboard from "@phosphor-icons/core/assets/regular/keyboard.svg?raw";
 import linkBreak from "@phosphor-icons/core/assets/regular/link-break.svg?raw";
 import list from "@phosphor-icons/core/assets/regular/list.svg?raw";
 import magnifyingGlass from "@phosphor-icons/core/assets/regular/magnifying-glass.svg?raw";
+import minus from "@phosphor-icons/core/assets/regular/minus.svg?raw";
 import moon from "@phosphor-icons/core/assets/regular/moon.svg?raw";
 import pencilSimple from "@phosphor-icons/core/assets/regular/pencil-simple.svg?raw";
 import play from "@phosphor-icons/core/assets/regular/play.svg?raw";
@@ -54,6 +60,7 @@ import x from "@phosphor-icons/core/assets/regular/x.svg?raw";
 
 /** The Phosphor Regular icons the UI draws, inlined so they inherit `currentColor` and scale. */
 const ICONS = {
+  archive,
   "arrow-down": arrowDown,
   "arrow-left": arrowLeft,
   "arrow-right": arrowRight,
@@ -72,15 +79,19 @@ const ICONS = {
   code,
   command,
   copy,
+  "corners-in": cornersIn,
+  "corners-out": cornersOut,
   desktop,
   "dots-three": dotsThree,
   "fast-forward": fastForward,
   file,
   folders,
+  "frame-corners": frameCorners,
   "gear-six": gearSix,
   "git-branch": gitBranch,
   "git-diff": gitDiff,
   "git-pull-request": gitPullRequest,
+  graph,
   "hard-drives": hardDrives,
   image,
   kanban,
@@ -88,6 +99,7 @@ const ICONS = {
   "link-break": linkBreak,
   list,
   "magnifying-glass": magnifyingGlass,
+  minus,
   moon,
   "pause-fill": pauseFill,
   "pencil-simple": pencilSimple,

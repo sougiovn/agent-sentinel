@@ -14,6 +14,7 @@ import type {
   ProjectDetachPreview,
   ProjectSummary,
 } from "../../daemon/generated/protocol";
+import { upsertRoom, upsertSession } from "../../daemon/state";
 import { errorMessage, formatRelativeTime, folderName, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
 import {
   artifactKindIcon,
@@ -134,6 +135,135 @@ export function CreateProjectOverlay(props: {
           />
         </label>
       </div>
+    </Overlay>
+  );
+}
+
+export type ProjectNodeRenameTarget = { kind: "session" | "room"; id: string; title: string };
+
+/** Renames a session or room from a Project graph node. */
+export function ProjectNodeRenameOverlay(props: {
+  target: ProjectNodeRenameTarget | null;
+  onOpenChange: (open: boolean) => void;
+  onRenamed?: () => void;
+}) {
+  const daemon = useDaemon();
+  const toasts = useToasts();
+  const [name, setName] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  let inputEl: HTMLInputElement | undefined;
+
+  const focusInput = (el = inputEl) => {
+    if (!el || !el.isConnected || !props.target) return;
+    el.focus();
+    el.select();
+  };
+
+  createEffect(
+    () => props.target,
+    (target) => {
+      if (!target) return;
+      setName(target.title);
+      queueMicrotask(() => focusInput());
+      if (typeof requestAnimationFrame !== "undefined") requestAnimationFrame(() => focusInput());
+    },
+  );
+
+  async function submit() {
+    const target = props.target;
+    if (!target || busy()) return;
+    const next = name().trim();
+    if (!next) {
+      toasts.error(target.kind === "session" ? "Session name is required" : "Room name is required");
+      focusInput();
+      return;
+    }
+    if (next === target.title) {
+      props.onOpenChange(false);
+      return;
+    }
+    setBusy(true);
+    try {
+      if (target.kind === "session") {
+        const updated = await daemon.api.renameSession(target.id, next);
+        daemon.update((d) => upsertSession(d, updated));
+      } else {
+        const updated = await daemon.api.updateRoom(target.id, { title: next });
+        daemon.update((d) => upsertRoom(d, updated));
+      }
+      props.onRenamed?.();
+      props.onOpenChange(false);
+    } catch (err) {
+      toasts.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const canSave = () => {
+    const target = props.target;
+    const next = name().trim();
+    return Boolean(target && next && next !== target.title && !busy());
+  };
+
+  return (
+    <Overlay
+      open={props.target !== null}
+      onOpenChange={(open) => {
+        if (!busy()) props.onOpenChange(open);
+      }}
+      title={props.target ? `Edit ${props.target.kind} name` : "Edit name"}
+      description={props.target ? `The ${props.target.kind} name shown in the graph and lists.` : undefined}
+      size="sm"
+      footer={
+        <>
+          <UiButton variant="secondary" size="md" disabled={busy()} onClick={() => props.onOpenChange(false)}>
+            Cancel
+          </UiButton>
+          <UiButton size="md" disabled={!canSave()} onClick={() => void submit()}>
+            {busy() ? (
+              <>
+                <LeashLoader class="h-4 w-4" /> Saving…
+              </>
+            ) : (
+              "Save"
+            )}
+          </UiButton>
+        </>
+      }
+    >
+      <Show when={props.target}>
+        {(target) => (
+          <form
+            data-project-node-rename=""
+            class="space-y-1.5 pb-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
+          >
+            <label class="block text-xs font-medium text-muted-foreground" for={`project-node-name-${target().kind}-${target().id}`}>
+              Name
+            </label>
+            <input
+              ref={(el) => {
+                inputEl = el;
+                queueMicrotask(() => focusInput(el));
+                if (typeof requestAnimationFrame !== "undefined") requestAnimationFrame(() => focusInput(el));
+              }}
+              id={`project-node-name-${target().kind}-${target().id}`}
+              data-project-node-rename-input=""
+              type="text"
+              aria-label="Name"
+              maxlength={250}
+              value={name()}
+              disabled={busy()}
+              onInput={(e) => setName(e.currentTarget.value)}
+              class={INPUT_CLS}
+            />
+          </form>
+        )}
+      </Show>
     </Overlay>
   );
 }

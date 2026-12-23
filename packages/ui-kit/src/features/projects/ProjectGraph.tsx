@@ -1,4 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
+import { Portal, type JSX } from "@solidjs/web";
 import { AgentIcon } from "../../components/AgentIcon";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge } from "../../components/primitives";
@@ -21,29 +22,6 @@ const clamp = (value: number, min: number, max: number) => Math.max(min, Math.mi
 function lifecycleVariant(pr: ProjectPrNode["pr"]): "success" | "secondary" | "info" {
   const lifecycle = prLifecycleOf(pr);
   return lifecycle === "merged" ? "success" : lifecycle === "closed" ? "secondary" : "info";
-}
-
-function NodeBody(props: {
-  kind: ProjectNodeKind;
-  detail: ProjectDetail;
-}) {
-  const project = () => props.detail.project;
-  if (props.kind === "project") {
-    return (
-      <div class="flex min-w-0 flex-col gap-0.5">
-        <div class="flex min-w-0 items-center gap-1.5">
-          <PhosphorIcon name="kanban" class="h-3.5 w-3.5 shrink-0 text-action" />
-          <span class="truncate text-xs font-semibold text-foreground">{project().title}</span>
-        </div>
-        <div class="flex items-center gap-1.5 text-[10px] text-muted-foreground">
-          <span class="uppercase">{project().status}</span>
-          <span>·</span>
-          <span>{project().session_count} sessions</span>
-        </div>
-      </div>
-    );
-  }
-  return null;
 }
 
 function SessionNodeLabel(props: { node: ProjectSessionNode }) {
@@ -124,8 +102,6 @@ function RepoNodeLabel(props: { node: ProjectRepoSummary }) {
 
 function graphNodeVisual(node: GraphNode, detail: ProjectDetail) {
   switch (node.kind) {
-    case "project":
-      return <NodeBody kind="project" detail={detail} />;
     case "session": {
       const item = detail.sessions.find((s) => s.session_id === node.id);
       return item ? <SessionNodeLabel node={item} /> : null;
@@ -151,7 +127,9 @@ function isArchivedNode(node: GraphNode, detail: ProjectDetail): boolean {
   return false;
 }
 
-function edgePath(edge: GraphEdge, nodes: Map<string, GraphNode>): string | null {
+type EdgeBox = { x: number; y: number; width: number; height: number };
+
+function edgePath(edge: GraphEdge, nodes: Map<string, EdgeBox>): string | null {
   const from = nodes.get(edge.from);
   const to = nodes.get(edge.to);
   if (!from || !to) return null;
@@ -169,22 +147,152 @@ function edgePath(edge: GraphEdge, nodes: Map<string, GraphNode>): string | null
   return `M ${fx} ${fy} C ${fx - dx} ${fy}, ${tx + dx} ${ty}, ${tx} ${ty}`;
 }
 
+function GraphControlButton(props: {
+  control: string;
+  label: string;
+  active?: boolean;
+  onClick: () => void;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      type="button"
+      data-graph-control={props.control}
+      aria-label={props.label}
+      title={props.label}
+      aria-pressed={props.active === undefined ? undefined : props.active ? "true" : "false"}
+      onClick={props.onClick}
+      class={[
+        "flex h-8 w-8 cursor-pointer touch-manipulation items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 pointer-coarse:h-9 pointer-coarse:w-9",
+        props.active
+          ? "bg-accent text-foreground"
+          : "text-muted-foreground hover:bg-accent hover:text-foreground active:bg-accent active:text-foreground",
+      ].join(" ")}
+    >
+      {props.children}
+    </button>
+  );
+}
+
+function ArchivedStackControl(props: {
+  count: number;
+  expanded: boolean;
+  onToggle: () => void;
+  class?: string;
+  style?: JSX.CSSProperties;
+}) {
+  return (
+    <div
+      data-project-archived-stack=""
+      data-count={props.count}
+      data-expanded={props.expanded ? "true" : "false"}
+      class={props.class ?? "relative"}
+      style={props.style}
+    >
+      <Show when={!props.expanded && props.count > 1}>
+        <div
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-x-2 top-2 h-full rounded-xl border border-dashed border-border bg-card/50"
+        />
+        <div
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-x-1 top-1 h-full rounded-xl border border-dashed border-border bg-card/70"
+        />
+      </Show>
+      <button
+        type="button"
+        data-project-archived-stack-toggle=""
+        aria-expanded={props.expanded ? "true" : "false"}
+        aria-label={
+          props.expanded
+            ? `Collapse ${props.count} archived item${props.count === 1 ? "" : "s"}`
+            : `Expand ${props.count} archived item${props.count === 1 ? "" : "s"}`
+        }
+        title={
+          props.expanded ? "Collapse archived sessions and rooms" : "Expand archived sessions and rooms"
+        }
+        onClick={(e) => {
+          e.stopPropagation();
+          props.onToggle();
+        }}
+        onPointerDown={(e) => e.stopPropagation()}
+        class={[
+          "relative flex h-full w-full cursor-pointer touch-manipulation items-center rounded-xl border border-dashed border-border text-left shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          props.expanded
+            ? "gap-1.5 bg-card/70 px-2.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            : "gap-2 bg-card px-2.5 py-1.5 hover:bg-accent active:bg-accent",
+        ].join(" ")}
+      >
+        <Show
+          when={!props.expanded}
+          fallback={
+            <>
+              <PhosphorIcon name="archive" class="h-3.5 w-3.5 shrink-0" />
+              <span class="min-w-0 flex-1 truncate text-[11px] font-medium">Archived ({props.count})</span>
+            </>
+          }
+        >
+          <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+            <PhosphorIcon name="archive" class="h-4 w-4" />
+          </span>
+          <span class="min-w-0 flex-1">
+            <span class="block truncate text-xs font-semibold text-foreground">Archived ({props.count})</span>
+            <span class="block truncate text-[10px] text-muted-foreground">
+              Sessions &amp; rooms · click to expand
+            </span>
+          </span>
+        </Show>
+        <PhosphorIcon
+          name="caret-down"
+          class={[
+            "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform",
+            props.expanded ? "rotate-180" : "",
+          ].join(" ")}
+        />
+      </button>
+    </div>
+  );
+}
+
 export function ProjectGraph(props: {
   detail: ProjectDetail;
   selectedKey: string | null;
   onSelect: (node: ProjectNodeRef) => void;
+  fullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+  onRenameNode?: (node: { kind: "session" | "room"; id: string }) => void;
+  onArchiveNode?: (node: { kind: "session" | "room"; id: string }) => void;
 }) {
-  const layout = createMemo(() => buildGraphLayout(props.detail));
-  const nodeMap = createMemo(() => new Map(layout().nodes.map((n) => [n.key, n])));
+  const [archivedExpanded, setArchivedExpanded] = createSignal(false);
+  let activeProjectId = props.detail.project.id;
+  createEffect(
+    () => props.detail.project.id,
+    (projectId) => {
+      if (projectId === activeProjectId) return;
+      activeProjectId = projectId;
+      setArchivedExpanded(false);
+    },
+  );
+  const layout = createMemo(() => buildGraphLayout(props.detail, { archivedExpanded: archivedExpanded() }));
+  const edgeBoxes = createMemo(() => {
+    const boxes = new Map<string, EdgeBox>();
+    for (const node of layout().nodes) boxes.set(node.key, node);
+    const stack = layout().archivedStack;
+    if (stack && !stack.expanded) {
+      for (const key of stack.keys) boxes.set(key, stack);
+    }
+    return boxes;
+  });
   const paths = createMemo(() =>
     layout()
-      .edges.map((edge) => ({ edge, d: edgePath(edge, nodeMap()) }))
+      .edges.map((edge) => ({ edge, d: edgePath(edge, edgeBoxes()) }))
       .filter((e): e is { edge: GraphEdge; d: string } => e.d != null),
   );
   const [scale, setScale] = createSignal(1);
   const [pan, setPan] = createSignal({ x: 0, y: 0 });
   const [container, setContainer] = createSignal<HTMLDivElement | null>(null);
   const [size, setSize] = createSignal({ w: 0, h: 0 });
+  const [menu, setMenu] = createSignal<{ kind: "session" | "room"; id: string; x: number; y: number } | null>(null);
   let drag: { pointerId: number; startX: number; startY: number; panX: number; panY: number; moved: boolean } | null = null;
   let fitTimer: number | null = null;
 
@@ -279,7 +387,12 @@ export function ProjectGraph(props: {
   const onPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
     const target = e.target as Element | null;
-    if (target?.closest("[data-project-node]") || target?.closest("[data-graph-control]")) return;
+    if (
+      target?.closest("[data-project-node]") ||
+      target?.closest("[data-graph-control]") ||
+      target?.closest("[data-project-archived-stack]")
+    )
+      return;
     const current = pan();
     drag = { pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, panX: current.x, panY: current.y, moved: false };
     const el = container();
@@ -312,11 +425,52 @@ export function ProjectGraph(props: {
     drag = null;
   });
 
+  createEffect(
+    () => menu(),
+    (open) => {
+      if (!open) return;
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        setMenu(null);
+      };
+      const onDown = (e: PointerEvent) => {
+        const target = e.target as Element | null;
+        if (target?.closest?.("[data-context-menu]")) return;
+        setMenu(null);
+      };
+      const onScroll = () => setMenu(null);
+      window.addEventListener("keydown", onKey);
+      document.addEventListener("pointerdown", onDown, true);
+      window.addEventListener("scroll", onScroll, true);
+      onCleanup(() => {
+        window.removeEventListener("keydown", onKey);
+        document.removeEventListener("pointerdown", onDown, true);
+        window.removeEventListener("scroll", onScroll, true);
+      });
+    },
+  );
+
+  const menuAction = (action: "edit-name" | "archive") => {
+    const target = menu();
+    setMenu(null);
+    if (!target) return;
+    if (action === "edit-name") props.onRenameNode?.({ kind: target.kind, id: target.id });
+    else props.onArchiveNode?.({ kind: target.kind, id: target.id });
+  };
+
   return (
     <div
       ref={setContainer}
       data-project-graph=""
-      class="relative h-[420px] min-h-[300px] w-full touch-none overflow-hidden rounded-xl border border-border bg-card/40 select-none"
+      data-fullscreen={props.fullscreen ? "true" : undefined}
+      class={[
+        "relative w-full touch-none overflow-hidden select-none",
+        props.fullscreen
+          ? "min-h-0 flex-1 rounded-none border-0 bg-card/40"
+          : "h-[420px] min-h-[300px] rounded-xl border border-border bg-card/40",
+      ].join(" ")}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={endDrag}
@@ -325,34 +479,29 @@ export function ProjectGraph(props: {
       tabindex={0}
       aria-label="Project graph. Drag to pan, scroll to zoom."
     >
-      <div class="absolute right-2 top-2 z-10 flex items-center gap-1" data-graph-control>
-        <button
-          type="button"
-          data-graph-control="zoom-in"
-          aria-label="Zoom in"
-          onClick={() => zoomBy(1.2)}
-          class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-xs font-bold text-foreground shadow-xs hover:bg-accent"
-        >
-          +
-        </button>
-        <button
-          type="button"
-          data-graph-control="zoom-out"
-          aria-label="Zoom out"
-          onClick={() => zoomBy(1 / 1.2)}
-          class="flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-border bg-card text-xs font-bold text-foreground shadow-xs hover:bg-accent"
-        >
-          −
-        </button>
-        <button
-          type="button"
-          data-graph-control="fit"
-          aria-label="Reset graph view"
-          onClick={fit}
-          class="flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-border bg-card px-2 text-[11px] font-medium text-foreground shadow-xs hover:bg-accent"
-        >
-          <PhosphorIcon name="arrows-clockwise" class="h-3 w-3" /> Fit
-        </button>
+      <div
+        class="absolute right-2 top-2 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-card/95 p-0.5 shadow-xs backdrop-blur-sm"
+        data-graph-control
+      >
+        <GraphControlButton control="zoom-in" label="Zoom in" onClick={() => zoomBy(1.2)}>
+          <PhosphorIcon name="plus" class="h-[18px] w-[18px]" />
+        </GraphControlButton>
+        <GraphControlButton control="zoom-out" label="Zoom out" onClick={() => zoomBy(1 / 1.2)}>
+          <PhosphorIcon name="minus" class="h-[18px] w-[18px]" />
+        </GraphControlButton>
+        <GraphControlButton control="fit" label="Fit to view" onClick={fit}>
+          <PhosphorIcon name="frame-corners" class="h-[18px] w-[18px]" />
+        </GraphControlButton>
+        <Show when={props.onToggleFullscreen}>
+          <GraphControlButton
+            control="fullscreen"
+            label={props.fullscreen ? "Exit full screen" : "Full screen"}
+            active={props.fullscreen}
+            onClick={() => props.onToggleFullscreen?.()}
+          >
+            <PhosphorIcon name={props.fullscreen ? "corners-in" : "corners-out"} class="h-[18px] w-[18px]" />
+          </GraphControlButton>
+        </Show>
       </div>
       <div
         data-graph-canvas=""
@@ -391,6 +540,22 @@ export function ProjectGraph(props: {
             )}
           </For>
         </svg>
+        <Show when={layout().archivedStack}>
+          {(stack) => (
+            <ArchivedStackControl
+              count={stack().count}
+              expanded={stack().expanded}
+              onToggle={() => setArchivedExpanded((open) => !open)}
+              class="absolute"
+              style={{
+                left: `${stack().x}px`,
+                top: `${stack().y}px`,
+                width: `${stack().width}px`,
+                height: `${stack().height}px`,
+              }}
+            />
+          )}
+        </Show>
         <For each={layout().nodes} keyed={(n) => n.key}>
           {(node) => {
             const archived = () => isArchivedNode(node(), props.detail);
@@ -402,9 +567,20 @@ export function ProjectGraph(props: {
                 data-node-kind={node().kind}
                 data-archived={archived() ? "true" : undefined}
                 aria-pressed={props.selectedKey === node().key ? "true" : "false"}
+                aria-haspopup={
+                  !archived() && (node().kind === "session" || node().kind === "room") ? "menu" : undefined
+                }
                 onClick={(e) => {
                   e.stopPropagation();
                   props.onSelect({ kind: node().kind, id: node().id });
+                }}
+                onContextMenu={(e) => {
+                  const target = node();
+                  if (target.kind !== "session" && target.kind !== "room") return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (archived()) return;
+                  setMenu({ kind: target.kind, id: target.id, x: e.clientX, y: e.clientY });
                 }}
                 onPointerDown={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
@@ -435,6 +611,55 @@ export function ProjectGraph(props: {
           }}
         </For>
       </div>
+      <Show when={menu()}>
+        {(m) => {
+          const itemCls =
+            "flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium text-foreground hover:bg-accent active:bg-accent focus-visible:outline-none focus-visible:bg-accent";
+          return (
+            <Portal>
+              <div
+                data-context-menu=""
+                data-graph-node-menu=""
+                role="menu"
+                aria-label={m().kind === "session" ? "Session actions" : "Room actions"}
+                style={{
+                  left: `${Math.max(8, Math.min(m().x, window.innerWidth - 184))}px`,
+                  top: `${Math.max(8, Math.min(m().y, window.innerHeight - 112))}px`,
+                }}
+                class="fixed z-[100] min-w-[152px] rounded-lg border border-border bg-popover p-1 shadow-lg"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => e.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-graph-node-action="edit-name"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    menuAction("edit-name");
+                  }}
+                  class={itemCls}
+                >
+                  <PhosphorIcon name="pencil-simple" class="h-3.5 w-3.5 text-muted-foreground" /> Edit name
+                </button>
+                <div class="my-1 h-px bg-border" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-graph-node-action="archive"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    menuAction("archive");
+                  }}
+                  class={itemCls}
+                >
+                  <PhosphorIcon name="archive" class="h-3.5 w-3.5 text-muted-foreground" /> Archive
+                </button>
+              </div>
+            </Portal>
+          );
+        }}
+      </Show>
     </div>
   );
 }
@@ -444,23 +669,47 @@ export function ProjectGroupedList(props: {
   selectedKey: string | null;
   onSelect: (node: ProjectNodeRef) => void;
 }) {
+  const [archivedExpanded, setArchivedExpanded] = createSignal(false);
+  let activeProjectId = props.detail.project.id;
+  createEffect(
+    () => props.detail.project.id,
+    (projectId) => {
+      if (projectId === activeProjectId) return;
+      activeProjectId = projectId;
+      setArchivedExpanded(false);
+    },
+  );
   const groups = createMemo(() => {
     const detail = props.detail;
+    const sessions = detail.sessions.filter((s) => s.archived_at == null);
+    const rooms = detail.rooms.filter((r) => r.archived_at == null);
+    const archivedSessions = detail.sessions.filter((s) => s.archived_at != null);
+    const archivedRooms = detail.rooms.filter((r) => r.archived_at != null);
     return {
-      sessions: detail.sessions,
-      rooms: detail.rooms,
+      sessions,
+      rooms,
       prs: detail.prs,
       repos: detail.repos,
+      archivedSessions,
+      archivedRooms,
+      archivedCount: archivedSessions.length + archivedRooms.length,
     };
   });
 
-  const nodeButton = (kind: ProjectNodeKind, id: string, content: () => any, extra?: () => any) => {
+  const nodeButton = (
+    kind: ProjectNodeKind,
+    id: string,
+    content: () => any,
+    extra?: () => any,
+    archived = false,
+  ) => {
     const key = `${kind}:${id}`;
     return (
       <button
         type="button"
         tabindex={0}
         data-project-list-node={key}
+        data-archived={archived ? "true" : undefined}
         aria-pressed={props.selectedKey === key ? "true" : "false"}
         onClick={() => props.onSelect({ kind, id })}
         onKeyDown={(e) => {
@@ -471,7 +720,11 @@ export function ProjectGroupedList(props: {
         }}
         class={[
           "flex w-full min-w-0 cursor-pointer touch-manipulation items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          props.selectedKey === key ? "border-ring bg-accent" : "border-border bg-card hover:bg-muted",
+          props.selectedKey === key
+            ? "border-ring bg-accent"
+            : archived
+              ? "border-dashed border-border bg-card/60 opacity-75 hover:bg-accent hover:opacity-100"
+              : "border-border bg-card hover:bg-muted",
         ].join(" ")}
       >
         <span class="min-w-0 flex-1">{content()}</span>
@@ -500,12 +753,7 @@ export function ProjectGroupedList(props: {
                   </span>
                 ),
                 () => (
-                  <span class="flex shrink-0 items-center gap-1">
-                    <Badge variant={sessionStatusVariant(session().status)}>{session().status}</Badge>
-                    <Show when={session().archived_at != null}>
-                      <Badge variant="secondary">archived</Badge>
-                    </Show>
-                  </span>
+                  <Badge variant={sessionStatusVariant(session().status)}>{session().status}</Badge>
                 ),
               )
             }
@@ -528,14 +776,7 @@ export function ProjectGroupedList(props: {
                     </span>
                   </span>
                 ),
-                () => (
-                  <span class="flex shrink-0 items-center gap-1">
-                    <Badge variant="info">Room</Badge>
-                    <Show when={room().archived_at != null}>
-                      <Badge variant="secondary">archived</Badge>
-                    </Show>
-                  </span>
-                ),
+                () => <Badge variant="info">Room</Badge>,
               )
             }
           </For>
@@ -594,8 +835,83 @@ export function ProjectGroupedList(props: {
           </For>
         </section>
       </Show>
+      <Show when={groups().archivedCount > 0}>
+        <section data-project-archived-section="" class="space-y-1.5">
+          <ArchivedStackControl
+            count={groups().archivedCount}
+            expanded={archivedExpanded()}
+            onToggle={() => setArchivedExpanded((open) => !open)}
+            class={archivedExpanded() ? "relative h-8" : "relative h-14"}
+          />
+          <Show when={archivedExpanded()}>
+            <div data-project-archived-list="" class="space-y-2 pt-1">
+              <For each={groups().archivedSessions} keyed={(s) => s.session_id}>
+                {(session) =>
+                  nodeButton(
+                    "session",
+                    session().session_id,
+                    () => (
+                      <span class="flex min-w-0 items-center gap-2">
+                        <AgentIcon agent={session().agent} class="h-4 w-4 shrink-0" />
+                        <span class="min-w-0 flex-1">
+                          <span class="block truncate text-xs font-semibold text-foreground">
+                            {projectSessionTitle(session())}
+                          </span>
+                          <span class="block truncate font-mono text-[10px] text-muted-foreground">
+                            {session().cwd}
+                          </span>
+                        </span>
+                      </span>
+                    ),
+                    () => (
+                      <span class="flex shrink-0 items-center gap-1">
+                        <Badge variant={sessionStatusVariant(session().status)}>{session().status}</Badge>
+                        <Badge variant="secondary">archived</Badge>
+                      </span>
+                    ),
+                    true,
+                  )
+                }
+              </For>
+              <For each={groups().archivedRooms} keyed={(r) => r.room_id}>
+                {(room) =>
+                  nodeButton(
+                    "room",
+                    room().room_id,
+                    () => (
+                      <span class="min-w-0">
+                        <span class="block truncate text-xs font-semibold text-foreground">
+                          {projectRoomTitle(room())}
+                        </span>
+                        <span class="block truncate text-[10px] text-muted-foreground">
+                          {room().member_count} bot{room().member_count === 1 ? "" : "s"} ·{" "}
+                          {folderName(room().cwd)}
+                        </span>
+                      </span>
+                    ),
+                    () => (
+                      <span class="flex shrink-0 items-center gap-1">
+                        <Badge variant="info">Room</Badge>
+                        <Badge variant="secondary">archived</Badge>
+                      </span>
+                    ),
+                    true,
+                  )
+                }
+              </For>
+            </div>
+          </Show>
+        </section>
+      </Show>
       <Show
-        when={groups().sessions.length + groups().rooms.length + groups().prs.length + groups().repos.length > 0}
+        when={
+          groups().sessions.length +
+            groups().rooms.length +
+            groups().prs.length +
+            groups().repos.length +
+            groups().archivedCount >
+          0
+        }
         fallback={
           <div class="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
             This project has no sessions, rooms, PRs or repositories yet.

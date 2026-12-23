@@ -11,7 +11,7 @@ import type {
 import type { BadgeVariant } from "../../lib/format";
 import { folderName } from "../../lib/format";
 
-export type ProjectNodeKind = "project" | "session" | "room" | "pr" | "repo";
+export type ProjectNodeKind = "session" | "room" | "pr" | "repo";
 
 export interface ProjectNodeRef {
   kind: ProjectNodeKind;
@@ -26,7 +26,7 @@ export function parseProjectNodeKey(key: string): ProjectNodeRef | null {
   const at = key.indexOf(":");
   if (at <= 0) return null;
   const kind = key.slice(0, at) as ProjectNodeKind;
-  if (!["project", "session", "room", "pr", "repo"].includes(kind)) return null;
+  if (!["session", "room", "pr", "repo"].includes(kind)) return null;
   return { kind, id: key.slice(at + 1) };
 }
 
@@ -140,6 +140,17 @@ export interface GraphColumn {
   x: number;
 }
 
+export interface GraphArchivedStack {
+  count: number;
+  expanded: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Node keys folded into this stack while collapsed. */
+  keys: string[];
+}
+
 export interface GraphLayout {
   width: number;
   height: number;
@@ -148,6 +159,7 @@ export interface GraphLayout {
   columns: GraphColumn[];
   nodes: GraphNode[];
   edges: GraphEdge[];
+  archivedStack: GraphArchivedStack | null;
 }
 
 export const GRAPH_NODE_WIDTH = 214;
@@ -157,41 +169,56 @@ const ROW_GAP = 16;
 const MARGIN_X = 24;
 const TOP = 42;
 const BOTTOM = 24;
+const MIN_HEIGHT = 220;
+const ARCHIVED_HEADER_HEIGHT = 32;
+const ARCHIVED_HEADER_GAP = 8;
 
-export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
-  const colX = [0, 1, 2, 3].map((i) => MARGIN_X + i * (GRAPH_NODE_WIDTH + COL_GAP));
+const columnHeight = (count: number) =>
+  count * GRAPH_NODE_HEIGHT + Math.max(0, count - 1) * ROW_GAP;
+
+export function buildGraphLayout(
+  detail: ProjectDetail,
+  options: { archivedExpanded?: boolean } = {},
+): GraphLayout {
+  const colX = [0, 1, 2].map((i) => MARGIN_X + i * (GRAPH_NODE_WIDTH + COL_GAP));
   const columns: GraphColumn[] = [
-    { key: "project", label: "Project", x: colX[0]! },
-    { key: "work", label: "Sessions & Rooms", x: colX[1]! },
-    { key: "repo", label: "Repos", x: colX[2]! },
-    { key: "pr", label: "PRs", x: colX[3]! },
+    { key: "work", label: "Sessions & Rooms", x: colX[0]! },
+    { key: "repo", label: "Repos", x: colX[1]! },
+    { key: "pr", label: "PRs", x: colX[2]! },
   ];
 
+  const sessionNode = (s: ProjectDetail["sessions"][number]): GraphNode => ({
+    key: projectNodeKey("session", s.session_id),
+    kind: "session",
+    id: s.session_id,
+    x: colX[0]!,
+    y: 0,
+    width: GRAPH_NODE_WIDTH,
+    height: GRAPH_NODE_HEIGHT,
+  });
+  const roomNode = (r: ProjectDetail["rooms"][number]): GraphNode => ({
+    key: projectNodeKey("room", r.room_id),
+    kind: "room",
+    id: r.room_id,
+    x: colX[0]!,
+    y: 0,
+    width: GRAPH_NODE_WIDTH,
+    height: GRAPH_NODE_HEIGHT,
+  });
+
   const workNodes: GraphNode[] = [
-    ...detail.sessions.map((s) => ({
-      key: projectNodeKey("session", s.session_id),
-      kind: "session" as const,
-      id: s.session_id,
-      x: colX[1]!,
-      y: 0,
-      width: GRAPH_NODE_WIDTH,
-      height: GRAPH_NODE_HEIGHT,
-    })),
-    ...detail.rooms.map((r) => ({
-      key: projectNodeKey("room", r.room_id),
-      kind: "room" as const,
-      id: r.room_id,
-      x: colX[1]!,
-      y: 0,
-      width: GRAPH_NODE_WIDTH,
-      height: GRAPH_NODE_HEIGHT,
-    })),
+    ...detail.sessions.filter((s) => s.archived_at == null).map(sessionNode),
+    ...detail.rooms.filter((r) => r.archived_at == null).map(roomNode),
+  ];
+  const archivedNodes: GraphNode[] = [
+    ...detail.sessions.filter((s) => s.archived_at != null).map(sessionNode),
+    ...detail.rooms.filter((r) => r.archived_at != null).map(roomNode),
   ];
   const prNodes: GraphNode[] = detail.prs.map((node) => ({
     key: projectNodeKey("pr", node.pr.id),
     kind: "pr",
     id: node.pr.id,
-    x: colX[3]!,
+    x: colX[2]!,
     y: 0,
     width: GRAPH_NODE_WIDTH,
     height: GRAPH_NODE_HEIGHT,
@@ -200,40 +227,80 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
     key: projectNodeKey("repo", repo.repo_key),
     kind: "repo",
     id: repo.repo_key,
-    x: colX[2]!,
+    x: colX[1]!,
     y: 0,
     width: GRAPH_NODE_WIDTH,
     height: GRAPH_NODE_HEIGHT,
   }));
 
-  const counts = [1, workNodes.length, repoNodes.length, prNodes.length];
-  const maxCount = Math.max(1, ...counts);
-  const contentHeight = maxCount * GRAPH_NODE_HEIGHT + (maxCount - 1) * ROW_GAP;
-  const height = Math.max(220, TOP + contentHeight + BOTTOM);
+  const archivedExpanded = Boolean(options.archivedExpanded) && archivedNodes.length > 0;
+  const archivedHeaderHeight = archivedExpanded ? ARCHIVED_HEADER_HEIGHT : GRAPH_NODE_HEIGHT;
+  const archivedCardsHeight = columnHeight(archivedNodes.length);
+  const archivedGroupHeight =
+    archivedNodes.length === 0
+      ? 0
+      : archivedExpanded
+        ? archivedHeaderHeight + ARCHIVED_HEADER_GAP + archivedCardsHeight
+        : archivedHeaderHeight;
 
-  const position = (list: GraphNode[]) => {
-    const total = list.length * GRAPH_NODE_HEIGHT + Math.max(0, list.length - 1) * ROW_GAP;
+  const workHeight = columnHeight(workNodes.length);
+  const repoHeight = columnHeight(repoNodes.length);
+  const prHeight = columnHeight(prNodes.length);
+  const workColumnHeight =
+    workHeight + (archivedGroupHeight > 0 && workHeight > 0 ? ROW_GAP : 0) + archivedGroupHeight;
+  const contentHeight = Math.max(MIN_HEIGHT - TOP - BOTTOM, workColumnHeight, repoHeight, prHeight);
+  const height = TOP + contentHeight + BOTTOM;
+
+  const positionCentered = (list: GraphNode[]) => {
+    const total = columnHeight(list.length);
     const start = TOP + Math.max(0, (contentHeight - total) / 2);
     list.forEach((node, index) => {
       node.y = start + index * (GRAPH_NODE_HEIGHT + ROW_GAP);
     });
   };
 
-  const projectNode: GraphNode = {
-    key: projectNodeKey("project", detail.project.id),
-    kind: "project",
-    id: detail.project.id,
-    x: colX[0]!,
-    y: 0,
-    width: GRAPH_NODE_WIDTH,
-    height: GRAPH_NODE_HEIGHT,
-  };
-  position([projectNode]);
-  position(workNodes);
-  position(repoNodes);
-  position(prNodes);
+  if (archivedGroupHeight > 0) {
+    const activeAreaHeight = contentHeight - archivedGroupHeight - (workHeight > 0 ? ROW_GAP : 0);
+    const activeStart = TOP + Math.max(0, (activeAreaHeight - workHeight) / 2);
+    workNodes.forEach((node, index) => {
+      node.y = activeStart + index * (GRAPH_NODE_HEIGHT + ROW_GAP);
+    });
+  } else {
+    positionCentered(workNodes);
+  }
+  positionCentered(repoNodes);
+  positionCentered(prNodes);
 
-  const nodes = [projectNode, ...workNodes, ...repoNodes, ...prNodes];
+  const stackY = TOP + contentHeight - archivedGroupHeight;
+  if (archivedExpanded) {
+    archivedNodes.forEach((node, index) => {
+      node.y =
+        stackY +
+        archivedHeaderHeight +
+        ARCHIVED_HEADER_GAP +
+        index * (GRAPH_NODE_HEIGHT + ROW_GAP);
+    });
+  }
+
+  const archivedStack: GraphArchivedStack | null =
+    archivedNodes.length > 0
+      ? {
+          count: archivedNodes.length,
+          expanded: archivedExpanded,
+          x: colX[0]!,
+          y: stackY,
+          width: GRAPH_NODE_WIDTH,
+          height: archivedHeaderHeight,
+          keys: archivedNodes.map((n) => n.key),
+        }
+      : null;
+
+  const nodes = [
+    ...workNodes,
+    ...(archivedExpanded ? archivedNodes : []),
+    ...repoNodes,
+    ...prNodes,
+  ];
   const edges: GraphEdge[] = [];
   const seen = new Set<string>();
   const addEdge = (from: string, to: string) => {
@@ -243,15 +310,11 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
     edges.push({ from, to });
   };
 
-  const venueKeys = new Set(workNodes.map((n) => n.key));
-  for (const w of workNodes) addEdge(projectNode.key, w.key);
-
   const prKeyById = new Map(prNodes.map((n) => [n.id, n.key]));
   const repoKeyById = new Map(repoNodes.map((n) => [n.id, n.key]));
 
   for (const session of detail.sessions) {
     const from = projectNodeKey("session", session.session_id);
-    if (!venueKeys.has(from)) continue;
     for (const pr of prsForSession(detail, session.session_id)) {
       const to = prKeyById.get(pr.pr.id);
       if (to) addEdge(from, to);
@@ -263,7 +326,6 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
   }
   for (const room of detail.rooms) {
     const from = projectNodeKey("room", room.room_id);
-    if (!venueKeys.has(from)) continue;
     for (const pr of prsForRoom(detail, room)) {
       const to = prKeyById.get(pr.pr.id);
       if (to) addEdge(from, to);
@@ -280,7 +342,7 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
     if (to) addEdge(from, to);
   }
 
-  const width = MARGIN_X * 2 + 4 * GRAPH_NODE_WIDTH + 3 * COL_GAP;
+  const width = MARGIN_X * 2 + 3 * GRAPH_NODE_WIDTH + 2 * COL_GAP;
   return {
     width,
     height,
@@ -289,5 +351,6 @@ export function buildGraphLayout(detail: ProjectDetail): GraphLayout {
     columns,
     nodes,
     edges,
+    archivedStack,
   };
 }
