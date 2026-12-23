@@ -553,6 +553,12 @@ pub struct SessionDetail {
     pub todos: Option<SessionTodos>,
     #[serde(default)]
     pub artifacts: Vec<ArtifactSummary>,
+    /// Cursor of the oldest returned timeline item when at least one older item exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_older_offset: Option<String>,
+    /// Cursor of the newest returned timeline item when at least one newer item exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline_newer_offset: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]

@@ -9,4 +9,12 @@ import type { SessionSummary } from "./SessionSummary";
 import type { SessionTodos } from "./SessionTodos";
 import type { TimelineItem } from "./TimelineItem";
 
-export type SessionDetail = { session: SessionSummary, timeline: Array<TimelineItem>, approvals: Array<PendingApproval>, elicitations: Array<PendingElicitation>, queued_prompts: Array<QueuedPrompt>, todos?: SessionTodos | null, artifacts: Array<ArtifactSummary>, };
+export type SessionDetail = { session: SessionSummary, timeline: Array<TimelineItem>, approvals: Array<PendingApproval>, elicitations: Array<PendingElicitation>, queued_prompts: Array<QueuedPrompt>, todos?: SessionTodos | null, artifacts: Array<ArtifactSummary>, 
+/**
+ * Cursor of the oldest returned timeline item when at least one older item exists.
+ */
+timeline_older_offset?: string | null, 
+/**
+ * Cursor of the newest returned timeline item when at least one newer item exists.
+ */
+timeline_newer_offset?: string | null, };

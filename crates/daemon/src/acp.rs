@@ -25,6 +25,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use leash_core::config::{LeashConfig, agent_pref};
 use leash_core::db::Store;
+use leash_core::timeline_cursor::{TimelinePageQuery, UNKNOWN_TIMELINE_CURSOR, slice_timeline};
 use leash_core::worktrees::{Worktree, detect_added_worktree, list_worktrees};
 use leash_protocol::{
     AgentAvailability, AgentCommandInfo, AgentCommandKind, AgentKind, DaemonEvent, DeltaKind,
@@ -41,7 +42,7 @@ use crate::agent_skills;
 use crate::catalog::{CatalogProber, ProbeResult};
 use crate::notify::{emit_notification, session_route};
 use crate::todos::{self, TodoState};
-use crate::traits::{AgentRuntime, EvalPromptRequest, EvalPromptResponse};
+use crate::traits::{AgentRuntime, EvalPromptRequest, EvalPromptResponse, SessionTimelineQuery};
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -877,6 +878,17 @@ impl AgentRuntime for AcpRuntimeManager {
     }
 
     async fn get_session(&self, id: &str) -> Option<SessionDetail> {
+        self.get_session_page(id, SessionTimelineQuery::Full)
+            .await
+            .ok()
+            .flatten()
+    }
+
+    async fn get_session_page(
+        &self,
+        id: &str,
+        query: SessionTimelineQuery,
+    ) -> std::result::Result<Option<SessionDetail>, String> {
         let live_state = {
             let map = self.sessions.read().await;
             map.get(id).map(|s| Arc::clone(&s.state))
@@ -889,6 +901,15 @@ impl AgentRuntime for AcpRuntimeManager {
             );
             let mut detail = {
                 let st = state_arc.lock().await;
+                let (timeline, timeline_older_offset, timeline_newer_offset) =
+                    match query.page_query() {
+                        Some(page_query) => {
+                            let page = slice_timeline(&st.timeline, &page_query)
+                                .ok_or_else(|| UNKNOWN_TIMELINE_CURSOR.to_string())?;
+                            (page.items, page.older_offset, page.newer_offset)
+                        }
+                        None => (st.timeline.clone(), None, None),
+                    };
                 let mut approvals: Vec<PendingApproval> = st
                     .approvals
                     .values()
@@ -903,26 +924,62 @@ impl AgentRuntime for AcpRuntimeManager {
                 elicitations.sort_by_key(|a| a.created_at_ms);
                 SessionDetail {
                     session: st.summary.clone(),
-                    timeline: st.timeline.clone(),
+                    timeline,
                     approvals,
                     elicitations,
                     queued_prompts: st.prompt_queue.iter().cloned().collect(),
                     todos: st.todos.snapshot(),
                     artifacts,
+                    timeline_older_offset,
+                    timeline_newer_offset,
                 }
             };
             detail.session = with_skills(detail.session);
-            return Some(detail);
+            return Ok(Some(detail));
         }
-        let persisted = with_skills(self.store.get_session(id).ok()??);
-        let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
-        let todos = todos::rebuild(persisted.agent, &timeline).snapshot();
+        let Some(persisted) = self.store.get_session(id).ok().flatten() else {
+            return Ok(None);
+        };
+        let persisted = with_skills(persisted);
         let artifacts = crate::artifacts::summaries_from_rows(
             self.store
                 .list_artifacts_for_session(&persisted.id)
                 .unwrap_or_default(),
         );
-        Some(SessionDetail {
+        let page_query = query.page_query();
+        let rebuild_todos = match &page_query {
+            None => false,
+            Some(TimelinePageQuery::Latest { limit })
+            | Some(TimelinePageQuery::Around { limit, .. }) => *limit > 0,
+            Some(TimelinePageQuery::Before { .. } | TimelinePageQuery::After { .. }) => false,
+        };
+        let (timeline, timeline_older_offset, timeline_newer_offset, todos) = match page_query {
+            None => {
+                let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
+                let todos = todos::rebuild(persisted.agent, &timeline).snapshot();
+                (timeline, None, None, todos)
+            }
+            Some(page_query) => {
+                let page = self
+                    .store
+                    .load_acp_timeline_page(id, &page_query)
+                    .map_err(|err| err.to_string())?
+                    .ok_or_else(|| UNKNOWN_TIMELINE_CURSOR.to_string())?;
+                let todos = if rebuild_todos {
+                    let full_timeline = self.store.load_acp_timeline(id).unwrap_or_default();
+                    todos::rebuild(persisted.agent, &full_timeline).snapshot()
+                } else {
+                    None
+                };
+                (
+                    page.items,
+                    page.older_offset,
+                    page.newer_offset,
+                    todos,
+                )
+            }
+        };
+        Ok(Some(SessionDetail {
             session: persisted,
             timeline,
             approvals: Vec::new(),
@@ -930,7 +987,9 @@ impl AgentRuntime for AcpRuntimeManager {
             queued_prompts: Vec::new(),
             todos,
             artifacts,
-        })
+            timeline_older_offset,
+            timeline_newer_offset,
+        }))
     }
 
     async fn refresh_commands(&self, id: &str) -> Result<SessionSummary> {
@@ -4660,5 +4719,246 @@ mod tests {
             }
             other => panic!("unexpected event {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn pages_live_and_persisted_sessions_with_shared_cursors() {
+        let store = Store::open_in_memory().unwrap();
+        for id in ["persisted", "live"] {
+            store
+                .upsert_session_titled(
+                    id,
+                    AgentKind::Claude,
+                    RuntimeKind::Acp,
+                    "/tmp",
+                    Some(id),
+                    TitleSource::Default,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    true,
+                    1,
+                )
+                .unwrap();
+        }
+        let make_timeline = |prefix: &str, count: usize| -> Vec<TimelineItem> {
+            (0..count)
+                .map(|i| TimelineItem::AgentMessage {
+                    id: format!("{prefix}{i}"),
+                    text: format!("msg {i}"),
+                    ts_ms: i as i64 + 1,
+                })
+                .collect()
+        };
+        for (i, item) in make_timeline("m", 6).iter().enumerate() {
+            store.append_acp_event("persisted", item, i as i64).unwrap();
+        }
+        let ids = |items: &[TimelineItem]| -> Vec<String> {
+            items
+                .iter()
+                .map(|item| match item {
+                    TimelineItem::AgentMessage { id, .. } => id.clone(),
+                    other => panic!("unexpected timeline item {other:?}"),
+                })
+                .collect()
+        };
+
+        let config = Arc::new(RwLock::new(LeashConfig::default()));
+        let (events, _events_rx) = broadcast::channel(8);
+        let manager = AcpRuntimeManager::new(store.clone(), config, events);
+
+        // Persisted session: Latest, Before, After, Around and Full.
+        let latest = manager
+            .get_session_page("persisted", SessionTimelineQuery::Latest { limit: 3 })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ids(&latest.timeline), vec!["m3", "m4", "m5"]);
+        assert_eq!(latest.timeline_older_offset.as_deref(), Some("agent:m3"));
+        assert_eq!(latest.timeline_newer_offset, None);
+
+        let before = manager
+            .get_session_page(
+                "persisted",
+                SessionTimelineQuery::Before {
+                    cursor: "agent:m3".into(),
+                    limit: 2,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ids(&before.timeline), vec!["m1", "m2"]);
+        assert_eq!(before.timeline_older_offset.as_deref(), Some("agent:m1"));
+        assert_eq!(before.timeline_newer_offset.as_deref(), Some("agent:m2"));
+        assert!(before.todos.is_none());
+
+        let after = manager
+            .get_session_page(
+                "persisted",
+                SessionTimelineQuery::After {
+                    cursor: "agent:m3".into(),
+                    limit: 2,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ids(&after.timeline), vec!["m4", "m5"]);
+        assert_eq!(after.timeline_older_offset.as_deref(), Some("agent:m4"));
+        assert_eq!(after.timeline_newer_offset, None);
+
+        let around = manager
+            .get_session_page(
+                "persisted",
+                SessionTimelineQuery::Around {
+                    cursor: "agent:m2".into(),
+                    limit: 3,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ids(&around.timeline), vec!["m1", "m2", "m3"]);
+        assert_eq!(around.timeline_older_offset.as_deref(), Some("agent:m1"));
+        assert_eq!(around.timeline_newer_offset.as_deref(), Some("agent:m3"));
+
+        let empty = manager
+            .get_session_page("persisted", SessionTimelineQuery::Latest { limit: 0 })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(empty.timeline.is_empty());
+        assert_eq!(empty.timeline_older_offset, None);
+        assert_eq!(empty.timeline_newer_offset, None);
+
+        let full = manager
+            .get_session_page("persisted", SessionTimelineQuery::Full)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ids(&full.timeline).len(), 6);
+        assert_eq!(full.timeline_older_offset, None);
+        assert_eq!(full.timeline_newer_offset, None);
+
+        assert!(
+            manager
+                .get_session_page(
+                    "persisted",
+                    SessionTimelineQuery::Before {
+                        cursor: "agent:nope".into(),
+                        limit: 2,
+                    },
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            manager
+                .get_session_page("missing", SessionTimelineQuery::Full)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // Live session: slices the in-memory timeline without mutating it.
+        let live_summary = store.get_session("live").unwrap().unwrap();
+        let live_timeline = make_timeline("live-m", 6);
+        let state = Arc::new(Mutex::new(SessionState {
+            summary: live_summary,
+            timeline: live_timeline,
+            approvals: HashMap::new(),
+            elicitations: HashMap::new(),
+            prompt_queue: VecDeque::new(),
+            turn_active: false,
+            replaying_load: false,
+            active_message_id: None,
+            active_thought_id: None,
+            todos: Default::default(),
+            todo_nudge_allowed: false,
+            todo_created_this_turn: false,
+        }));
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        manager.sessions.write().await.insert(
+            "live".into(),
+            ManagedSession {
+                state: Arc::clone(&state),
+                cmd_tx,
+            },
+        );
+
+        let live_latest = manager
+            .get_session_page("live", SessionTimelineQuery::Latest { limit: 3 })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ids(&live_latest.timeline),
+            vec!["live-m3", "live-m4", "live-m5"]
+        );
+        assert_eq!(
+            live_latest.timeline_older_offset.as_deref(),
+            Some("agent:live-m3")
+        );
+        assert_eq!(live_latest.timeline_newer_offset, None);
+
+        let live_around = manager
+            .get_session_page(
+                "live",
+                SessionTimelineQuery::Around {
+                    cursor: "agent:live-m2".into(),
+                    limit: 3,
+                },
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ids(&live_around.timeline),
+            vec!["live-m1", "live-m2", "live-m3"]
+        );
+        assert_eq!(
+            live_around.timeline_older_offset.as_deref(),
+            Some("agent:live-m1")
+        );
+        assert_eq!(
+            live_around.timeline_newer_offset.as_deref(),
+            Some("agent:live-m3")
+        );
+
+        let live_empty = manager
+            .get_session_page("live", SessionTimelineQuery::Latest { limit: 0 })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(live_empty.timeline.is_empty());
+        assert_eq!(live_empty.timeline_older_offset, None);
+        assert_eq!(live_empty.timeline_newer_offset, None);
+
+        let live_full = manager
+            .get_session_page("live", SessionTimelineQuery::Full)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ids(&live_full.timeline).len(), 6);
+        assert_eq!(live_full.timeline_older_offset, None);
+        assert_eq!(live_full.timeline_newer_offset, None);
+
+        assert!(
+            manager
+                .get_session_page(
+                    "live",
+                    SessionTimelineQuery::After {
+                        cursor: "agent:nope".into(),
+                        limit: 2,
+                    },
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(state.lock().await.timeline.len(), 6);
+        assert_eq!(UNKNOWN_TIMELINE_CURSOR, "unknown timeline cursor");
     }
 }

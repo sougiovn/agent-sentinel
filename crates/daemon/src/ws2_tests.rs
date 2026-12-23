@@ -115,14 +115,17 @@ impl AgentRuntime for MockRuntime {
 
     async fn get_session(&self, id: &str) -> Option<SessionDetail> {
         let session = self.store.get_session(id).ok()??;
+        let timeline = self.store.load_acp_timeline(id).unwrap_or_default();
         Some(SessionDetail {
             session,
-            timeline: Vec::new(),
+            timeline,
             approvals: Vec::new(),
             elicitations: Vec::new(),
             queued_prompts: Vec::new(),
             todos: None,
             artifacts: Vec::new(),
+            timeline_older_offset: None,
+            timeline_newer_offset: None,
         })
     }
 
@@ -1358,4 +1361,185 @@ async fn project_repos_and_attention_aggregation() {
         pr_node["repo_key"].as_str().unwrap().to_ascii_lowercase(),
         "github.com/acme/web"
     );
+}
+
+#[tokio::test]
+async fn session_http_pagination_query_parsing_and_metadata() {
+    use leash_protocol::TimelineItem;
+
+    let ctx = TestCtx::new();
+    seed_session(&ctx.store, "s1", "/tmp/ws2-paged");
+    for i in 0..6i64 {
+        ctx.store
+            .append_acp_event(
+                "s1",
+                &TimelineItem::AgentMessage {
+                    id: format!("m{i}"),
+                    text: format!("message {i}"),
+                    ts_ms: i + 1,
+                },
+                i + 1,
+            )
+            .unwrap();
+    }
+    let timeline_ids = |value: &Value| -> Vec<String> {
+        value["timeline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // Legacy request without pagination params returns the full timeline and no offsets.
+    let (status, full) = ctx.call("GET", "/api/sessions/s1", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        timeline_ids(&full),
+        vec!["m0", "m1", "m2", "m3", "m4", "m5"]
+    );
+    assert!(full.get("timeline_older_offset").is_none());
+    assert!(full.get("timeline_newer_offset").is_none());
+
+    let (status, latest) = ctx.call("GET", "/api/sessions/s1?limit=3", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_ids(&latest), vec!["m3", "m4", "m5"]);
+    assert_eq!(latest["timeline_older_offset"], "agent:m3");
+    assert!(latest.get("timeline_newer_offset").is_none());
+
+    let (status, before) = ctx
+        .call("GET", "/api/sessions/s1?limit=3&before=agent:m3", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_ids(&before), vec!["m0", "m1", "m2"]);
+    assert!(before.get("timeline_older_offset").is_none());
+    assert_eq!(before["timeline_newer_offset"], "agent:m2");
+
+    let (status, after) = ctx
+        .call("GET", "/api/sessions/s1?limit=2&after=agent:m2", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_ids(&after), vec!["m3", "m4"]);
+    assert_eq!(after["timeline_older_offset"], "agent:m3");
+    assert_eq!(after["timeline_newer_offset"], "agent:m4");
+
+    let (status, around) = ctx
+        .call("GET", "/api/sessions/s1?limit=3&around=agent:m2", None)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_ids(&around), vec!["m1", "m2", "m3"]);
+    assert_eq!(around["timeline_older_offset"], "agent:m1");
+    assert_eq!(around["timeline_newer_offset"], "agent:m3");
+
+    let (status, empty) = ctx.call("GET", "/api/sessions/s1?limit=0", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(timeline_ids(&empty).is_empty());
+    assert!(empty.get("timeline_older_offset").is_none());
+    assert!(empty.get("timeline_newer_offset").is_none());
+    assert_eq!(empty["session"]["id"], "s1");
+
+    // Limits above the cap are clamped instead of rejected.
+    let (status, clamped) = ctx.call("GET", "/api/sessions/s1?limit=10000", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(timeline_ids(&clamped).len(), 6);
+
+    // A cursor requires a limit; at most one cursor mode is allowed.
+    let (status, _) = ctx
+        .call("GET", "/api/sessions/s1?before=agent:m3", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = ctx
+        .call(
+            "GET",
+            "/api/sessions/s1?limit=2&before=agent:m3&after=agent:m2",
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, bad) = ctx
+        .call("GET", "/api/sessions/s1?limit=2&before=agent:nope", None)
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(bad["error"], "unknown timeline cursor");
+
+    let (status, missing) = ctx.call("GET", "/api/sessions/nope?limit=2", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["error"], "session not found");
+}
+
+#[tokio::test]
+async fn compresses_json_responses_with_gzip_and_brotli() {
+    use std::io::Read;
+
+    let ctx = TestCtx::new();
+    let plain = {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/status")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = build_router(ctx.state.clone()).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get("content-encoding").is_none());
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec()
+    };
+    assert!(plain.len() > 64);
+    let plain_json: Value = serde_json::from_slice(&plain).unwrap();
+
+    for encoding in ["gzip", "br"] {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/api/status")
+            .header("authorization", format!("Bearer {TOKEN}"))
+            .header("accept-encoding", encoding)
+            .header("origin", "http://example.test")
+            .body(Body::empty())
+            .unwrap();
+        let resp = build_router(ctx.state.clone()).oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let headers = resp.headers().clone();
+        assert_eq!(
+            headers
+                .get("content-encoding")
+                .and_then(|value| value.to_str().ok()),
+            Some(encoding)
+        );
+        assert!(
+            headers
+                .get_all("vary")
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .any(|value| value.to_ascii_lowercase().contains("accept-encoding"))
+        );
+        assert_eq!(
+            headers
+                .get("access-control-allow-origin")
+                .and_then(|value| value.to_str().ok()),
+            Some("*")
+        );
+        let compressed = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(compressed.len() < plain.len());
+
+        let decoded = if encoding == "gzip" {
+            let mut decoder = flate2::read::GzDecoder::new(&compressed[..]);
+            let mut out = Vec::new();
+            decoder.read_to_end(&mut out).unwrap();
+            out
+        } else {
+            let mut decoder = brotli::Decompressor::new(&compressed[..], 4096);
+            let mut out = Vec::new();
+            decoder.read_to_end(&mut out).unwrap();
+            out
+        };
+        assert_eq!(decoded, plain);
+        let decoded_json: Value = serde_json::from_slice(&decoded).unwrap();
+        assert_eq!(decoded_json, plain_json);
+    }
 }

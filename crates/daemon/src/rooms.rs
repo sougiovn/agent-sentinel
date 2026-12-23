@@ -1831,6 +1831,8 @@ mod tests {
                 queued_prompts: Vec::new(),
                 todos: None,
                 artifacts: Vec::new(),
+                timeline_older_offset: None,
+                timeline_newer_offset: None,
             })
         }
 

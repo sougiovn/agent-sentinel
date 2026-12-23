@@ -13,6 +13,8 @@ use leash_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::timeline_cursor::{TimelinePage, TimelinePageQuery, timeline_item_cursor};
+
 pub const EVENTS_PER_PR: usize = 50;
 pub const RUNS_PER_ROUTINE: usize = 20;
 
@@ -437,6 +439,11 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX artifacts_session ON artifacts(session_id);
     CREATE INDEX artifacts_room ON artifacts(room_id);
     CREATE INDEX artifacts_project ON artifacts(project_id);
+    "#,
+    // 23 — Deterministic per-item cursors on ACP timeline events for bidirectional pagination
+    r#"
+    ALTER TABLE acp_events ADD COLUMN cursor TEXT;
+    CREATE INDEX acp_events_session_cursor ON acp_events(session_id, cursor);
     "#,
 ];
 
@@ -1011,9 +1018,10 @@ impl Store {
     ) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         let payload = serde_json::to_string(item)?;
+        let cursor = timeline_item_cursor(item);
         conn.execute(
-            "INSERT INTO acp_events (session_id, ts, payload) VALUES (?1, ?2, ?3)",
-            params![session_id, ts_ms, payload],
+            "INSERT INTO acp_events (session_id, ts, payload, cursor) VALUES (?1, ?2, ?3, ?4)",
+            params![session_id, ts_ms, payload, cursor],
         )?;
         Ok(())
     }
@@ -1027,6 +1035,7 @@ impl Store {
         )?;
         for item in timeline {
             let payload = serde_json::to_string(item)?;
+            let cursor = timeline_item_cursor(item);
             let ts = match item {
                 TimelineItem::UserMessage { ts_ms, .. }
                 | TimelineItem::AgentMessage { ts_ms, .. }
@@ -1038,8 +1047,8 @@ impl Store {
                 | TimelineItem::Error { ts_ms, .. } => *ts_ms,
             };
             tx.execute(
-                "INSERT INTO acp_events (session_id, ts, payload) VALUES (?1, ?2, ?3)",
-                params![session_id, ts, payload],
+                "INSERT INTO acp_events (session_id, ts, payload, cursor) VALUES (?1, ?2, ?3, ?4)",
+                params![session_id, ts, payload, cursor],
             )?;
         }
         tx.commit()?;
@@ -1053,20 +1062,106 @@ impl Store {
         let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
         for raw in rows {
-            if let Ok(mut item) = serde_json::from_str::<TimelineItem>(&raw?) {
-                // A pending question has no live ACP responder after a reload, so it can only be
-                // shown as cancelled rather than left waiting forever.
-                if let TimelineItem::ElicitationRequest {
-                    resolved_action, ..
-                } = &mut item
-                    && resolved_action.is_none()
-                {
-                    *resolved_action = Some(ElicitationAction::Cancel);
-                }
-                out.push(item);
+            if let Ok(item) = serde_json::from_str::<TimelineItem>(&raw?) {
+                out.push(normalize_stored_timeline_item(item));
             }
         }
         Ok(out)
+    }
+
+    /// Loads only the requested timeline slice (chronological old -> new) plus pagination offsets.
+    /// Returns `Ok(None)` when a cursor is not present in this session's timeline.
+    pub fn load_acp_timeline_page(
+        &self,
+        session_id: &str,
+        query: &TimelinePageQuery,
+    ) -> Result<Option<TimelinePage>> {
+        let conn = self.conn.lock().unwrap();
+        match query {
+            TimelinePageQuery::Latest { limit } => {
+                if *limit == 0 {
+                    return Ok(Some(TimelinePage::empty()));
+                }
+                let mut rows = fetch_acp_rows(
+                    &conn,
+                    "SELECT id, payload FROM acp_events WHERE session_id = ?1 ORDER BY id DESC LIMIT ?2",
+                    params![session_id, sql_limit(*limit)],
+                )?;
+                rows.reverse();
+                Ok(Some(timeline_page_from_rows(&conn, session_id, rows)?))
+            }
+            TimelinePageQuery::Before { cursor, limit } => {
+                // A cursor can repeat (two identical `turn_finished` items). Anchoring on the
+                // latest match keeps everything between the duplicates, so a page never skips.
+                let Some(anchor_id) = acp_event_anchor_id(&conn, session_id, cursor, true)? else {
+                    return Ok(None);
+                };
+                if *limit == 0 {
+                    return Ok(Some(TimelinePage::empty()));
+                }
+                let mut rows = fetch_acp_rows(
+                    &conn,
+                    "SELECT id, payload FROM acp_events WHERE session_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
+                    params![session_id, anchor_id, sql_limit(*limit)],
+                )?;
+                rows.reverse();
+                Ok(Some(timeline_page_from_rows(&conn, session_id, rows)?))
+            }
+            TimelinePageQuery::After { cursor, limit } => {
+                // The earliest match: starting from the latest duplicate could skip items lying
+                // between two identical cursors.
+                let Some(anchor_id) = acp_event_anchor_id(&conn, session_id, cursor, false)? else {
+                    return Ok(None);
+                };
+                if *limit == 0 {
+                    return Ok(Some(TimelinePage::empty()));
+                }
+                let rows = fetch_acp_rows(
+                    &conn,
+                    "SELECT id, payload FROM acp_events WHERE session_id = ?1 AND id > ?2 ORDER BY id ASC LIMIT ?3",
+                    params![session_id, anchor_id, sql_limit(*limit)],
+                )?;
+                Ok(Some(timeline_page_from_rows(&conn, session_id, rows)?))
+            }
+            TimelinePageQuery::Around { cursor, limit } => {
+                let Some(anchor_id) = acp_event_anchor_id(&conn, session_id, cursor, true)? else {
+                    return Ok(None);
+                };
+                if *limit == 0 {
+                    return Ok(Some(TimelinePage::empty()));
+                }
+                let before_n = limit.saturating_sub(1) / 2;
+                let after_n = limit - 1 - before_n;
+                let mut older_rows = if before_n > 0 {
+                    fetch_acp_rows(
+                        &conn,
+                        "SELECT id, payload FROM acp_events WHERE session_id = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3",
+                        params![session_id, anchor_id, sql_limit(before_n)],
+                    )?
+                } else {
+                    Vec::new()
+                };
+                older_rows.reverse();
+                let anchor_rows = fetch_acp_rows(
+                    &conn,
+                    "SELECT id, payload FROM acp_events WHERE session_id = ?1 AND id = ?2",
+                    params![session_id, anchor_id],
+                )?;
+                let newer_rows = if after_n > 0 {
+                    fetch_acp_rows(
+                        &conn,
+                        "SELECT id, payload FROM acp_events WHERE session_id = ?1 AND id > ?2 ORDER BY id ASC LIMIT ?3",
+                        params![session_id, anchor_id, sql_limit(after_n)],
+                    )?
+                } else {
+                    Vec::new()
+                };
+                let mut rows = older_rows;
+                rows.extend(anchor_rows);
+                rows.extend(newer_rows);
+                Ok(Some(timeline_page_from_rows(&conn, session_id, rows)?))
+            }
+        }
     }
 
     pub fn save_approval(&self, approval: &PendingApproval) -> Result<()> {
@@ -3068,7 +3163,146 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         )?;
         tx.commit()?;
     }
+    backfill_acp_event_cursors(conn)?;
     Ok(())
+}
+
+/// One-time backfill for timelines persisted before cursors existed. Idempotent via a `meta`
+/// flag; rows with unreadable payloads stay uncursored (and are skipped when loading, as before).
+fn backfill_acp_event_cursors(conn: &mut Connection) -> Result<()> {
+    let done: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key = 'acp_event_cursors_backfilled'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if done.as_deref() == Some("1") {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, payload FROM acp_events WHERE cursor IS NULL ORDER BY session_id, id",
+        )?;
+        let mapped = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        let mut rows = Vec::new();
+        for row in mapped {
+            rows.push(row?);
+        }
+        rows
+    };
+    for (id, payload) in rows {
+        if let Ok(item) = serde_json::from_str::<TimelineItem>(&payload) {
+            let cursor = timeline_item_cursor(&item);
+            tx.execute(
+                "UPDATE acp_events SET cursor = ?1 WHERE id = ?2",
+                params![cursor, id],
+            )?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO meta (key, value) VALUES ('acp_event_cursors_backfilled', '1') ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// A pending question has no live ACP responder after a reload, so stored pages show it as
+/// cancelled rather than leaving it waiting forever.
+fn normalize_stored_timeline_item(mut item: TimelineItem) -> TimelineItem {
+    if let TimelineItem::ElicitationRequest {
+        resolved_action, ..
+    } = &mut item
+        && resolved_action.is_none()
+    {
+        *resolved_action = Some(ElicitationAction::Cancel);
+    }
+    item
+}
+
+fn sql_limit(limit: usize) -> i64 {
+    i64::try_from(limit).unwrap_or(i64::MAX)
+}
+
+fn fetch_acp_rows<P: rusqlite::Params>(
+    conn: &Connection,
+    sql: &str,
+    params: P,
+) -> Result<Vec<(i64, String)>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map(params, |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+fn acp_event_anchor_id(
+    conn: &Connection,
+    session_id: &str,
+    cursor: &str,
+    prefer_latest: bool,
+) -> Result<Option<i64>> {
+    let sql = if prefer_latest {
+        "SELECT id FROM acp_events WHERE session_id = ?1 AND cursor = ?2 ORDER BY id DESC LIMIT 1"
+    } else {
+        "SELECT id FROM acp_events WHERE session_id = ?1 AND cursor = ?2 ORDER BY id ASC LIMIT 1"
+    };
+    conn.query_row(sql, params![session_id, cursor], |r| r.get(0))
+        .optional()
+        .map_err(Into::into)
+}
+
+fn acp_event_exists_before(conn: &Connection, session_id: &str, id: i64) -> Result<bool> {
+    let exists: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM acp_events WHERE session_id = ?1 AND id < ?2)",
+        params![session_id, id],
+        |r| r.get(0),
+    )?;
+    Ok(exists != 0)
+}
+
+fn acp_event_exists_after(conn: &Connection, session_id: &str, id: i64) -> Result<bool> {
+    let exists: i64 = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM acp_events WHERE session_id = ?1 AND id > ?2)",
+        params![session_id, id],
+        |r| r.get(0),
+    )?;
+    Ok(exists != 0)
+}
+
+fn timeline_page_from_rows(
+    conn: &Connection,
+    session_id: &str,
+    rows: Vec<(i64, String)>,
+) -> Result<TimelinePage> {
+    let mut items_with_ids = Vec::with_capacity(rows.len());
+    for (id, payload) in rows {
+        if let Ok(item) = serde_json::from_str::<TimelineItem>(&payload) {
+            items_with_ids.push((id, normalize_stored_timeline_item(item)));
+        }
+    }
+    let Some(first) = items_with_ids.first() else {
+        return Ok(TimelinePage::empty());
+    };
+    let Some(last) = items_with_ids.last() else {
+        return Ok(TimelinePage::empty());
+    };
+    let older_exists = acp_event_exists_before(conn, session_id, first.0)?;
+    let newer_exists = acp_event_exists_after(conn, session_id, last.0)?;
+    let older_offset = older_exists.then(|| timeline_item_cursor(&first.1));
+    let newer_offset = newer_exists.then(|| timeline_item_cursor(&last.1));
+    let items = items_with_ids.into_iter().map(|(_, item)| item).collect();
+    Ok(TimelinePage {
+        items,
+        older_offset,
+        newer_offset,
+    })
 }
 
 pub(crate) fn current_time_ms() -> i64 {
@@ -3862,6 +4096,7 @@ fn map_room_message(r: &rusqlite::Row<'_>) -> rusqlite::Result<RoomMessage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::timeline_cursor::fnv1a64;
 
     #[test]
     fn upgrades_v10_schema_additively_to_latest() {
@@ -3893,7 +4128,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), 23);
         let prs = store.list_prs().unwrap();
         assert_eq!(prs.len(), 1);
         assert_eq!(prs[0].pr.id, "github.com/a/b#1");
@@ -4178,7 +4413,7 @@ mod tests {
     fn persists_bots_rooms_members_and_ordered_messages() {
         let conn = Connection::open_in_memory().unwrap();
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), 23);
 
         let bot = BotProfile {
             id: "bot-1".into(),
@@ -4438,7 +4673,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), 23);
 
         let migrated = store
             .get_routine_item("jira-tickets", "ENG-42")
@@ -4535,7 +4770,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), 23);
         assert!(
             store
                 .get_session("s1")
@@ -4708,7 +4943,7 @@ mod tests {
         .unwrap();
 
         let store = Store::init(conn).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), 23);
 
         // The valid PR is backfilled; the orphan is ignored without violating the FK.
         assert_eq!(
@@ -5171,7 +5406,7 @@ mod tests {
     #[test]
     fn artifacts_crud_filters_search_pagination_and_total_bytes() {
         let store = Store::open_in_memory().unwrap();
-        assert_eq!(store.schema_version().unwrap(), 22);
+        assert_eq!(store.schema_version().unwrap(), 23);
         seed_session(&store, "s1", AgentKind::Claude, true);
         seed_session(&store, "s2", AgentKind::Opencode, true);
         seed_room(&store, "r1", None, None);
@@ -5770,5 +6005,507 @@ mod tests {
         let missing = store.detach_preview_for_session("p1", "nope").unwrap();
         assert!(!missing.can_detach);
         assert!(missing.affected_artifacts.is_empty());
+    }
+
+    fn agent_msg(id: &str, ts_ms: i64) -> TimelineItem {
+        TimelineItem::AgentMessage {
+            id: id.to_string(),
+            text: format!("text {id}"),
+            ts_ms,
+        }
+    }
+
+    fn page_ids(page: &TimelinePage) -> Vec<String> {
+        page.items
+            .iter()
+            .map(|item| match item {
+                TimelineItem::AgentMessage { id, .. } => id.clone(),
+                TimelineItem::UserMessage { id, .. } => format!("user:{id}"),
+                other => panic!("unexpected timeline item {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn migration_23_adds_cursors_and_backfills_existing_timeline_events() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+        for sql in &MIGRATIONS[..22] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('schema_version', '22')",
+            [],
+        )
+        .unwrap();
+        let legacy = [
+            TimelineItem::UserMessage {
+                id: "u1".into(),
+                text: "hello".into(),
+                images: Vec::new(),
+                files: Vec::new(),
+                source: Default::default(),
+                ts_ms: 10,
+            },
+            agent_msg("a1", 20),
+            TimelineItem::Error {
+                message: "boom".into(),
+                ts_ms: 30,
+            },
+            TimelineItem::ElicitationRequest {
+                request_id: "q1".into(),
+                tool_call_id: None,
+                message: "pick".into(),
+                requested_schema: serde_json::json!({}),
+                resolved_action: None,
+                resolved_content: None,
+                ts_ms: 40,
+            },
+        ];
+        for (index, item) in legacy.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO acp_events (session_id, ts, payload) VALUES (?1, ?2, ?3)",
+                params!["s1", index as i64, serde_json::to_string(item).unwrap()],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO acp_events (session_id, ts, payload) VALUES ('s1', 50, 'not json')",
+            [],
+        )
+        .unwrap();
+
+        let store = Store::init(conn).unwrap();
+        assert_eq!(store.schema_version().unwrap(), 23);
+        let cursors: Vec<Option<String>> = {
+            let conn = store.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT cursor FROM acp_events ORDER BY session_id, id")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| r.get::<_, Option<String>>(0))
+                .unwrap();
+            rows.map(|row| row.unwrap()).collect()
+        };
+        assert_eq!(
+            cursors,
+            vec![
+                Some("user:u1".into()),
+                Some("agent:a1".into()),
+                Some(format!("err:30:{:016x}", fnv1a64(b"boom"))),
+                Some("ask:q1".into()),
+                None,
+            ]
+        );
+
+        // Backfilled cursors are usable for pagination, and unreadable rows are skipped.
+        let page = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Before {
+                    cursor: "agent:a1".into(),
+                    limit: 5,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&page), vec!["user:u1"]);
+        assert_eq!(page.older_offset, None);
+        assert_eq!(page.newer_offset.as_deref(), Some("user:u1"));
+
+        // The backfill is marked done and is a no-op on later opens/migrations.
+        let done: Option<String> = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'acp_event_cursors_backfilled'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(done.as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn paginates_timeline_latest_before_after_around_with_offsets() {
+        let store = Store::open_in_memory().unwrap();
+        for i in 0..10 {
+            store
+                .append_acp_event("s1", &agent_msg(&format!("m{i}"), i as i64 + 1), i as i64)
+                .unwrap();
+        }
+        store
+            .append_acp_event("s2", &agent_msg("other", 1), 1)
+            .unwrap();
+
+        let latest = store
+            .load_acp_timeline_page("s1", &TimelinePageQuery::Latest { limit: 3 })
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&latest), vec!["m7", "m8", "m9"]);
+        assert_eq!(latest.older_offset.as_deref(), Some("agent:m7"));
+        assert_eq!(latest.newer_offset, None);
+
+        let latest_all = store
+            .load_acp_timeline_page("s1", &TimelinePageQuery::Latest { limit: 50 })
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&latest_all).len(), 10);
+        assert_eq!(latest_all.older_offset, None);
+        assert_eq!(latest_all.newer_offset, None);
+
+        let before = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Before {
+                    cursor: "agent:m5".into(),
+                    limit: 3,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&before), vec!["m2", "m3", "m4"]);
+        assert_eq!(before.older_offset.as_deref(), Some("agent:m2"));
+        assert_eq!(before.newer_offset.as_deref(), Some("agent:m4"));
+
+        let before_edge = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Before {
+                    cursor: "agent:m1".into(),
+                    limit: 3,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&before_edge), vec!["m0"]);
+        assert_eq!(before_edge.older_offset, None);
+        assert_eq!(before_edge.newer_offset.as_deref(), Some("agent:m0"));
+
+        let before_start = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Before {
+                    cursor: "agent:m0".into(),
+                    limit: 3,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(before_start.items.is_empty());
+        assert_eq!(before_start.older_offset, None);
+        assert_eq!(before_start.newer_offset, None);
+
+        let after = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::After {
+                    cursor: "agent:m5".into(),
+                    limit: 3,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&after), vec!["m6", "m7", "m8"]);
+        assert_eq!(after.older_offset.as_deref(), Some("agent:m6"));
+        assert_eq!(after.newer_offset.as_deref(), Some("agent:m8"));
+
+        let after_tail = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::After {
+                    cursor: "agent:m8".into(),
+                    limit: 3,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&after_tail), vec!["m9"]);
+        assert_eq!(after_tail.older_offset.as_deref(), Some("agent:m9"));
+        assert_eq!(after_tail.newer_offset, None);
+
+        let after_end = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::After {
+                    cursor: "agent:m9".into(),
+                    limit: 3,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(after_end.items.is_empty());
+        assert_eq!(after_end.older_offset, None);
+        assert_eq!(after_end.newer_offset, None);
+
+        let around = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Around {
+                    cursor: "agent:m5".into(),
+                    limit: 5,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&around), vec!["m3", "m4", "m5", "m6", "m7"]);
+        assert_eq!(around.older_offset.as_deref(), Some("agent:m3"));
+        assert_eq!(around.newer_offset.as_deref(), Some("agent:m7"));
+
+        let around_even = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Around {
+                    cursor: "agent:m5".into(),
+                    limit: 4,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&around_even), vec!["m4", "m5", "m6", "m7"]);
+        assert_eq!(around_even.older_offset.as_deref(), Some("agent:m4"));
+        assert_eq!(around_even.newer_offset.as_deref(), Some("agent:m7"));
+
+        let around_one = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Around {
+                    cursor: "agent:m5".into(),
+                    limit: 1,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&around_one), vec!["m5"]);
+        assert_eq!(around_one.older_offset.as_deref(), Some("agent:m5"));
+        assert_eq!(around_one.newer_offset.as_deref(), Some("agent:m5"));
+
+        let around_start = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Around {
+                    cursor: "agent:m0".into(),
+                    limit: 5,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&around_start), vec!["m0", "m1", "m2"]);
+        assert_eq!(around_start.older_offset, None);
+        assert_eq!(around_start.newer_offset.as_deref(), Some("agent:m2"));
+
+        // limit = 0 yields an empty page without offsets.
+        for query in [
+            TimelinePageQuery::Latest { limit: 0 },
+            TimelinePageQuery::Before {
+                cursor: "agent:m5".into(),
+                limit: 0,
+            },
+            TimelinePageQuery::After {
+                cursor: "agent:m5".into(),
+                limit: 0,
+            },
+            TimelinePageQuery::Around {
+                cursor: "agent:m5".into(),
+                limit: 0,
+            },
+        ] {
+            let page = store.load_acp_timeline_page("s1", &query).unwrap().unwrap();
+            assert!(page.items.is_empty(), "query {query:?}");
+            assert_eq!(page.older_offset, None);
+            assert_eq!(page.newer_offset, None);
+        }
+
+        // Unknown cursors (including ones only present in another session) return None.
+        for query in [
+            TimelinePageQuery::Before {
+                cursor: "agent:nope".into(),
+                limit: 3,
+            },
+            TimelinePageQuery::After {
+                cursor: "agent:nope".into(),
+                limit: 3,
+            },
+            TimelinePageQuery::Around {
+                cursor: "agent:nope".into(),
+                limit: 3,
+            },
+            TimelinePageQuery::Before {
+                cursor: "agent:other".into(),
+                limit: 3,
+            },
+            TimelinePageQuery::Before {
+                cursor: "agent:nope".into(),
+                limit: 0,
+            },
+        ] {
+            assert!(
+                store
+                    .load_acp_timeline_page("s1", &query)
+                    .unwrap()
+                    .is_none(),
+                "query {query:?} should not resolve"
+            );
+        }
+    }
+
+    #[test]
+    fn page_queries_normalize_pending_elicitations() {
+        let store = Store::open_in_memory().unwrap();
+        let ask = |request_id: &str, action: Option<ElicitationAction>, ts: i64| {
+            TimelineItem::ElicitationRequest {
+                request_id: request_id.into(),
+                tool_call_id: None,
+                message: "Pick one".into(),
+                requested_schema: serde_json::json!({ "type": "object", "properties": {} }),
+                resolved_action: action,
+                resolved_content: None,
+                ts_ms: ts,
+            }
+        };
+        store
+            .append_acp_event("s1", &ask("q1", None, 1), 1)
+            .unwrap();
+        store
+            .append_acp_event("s1", &ask("q2", Some(ElicitationAction::Accept), 2), 2)
+            .unwrap();
+
+        let page = store
+            .load_acp_timeline_page("s1", &TimelinePageQuery::Latest { limit: 10 })
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.items.len(), 2);
+        match &page.items[0] {
+            TimelineItem::ElicitationRequest {
+                resolved_action, ..
+            } => assert_eq!(*resolved_action, Some(ElicitationAction::Cancel)),
+            other => panic!("expected elicitation request, got {other:?}"),
+        }
+        match &page.items[1] {
+            TimelineItem::ElicitationRequest {
+                resolved_action, ..
+            } => assert_eq!(*resolved_action, Some(ElicitationAction::Accept)),
+            other => panic!("expected elicitation request, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pagination_cursors_stay_valid_after_concurrent_appends() {
+        let store = Store::open_in_memory().unwrap();
+        for i in 0..5 {
+            store
+                .append_acp_event("s1", &agent_msg(&format!("m{i}"), i as i64 + 1), i as i64)
+                .unwrap();
+        }
+        let page1 = store
+            .load_acp_timeline_page("s1", &TimelinePageQuery::Latest { limit: 3 })
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&page1), vec!["m2", "m3", "m4"]);
+        assert_eq!(page1.older_offset.as_deref(), Some("agent:m2"));
+        assert_eq!(page1.newer_offset, None);
+
+        // New events arrive after the first page was served.
+        store
+            .append_acp_event("s1", &agent_msg("m5", 6), 6)
+            .unwrap();
+        store
+            .append_acp_event("s1", &agent_msg("m6", 7), 7)
+            .unwrap();
+
+        let older = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Before {
+                    cursor: page1.older_offset.clone().unwrap(),
+                    limit: 3,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&older), vec!["m0", "m1"]);
+        assert_eq!(older.older_offset, None);
+        assert_eq!(older.newer_offset.as_deref(), Some("agent:m1"));
+
+        let newer = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::After {
+                    cursor: "agent:m4".into(),
+                    limit: 5,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&newer), vec!["m5", "m6"]);
+        assert_eq!(newer.older_offset.as_deref(), Some("agent:m5"));
+        assert_eq!(newer.newer_offset, None);
+
+        // Older page + first page + newer page cover the whole timeline without gaps or dupes.
+        let mut combined = page_ids(&older);
+        combined.extend(page_ids(&page1));
+        combined.extend(page_ids(&newer));
+        assert_eq!(combined, vec!["m0", "m1", "m2", "m3", "m4", "m5", "m6"]);
+    }
+
+    #[test]
+    fn replace_timeline_stores_cursors_for_new_rows() {
+        let store = Store::open_in_memory().unwrap();
+        let items = vec![
+            TimelineItem::UserMessage {
+                id: "u1".into(),
+                text: "hello".into(),
+                images: Vec::new(),
+                files: Vec::new(),
+                source: Default::default(),
+                ts_ms: 1,
+            },
+            agent_msg("a1", 2),
+        ];
+        store.replace_acp_timeline("s1", &items).unwrap();
+        {
+            let conn = store.conn.lock().unwrap();
+            let mut stmt = conn
+                .prepare("SELECT cursor FROM acp_events WHERE session_id = 's1' ORDER BY id")
+                .unwrap();
+            let rows = stmt
+                .query_map([], |r| r.get::<_, Option<String>>(0))
+                .unwrap();
+            let cursors: Vec<_> = rows.map(|row| row.unwrap()).collect();
+            assert_eq!(
+                cursors,
+                vec![Some("user:u1".into()), Some("agent:a1".into())]
+            );
+        }
+        let page = store
+            .load_acp_timeline_page("s1", &TimelinePageQuery::Latest { limit: 1 })
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&page), vec!["a1"]);
+        assert_eq!(page.older_offset.as_deref(), Some("agent:a1"));
+        assert_eq!(page.newer_offset, None);
+
+        // Replacing again rewrites rows and keeps cursors usable.
+        store
+            .replace_acp_timeline("s1", &[agent_msg("b1", 3), agent_msg("b2", 4)])
+            .unwrap();
+        let page = store
+            .load_acp_timeline_page(
+                "s1",
+                &TimelinePageQuery::Before {
+                    cursor: "agent:b2".into(),
+                    limit: 5,
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(page_ids(&page), vec!["b1"]);
+        assert_eq!(page.newer_offset.as_deref(), Some("agent:b1"));
     }
 }

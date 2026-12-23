@@ -2,12 +2,75 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use async_trait::async_trait;
+use leash_core::timeline_cursor::{TimelinePageQuery, UNKNOWN_TIMELINE_CURSOR, slice_timeline};
 use leash_protocol::{
     AgentKind, CreateTerminalRequest, ElicitationAction, MultiplexerSessionInfo, PendingApproval,
     PendingElicitation, ProjectOrigin, PromptFile, PromptImage, PromptSource, SendPromptResult,
     SessionDetail, SessionSummary, TerminalSummary,
 };
 use tokio::sync::broadcast;
+
+/// Which slice of a session's timeline `get_session_page` should return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionTimelineQuery {
+    /// Legacy behavior: the whole timeline, no pagination offsets.
+    Full,
+    Latest {
+        limit: usize,
+    },
+    Before {
+        cursor: String,
+        limit: usize,
+    },
+    After {
+        cursor: String,
+        limit: usize,
+    },
+    Around {
+        cursor: String,
+        limit: usize,
+    },
+}
+
+impl SessionTimelineQuery {
+    pub fn page_query(&self) -> Option<TimelinePageQuery> {
+        match self {
+            Self::Full => None,
+            Self::Latest { limit } => Some(TimelinePageQuery::Latest { limit: *limit }),
+            Self::Before { cursor, limit } => Some(TimelinePageQuery::Before {
+                cursor: cursor.clone(),
+                limit: *limit,
+            }),
+            Self::After { cursor, limit } => Some(TimelinePageQuery::After {
+                cursor: cursor.clone(),
+                limit: *limit,
+            }),
+            Self::Around { cursor, limit } => Some(TimelinePageQuery::Around {
+                cursor: cursor.clone(),
+                limit: *limit,
+            }),
+        }
+    }
+}
+
+/// Applies a timeline query to a fully loaded `SessionDetail` (used by the default trait
+/// implementation for lightweight test runtimes that only implement `get_session`).
+pub fn apply_timeline_query(
+    detail: &mut SessionDetail,
+    query: SessionTimelineQuery,
+) -> std::result::Result<(), String> {
+    let Some(page_query) = query.page_query() else {
+        detail.timeline_older_offset = None;
+        detail.timeline_newer_offset = None;
+        return Ok(());
+    };
+    let page = slice_timeline(&detail.timeline, &page_query)
+        .ok_or_else(|| UNKNOWN_TIMELINE_CURSOR.to_string())?;
+    detail.timeline = page.items;
+    detail.timeline_older_offset = page.older_offset;
+    detail.timeline_newer_offset = page.newer_offset;
+    Ok(())
+}
 
 /// Snapshot returned by a `TerminalBackend` when a UI client attaches or reconnects.
 #[derive(Debug, Clone)]
@@ -78,6 +141,19 @@ pub trait AgentRuntime: Send + Sync {
     ) -> Result<SessionSummary>;
     async fn list_sessions(&self) -> Vec<SessionSummary>;
     async fn get_session(&self, id: &str) -> Option<SessionDetail>;
+    /// Paged variant of `get_session`. `Ok(None)` means the session does not exist; `Err` means
+    /// the timeline cursor is unknown/invalid.
+    async fn get_session_page(
+        &self,
+        id: &str,
+        query: SessionTimelineQuery,
+    ) -> std::result::Result<Option<SessionDetail>, String> {
+        let Some(mut detail) = self.get_session(id).await else {
+            return Ok(None);
+        };
+        apply_timeline_query(&mut detail, query)?;
+        Ok(Some(detail))
+    }
     /// Starts the session's worker if needed, then returns the summary once the agent has
     /// announced its slash commands or finished starting (bounded wait).
     async fn refresh_commands(&self, id: &str) -> Result<SessionSummary>;

@@ -164,7 +164,16 @@ impl LeashEngine {
                         session_id: Some(sid),
                         ..
                     }) if event == "turnFinished" => {
-                        if let Some(detail) = ev_engine.agents.get_session(&sid).await {
+                        if let Some(detail) = ev_engine
+                            .agents
+                            .get_session_page(
+                                &sid,
+                                crate::traits::SessionTimelineQuery::Latest { limit: 0 },
+                            )
+                            .await
+                            .ok()
+                            .flatten()
+                        {
                             let session = detail.session;
                             let payload = serde_json::json!({
                                 "session_id": session.id,

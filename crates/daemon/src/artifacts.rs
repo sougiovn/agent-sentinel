@@ -994,6 +994,8 @@ mod tests {
                 queued_prompts: Vec::new(),
                 todos: None,
                 artifacts,
+                timeline_older_offset: None,
+                timeline_newer_offset: None,
             })
         }
 
@@ -2513,5 +2515,60 @@ mod tests {
         assert_eq!(published["artifact"]["room_title"], "Standalone Room");
         assert!(published["artifact"]["session_id"].is_null());
         let _ = ctx.drain_events();
+    }
+
+    #[tokio::test]
+    async fn compression_skips_media_artifacts_and_compresses_rendered_html() {
+        use std::io::Read;
+
+        let ctx = TestCtx::new();
+        let published = ctx
+            .publish_ok("agent=claude&filename=chart.png", PNG_BYTES.to_vec())
+            .await;
+        let img_id = published["artifact"]["id"].as_str().unwrap().to_string();
+        let (status, headers, bytes) = ctx
+            .request(
+                "GET",
+                &format!("/artifacts/{img_id}"),
+                &[("accept-encoding", "gzip, br")],
+                Body::empty(),
+                false,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(headers.get("content-encoding").is_none());
+        assert_eq!(bytes, PNG_BYTES);
+
+        let html = format!(
+            "<!doctype html><html><head><title>Report</title></head><body>{}</body></html>",
+            "<p>hello compression</p>".repeat(20)
+        );
+        let published = ctx
+            .publish_ok(
+                "kind=html&agent=claude&title=Report",
+                html.clone().into_bytes(),
+            )
+            .await;
+        let html_id = published["artifact"]["id"].as_str().unwrap().to_string();
+        let (status, headers, bytes) = ctx
+            .request(
+                "GET",
+                &format!("/artifacts/{html_id}"),
+                &[("accept-encoding", "gzip")],
+                Body::empty(),
+                false,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers
+                .get("content-encoding")
+                .and_then(|value| value.to_str().ok()),
+            Some("gzip")
+        );
+        let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
+        let mut out = String::new();
+        decoder.read_to_string(&mut out).unwrap();
+        assert_eq!(out, html);
     }
 }

@@ -288,6 +288,8 @@ The same axum router (`build_router`) is served on two listeners.
 
 **CORS.** `build_router` adds a permissive `CorsLayer` (any origin, any method, any header). This is what lets the Tauri webview (origin `tauri://localhost` or the Vite dev server) call the daemon on `127.0.0.1:<port>` directly. Security rests on the token, loopback-only binding and the reverse proxy in front of any remote access, not on CORS.
 
+**Compression and timeline pages.** A `CompressionLayer` (tower-http, Brotli and gzip) wraps the router and compresses only compressible content types, so JSON and the static PWA shrink while artifact media, event streams and WebSocket upgrades pass through untouched. `GET /api/sessions/{id}` accepts `limit`/`before`/`after`/`around`: `crates/core/src/timeline_cursor.rs` defines the per-item cursor shared by the SQLite store (`acp_events.cursor`), the daemon's live sessions and the TypeScript client, so a page is anchored to an item identity instead of a shifting row count.
+
 **Remote hosts.** `config.json` can list other Leash daemons (`remotes`) reachable over HTTP(S) or through an SSH loopback tunnel. `RemoteHostManager` probes `/api/status`, opens `ssh -N -L` tunnels on request and closes them on disconnect and shutdown. The UIs and `leash --host` can then target them. The token for a remote host comes from `token` or the environment variable named in `tokenEnv`.
 
 ## 5. Persistence

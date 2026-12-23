@@ -15,6 +15,7 @@ use leash_core::config::LeashConfig;
 use leash_core::diff::{diff_summary, file_diff_detail, stage_file, unstage_file};
 use leash_core::fs::{create_directory, list_directories};
 use leash_core::pr_ref::parse_pr_ref;
+use leash_core::timeline_cursor::UNKNOWN_TIMELINE_CURSOR;
 use leash_core::worktrees::{create_isolated_worktree, expand_home, remove_isolated_worktree};
 use leash_protocol::{
     AddRoomMemberRequest, AgentKind, AttachMultiplexerRequest, CreateBotRequest,
@@ -31,6 +32,8 @@ use leash_protocol::{
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
+use tower_http::compression::CompressionLayer;
+use tower_http::compression::predicate::{Predicate, SizeAbove};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -47,7 +50,7 @@ use crate::notify::FocusTracker;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
 use crate::rooms::RoomManager;
-use crate::traits::{AgentRuntime, TerminalBackend, TerminalStreamEvent};
+use crate::traits::{AgentRuntime, SessionTimelineQuery, TerminalBackend, TerminalStreamEvent};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -76,6 +79,69 @@ pub struct AppState {
 #[derive(Debug, Deserialize)]
 pub struct TokenQuery {
     pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GetSessionQuery {
+    pub token: Option<String>,
+    pub limit: Option<usize>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub around: Option<String>,
+}
+
+/// Maximum page size accepted by `GET /api/sessions/{id}`; larger limits are clamped.
+pub const MAX_TIMELINE_PAGE_LIMIT: usize = 500;
+const MIN_COMPRESSED_BODY_BYTES: u16 = 64;
+
+fn compressible_response(
+    status: StatusCode,
+    _version: axum::http::Version,
+    headers: &HeaderMap,
+    _extensions: &axum::http::Extensions,
+) -> bool {
+    if status.is_informational()
+        || status == StatusCode::NO_CONTENT
+        || status == StatusCode::NOT_MODIFIED
+        || status == StatusCode::PARTIAL_CONTENT
+        || status == StatusCode::RANGE_NOT_SATISFIABLE
+    {
+        return false;
+    }
+    if headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
+    {
+        return false;
+    }
+    let Some(content_type) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let mime = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if mime.is_empty() || mime == "text/event-stream" {
+        return false;
+    }
+    if mime.starts_with("text/") {
+        return true;
+    }
+    if mime == "application/json" || mime.ends_with("+json") {
+        return true;
+    }
+    matches!(
+        mime.as_str(),
+        "application/javascript"
+            | "application/x-javascript"
+            | "application/ecmascript"
+            | "application/xhtml+xml"
+            | "image/svg+xml"
+            | "application/wasm"
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -284,6 +350,10 @@ pub fn build_router(state: AppState) -> Router {
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
+    let compression = CompressionLayer::new()
+        .br(true)
+        .gzip(true)
+        .compress_when(compressible_response.and(SizeAbove::new(MIN_COMPRESSED_BODY_BYTES)));
 
     let router = Router::new()
         .route("/api/health", get(health))
@@ -483,7 +553,7 @@ pub fn build_router(state: AppState) -> Router {
         router
     };
 
-    router.layer(cors).with_state(state)
+    router.layer(cors).layer(compression).with_state(state)
 }
 
 async fn serve_index_html(path: PathBuf) -> Response {
@@ -872,7 +942,13 @@ async fn create_session(
                     now,
                 )
                 .await;
-                if let Some(updated) = state.agents.get_session(&session.id).await {
+                if let Some(updated) = state
+                    .agents
+                    .get_session_page(&session.id, SessionTimelineQuery::Latest { limit: 0 })
+                    .await
+                    .ok()
+                    .flatten()
+                {
                     session = updated.session;
                 } else {
                     session.project_id = Some(pid.clone());
@@ -957,7 +1033,13 @@ async fn cleanup_session_worktree(
     if state.engine.store.is_session_archived(&id).unwrap_or(false) {
         return mutation_error_response(format!("session '{id}' is archived"));
     }
-    let Some(detail) = state.agents.get_session(&id).await else {
+    let Some(detail) = state
+        .agents
+        .get_session_page(&id, SessionTimelineQuery::Latest { limit: 0 })
+        .await
+        .ok()
+        .flatten()
+    else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "session not found" })),
@@ -1283,7 +1365,13 @@ async fn session_diff(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    let Some(detail) = state.agents.get_session(&id).await else {
+    let Some(detail) = state
+        .agents
+        .get_session_page(&id, SessionTimelineQuery::Latest { limit: 0 })
+        .await
+        .ok()
+        .flatten()
+    else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "session not found" })),
@@ -1309,7 +1397,13 @@ async fn session_file_diff(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    let Some(detail) = state.agents.get_session(&id).await else {
+    let Some(detail) = state
+        .agents
+        .get_session_page(&id, SessionTimelineQuery::Latest { limit: 0 })
+        .await
+        .ok()
+        .flatten()
+    else {
         return (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "session not found" })),
@@ -1414,20 +1508,80 @@ async fn git_unstage(
     }
 }
 
+fn timeline_query_from_params(
+    limit: Option<usize>,
+    before: Option<String>,
+    after: Option<String>,
+    around: Option<String>,
+) -> Result<SessionTimelineQuery, String> {
+    let cursor_count = usize::from(before.is_some())
+        + usize::from(after.is_some())
+        + usize::from(around.is_some());
+    if cursor_count > 1 {
+        return Err("at most one of before, after, around may be specified".to_string());
+    }
+    let limit = limit.map(|limit| limit.min(MAX_TIMELINE_PAGE_LIMIT));
+    match (before, after, around) {
+        (None, None, None) => match limit {
+            Some(limit) => Ok(SessionTimelineQuery::Latest { limit }),
+            None => Ok(SessionTimelineQuery::Full),
+        },
+        (Some(cursor), None, None) => {
+            let limit = limit.ok_or_else(|| {
+                "limit is required when using before, after or around".to_string()
+            })?;
+            Ok(SessionTimelineQuery::Before { cursor, limit })
+        }
+        (None, Some(cursor), None) => {
+            let limit = limit.ok_or_else(|| {
+                "limit is required when using before, after or around".to_string()
+            })?;
+            Ok(SessionTimelineQuery::After { cursor, limit })
+        }
+        (None, None, Some(cursor)) => {
+            let limit = limit.ok_or_else(|| {
+                "limit is required when using before, after or around".to_string()
+            })?;
+            Ok(SessionTimelineQuery::Around { cursor, limit })
+        }
+        _ => Err("at most one of before, after, around may be specified".to_string()),
+    }
+}
+
 async fn get_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Query(q): Query<TokenQuery>,
+    Query(q): Query<GetSessionQuery>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
         return resp;
     }
-    match state.agents.get_session(&id).await {
-        Some(detail) => Json(detail).into_response(),
-        None => (
+    let query = match timeline_query_from_params(q.limit, q.before, q.after, q.around) {
+        Ok(query) => query,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+    };
+    match state.agents.get_session_page(&id, query).await {
+        Ok(Some(detail)) => Json(detail).into_response(),
+        Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "session not found" })),
+        )
+            .into_response(),
+        Err(err) if err == UNKNOWN_TIMELINE_CURSOR => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": UNKNOWN_TIMELINE_CURSOR })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err })),
         )
             .into_response(),
     }
@@ -3520,5 +3674,87 @@ mod tests {
             format!("{home}/projects")
         );
         assert_eq!(resolve_terminal_cwd("/tmp"), "/tmp");
+    }
+
+    #[test]
+    fn compression_predicate_is_selective() {
+        let extensions = axum::http::Extensions::new();
+        let with_type = |status: StatusCode, content_type: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            compressible_response(status, axum::http::Version::HTTP_11, &headers, &extensions)
+        };
+        for content_type in [
+            "application/json",
+            "application/problem+json",
+            "text/plain; charset=utf-8",
+            "text/html; charset=utf-8",
+            "text/css",
+            "application/javascript",
+            "image/svg+xml",
+            "application/wasm",
+        ] {
+            assert!(
+                with_type(StatusCode::OK, content_type),
+                "{content_type} should compress"
+            );
+        }
+        for content_type in [
+            "text/event-stream",
+            "image/png",
+            "video/mp4",
+            "audio/mpeg",
+            "application/octet-stream",
+            "application/pdf",
+        ] {
+            assert!(
+                !with_type(StatusCode::OK, content_type),
+                "{content_type} should not compress"
+            );
+        }
+        for status in [
+            StatusCode::SWITCHING_PROTOCOLS,
+            StatusCode::NO_CONTENT,
+            StatusCode::NOT_MODIFIED,
+            StatusCode::PARTIAL_CONTENT,
+        ] {
+            assert!(
+                !with_type(status, "application/json"),
+                "{status} should not compress"
+            );
+        }
+        let mut encoded = HeaderMap::new();
+        encoded.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        encoded.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        assert!(!compressible_response(
+            StatusCode::OK,
+            axum::http::Version::HTTP_11,
+            &encoded,
+            &extensions
+        ));
+        let mut ranged = HeaderMap::new();
+        ranged.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        ranged.insert(
+            header::CONTENT_RANGE,
+            HeaderValue::from_static("bytes 0-10/20"),
+        );
+        assert!(!compressible_response(
+            StatusCode::OK,
+            axum::http::Version::HTTP_11,
+            &ranged,
+            &extensions
+        ));
+        assert!(!compressible_response(
+            StatusCode::OK,
+            axum::http::Version::HTTP_11,
+            &HeaderMap::new(),
+            &extensions
+        ));
     }
 }

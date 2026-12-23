@@ -9,4 +9,5 @@ pub mod fs;
 pub mod github;
 pub mod pr_ref;
 pub mod routines;
+pub mod timeline_cursor;
 pub mod worktrees;

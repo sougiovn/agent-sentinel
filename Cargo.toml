@@ -44,7 +44,7 @@ sha2 = "0.10"
 tokio = { version = "1.44", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 toml = "0.8"
-tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+tower-http = { version = "0.6", features = ["compression-br", "compression-gzip", "cors", "fs", "trace"] }
 tracing = "0.1"
 ts-rs = { version = "12.0.1", features = ["serde-json-impl", "no-serde-warnings"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
