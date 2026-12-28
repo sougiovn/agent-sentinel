@@ -379,7 +379,11 @@ pub async fn publish_artifact(
         row.project_id.is_some()
     });
 
-    let url = artifact_url(&cfg, state.listen_url.as_deref(), &row.id);
+    let fallback_base = match state.plugins.active_tailscale_url().await {
+        Some(ts_url) => Some(ts_url),
+        None => state.listen_url.clone(),
+    };
+    let url = artifact_url(&cfg, fallback_base.as_deref(), &row.id);
     let summary = row.to_summary(url.clone());
     let _ = state.events.send(DaemonEvent::ArtifactsChanged);
     if linked_to_project {
@@ -445,7 +449,11 @@ pub async fn get_artifact(
         Err(err) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
     };
     let cfg = state.engine.config.read().await.clone();
-    let url = artifact_url(&cfg, state.listen_url.as_deref(), &row.id);
+    let fallback_base = match state.plugins.active_tailscale_url().await {
+        Some(ts_url) => Some(ts_url),
+        None => state.listen_url.clone(),
+    };
+    let url = artifact_url(&cfg, fallback_base.as_deref(), &row.id);
     let artifact = row.to_summary(url.clone());
     Json(PublishArtifactResponse { artifact, url }).into_response()
 }
@@ -1212,6 +1220,14 @@ mod tests {
                 terminals: Arc::new(NoTerminals),
                 multiplexers: Arc::new(MultiplexerRegistry::default_registry()),
                 remotes: Arc::new(RemoteHostManager::new(Arc::clone(&config))),
+                plugins: Arc::new(crate::plugins::PluginManager::new(
+                    home.clone(),
+                    home.join("config.json"),
+                    home.join("leash.sock"),
+                    false,
+                    Arc::clone(&config),
+                    events_tx.clone(),
+                )),
                 push: WebPushService::new(&home, store.clone()),
                 engine,
                 events: events_tx.clone(),

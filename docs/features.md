@@ -510,6 +510,15 @@ The apps and the CLI can work with other Leash daemons (`crates/daemon/src/remot
 
 Running a daemon that others reach remotely is described in [deployment.md](deployment.md).
 
+## Sidecar plugins and Tailscale device
+
+`leash-daemon` ships with no embedded VPN or tunnel libraries (`crates/daemon/src/plugins.rs`, `plugins/tailscale/`). Optional capabilities run as out-of-process sidecar binaries under `$LEASH_HOME/plugins/<id>/`, managed from **Settings › Daemon & Device** or `leash plugin`.
+
+- **Installing and removing:** `leash plugin install tailscale` (`POST /api/plugins/tailscale/install`) downloads the platform archive and `.sha256` file from GitHub Releases, verifies the SHA-256 digest before writing anything, and extracts `leash-plugin-tailscale` (`0755`) plus `manifest.json` under `$LEASH_HOME/plugins/tailscale/` (`0700`). During local development, the daemon also checks `LEASH_PLUGIN_DIR`, a sibling binary, `plugins/tailscale/leash-plugin-tailscale` in the workspace, and `PATH`. `leash plugin uninstall tailscale` (`DELETE /api/plugins/tailscale`) stops the sidecar, sets `plugins.tailscale.enabled` to `false`, and deletes `$LEASH_HOME/plugins/tailscale/`.
+- **Tailscale device lifecycle:** `leash tailscale up --hostname <name>` (`POST /api/tailscale/connect`) requires a user-chosen DNS label (`1..=63` ASCII letters, digits or `-`, no leading/trailing `-`); Leash never invents a default device name. The Go `tsnet` sidecar runs in userspace (`$LEASH_HOME/plugins/tailscale/state/`, no `root` or kernel `tun`), terminates Let's Encrypt TLS on port `443` (`https://<hostname>.<tailnet>.ts.net`), and emits single-line JSON status transitions (`starting`, `needs_login` with `auth_url`, `running` with `fqdn`/`url`/`owner_login`, `error`) on `stdout`, which broadcast `plugins_changed` over `/ws`. One-off `TS_AUTHKEY` / `auth_key` values are passed in memory to the child process environment and are never persisted to `config.json`. Closing the daemon's `stdin` pipe shuts the sidecar down automatically so crashes leave no orphan process.
+- **Zero-token Tailscale identity auth:** before forwarding any HTTP request or WebSocket upgrade over `$LEASH_HOME/leash.sock` (`0600`), the sidecar calls Tailscale `WhoIs` on the peer connection, blocks Tailscale Funnel traffic, strips any client-supplied `X-Tailscale-*` headers, and authorizes only the node's tailnet owner login plus any logins in `plugins.tailscale.allowedUsers` (ACL-tagged nodes `tagged-devices` fail closed until `allowedUsers` lists human logins).
+- **PWA auto-discovery:** when `--static-dir` / `LEASH_STATIC_DIR` is not set, `leash-daemon` automatically looks for a built `apps/pwa-ui/dist` bundle next to its binary (`pwa-ui`, Tauri `Resources/pwa-ui`, Linux `lib/Leash/pwa-ui`, workspace `apps/pwa-ui/dist`) or `$LEASH_HOME/pwa`, and reports `pwa_ready` in `DaemonStatus` and `TailscaleStatus`.
+
 ## Notifications
 
 The daemon sends a notification event to connected apps over the WebSocket, and a native OS notification, when:
@@ -599,6 +608,7 @@ The CLI, the apps and remote clients all use the same HTTP API; the Unix socket 
 | Agents | `GET /api/agents/diagnostics`, `GET /api/agents/catalog`, `PUT /api/agents/{agent}/config`, `POST /api/agents/{agent}/install-adapter` |
 | Multiplexers | `GET /api/multiplexers`, `POST /api/multiplexers/{name}/attach` |
 | Remote hosts | `GET`/`POST /api/remotes`, `DELETE /api/remotes/{id}`, `POST /api/remotes/{id}/connect`, `POST /api/remotes/{id}/disconnect`, `GET /api/remotes/{id}/token` |
+| Plugins & Tailscale | `GET /api/plugins`, `POST /api/plugins/{id}/install`, `DELETE /api/plugins/{id}`, `GET /api/tailscale`, `POST /api/tailscale/connect`, `POST /api/tailscale/disconnect` |
 | Git | `GET /api/sessions/{id}/diff`, `GET /api/sessions/{id}/diff/file`, `GET /api/git/diff?cwd=…`, `GET /api/git/diff/file?cwd=…&path=…`, `POST /api/git/stage`, `POST /api/git/unstage` (diff routes take `scope` and `base`) |
 | Terminals | `GET`/`POST /api/terminals`, `GET`/`DELETE /api/terminals/{id}`, `GET /api/terminals/{id}/snapshot`, `POST /api/terminals/{id}/resize` |
 | PRs and comments | `GET /api/prs` (`?scope=active\|paused\|closed\|all`, default `active`), `DELETE /api/prs?pr=…` (pauses the watcher), `POST /api/prs/watch`, `POST /api/prs/resume`, `GET /api/prs/my`, `POST /api/prs/check` (optional `?pr=`), `POST /api/prs/refresh`, `GET /api/pr-history?pr=…`, `GET /api/pr-comments?pr=…`, `POST /api/pr-draft`, `POST /api/pr-resolve-comment?pr=…` |
@@ -661,6 +671,12 @@ Global options go before the command (`leash --host dev status`):
 | `leash agents [--json]` | [Agent diagnostics](#agent-diagnostics) |
 | `leash mux [--json]` | [Multiplexer power-ups](#multiplexer-power-ups) and their sessions |
 | `leash remotes [--json]` | Configured [remote hosts](#remote-hosts) and whether they answer |
+| `leash plugin list [--json]` | Available opt-in [sidecar plugins](#sidecar-plugins-and-tailscale-device) and whether they are installed/running |
+| `leash plugin install <id> [--json]` | Download, SHA-256 verify and install a sidecar plugin (`tailscale`) into `$LEASH_HOME/plugins/<id>/` |
+| `leash plugin uninstall <id>` | Stop a sidecar plugin and remove `$LEASH_HOME/plugins/<id>/` |
+| `leash tailscale [status] [--json]` | Show the Tailscale device plugin's state, hostname, `https://<hostname>.<tailnet>.ts.net` URL, owner, OAuth login URL and PWA readiness |
+| `leash tailscale up [--hostname <name>] [--auth-key <key>] [--allow-user <login>...] [--json]` | Connect this daemon as a Tailscale device (`TS_AUTHKEY` also read from env; never saved to `config.json`) |
+| `leash tailscale down [--clear-state] [--json]` | Stop the Tailscale sidecar and disable autostart (`--clear-state` also wipes `$LEASH_HOME/plugins/tailscale/state`) |
 | `leash diff [<dir>] [--scope working\|staged\|branch] [--json]` | [Git diff](#git-diff) summary for a directory (default: the current one) |
 | `leash skill show` | Print the agent skill |
 | `leash skill install` | Install the skill for Claude Code, Codex, OpenCode and Antigravity (see [Agent skill](#agent-skill)) |
@@ -1106,6 +1122,9 @@ Subscriptions always go to the daemon serving the PWA, even while a remote host 
 | `artifacts.maxImageBytes` | integer | `26214400` (25 MiB) | Maximum size of an `image` artifact. Range 1 byte to 2 GiB |
 | `artifacts.maxVideoBytes` | integer | `209715200` (200 MiB) | Maximum size of a `video` artifact. Range 1 byte to 2 GiB |
 | `artifacts.maxFileBytes` | integer | `52428800` (50 MiB) | Maximum size of a `file` artifact. Range 1 byte to 2 GiB |
+| `plugins.tailscale.enabled` | boolean | `false` | Autostart the opt-in [Tailscale sidecar plugin](#sidecar-plugins-and-tailscale-device) when the daemon starts (requires `plugins.tailscale.hostname` and the installed plugin binary) |
+| `plugins.tailscale.hostname` | string | `""` | User-chosen Tailscale device hostname (DNS label: 1–63 ASCII letters, digits or `-`, not starting/ending with `-`). Required when `plugins.tailscale.enabled` is `true` |
+| `plugins.tailscale.allowedUsers` | string list | `[]` | Additional tailnet user logins permitted beyond the device owner (at most 64 entries, no whitespace or commas) |
 
 **Saving and reloading:**
 - `PUT /api/config` (the apps' settings) validates the new config, writes it through a temporary file and applies it.
@@ -1132,6 +1151,7 @@ Everything lives in `~/.config/leash/`, or in `$LEASH_HOME` if that's set.
 | `bots/<slug>.md` | Global [bot](#bots) files |
 | `worktrees/` | [Isolated worktrees](#worktree-isolation) created for sessions |
 | `artifacts/` | [Artifacts](#artifacts) stored as `<id>.<ext>` (`0750` directory, `0640` files) |
+| `plugins/<id>/` | Opt-in [sidecar plugins](#sidecar-plugins-and-tailscale-device) (`leash-plugin-tailscale`, `manifest.json` and `state/`, `0700`) |
 
 Bot files can also live in a repository at `.leash/bots/<slug>.md`.
 

@@ -70,6 +70,8 @@ leash comments <pr>         # human comments on a PR and the agent's drafts
 leash draft <pr> <item> --summary … --change … --reply …   # from inside an agent session
 leash routines [run <id> | check | install [<id>] | dismiss <routine> <key>]
 leash artifact publish|list|show|delete   # agent-published artifacts (HTML, Markdown, image, video, file)
+leash plugin list|install|uninstall       # opt-in sidecar plugins (e.g. tailscale)
+leash tailscale [status | up --hostname <name> | down]
 leash repos | agents | mux | remotes | diff [<dir>]
 leash --host <remote-id|url> <command>                    # run against a remote daemon
 ```
@@ -89,7 +91,7 @@ See [docs/routines.md](docs/routines.md) for a full guide with complete scripted
 
 ### Phone access
 
-Run the daemon on a machine that stays on, put `tailscale serve` in front of it, and install the PWA from Safari or Chrome. [docs/deployment.md](docs/deployment.md) walks through it, including the token and Web Push.
+Install the opt-in **Tailscale plugin** (`leash plugin install tailscale && leash tailscale up --hostname <name>`, or in **Settings › Daemon & Device**) to expose Leash as its own Tailscale device on `https://<name>.<tailnet>.ts.net` (port 443) with zero-token Tailscale identity authentication and a scannable QR code — or put `tailscale serve` / any HTTPS reverse proxy in front of the loopback listener. [docs/deployment.md](docs/deployment.md) walks through both setups, including Web Push.
 
 ## How it works
 
@@ -115,6 +117,7 @@ Human comments are for you: agents never answer them, and record a proposed repl
 | `routines/` | Routine definitions (`ROUTINE.md` or `routine.toml` + `routine.ts`/`routine.js`) |
 | `worktrees/` | Isolated git worktrees for sessions started with worktree isolation |
 | `artifacts/` | Agent-published [artifacts](docs/features.md#artifacts) (HTML, Markdown, images, videos and downloadable files), stored as `<id>.<ext>` (`0750` dir, `0640` files) |
+| `plugins/<id>/` | Opt-in sidecar plugin binaries, `manifest.json` and plugin state (e.g. `plugins/tailscale/leash-plugin-tailscale` and `state/`, `0700`) |
 
 The config reference is in [docs/features.md](docs/features.md#configuration).
 

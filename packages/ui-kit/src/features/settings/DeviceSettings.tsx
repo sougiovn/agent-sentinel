@@ -24,8 +24,8 @@ function isStandalone(): boolean {
 }
 
 /** Whether the platform has anything for the "This device" settings group. */
-export function hasDeviceSettings(platform: Platform): boolean {
-  return Boolean(platform.push || platform.setToken || platform.kind === "pwa");
+export function hasDeviceSettings(_platform: Platform): boolean {
+  return true;
 }
 
 export function SettingsCard(props: { title: string; description?: string; right?: JSX.Element; children?: JSX.Element; id?: string }) {

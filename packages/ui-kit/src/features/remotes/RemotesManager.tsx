@@ -65,7 +65,7 @@ export function RemoteHostForm(props: {
   }
 
   const authChoices: Array<{ id: RemoteAuthMode; label: string; desc: string }> = [
-    { id: "none", label: "None", desc: "The remote runs --no-auth" },
+    { id: "none", label: "None", desc: "Tailscale plugin or --no-auth" },
     { id: "env", label: "Env var", desc: "Recommended" },
     { id: "token", label: "Inline token", desc: "Stored in config" },
   ];

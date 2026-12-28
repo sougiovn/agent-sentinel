@@ -27,6 +27,8 @@ import type {
   MyPr,
   PendingApproval,
   PendingElicitation,
+  PluginInfo,
+  PluginInstallResult,
   PrEventRow,
   PrListEntry,
   PrScope,
@@ -66,6 +68,9 @@ import type {
   StageFileRequest,
   SyncBotFilesRequest,
   SyncBotFilesResult,
+  TailscaleConnectRequest,
+  TailscaleDisconnectRequest,
+  TailscaleStatus,
   TerminalServerMsg,
   TerminalSummary,
   UpdateAgentConfigRequest,
@@ -288,6 +293,14 @@ export const ENDPOINTS = {
   disconnectRemote: ["POST", "/api/remotes/{id}/disconnect"],
   remoteToken: ["GET", "/api/remotes/{id}/token"],
 
+  // plugins & tailscale
+  listPlugins: ["GET", "/api/plugins"],
+  installPlugin: ["POST", "/api/plugins/{id}/install"],
+  uninstallPlugin: ["DELETE", "/api/plugins/{id}"],
+  tailscaleStatus: ["GET", "/api/tailscale"],
+  tailscaleConnect: ["POST", "/api/tailscale/connect"],
+  tailscaleDisconnect: ["POST", "/api/tailscale/disconnect"],
+
   // diff
   sessionDiff: ["GET", "/api/sessions/{id}/diff"],
   sessionFileDiff: ["GET", "/api/sessions/{id}/diff/file"],
@@ -491,6 +504,16 @@ export function createDaemonApi(client: DaemonClient) {
     connectRemote: (id: string): Promise<RemoteHostStatus> => call(E.connectRemote, { params: { id } }),
     disconnectRemote: (id: string): Promise<DisconnectRemoteResult> => call(E.disconnectRemote, { params: { id } }),
     remoteToken: (id: string): Promise<RemoteTokenResult> => call(E.remoteToken, { params: { id } }),
+
+    // plugins & tailscale
+    listPlugins: (): Promise<PluginInfo[]> => call(E.listPlugins),
+    installPlugin: (id: string): Promise<PluginInstallResult> => call(E.installPlugin, { params: { id } }),
+    uninstallPlugin: (id: string): Promise<RemovedResult> => call(E.uninstallPlugin, { params: { id } }),
+    tailscaleStatus: (): Promise<TailscaleStatus> => call(E.tailscaleStatus),
+    tailscaleConnect: (body: TailscaleConnectRequest = {}): Promise<TailscaleStatus> =>
+      call(E.tailscaleConnect, { body }),
+    tailscaleDisconnect: (body: TailscaleDisconnectRequest = {}): Promise<TailscaleStatus> =>
+      call(E.tailscaleDisconnect, { body }),
 
     // diff
     sessionDiff: (id: string, query: DiffQuery = {}): Promise<SessionDiffSummary> =>

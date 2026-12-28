@@ -10,6 +10,7 @@ import { RemotesPanel } from "../remotes/RemotesManager";
 import { AgentSettingsBlock, MuxPowerupsSection, useAgentDiagnostics } from "./AgentsMuxStatus";
 import { ConfigFieldInput } from "./ConfigField";
 import { DaemonInfo, PushSettings, TokenSettings } from "./DeviceSettings";
+import { PluginsSettings } from "./PluginsSettings";
 import {
   CONFIG_GROUPS,
   SETTINGS_TABS,
@@ -465,6 +466,7 @@ export function SettingsView(props: {
         <Switch>
           <Match when={group() === "device"}>
             <div data-settings-panel="device" class="divide-y divide-border/80">
+              <PluginsSettings />
               <PushSettings />
               <TokenSettings />
               <DaemonInfo />

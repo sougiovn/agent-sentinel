@@ -5,3 +5,4 @@ target/
 SPEC.md
 crates/desktop/gen/
 .vitest/
+plugins/tailscale/leash-plugin-tailscale

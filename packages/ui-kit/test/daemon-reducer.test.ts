@@ -258,6 +258,10 @@ const cases: { [K in DaemonEvent["type"]]: () => void } = {
     ]);
   },
 
+  plugins_changed() {
+    expect(reduceDaemonEvent(initialDaemonState(), { type: "plugins_changed" })).toEqual([]);
+  },
+
   agent_catalogs_changed() {
     expect(reduceDaemonEvent(initialDaemonState(), { type: "agent_catalogs_changed" })).toEqual([
       { type: "refresh", target: "agentCatalogs" },

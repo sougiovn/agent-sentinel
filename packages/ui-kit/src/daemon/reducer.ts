@@ -160,6 +160,8 @@ export function reduceDaemonEvent(s: DaemonState, ev: DaemonEvent): DaemonEffect
       return [refresh("bots")];
     case "agent_catalogs_changed":
       return [refresh("agentCatalogs")];
+    case "plugins_changed":
+      return [];
 
     case "notification":
       return [

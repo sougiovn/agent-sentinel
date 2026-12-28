@@ -78,7 +78,7 @@ export const SETTINGS_TABS: SettingsTabDef[] = [
   { id: "routines", label: "Routines", icon: "clock-countdown", description: "Scheduled, polling and event-driven routine defaults." },
   { id: "notifications", label: "Notifications", icon: "bell", description: "OS notifications and per-event toggles." },
   { id: "remotes", label: "Remote Hosts", icon: "hard-drives", description: "Switch hosts and configure SSH tunnel or HTTP(S) remotes." },
-  { id: "device", label: "Daemon & Device", icon: "desktop", description: "Daemon diagnostics, token and Web Push settings for this device." },
+  { id: "device", label: "Daemon & Device", icon: "desktop", description: "Daemon diagnostics, opt-in Tailscale plugin, token and Web Push settings." },
   { id: "shortcuts", label: "Shortcuts", icon: "keyboard", description: "Keyboard shortcuts available across Leash." },
   { id: "json", label: "JSON", icon: "code", description: "View and edit the full config.json directly." },
 ];
@@ -575,6 +575,22 @@ export function validateSessionPresets(presets: SessionPreset[]): string | null 
   return null;
 }
 
+export const MAX_TAILSCALE_ALLOWED_USERS = 64;
+
+/** Matches `validate_tailscale_hostname` in `crates/core/src/config.rs` (DNS label 1..=63 chars). */
+export function validateTailscaleHostname(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return "plugins.tailscale.hostname cannot be empty";
+  if (trimmed.length > 63) return "plugins.tailscale.hostname must be at most 63 characters";
+  if (trimmed.startsWith("-") || trimmed.endsWith("-")) {
+    return "plugins.tailscale.hostname cannot start or end with '-'";
+  }
+  if (!/^[A-Za-z0-9-]+$/.test(trimmed)) {
+    return "plugins.tailscale.hostname may only contain ASCII letters, digits and '-'";
+  }
+  return null;
+}
+
 export function validateConfig(cfg: LeashConfig): { path: string; message: string } | null {
   for (const field of CONFIG_FIELDS) {
     const err = validateConfigField(field, getConfigValue(cfg, field.path));
@@ -582,6 +598,36 @@ export function validateConfig(cfg: LeashConfig): { path: string; message: strin
   }
   const presetErr = validateSessionPresets(cfg.sessionPresets ?? []);
   if (presetErr) return { path: "sessionPresets", message: presetErr };
+  const ts = cfg.plugins?.tailscale;
+  if (ts) {
+    const host = (ts.hostname ?? "").trim();
+    if (ts.enabled && !host) {
+      return {
+        path: "plugins.tailscale.hostname",
+        message: "plugins.tailscale.hostname is required when plugins.tailscale.enabled is true",
+      };
+    }
+    if (host) {
+      const hostErr = validateTailscaleHostname(host);
+      if (hostErr) return { path: "plugins.tailscale.hostname", message: hostErr };
+    }
+    const allowed = ts.allowedUsers ?? [];
+    if (!Array.isArray(allowed) || allowed.length > MAX_TAILSCALE_ALLOWED_USERS) {
+      return {
+        path: "plugins.tailscale.allowedUsers",
+        message: `plugins.tailscale.allowedUsers allows at most ${MAX_TAILSCALE_ALLOWED_USERS} entries`,
+      };
+    }
+    for (const entry of allowed) {
+      const u = typeof entry === "string" ? entry.trim() : "";
+      if (!u || u.length > 254 || /[\s,]/.test(u)) {
+        return {
+          path: "plugins.tailscale.allowedUsers",
+          message: "plugins.tailscale.allowedUsers entries must be valid logins without whitespace or commas",
+        };
+      }
+    }
+  }
   return null;
 }
 
@@ -598,6 +644,7 @@ export function fieldForError(error: string): ConfigField | null {
 export function groupOfField(path: string): SettingsTabId | null {
   if (path === "sessionPresets" || path.startsWith("sessionPresets.")) return "sessions";
   if (path === "remotes" || path.startsWith("remotes.")) return "remotes";
+  if (path === "plugins" || path.startsWith("plugins.")) return "device";
   for (const g of CONFIG_GROUPS) {
     if (g.sections.some((s) => s.fields.some((f) => f.path === path || f.effortPath === path || f.modePath === path))) {
       return g.id;

@@ -147,6 +147,13 @@ types!(
     ArtifactSummary,
     ArtifactListResponse,
     PublishArtifactResponse,
+    PluginInstallSource,
+    PluginInfo,
+    PluginInstallResult,
+    TailscaleState,
+    TailscaleStatus,
+    TailscaleConnectRequest,
+    TailscaleDisconnectRequest,
     // crates/core/src/config.rs
     LeashConfig,
     SessionPreset,
@@ -158,6 +165,8 @@ types!(
     RoutinesConfig,
     NotificationsConfig,
     ArtifactsConfig,
+    PluginsConfig,
+    TailscalePluginConfig,
 );
 
 const HEADER: &str = "// Generated from crates/protocol and crates/core/src/config.rs. Do not edit.\n// Regenerate: UPDATE_BINDINGS=1 cargo test -p leash-core --test bindings\n";

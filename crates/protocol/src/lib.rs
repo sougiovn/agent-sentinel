@@ -1228,6 +1228,9 @@ pub struct DaemonStatus {
     pub prs: usize,
     pub routines: RoutinesStatusInfo,
     pub available_agents: Vec<AgentAvailability>,
+    /// Whether the daemon resolved a built PWA bundle (`static_dir`) to serve over HTTP/Tailscale.
+    #[serde(default)]
+    pub pwa_ready: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1297,6 +1300,8 @@ pub enum DaemonEvent {
     ArtifactsChanged,
     /// An agent's model catalog changed (a probe finished); refetch `/api/agents/catalog`.
     AgentCatalogsChanged,
+    /// Sidecar plugin installation or runtime status changed (e.g. Tailscale auth URL or connected URL).
+    PluginsChanged,
     Notification {
         event: String,
         title: String,
@@ -2276,6 +2281,100 @@ pub struct ResumePrRequest {
     pub session_id: Option<String>,
     #[serde(default)]
     pub include_existing: Option<bool>,
+}
+
+// ============================================================
+// Opt-in Sidecar Plugins & Tailscale Device Integration
+// ============================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginInstallSource {
+    #[default]
+    NotInstalled,
+    /// Installed under `$LEASH_HOME/plugins/<id>/`.
+    Managed,
+    /// Discovered via `LEASH_PLUGIN_DIR`, sibling binary, or `PATH`.
+    Path,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct PluginInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub binary_name: String,
+    pub installed: bool,
+    pub install_source: PluginInstallSource,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+    pub enabled: bool,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct PluginInstallResult {
+    pub plugin: PluginInfo,
+    pub downloaded_from: Option<String>,
+    pub sha256: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum TailscaleState {
+    #[default]
+    Stopped,
+    Starting,
+    NeedsLogin,
+    Running,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct TailscaleStatus {
+    pub installed: bool,
+    pub install_source: PluginInstallSource,
+    pub binary_path: Option<String>,
+    pub version: Option<String>,
+    pub enabled: bool,
+    pub state: TailscaleState,
+    pub hostname: String,
+    #[serde(default)]
+    pub allowed_users: Vec<String>,
+    pub fqdn: Option<String>,
+    pub url: Option<String>,
+    pub tailnet_name: Option<String>,
+    pub owner_login: Option<String>,
+    pub auth_url: Option<String>,
+    pub error: Option<String>,
+    /// Whether the daemon has a PWA static bundle ready to serve at the Tailscale URL.
+    pub pwa_ready: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct TailscaleConnectRequest {
+    /// Required if `plugins.tailscale.hostname` is not set yet; updates `config.json` when provided.
+    #[serde(default)]
+    pub hostname: Option<String>,
+    /// Optional one-off Tailscale auth key (`tskey-auth-...`); passed in memory to the sidecar, never persisted to `config.json`.
+    #[serde(default)]
+    pub auth_key: Option<String>,
+    /// Optional replacement list for `plugins.tailscale.allowedUsers`.
+    #[serde(default)]
+    pub allowed_users: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(optional_fields = nullable)]
+pub struct TailscaleDisconnectRequest {
+    /// Also delete `$LEASH_HOME/plugins/tailscale/state` so the next connect re-authenticates.
+    #[serde(default)]
+    #[ts(optional, as = "Option<bool>")]
+    pub clear_state: bool,
 }
 
 #[cfg(test)]

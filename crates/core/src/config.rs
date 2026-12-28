@@ -106,6 +106,29 @@ pub fn agent_pref(value: &str) -> Option<String> {
 /// Most presets the New Session dialog offers; keeps a runaway config from filling the strip.
 pub const MAX_SESSION_PRESETS: usize = 24;
 pub const MAX_SESSION_PRESET_NAME: usize = 60;
+pub const MAX_TAILSCALE_ALLOWED_USERS: usize = 64;
+
+/// Validates a DNS label suitable as a Tailscale device hostname (`1..=63` ASCII letters, digits or
+/// hyphens, not starting or ending with `-`).
+pub fn validate_tailscale_hostname(raw: &str) -> Result<()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        bail!("plugins.tailscale.hostname cannot be empty");
+    }
+    if trimmed.len() > 63 {
+        bail!("plugins.tailscale.hostname must be at most 63 characters");
+    }
+    if trimmed.starts_with('-') || trimmed.ends_with('-') {
+        bail!("plugins.tailscale.hostname cannot start or end with '-'");
+    }
+    if !trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        bail!("plugins.tailscale.hostname may only contain ASCII letters, digits and '-'");
+    }
+    Ok(())
+}
 
 /// Upper bound accepted for any `artifacts.max*Bytes` limit (2 GiB).
 pub const MAX_ARTIFACT_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -172,6 +195,9 @@ pub struct LeashConfig {
     /// Upload limits and behavior for agent-published artifacts.
     #[serde(default)]
     pub artifacts: ArtifactsConfig,
+    /// Opt-in sidecar plugins (e.g. Tailscale tailnet node).
+    #[serde(default)]
+    pub plugins: PluginsConfig,
 }
 
 impl Default for LeashConfig {
@@ -202,6 +228,7 @@ impl Default for LeashConfig {
             remotes: Vec::new(),
             public_url: String::new(),
             artifacts: ArtifactsConfig::default(),
+            plugins: PluginsConfig::default(),
         }
     }
 }
@@ -458,6 +485,25 @@ impl Default for NotificationsConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
+pub struct PluginsConfig {
+    pub tailscale: TailscalePluginConfig,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+#[ts(optional_fields = nullable)]
+pub struct TailscalePluginConfig {
+    /// Start the Tailscale sidecar automatically when the daemon runs (requires `hostname` and the installed plugin binary).
+    pub enabled: bool,
+    /// User-chosen device hostname on the tailnet (DNS label, e.g. `my-leash`). Never auto-populated.
+    pub hostname: String,
+    /// Additional tailnet user logins allowed beyond the node owner (empty = owner only).
+    pub allowed_users: Vec<String>,
+}
+
 /// Validates and canonicalizes `publicUrl`: trims surrounding whitespace and trailing `/`,
 /// requires `http://` or `https://` with a non-empty host, and rejects query/fragment parts.
 pub fn normalize_public_url(raw: &str) -> Result<String> {
@@ -542,6 +588,30 @@ impl LeashConfig {
                 .any(|value| value.chars().count() > 120)
             {
                 bail!("sessionPresets model, effort and mode are at most 120 characters");
+            }
+        }
+        let ts = &self.plugins.tailscale;
+        let ts_host = ts.hostname.trim();
+        if ts.enabled && ts_host.is_empty() {
+            bail!("plugins.tailscale.hostname is required when plugins.tailscale.enabled is true");
+        }
+        if !ts_host.is_empty() {
+            validate_tailscale_hostname(ts_host)?;
+        }
+        if ts.allowed_users.len() > MAX_TAILSCALE_ALLOWED_USERS {
+            bail!(
+                "plugins.tailscale.allowedUsers allows at most {MAX_TAILSCALE_ALLOWED_USERS} entries"
+            );
+        }
+        for user in &ts.allowed_users {
+            let u = user.trim();
+            if u.is_empty() {
+                bail!("plugins.tailscale.allowedUsers entries cannot be empty");
+            }
+            if u.len() > 254 || u.chars().any(|c| c.is_whitespace() || c == ',') {
+                bail!(
+                    "plugins.tailscale.allowedUsers entries must be valid logins without whitespace or commas"
+                );
             }
         }
         Ok(())
@@ -833,5 +903,31 @@ mod tests {
         );
         assert_eq!(trailing, "Custom 7\n\nLeash Session ID: sess-intro");
         assert_eq!(ensure_session_id_line("Prompt".into(), "  "), "Prompt");
+    }
+
+    #[test]
+    fn validates_tailscale_plugin_config() {
+        let default_cfg = LeashConfig::default();
+        assert!(!default_cfg.plugins.tailscale.enabled);
+        assert!(default_cfg.plugins.tailscale.hostname.is_empty());
+        assert!(default_cfg.plugins.tailscale.allowed_users.is_empty());
+
+        assert!(parse_config(r#"{"plugins":{"tailscale":{"enabled":true}}}"#).is_err());
+
+        let valid = parse_config(
+            r#"{"plugins":{"tailscale":{"enabled":true,"hostname":"my-leash-01","allowedUsers":["alice@github","bob@example.com"]}}}"#,
+        )
+        .unwrap();
+        assert!(valid.plugins.tailscale.enabled);
+        assert_eq!(valid.plugins.tailscale.hostname, "my-leash-01");
+        assert_eq!(valid.plugins.tailscale.allowed_users.len(), 2);
+
+        assert!(parse_config(r#"{"plugins":{"tailscale":{"hostname":"-bad"}}}"#).is_err());
+        assert!(parse_config(r#"{"plugins":{"tailscale":{"hostname":"bad-"}}}"#).is_err());
+        assert!(parse_config(r#"{"plugins":{"tailscale":{"hostname":"bad.dot"}}}"#).is_err());
+        assert!(parse_config(r#"{"plugins":{"tailscale":{"hostname":"bad_under"}}}"#).is_err());
+        assert!(
+            parse_config(r#"{"plugins":{"tailscale":{"allowedUsers":["bad user"]}}}"#).is_err()
+        );
     }
 }

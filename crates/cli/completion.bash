@@ -9,7 +9,7 @@ _leash_complete() {
     COMPREPLY=()
 
     if ((COMP_CWORD == 1)); then
-        COMPREPLY=($(compgen -W "start stop restart status reload watch unwatch resume list project check comments draft routines repos agents mux remotes diff skill completion hook --host --token --leash-home" -- "$cur"))
+        COMPREPLY=($(compgen -W "start stop restart status reload watch unwatch resume list project artifact check comments draft routines repos agents mux remotes plugin tailscale diff skill completion hook --host --token --leash-home" -- "$cur"))
         return
     fi
 
@@ -17,7 +17,10 @@ _leash_complete() {
         watch) COMPREPLY=($(compgen -W "--agent --session --cwd --include-existing" -- "$cur")) ;;
         resume) COMPREPLY=($(compgen -W "--session --include-existing" -- "$cur")) ;;
         list) COMPREPLY=($(compgen -W "--json --all --scope" -- "$cur")) ;;
-        project) COMPREPLY=($(compgen -W "list create show update attach detach" -- "$cur")) ;;>
+        project) COMPREPLY=($(compgen -W "list create show update attach detach" -- "$cur")) ;;
+        artifact) COMPREPLY=($(compgen -W "publish list show delete" -- "$cur")) ;;
+        plugin) COMPREPLY=($(compgen -W "list install uninstall --json" -- "$cur")) ;;
+        tailscale) COMPREPLY=($(compgen -W "status up down --hostname --auth-key --allow-user --clear-state --json" -- "$cur")) ;;
         draft) COMPREPLY=($(compgen -W "--summary --change --reply" -- "$cur")) ;;
         routines) COMPREPLY=($(compgen -W "check run install dismiss --json" -- "$cur")) ;;
         skill) COMPREPLY=($(compgen -W "show install" -- "$cur")) ;;
