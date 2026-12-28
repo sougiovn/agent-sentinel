@@ -7,6 +7,7 @@ export {
 } from "./AgentsMuxStatus";
 export { ConfigFieldInput } from "./ConfigField";
 export { DaemonInfo, PushSettings, SettingsCard, TokenSettings, hasDeviceSettings } from "./DeviceSettings";
+export { PluginsSettings } from "./PluginsSettings";
 export {
   AGENT_OPTIONS,
   CONFIG_FIELDS,
@@ -14,6 +15,7 @@ export {
   KNOWN_NOTIFICATION_EVENTS,
   MAX_SESSION_PRESETS,
   MAX_SESSION_PRESET_NAME,
+  MAX_TAILSCALE_ALLOWED_USERS,
   SETTINGS_TABS,
   fieldForError,
   getConfigValue,
@@ -22,6 +24,7 @@ export {
   validateConfig,
   validateConfigField,
   validateSessionPresets,
+  validateTailscaleHostname,
   type ConfigField,
   type ConfigFieldKind,
   type ConfigGroup,
