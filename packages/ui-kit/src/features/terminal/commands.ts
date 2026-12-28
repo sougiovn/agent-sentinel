@@ -1,7 +1,8 @@
+import { isLocalHost } from "../../daemon/hosts";
 import { usePaletteCommands, type PaletteCommand } from "../palette/commands";
 import { useTerminalController } from "./controller";
 
-/** New shell, and one entry per open terminal. */
+/** New shell, and one entry per open terminal across all hosts. */
 export function useTerminalPaletteCommands(): void {
   const terminals = useTerminalController();
   usePaletteCommands(() => {
@@ -16,15 +17,16 @@ export function useTerminalPaletteCommands(): void {
       },
     ];
     for (const t of terminals.terminals()) {
+      const hostTag = isLocalHost(t.hostId) ? "" : `${t.hostName} · `;
       list.push({
-        id: `terminal:${t.id}`,
+        id: `terminal:${t.hostId}:${t.id}`,
         group: "Terminals",
         title: t.title || t.id.slice(0, 8),
-        subtitle: t.cwd,
+        subtitle: `${hostTag}${t.cwd}`,
         badge: t.running ? "running" : "exited",
         badgeVariant: t.running ? "success" : "secondary",
-        keywords: `terminal shell pty ${t.id}`,
-        run: () => terminals.open(t.id),
+        keywords: `terminal shell pty ${t.id} ${t.hostName}`,
+        run: () => terminals.open(t.id, t.hostId),
       });
     }
     return list;

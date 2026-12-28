@@ -1,12 +1,14 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
+import { HostSection } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon, usePrs } from "../../daemon/context";
 import type { HumanCommentRow, PrEventRow, PrListEntry, PrScope } from "../../daemon/generated/protocol";
+import { hostKey, normalizeHostId } from "../../daemon/hosts";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, formatUsd, repoGroupFromPrId, sessionStatusVariant } from "../../lib/format";
 import { CommentCard } from "./CommentCard";
@@ -72,7 +74,7 @@ function PrRow(props: { pr: PrListEntry; selected: boolean; onSelect: () => void
   );
 }
 
-export function PrList(props: { selection: RouteSelection; onWatch: () => void }) {
+export function PrList(props: { selection: RouteSelection; onWatch: (hostId?: string) => void }) {
   const daemon = useDaemon();
   const prs = usePrs();
   const toasts = useToasts();
@@ -94,12 +96,18 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
     setRefreshing(true);
     setNotice(null);
     try {
-      const res = await daemon.api.refreshPrs();
-      if (!res.accepted) {
-        const wait = res.retry_after_sec != null ? ` Retry in ${res.retry_after_sec}s.` : "";
-        setNotice({ tone: "warning", text: `${res.error ?? "Refresh is cooling down."}${wait}` });
+      const targets = daemon.hosts().filter((h) => h.isLocal || daemon.hostStore(h.id) !== null);
+      const responses = await Promise.all(
+        targets.map(async (h) => ({ host: h, res: await daemon.apiFor(h.id).refreshPrs() })),
+      );
+      const accepted = responses.filter((r) => r.res.accepted);
+      if (accepted.length === 0) {
+        const first = responses[0]?.res;
+        const wait = first?.retry_after_sec != null ? ` Retry in ${first.retry_after_sec}s.` : "";
+        setNotice({ tone: "warning", text: `${first?.error ?? "Refresh is cooling down."}${wait}` });
       } else {
-        setNotice({ tone: "info", text: `Checked ${res.checked.length} PR(s).` });
+        const total = accepted.reduce((acc, r) => acc + r.res.checked.length, 0);
+        setNotice({ tone: "info", text: `Checked ${total} PR(s).` });
         void daemon.refreshPrs();
       }
     } catch (err) {
@@ -180,51 +188,102 @@ export function PrList(props: { selection: RouteSelection; onWatch: () => void }
         )}
       </Show>
       <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-3">
-        <Show
-          when={prs().length > 0}
-          fallback={
-            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading pull requests" />}>
-              <EmptyState>
-                <div class="space-y-2">
-                  <div>No pull requests are watched.</div>
-                  <UiButton size="sm" onClick={() => props.onWatch()}>
-                    + Watch your open PRs
-                  </UiButton>
-                </div>
-              </EmptyState>
-            </Show>
-          }
-        >
-          <For
-            each={groups()}
-            keyed={(g) => g.repo}
-            fallback={
-              <EmptyState>
-                {query().trim()
-                  ? `No PRs match “${query().trim()}”.`
-                  : `No ${scope() === "all" ? "" : scope()} PRs.`}
-              </EmptyState>
-            }
-          >
-            {(group) => (
-              <section data-pr-group={group().repo} class="space-y-1.5">
-                <div class="flex min-w-0 items-center justify-between gap-2 px-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  <span class="truncate font-mono">{group().repo}</span>
-                  <span class="shrink-0">{group().items.length}</span>
-                </div>
-                <For each={group().items} keyed={(p) => p.id}>
-                  {(pr) => (
-                    <PrRow
-                      pr={pr()}
-                      selected={props.selection.selected() === pr().id}
-                      onSelect={() => props.selection.select(pr().id, { replace: props.selection.selected() !== null })}
-                    />
-                  )}
-                </For>
-              </section>
-            )}
-          </For>
-        </Show>
+        <For each={daemon.hosts()} keyed={(h) => h.id}>
+          {(host) => {
+            const hostState = () => daemon.stateFor(host().id);
+            const hostPrs = () => hostState().prs;
+            const hostScoped = createMemo(() => filterPrsByScope(hostPrs(), scope()));
+            const hostGroups = createMemo(() => groupPrsByRepo(filterPrs(hostScoped(), query())));
+            const hostCount = createMemo(() => hostGroups().reduce((acc, g) => acc + g.items.length, 0));
+            return (
+              <HostSection
+                view="prs"
+                host={host()}
+                count={hostCount()}
+                bare={!daemon.hasRemotes()}
+                bodyClass="space-y-3"
+              >
+                <Show
+                  when={hostPrs().length > 0}
+                  fallback={
+                    <Show
+                      when={hostState().loaded}
+                      fallback={
+                        <ListSkeleton
+                          label={daemon.hasRemotes() ? `Loading pull requests on ${host().name}` : "Loading pull requests"}
+                          rows={daemon.hasRemotes() ? 2 : 5}
+                        />
+                      }
+                    >
+                      <Show
+                        when={!daemon.hasRemotes()}
+                        fallback={<div class="px-2 py-2 text-xs text-muted-foreground">No pull requests are watched.</div>}
+                      >
+                        <EmptyState>
+                          <div class="space-y-2">
+                            <div>No pull requests are watched.</div>
+                            <UiButton size="sm" onClick={() => props.onWatch(host().id)}>
+                              + Watch your open PRs
+                            </UiButton>
+                          </div>
+                        </EmptyState>
+                      </Show>
+                    </Show>
+                  }
+                >
+                  <For
+                    each={hostGroups()}
+                    keyed={(g) => g.repo}
+                    fallback={
+                      <Show
+                        when={!daemon.hasRemotes()}
+                        fallback={
+                          <div class="px-2 py-2 text-xs text-muted-foreground">
+                            {query().trim()
+                              ? `No PRs match “${query().trim()}”.`
+                              : `No ${scope() === "all" ? "" : scope()} PRs.`}
+                          </div>
+                        }
+                      >
+                        <EmptyState>
+                          {query().trim()
+                            ? `No PRs match “${query().trim()}”.`
+                            : `No ${scope() === "all" ? "" : scope()} PRs.`}
+                        </EmptyState>
+                      </Show>
+                    }
+                  >
+                    {(group) => (
+                      <section data-pr-group={group().repo} class="space-y-1.5">
+                        <div class="flex min-w-0 items-center justify-between gap-2 px-1 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase">
+                          <span class="truncate font-mono">{group().repo}</span>
+                          <span class="shrink-0">{group().items.length}</span>
+                        </div>
+                        <For each={group().items} keyed={(p) => p.id}>
+                          {(pr) => (
+                            <PrRow
+                              pr={pr()}
+                              selected={
+                                props.selection.selected() === pr().id &&
+                                props.selection.selectedHost() === host().id
+                              }
+                              onSelect={() =>
+                                props.selection.select(pr().id, {
+                                  hostId: host().id,
+                                  replace: props.selection.selected() !== null,
+                                })
+                              }
+                            />
+                          )}
+                        </For>
+                      </section>
+                    )}
+                  </For>
+                </Show>
+              </HostSection>
+            );
+          }}
+        </For>
       </div>
     </div>
   );
@@ -252,12 +311,15 @@ const TAB_CLS = (active: boolean) =>
     active ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
   ].join(" ");
 
-export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: () => void }) {
+export function PrDetail(props: { prId: string; hostId?: string; onBack?: () => void; onRemoved: () => void }) {
   const daemon = useDaemon();
   const toasts = useToasts();
-  const pr = createMemo(() => daemon.state.prs.find((p) => p.id === props.prId) ?? null);
+  const hostId = () => normalizeHostId(props.hostId);
+  const hostState = () => daemon.stateFor(hostId());
+  const hostApi = () => daemon.apiFor(hostId());
+  const pr = createMemo(() => hostState().prs.find((p) => p.id === props.prId) ?? null);
   const linkedItems = createMemo(() =>
-    daemon.state.routines.flatMap((r) => r.items).filter((i) => i.pr_id === props.prId && !i.dismissed),
+    hostState().routines.flatMap((r) => r.items).filter((i) => i.pr_id === props.prId && !i.dismissed),
   );
   const [comments, setComments] = createSignal<HumanCommentRow[]>([]);
   const [history, setHistory] = createSignal<PrEventRow[]>([]);
@@ -272,10 +334,12 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
   const visibleComments = createMemo(() => (showResolved() ? comments() : comments().filter((c) => !isCommentResolved(c))));
 
   async function load() {
+    if (!daemon.hostStore(hostId())) return;
     const seq = ++loadSeq;
     setLoading(true);
     try {
-      const [c, h] = await Promise.all([daemon.api.prComments(props.prId), daemon.api.prHistory(props.prId)]);
+      const api = hostApi();
+      const [c, h] = await Promise.all([api.prComments(props.prId), api.prHistory(props.prId)]);
       if (seq !== loadSeq) return;
       setComments(c);
       setHistory(h);
@@ -290,7 +354,7 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
   createEffect(
     () => {
       const p = pr();
-      return p ? `${p.last_checked_at ?? ""}|${p.human_open}|${p.last_status}` : "";
+      return `${hostId()}|${p ? `${p.last_checked_at ?? ""}|${p.human_open}|${p.last_status}` : ""}`;
     },
     () => void load(),
   );
@@ -298,8 +362,8 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
   async function checkNow() {
     setChecking(true);
     try {
-      await daemon.api.checkPrs(props.prId);
-      await daemon.refreshPrs();
+      await hostApi().checkPrs(props.prId);
+      await daemon.refreshPrs(hostId());
       await load();
     } catch (err) {
       toasts.error(errorMessage(err));
@@ -311,9 +375,9 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
   async function pauseWatching() {
     setPausing(true);
     try {
-      await daemon.api.unwatchPr(props.prId);
-      await daemon.refreshPrs();
-      void daemon.refreshProjects();
+      await hostApi().unwatchPr(props.prId);
+      await daemon.refreshPrs(hostId());
+      void daemon.refreshProjects(hostId());
     } catch (err) {
       toasts.error(errorMessage(err));
     } finally {
@@ -324,9 +388,9 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
   async function resumeWatching() {
     setResuming(true);
     try {
-      await daemon.api.resumePr({ pr_id: props.prId });
-      await daemon.refreshPrs();
-      void daemon.refreshProjects();
+      await hostApi().resumePr({ pr_id: props.prId });
+      await daemon.refreshPrs(hostId());
+      void daemon.refreshProjects(hostId());
     } catch (err) {
       toasts.error(errorMessage(err));
     } finally {
@@ -344,7 +408,7 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
           <>
             <DetailHeader onBack={props.onBack} eyebrow={repo().repo} title={props.prId} />
             <div class="p-4">
-              <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading the pull request" rows={2} />}>
+              <Show when={hostState().loaded} fallback={<ListSkeleton label="Loading the pull request" rows={2} />}>
                 <EmptyState>This PR is not watched. It may be paused or merged.</EmptyState>
               </Show>
             </div>
@@ -420,9 +484,9 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                 <Show when={p().session_paused}>
                   <Badge variant="secondary">session paused</Badge>
                 </Show>
-                <SessionChip sessionId={p().session_id} />
+                <SessionChip sessionId={p().session_id} hostId={hostId()} />
                 <For each={linkedItems()} keyed={(i) => `${i.routine_id}:${i.item_key}`}>
-                  {(i) => <RoutineItemChip routineId={i().routine_id} itemKey={i().item_key} />}
+                  {(i) => <RoutineItemChip routineId={i().routine_id} itemKey={i().item_key} hostId={hostId()} />}
                 </For>
               </div>
               <div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
@@ -473,7 +537,7 @@ export function PrDetail(props: { prId: string; onBack?: () => void; onRemoved: 
                       </Show>
                     }
                   >
-                    {(c) => <CommentCard prId={props.prId} comment={c()} onUpdated={() => void load()} />}
+                    {(c) => <CommentCard prId={props.prId} hostId={hostId()} comment={c()} onUpdated={() => void load()} />}
                   </For>
                 </Match>
                 <Match when={tab() === "history"}>
@@ -503,6 +567,11 @@ export function PrsView(props: { selection: RouteSelection }) {
   const bp = useBreakpoint();
   const sel = props.selection;
   const [watchOpen, setWatchOpen] = createSignal(false);
+  const [watchHostId, setWatchHostId] = createSignal<string | undefined>(undefined);
+  const selectedComposite = () => {
+    const id = sel.selected();
+    return id ? hostKey(sel.selectedHost(), id) : null;
+  };
 
   onSettled(() => sel.syncHash());
 
@@ -510,7 +579,15 @@ export function PrsView(props: { selection: RouteSelection }) {
     <div data-view-root="prs" class="flex h-full min-h-0 flex-col">
       <SplitView
         railId="prs"
-        list={<PrList selection={sel} onWatch={() => setWatchOpen(true)} />}
+        list={
+          <PrList
+            selection={sel}
+            onWatch={(hid) => {
+              setWatchHostId(hid);
+              setWatchOpen(true);
+            }}
+          />
+        }
         hasDetail={sel.selected() !== null}
         onBack={() => sel.back()}
         listWidth="w-80 xl:w-96"
@@ -523,18 +600,24 @@ export function PrsView(props: { selection: RouteSelection }) {
           </div>
         }
         detail={
-          <Show when={sel.selected()} keyed>
-            {(id: string) => (
-              <PrDetail
-                prId={id}
-                onBack={bp.isWide() ? undefined : () => sel.back()}
-                onRemoved={() => sel.select(null, { replace: true })}
-              />
-            )}
+          <Show when={selectedComposite()} keyed>
+            {(composite: string) => {
+              const at = composite.indexOf("\0");
+              const hid = at < 0 ? "local" : composite.slice(0, at);
+              const id = at < 0 ? composite : composite.slice(at + 1);
+              return (
+                <PrDetail
+                  prId={id}
+                  hostId={hid}
+                  onBack={bp.isWide() ? undefined : () => sel.back()}
+                  onRemoved={() => sel.select(null, { replace: true })}
+                />
+              );
+            }}
           </Show>
         }
       />
-      <WatchPrOverlay open={watchOpen()} onOpenChange={setWatchOpen} />
+      <WatchPrOverlay open={watchOpen()} hostId={watchHostId()} onOpenChange={setWatchOpen} />
     </div>
   );
 }

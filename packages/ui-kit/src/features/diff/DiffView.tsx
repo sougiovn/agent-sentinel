@@ -42,6 +42,8 @@ export type DiffFileListMode = "list" | "tree";
 export interface DiffViewProps {
   /** Shorthand for `sessionId` + `cwd`; what the chat's diff segment passes. */
   session?: SessionSummary;
+  /** Daemon host that owns the session or repo (defaults to local). */
+  hostId?: string;
   /** Diff of a session's worktree (`/api/sessions/{id}/diff`); wins over `cwd`. */
   sessionId?: string;
   /** Diff of any repo (`/api/git/diff?cwd=`). */
@@ -294,7 +296,7 @@ export function DiffView(props: DiffViewProps) {
   const openPath = () => (bp.isWide() || pushed() ? selectedPath() : null);
 
   createEffect(
-    () => ({ sid: sessionId(), cwd: cwd(), scope: scope(), tick: tick(), ext: props.refreshTick ?? 0 }),
+    () => ({ sid: sessionId(), cwd: cwd(), hostId: props.hostId, scope: scope(), tick: tick(), ext: props.refreshTick ?? 0 }),
     (next) => {
       if (!next.sid && !next.cwd) {
         setSummary(null);
@@ -304,9 +306,10 @@ export function DiffView(props: DiffViewProps) {
       const seq = ++summarySeq;
       setLoadingSummary(true);
       setError(null);
+      const api = daemon.apiFor(next.hostId);
       const req = next.sid
-        ? daemon.api.sessionDiff(next.sid, { scope: next.scope })
-        : daemon.api.gitDiff({ cwd: next.cwd!, scope: next.scope });
+        ? api.sessionDiff(next.sid, { scope: next.scope })
+        : api.gitDiff({ cwd: next.cwd!, scope: next.scope });
       void req
         .then((res) => {
           if (seq !== summarySeq) return;
@@ -328,7 +331,7 @@ export function DiffView(props: DiffViewProps) {
   );
 
   createEffect(
-    () => ({ sid: sessionId(), cwd: cwd(), path: openPath(), scope: scope(), tick: tick(), ext: props.refreshTick ?? 0 }),
+    () => ({ sid: sessionId(), cwd: cwd(), hostId: props.hostId, path: openPath(), scope: scope(), tick: tick(), ext: props.refreshTick ?? 0 }),
     (next) => {
       const seq = ++fileSeq;
       if (!next.path || (!next.sid && !next.cwd)) {
@@ -339,9 +342,10 @@ export function DiffView(props: DiffViewProps) {
       }
       if (detail()?.file.path !== next.path) setLoadingFile(true);
       setFileError(null);
+      const api = daemon.apiFor(next.hostId);
       const req = next.sid
-        ? daemon.api.sessionFileDiff(next.sid, next.path, { scope: next.scope })
-        : daemon.api.gitFileDiff(next.path, { cwd: next.cwd!, scope: next.scope });
+        ? api.sessionFileDiff(next.sid, next.path, { scope: next.scope })
+        : api.gitFileDiff(next.path, { cwd: next.cwd!, scope: next.scope });
       void req
         .then((res) => {
           if (seq === fileSeq) setDetail(res);
@@ -358,14 +362,15 @@ export function DiffView(props: DiffViewProps) {
   );
 
   createEffect(
-    () => ({ pr: props.prId ?? null, tick: tick(), ext: props.refreshTick ?? 0 }),
-    ({ pr }) => {
+    () => ({ pr: props.prId ?? null, hostId: props.hostId, tick: tick(), ext: props.refreshTick ?? 0 }),
+    ({ pr, hostId }) => {
       if (!pr) {
         setPrComments([]);
         return;
       }
       let cancelled = false;
-      void daemon.api
+      void daemon
+        .apiFor(hostId)
         .prComments(pr)
         .then((rows) => {
           if (!cancelled) setPrComments(rows);
@@ -416,8 +421,9 @@ export function DiffView(props: DiffViewProps) {
     if (!repo) return;
     setMutatingPath(file.path);
     try {
-      if (action === "stage") await daemon.api.stageFile({ cwd: repo, path: file.path });
-      else await daemon.api.unstageFile({ cwd: repo, path: file.path });
+      const api = daemon.apiFor(props.hostId);
+      if (action === "stage") await api.stageFile({ cwd: repo, path: file.path });
+      else await api.unstageFile({ cwd: repo, path: file.path });
       refresh();
     } catch (err) {
       setError(errorText(err));

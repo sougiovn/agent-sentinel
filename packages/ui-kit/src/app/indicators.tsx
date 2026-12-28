@@ -167,19 +167,37 @@ export function OfflineBanner() {
   );
 }
 
-/** The active host, for the shell's host-switcher slot; `RemotesHostSwitcher` wires it to the hosts manager. */
+/** Multi-host status button for the shell's sidebar footer; `RemotesHostSwitcher` wires it to the hosts manager. */
 export function HostSwitcherButton(props: { onClick: () => void; class?: string; compact?: boolean }) {
   const daemon = useDaemon();
   const chrome = useShellChrome();
   const tone = useConnectionTone();
-  const isLocal = () => daemon.activeHost().id === "local";
+  const hasRemotes = () => daemon.hasRemotes();
   const compact = () => props.compact ?? (chrome?.sidebarCollapsed() ?? false);
+  const summary = () => {
+    const hosts = daemon.hosts();
+    const total = hosts.length;
+    const connected = hosts.filter((h) => h.connectionState === "open").length;
+    const connecting = hosts.some((h) => h.connectionState === "connecting");
+    const hasError = hosts.some(
+      (h) => h.connectionState === "error" || h.connectionState === "offline" || h.connectionState === "unauthorized",
+    );
+    const dot = hasError
+      ? "bg-status-error"
+      : connected === total
+        ? "bg-status-running"
+        : "bg-status-waiting";
+    const details = hosts.map((h) => `${h.name}: ${h.connectionState}`).join(" · ");
+    return { total, connected, connecting, hasError, dot, details };
+  };
   const tooltip = () =>
-    isLocal() ? `${daemon.activeHost().name} · ${tone().tooltip}` : daemon.activeHost().name;
+    hasRemotes()
+      ? `${summary().connected}/${summary().total} hosts connected · ${summary().details}`
+      : `Local · ${tone().tooltip}`;
   const label = () =>
-    isLocal()
-      ? `Host: ${daemon.activeHost().name} (${tone().tooltip}) — switch active daemon host or manage remote hosts`
-      : `Host: ${daemon.activeHost().name} — switch active daemon host or manage remote hosts`;
+    hasRemotes()
+      ? `Hosts: ${summary().connected} of ${summary().total} connected — manage remote hosts`
+      : `Host: Local (${tone().tooltip}) — manage remote hosts`;
   return (
     <RailTooltip label={tooltip()} enabled={compact()} class={props.class ?? "inline-flex"}>
       <button
@@ -187,19 +205,25 @@ export function HostSwitcherButton(props: { onClick: () => void; class?: string;
         onClick={() => props.onClick()}
         title={compact() ? undefined : label()}
         aria-label={compact() ? label() : undefined}
-        data-host={daemon.activeHost().id}
+        data-host={hasRemotes() ? "multi" : "local"}
+        data-hosts-connected={summary().connected}
+        data-hosts-total={summary().total}
         class={[
-          "inline-flex h-8 max-w-full cursor-pointer touch-manipulation items-center overflow-hidden rounded-md border px-0 text-[11px] font-medium transition-colors",
-          isLocal()
-            ? "border-border bg-background/70 text-muted-foreground hover:bg-accent hover:text-foreground"
-            : "border-accent-gold/50 bg-accent-gold-soft/70 text-action hover:bg-accent-gold-soft",
+          "inline-flex h-8 max-w-full cursor-pointer touch-manipulation items-center overflow-hidden rounded-md border border-border bg-background/70 px-0 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
           props.class ?? "",
         ].join(" ")}
       >
         <span class="flex w-[38px] shrink-0 items-center justify-center gap-1">
           <Show
-            when={isLocal() && tone().loading}
-            fallback={<span class={["h-1.5 w-1.5 shrink-0 rounded-full", isLocal() ? tone().dot : "bg-status-waiting"].join(" ")} />}
+            when={hasRemotes() ? summary().connecting : tone().loading}
+            fallback={
+              <span
+                class={[
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  hasRemotes() ? summary().dot : tone().dot,
+                ].join(" ")}
+              />
+            }
           >
             <LeashLoader class="h-3.5 w-3.5" />
           </Show>
@@ -213,22 +237,28 @@ export function HostSwitcherButton(props: { onClick: () => void; class?: string;
             compact() ? "pointer-events-none -translate-x-1 opacity-0" : "translate-x-0 opacity-100",
           ].join(" ")}
         >
-          <span class="min-w-0 truncate text-left">{daemon.activeHost().name}</span>
-          <Show when={isLocal()}>
-            <span
-              data-connection-badge="inline"
-              class={[
-                "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none",
-                tone().pill,
-              ].join(" ")}
-            >
-              {tone().text}
+          <Show
+            when={hasRemotes()}
+            fallback={
+              <>
+                <span class="min-w-0 truncate text-left">Local</span>
+                <span
+                  data-connection-badge="inline"
+                  class={[
+                    "inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none",
+                    tone().pill,
+                  ].join(" ")}
+                >
+                  {tone().text}
+                </span>
+              </>
+            }
+          >
+            <span class="min-w-0 truncate text-left text-foreground">
+              {summary().connected}/{summary().total} hosts
             </span>
           </Show>
           <span class="ml-auto flex shrink-0 items-center gap-1">
-            <Show when={daemon.remotes().length > 0}>
-              <span class="rounded bg-background/60 px-1 font-mono text-[10px] opacity-80">+{daemon.remotes().length}</span>
-            </Show>
             <PhosphorIcon name="caret-down" class="h-3 w-3 shrink-0 opacity-70" />
           </span>
         </span>

@@ -1,6 +1,7 @@
-import { For, Show } from "solid-js";
+import { For, Show, createMemo } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import type { ShellView } from "../../app/LeashApp";
+import { HostSection } from "../../components/HostSection";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Overlay } from "../../components/Overlay";
 import { Badge, UiButton } from "../../components/primitives";
@@ -8,14 +9,29 @@ import { useApprovals, useDaemon } from "../../daemon/context";
 import { ElicitationCard } from "../elicitations/ElicitationCard";
 import { ApprovalCard } from "./ApprovalCard";
 
-/** Every pending approval and question across sessions, oldest first. */
+/** Every pending approval and question across sessions and connected hosts, oldest first. */
 export function ApprovalsList(props: { onOpenSession?: (sessionId: string) => void }) {
+  const daemon = useDaemon();
   const approvals = useApprovals();
   const nav = useNavigation();
-  const openSession = (id: string) => {
+  const openSession = (hostId: string, id: string) => {
     props.onOpenSession?.(id);
-    nav.select({ kind: "session", id });
+    nav.select({ kind: "session", id, hostId });
   };
+
+  const hostsWithItems = createMemo(() => {
+    const allA = approvals.all();
+    const allE = approvals.elicitations();
+    return daemon
+      .hosts()
+      .map((host) => ({
+        host,
+        elicitations: allE.filter((e) => e.hostId === host.id),
+        approvals: allA.filter((a) => a.hostId === host.id),
+      }))
+      .filter((entry) => entry.elicitations.length > 0 || entry.approvals.length > 0);
+  });
+
   return (
     <Show
       when={approvals.all().length > 0 || approvals.elicitations().length > 0}
@@ -29,12 +45,36 @@ export function ApprovalsList(props: { onOpenSession?: (sessionId: string) => vo
         </div>
       }
     >
-      <div class="space-y-3">
-        <For each={approvals.elicitations()} keyed={(e) => e.request_id}>
-          {(elicitation) => <ElicitationCard elicitation={elicitation()} onOpenSession={openSession} />}
-        </For>
-        <For each={approvals.all()} keyed={(a) => a.request_id}>
-          {(approval) => <ApprovalCard approval={approval()} onOpenSession={openSession} />}
+      <div class="space-y-4">
+        <For each={hostsWithItems()} keyed={(entry) => entry.host.id}>
+          {(entry) => (
+            <HostSection
+              view="approvals"
+              host={entry().host}
+              count={entry().elicitations.length + entry().approvals.length}
+              bare={!daemon.hasRemotes()}
+              bodyClass="space-y-3"
+            >
+              <For each={entry().elicitations} keyed={(e) => e.request_id}>
+                {(elicitation) => (
+                  <ElicitationCard
+                    elicitation={elicitation()}
+                    hostId={entry().host.id}
+                    onOpenSession={(id) => openSession(entry().host.id, id)}
+                  />
+                )}
+              </For>
+              <For each={entry().approvals} keyed={(a) => a.request_id}>
+                {(approval) => (
+                  <ApprovalCard
+                    approval={approval()}
+                    hostId={entry().host.id}
+                    onOpenSession={(id) => openSession(entry().host.id, id)}
+                  />
+                )}
+              </For>
+            </HostSection>
+          )}
         </For>
       </div>
     </Show>

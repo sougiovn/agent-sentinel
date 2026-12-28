@@ -8,12 +8,13 @@ import type { SettingsTabId } from "./settings/fields";
  * with the real diff viewer, terminal and rooms; tests swap in lighter stand-ins.
  */
 export interface FeatureSlots {
-  renderDiff(props: { session: SessionSummary; prId: string | null; refreshTick: number }): JSX.Element;
-  renderTerminal(props: { terminalId: string }): JSX.Element;
+  renderDiff(props: { session: SessionSummary; hostId?: string; prId: string | null; refreshTick: number }): JSX.Element;
+  renderTerminal(props: { terminalId: string; hostId?: string }): JSX.Element;
   /** Without it rooms are neither listed nor offered in the new-session overlay. */
   rooms?: {
     renderDetail(props: {
       roomId: string;
+      hostId?: string;
       onBack: () => void;
       setSwipeBack: (enabled: boolean) => void;
       embedded?: boolean;
@@ -21,13 +22,15 @@ export interface FeatureSlots {
       onDetachFromProject?: () => void;
       onOpenInSessions?: () => void;
     }): JSX.Element;
-    openBotsManager(): void;
+    openBotsManager(hostId?: string): void;
   };
   /** A PTY session (`runtime_kind: "pty_tui"`) starts a terminal rather than a session. */
-  onTerminalCreated?(terminal: TerminalSummary): void;
+  onTerminalCreated?(terminal: TerminalSummary, hostId?: string): void;
 }
 
 export interface NewSessionRequest {
+  /** Target daemon host (defaults to local). */
+  hostId?: string;
   cwd?: string;
   runtime?: RuntimeKind;
   /** Start in a specific mode (e.g. `+ New Room` from a project). */
@@ -37,7 +40,7 @@ export interface NewSessionRequest {
   /** Ask the daemon to reopen a completed/canceled project when creating it. */
   reopenProject?: boolean;
   /** Called after creation instead of navigating to the new item (e.g. open it in a Project rail). */
-  onCreated?: (created: { kind: "session" | "room"; id: string }) => void;
+  onCreated?: (created: { kind: "session" | "room"; id: string; hostId?: string }) => void;
 }
 
 export interface NewSessionController {
@@ -58,7 +61,8 @@ export function createNewSessionController(): NewSessionController {
 export interface SettingsController {
   isOpen: Accessor<boolean>;
   initialGroup: Accessor<SettingsTabId | null>;
-  open(group?: SettingsTabId): void;
+  initialHostId: Accessor<string | null>;
+  open(group?: SettingsTabId, hostId?: string): void;
   close(): void;
   toggle(group?: SettingsTabId): void;
 }
@@ -66,11 +70,14 @@ export interface SettingsController {
 export function createSettingsController(): SettingsController {
   const [isOpen, setIsOpen] = createSignal(false);
   const [initialGroup, setInitialGroup] = createSignal<SettingsTabId | null>(null);
+  const [initialHostId, setInitialHostId] = createSignal<string | null>(null);
   return {
     isOpen,
     initialGroup,
-    open(group) {
+    initialHostId,
+    open(group, hostId) {
       if (group) setInitialGroup(group);
+      if (hostId !== undefined) setInitialHostId(hostId);
       setIsOpen(true);
     },
     close() {

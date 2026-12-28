@@ -1,11 +1,13 @@
-import { For, Show, createEffect, createSignal, onSettled } from "solid-js";
+import { For, Show, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { ShellView } from "../../app/LeashApp";
+import { hostDotClass, hostStatusLabel } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { ConnectionBadge, HostSwitcherButton } from "../../app/indicators";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
+import { useDaemon } from "../../daemon/context";
 import type { RemoteHostConfig, RemoteHostStatus } from "../../daemon/generated/protocol";
 import { usePlatform } from "../../platform";
 import { usePaletteCommands, type PaletteCommand } from "../palette/commands";
@@ -222,6 +224,22 @@ export function RemoteHostForm(props: {
         </Field>
       </Show>
 
+      <label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border bg-background/60 px-3 py-2">
+        <div class="min-w-0">
+          <div class="text-xs font-medium text-foreground">Auto-connect on startup</div>
+          <div class="text-[11px] text-muted-foreground">
+            Automatically connect and stream sessions from this host when the app opens
+          </div>
+        </div>
+        <input
+          type="checkbox"
+          name="remote-auto-connect"
+          checked={draft().autoConnect}
+          onChange={(e) => patch({ autoConnect: e.currentTarget.checked })}
+          class="h-4 w-4 shrink-0 accent-action pointer-coarse:h-5 pointer-coarse:w-5"
+        />
+      </label>
+
       <div class="flex items-center justify-end gap-2 pt-1">
         <UiButton variant="ghost" size="md" onClick={() => props.onDone()}>
           Cancel
@@ -244,21 +262,50 @@ export function RemoteHostForm(props: {
 }
 
 function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdit: () => void }) {
-  const active = () => props.hosts.activeId() === props.remote.id;
+  const daemon = useDaemon();
   const busy = () => props.hosts.busyId() === props.remote.id;
   const [confirmDelete, setConfirmDelete] = createSignal(false);
+  const descriptor = () => props.hosts.hosts().find((h) => h.id === props.remote.id) ?? null;
+  const liveConnected = () => {
+    const d = descriptor();
+    return d ? d.connectionState === "open" : props.remote.connected;
+  };
+  const liveConnecting = () => descriptor()?.connectionState === "connecting";
+  const liveError = () => descriptor()?.error ?? props.remote.error;
+  const statusLabel = () => (descriptor() ? hostStatusLabel(descriptor()!) : props.remote.connected ? null : "Disconnected");
+  const liveState = () => daemon.hostStore(props.remote.id)?.state ?? null;
+  const sessionCount = () => liveState()?.sessions.length ?? props.remote.sessions;
+  const terminalCount = () => liveState()?.terminals.length ?? props.remote.terminals;
+  const prCount = () => liveState()?.prs.length ?? props.remote.prs;
+
   return (
     <div
       data-remote={props.remote.id}
-      data-active={active() ? "true" : undefined}
+      data-connected={liveConnected() ? "true" : undefined}
       class={[
         "space-y-2.5 rounded-xl border p-3.5 text-xs transition-colors",
-        active() ? "border-accent-gold/55 bg-accent-gold-soft/45" : "border-border bg-background/60",
+        liveConnected() ? "border-status-running/35 bg-status-running/5" : "border-border bg-background/60",
       ].join(" ")}
     >
       <div class="min-w-0 space-y-1">
         <div class="flex flex-wrap items-center gap-1.5">
-          <span class={["h-2 w-2 shrink-0 rounded-full", props.remote.connected ? "bg-status-running" : "bg-status-error"].join(" ")} />
+          <Show
+            when={liveConnecting()}
+            fallback={
+              <span
+                class={[
+                  "h-2 w-2 shrink-0 rounded-full",
+                  descriptor()
+                    ? hostDotClass(descriptor()!.connectionState)
+                    : props.remote.connected
+                      ? "bg-status-running"
+                      : "bg-status-error",
+                ].join(" ")}
+              />
+            }
+          >
+            <LeashLoader class="h-3.5 w-3.5 shrink-0" />
+          </Show>
           <span class="text-sm font-semibold text-foreground">{props.remote.name}</span>
           <span class="font-mono text-[11px] text-muted-foreground">({props.remote.id})</span>
           <Badge variant={props.remote.transport === "ssh_tunnel" ? "info" : "secondary"}>
@@ -267,9 +314,19 @@ function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdi
           <Show when={props.remote.has_token}>
             <Badge variant="secondary">token</Badge>
           </Show>
+          <Show when={props.remote.auto_connect === false}>
+            <Badge variant="secondary">manual</Badge>
+          </Show>
           <Show when={props.remote.daemon_version}>{(v) => <Badge variant="secondary">v{v()}</Badge>}</Show>
-          <Show when={active()}>
-            <Badge variant="warning">active</Badge>
+          <Show
+            when={liveConnected()}
+            fallback={
+              <Show when={statusLabel()}>
+                {(label) => <Badge variant={liveError() ? "destructive" : "secondary"}>{label()}</Badge>}
+              </Show>
+            }
+          >
+            <Badge variant="success">connected</Badge>
           </Show>
         </div>
         <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 break-all font-mono text-[11px] text-muted-foreground">
@@ -283,35 +340,30 @@ function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdi
             )}
           </Show>
         </div>
-        <Show when={props.remote.connected}>
+        <Show when={liveConnected() || props.remote.connected}>
           <div class="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-muted-foreground">
-            <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{props.remote.sessions} sessions</span>
-            <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{props.remote.terminals} terminals</span>
-            <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{props.remote.prs} PRs</span>
+            <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{sessionCount()} sessions</span>
+            <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{terminalCount()} terminals</span>
+            <span class="rounded bg-muted px-1.5 py-0.5 font-mono">{prCount()} PRs</span>
           </div>
         </Show>
       </div>
-      <Show when={props.remote.error}>
+      <Show when={liveError()}>
         {(err) => <div class="rounded-md border border-status-error/35 bg-status-error/10 px-2.5 py-1.5 font-mono text-[11px] text-status-error">{err()}</div>}
       </Show>
       <div class="flex flex-wrap items-center gap-1.5">
-        <Show when={!active()}>
-          <UiButton size="sm" disabled={busy()} onClick={() => void props.hosts.use(props.remote)}>
-            {busy() ? (
-              <>
-                <LeashLoader class="h-4 w-4" />
-                Connecting…
-              </>
-            ) : (
-              "Use host"
-            )}
-          </UiButton>
-        </Show>
         <Show
-          when={props.remote.connected}
+          when={liveConnected() || props.remote.connected}
           fallback={
-            <UiButton size="sm" variant="outline" disabled={busy()} onClick={() => void props.hosts.connect(props.remote.id)}>
-              Connect
+            <UiButton size="sm" disabled={busy() || liveConnecting()} onClick={() => void props.hosts.connect(props.remote.id)}>
+              {busy() || liveConnecting() ? (
+                <>
+                  <LeashLoader class="h-4 w-4" />
+                  Connecting…
+                </>
+              ) : (
+                "Connect"
+              )}
             </UiButton>
           }
         >
@@ -343,7 +395,7 @@ function RemoteCard(props: { remote: RemoteHostStatus; hosts: RemoteHosts; onEdi
 }
 
 /** The local daemon and every remote host, with the add/edit form in place of the list. */
-export function RemotesPanel(props: { hosts?: RemoteHosts; onSwitched?: () => void }) {
+export function RemotesPanel(props: { hosts?: RemoteHosts }) {
   const hosts = props.hosts ?? useRemoteHosts();
   const platform = usePlatform();
   const [form, setForm] = createSignal<{ editing: RemoteHostConfig | null } | null>(null);
@@ -352,23 +404,30 @@ export function RemotesPanel(props: { hosts?: RemoteHosts; onSwitched?: () => vo
     void hosts.refresh();
   });
 
-  // A switch closes the manager where it is a dialog.
-  let first = true;
-  createEffect(hosts.activeId, () => {
-    if (first) first = false;
-    else props.onSwitched?.();
-  });
-
   async function edit(remote: RemoteHostStatus) {
     try {
       const cfg = await hosts.configFor(remote.id);
-      setForm({ editing: cfg ?? { id: remote.id, name: remote.name, transport: remote.transport, remotePort: remote.remote_port } });
+      setForm({
+        editing: cfg ?? {
+          id: remote.id,
+          name: remote.name,
+          transport: remote.transport,
+          remotePort: remote.remote_port,
+          autoConnect: remote.auto_connect,
+        },
+      });
     } catch {
-      setForm({ editing: { id: remote.id, name: remote.name, transport: remote.transport, remotePort: remote.remote_port } });
+      setForm({
+        editing: {
+          id: remote.id,
+          name: remote.name,
+          transport: remote.transport,
+          remotePort: remote.remote_port,
+          autoConnect: remote.auto_connect,
+        },
+      });
     }
   }
-
-  const localActive = () => hosts.activeId() === "local";
 
   return (
     <div data-remotes-panel="" class="space-y-4 text-xs">
@@ -386,30 +445,19 @@ export function RemotesPanel(props: { hosts?: RemoteHosts; onSwitched?: () => vo
           <>
             <div
               data-remote="local"
-              data-active={localActive() ? "true" : undefined}
-              class={[
-                "flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3.5",
-                localActive() ? "border-status-running/40 bg-status-running/8" : "border-border bg-background/60",
-              ].join(" ")}
+              data-connected="true"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-status-running/40 bg-status-running/8 p-3.5"
             >
               <div class="min-w-0 space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="h-2 w-2 rounded-full bg-status-running" />
                   <span class="text-sm font-semibold text-foreground">Local daemon</span>
-                  <Show when={localActive()}>
-                    <ConnectionBadge />
-                    <Badge variant="success">active</Badge>
-                  </Show>
+                  <ConnectionBadge />
                 </div>
                 <p class="text-[11px] text-muted-foreground">
-                  {platform.kind === "pwa" ? "The daemon serving this app. " : ""}It manages the remote hosts and their tunnels.
+                  {platform.kind === "pwa" ? "The daemon serving this app. " : ""}Manages the remote host list and SSH tunnels; connected hosts stream side by side.
                 </p>
               </div>
-              <Show when={!localActive()}>
-                <UiButton size="sm" onClick={() => hosts.useLocal()}>
-                  Switch to local
-                </UiButton>
-              </Show>
             </div>
             <div class="space-y-2">
               <div class="flex items-center justify-between gap-2">
@@ -436,7 +484,7 @@ export function RemotesPanel(props: { hosts?: RemoteHosts; onSwitched?: () => vo
                 when={hosts.remotes().length > 0}
                 fallback={
                   <div class="rounded-lg border border-dashed border-border p-4 text-center text-muted-foreground">
-                    No remote hosts yet. Add one reached over an SSH tunnel or HTTP(S).
+                    No remote hosts yet. Add one reached over an SSH tunnel or HTTP(S) to see its sessions alongside local ones.
                   </div>
                 }
               >
@@ -462,52 +510,55 @@ export function RemotesOverlay(props: { open: boolean; onOpenChange: (open: bool
       open={props.open}
       onOpenChange={props.onOpenChange}
       title="Hosts"
-      description="Switch between the local daemon and remote Leash daemons."
+      description="Connect multiple Leash daemons to view and control all hosts together."
       size="lg"
       tall
     >
       <Show when={props.open}>
-        <RemotesPanel onSwitched={() => props.onOpenChange(false)} />
+        <RemotesPanel />
       </Show>
     </Overlay>
   );
 }
 
-/** Palette commands for the hosts: open the manager, switch to local or to a remote. */
+/** Palette commands for hosts: open the manager, or connect / disconnect a remote host. */
 export function useRemotesPaletteCommands(openManager: () => void) {
   const hosts = useRemoteHosts();
   usePaletteCommands(() => {
+    const allHosts = hosts.hosts();
+    const connected = allHosts.filter((h) => h.connectionState === "open").length;
     const list: PaletteCommand[] = [
       {
         id: "hosts:manage",
         group: "Hosts",
-        title: "Switch host / manage remote hosts",
-        subtitle: `Active: ${hosts.activeId() === "local" ? "Local" : hosts.activeId()}`,
-        keywords: "remote host ssh tailscale tunnel switch connect",
+        title: "Manage remote hosts",
+        subtitle:
+          allHosts.length > 1
+            ? `${connected}/${allHosts.length} hosts connected`
+            : "Local daemon only",
+        keywords: "remote host ssh tailscale tunnel connect disconnect",
         run: openManager,
       },
     ];
-    if (hosts.activeId() !== "local") {
-      list.push({ id: "hosts:local", group: "Hosts", title: "Use the local daemon", keywords: "local host switch", run: hosts.useLocal });
-    }
     for (const remote of hosts.remotes()) {
-      if (remote.id === hosts.activeId()) continue;
+      const desc = allHosts.find((h) => h.id === remote.id);
+      const isUp = desc ? desc.connectionState === "open" : remote.connected;
       list.push({
-        id: `hosts:use:${remote.id}`,
+        id: isUp ? `hosts:disconnect:${remote.id}` : `hosts:connect:${remote.id}`,
         group: "Hosts",
-        title: `Use ${remote.name}`,
+        title: isUp ? `Disconnect ${remote.name}` : `Connect ${remote.name}`,
         subtitle: remote.effective_url ?? remote.ssh_target ?? remote.transport,
-        badge: remote.connected ? "connected" : "offline",
-        badgeVariant: remote.connected ? "success" : "secondary",
-        keywords: `remote host switch ${remote.id}`,
-        run: () => void hosts.use(remote),
+        badge: isUp ? "connected" : "offline",
+        badgeVariant: isUp ? "success" : "secondary",
+        keywords: `remote host ${isUp ? "disconnect" : "connect"} ${remote.id} ${remote.name}`,
+        run: () => void (isUp ? hosts.disconnect(remote.id) : hosts.connect(remote.id)),
       });
     }
     return list;
   });
 }
 
-/** The shell's host-switcher slot: the active host, opening the hosts manager. */
+/** The shell's hosts status slot: opens the hosts manager. */
 export function RemotesHostSwitcher(props: { class?: string }) {
   const [open, setOpen] = createSignal(false);
   useRemotesPaletteCommands(() => setOpen(true));
@@ -525,20 +576,26 @@ export function remotesShellView(): ShellView {
     id: "remotes",
     label: "Hosts",
     icon: <PhosphorIcon name="hard-drives" class="h-4 w-4" />,
-    badge: () => hosts.remotes().filter((r) => r.error).length,
+    badge: () => hosts.hosts().filter((h) => !h.isLocal && Boolean(h.error)).length,
     badgeTone: "destructive",
-    render: () => (
-      <div data-remotes-view="" class="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-        <header class="safe-top flex shrink-0 items-center gap-2 border-b border-border bg-card/40 px-4 py-2">
-          <h2 class="text-sm font-semibold">Hosts</h2>
-          <Badge variant={hosts.activeId() === "local" ? "secondary" : "warning"}>{hosts.activeId() === "local" ? "local" : hosts.activeId()}</Badge>
-        </header>
-        <div class="scroll-touch min-h-0 flex-1 overflow-y-auto p-3.5 lg:p-4">
-          <div class="mx-auto max-w-3xl">
-            <RemotesPanel hosts={hosts} />
+    render: () => {
+      const connectedCount = () => hosts.hosts().filter((h) => h.connectionState === "open").length;
+      const totalCount = () => hosts.hosts().length;
+      return (
+        <div data-remotes-view="" class="flex h-full min-h-0 flex-col overflow-hidden bg-background">
+          <header class="safe-top flex shrink-0 items-center gap-2 border-b border-border bg-card/40 px-4 py-2">
+            <h2 class="text-sm font-semibold">Hosts</h2>
+            <Badge variant="secondary">
+              {totalCount() > 1 ? `${connectedCount()}/${totalCount()} connected` : "local"}
+            </Badge>
+          </header>
+          <div class="scroll-touch min-h-0 flex-1 overflow-y-auto p-3.5 lg:p-4">
+            <div class="mx-auto max-w-3xl">
+              <RemotesPanel hosts={hosts} />
+            </div>
           </div>
         </div>
-      </div>
-    ),
+      );
+    },
   };
 }

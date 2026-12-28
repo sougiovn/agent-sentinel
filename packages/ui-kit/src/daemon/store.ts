@@ -3,18 +3,34 @@ import { TIMELINE_PAGE_SIZE, timelineItemCursor } from "../lib/timeline";
 import { clearSessionBookmark, readSessionBookmark } from "../lib/session-bookmarks";
 import { DaemonError, isUnauthorized, isUnreachable } from "./client";
 import type { DaemonConnection, HostTarget } from "./connection";
+import type { DaemonApi } from "./endpoints";
 import type {
   AgentModelCatalog,
   ArtifactSummary,
   BotProfile,
   DaemonEvent,
+  PendingApproval,
   PendingElicitation,
+  PrListEntry,
   ProjectSummary,
   RemoteHostStatus,
   RoomSummary,
+  RoutineListEntry,
   SessionDetail,
+  SessionSummary,
+  TerminalSummary,
   TimelineItem,
 } from "./generated/protocol";
+import {
+  LOCAL_HOST_ID,
+  LOCAL_HOST_NAME,
+  isLocalHost,
+  normalizeHostId,
+  withHost,
+  type HostConnectionState,
+  type HostDescriptor,
+  type WithHost,
+} from "./hosts";
 import { isReplayable, reduceDaemonEvent, type DaemonEffect, type RefreshTarget } from "./reducer";
 import {
   allApprovals,
@@ -39,10 +55,13 @@ import {
 } from "./state";
 import { checkProtocol, type ProtocolCompatibility } from "./version";
 
-/** "connecting" until the socket first opens for the current host; "offline" once it drops. */
+/** "connecting" until the socket first opens for the host; "offline" once it drops. */
 export type EventStreamState = "connecting" | "open" | "offline";
 
-export type DaemonNotification = Omit<Extract<DaemonEffect, { type: "notify" }>, "type">;
+export type DaemonNotification = Omit<Extract<DaemonEffect, { type: "notify" }>, "type"> & {
+  hostId: string;
+  hostName: string;
+};
 
 export interface DaemonStoreOptions {
   onError?: (message: string) => void;
@@ -72,13 +91,25 @@ function isBadRequest(err: unknown): boolean {
   return err instanceof DaemonError && err.status === 400;
 }
 
-export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOptions = {}) {
+const EMPTY_DAEMON_STATE: DaemonState = Object.freeze(initialDaemonState());
+
+export interface HostStoreOptions {
+  hostId: string;
+  hostName: () => string;
+  api: () => DaemonApi;
+  isLocal: () => boolean;
+  onError?: (message: string) => void;
+  onNotification?: (notification: DaemonNotification) => void;
+  onEvent?: (event: DaemonEvent, hostId: string) => void;
+}
+
+/** Reactive mirror and timeline pagination state for a single daemon host. */
+export function createHostStore(options: HostStoreOptions) {
   const [state, setState] = createStore<DaemonState>(initialDaemonState());
   const [loads, setLoads] = createStore<Record<string, SessionLoadState>>({});
-  const [remotes, setRemotes] = createSignal<RemoteHostStatus[]>([]);
   const [eventStream, setEventStream] = createSignal<EventStreamState>("connecting");
   const [authRequired, setAuthRequired] = createSignal(false);
-  const [epoch, setEpoch] = createSignal(0);
+  const [error, setError] = createSignal<string | null>(null);
 
   const protocol = createMemo<ProtocolCompatibility | null>(() =>
     state.status ? checkProtocol(state.status) : null,
@@ -87,7 +118,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
   const elicitations = createMemo(() => allElicitations(state));
   const approvalCount = createMemo(() => pendingApprovalCount(state));
 
-  // Bumped on host switch so responses from the previous host are dropped.
+  // Bumped on reset/dispose so in-flight responses are dropped.
   let generation = 0;
   const watchedSessions = new Map<string, number>();
   const watchedRooms = new Map<string, number>();
@@ -135,13 +166,21 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
   // The local daemon's 401s and lost connections go to the provider's recovery instead (through
   // `conn.onLocalFailure`): it re-resolves the daemon and asks for a token only if that fails.
   function fail(err: unknown): void {
-    const local = conn.isLocal();
+    const local = options.isLocal();
     if (isUnauthorized(err)) {
-      if (!local) setAuthRequired(true);
+      if (!local) {
+        setAuthRequired(true);
+        setError("Unauthorized (check remote token)");
+      }
       return;
     }
-    if (local && isUnreachable(err)) return;
-    options.onError?.(message(err));
+    if (isUnreachable(err)) {
+      if (!local) setError(message(err));
+      return;
+    }
+    const msg = message(err);
+    if (!local) setError(msg);
+    options.onError?.(local ? msg : `[${options.hostName()}] ${msg}`);
   }
 
   // A refresh replaces whole lists with what the daemon answered, so an event that arrives while
@@ -243,7 +282,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     }
   }
 
-  /** Runs `load` for the current host and applies its result unless the host changed meanwhile. */
+  /** Runs `load` for this host and applies its result unless the host was reset/disposed meanwhile. */
   async function guarded<T>(load: () => Promise<T>, apply: (value: T) => void): Promise<void> {
     const gen = generation;
     const since = eventSeq;
@@ -263,34 +302,46 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
 
   const refreshers: Record<RefreshTarget | "repos" | "rooms" | "terminals" | "sessions", () => Promise<void>> = {
     status: () =>
-      guarded(conn.api.status, (status) => {
-        setAuthRequired(false);
-        update((s) => {
-          s.status = status;
-        });
-      }),
-    prs: () => guarded(() => conn.api.listPrs("all"), (prs) => update((s) => void (s.prs = prs))),
+      guarded(
+        () => options.api().status(),
+        (status) => {
+          setAuthRequired(false);
+          setError(null);
+          update((s) => {
+            s.status = status;
+          });
+        },
+      ),
+    prs: () => guarded(() => options.api().listPrs("all"), (prs) => update((s) => void (s.prs = prs))),
     artifacts: () =>
-      guarded(conn.api.listArtifacts, (res) =>
-        update((s) => {
-          s.artifacts = res.artifacts;
-          s.artifactsTotalBytes = res.total_bytes;
-        }),
+      guarded(
+        () => options.api().listArtifacts(),
+        (res) =>
+          update((s) => {
+            s.artifacts = res.artifacts;
+            s.artifactsTotalBytes = res.total_bytes;
+          }),
       ),
     projects: () =>
-      guarded(conn.api.listProjects, (projects) => update((s) => void (s.projects = projects))),
-    routines: () => guarded(conn.api.listRoutines, (routines) => update((s) => void (s.routines = routines))),
-    bots: () => guarded(conn.api.listBots, (bots) => update((s) => void (s.bots = bots))),
-    repos: () => guarded(conn.api.listRepos, (repoView) => update((s) => void (s.repoView = repoView))),
-    rooms: () => guarded(conn.api.listRooms, (rooms) => update((s) => void (s.rooms = rooms))),
-    terminals: () => guarded(conn.api.listTerminals, (terminals) => update((s) => void (s.terminals = terminals))),
-    sessions: () => guarded(() => conn.api.listSessions(), (sessions) => update((s) => void (s.sessions = sessions))),
+      guarded(() => options.api().listProjects(), (projects) => update((s) => void (s.projects = projects))),
+    routines: () =>
+      guarded(() => options.api().listRoutines(), (routines) => update((s) => void (s.routines = routines))),
+    bots: () => guarded(() => options.api().listBots(), (bots) => update((s) => void (s.bots = bots))),
+    repos: () => guarded(() => options.api().listRepos(), (repoView) => update((s) => void (s.repoView = repoView))),
+    rooms: () => guarded(() => options.api().listRooms(), (rooms) => update((s) => void (s.rooms = rooms))),
+    terminals: () =>
+      guarded(() => options.api().listTerminals(), (terminals) => update((s) => void (s.terminals = terminals))),
+    sessions: () =>
+      guarded(() => options.api().listSessions(), (sessions) => update((s) => void (s.sessions = sessions))),
     agentCatalogs: () =>
-      guarded(conn.api.agentCatalogs, (catalogs) => update((s) => void (s.agentCatalogs = catalogs))),
+      guarded(
+        () => options.api().agentCatalogs(),
+        (catalogs) => update((s) => void (s.agentCatalogs = catalogs)),
+      ),
   };
 
   async function refreshAll(): Promise<void> {
-    const api = conn.api;
+    const api = options.api();
     await guarded(
       () =>
         Promise.all([
@@ -310,6 +361,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
         ]),
       ([status, sessions, approvals, elicitations, terminals, prs, projects, artifactsList, routines, repoView, rooms, bots]) => {
         setAuthRequired(false);
+        setError(null);
         update((s) =>
           applySnapshot(s, {
             status,
@@ -339,14 +391,6 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     );
   }
 
-  async function refreshRemotes(): Promise<void> {
-    try {
-      setRemotes(await conn.localApi.listRemotes());
-    } catch {
-      // Older daemons have no remotes endpoint.
-    }
-  }
-
   function loadSession(sessionId: string, loadOptions: { force?: boolean } = {}): Promise<void> {
     const gen = generation;
     if (!loadOptions.force) {
@@ -360,28 +404,26 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
       l[sessionId] = { loading: true, error: null };
     });
     const since = eventSeq;
-    // A detail response is built before it lands. Keep events arriving meanwhile so a resolution
-    // that beats the response is re-applied instead of being undone by its stale copy.
     refreshesInFlight++;
     bumpTimelineEpoch(sessionId);
     const entry: { generation: number; promise: Promise<void> } = { generation: gen, promise: Promise.resolve() };
     initialLoads.set(sessionId, entry);
     const run = async () => {
-      const hostId = conn.activeHost().id;
-      const bookmark = readSessionBookmark(hostId, sessionId);
+      const api = options.api();
+      const bookmark = readSessionBookmark(options.hostId, sessionId);
       let anchor: string | null = bookmark;
       let detail: SessionDetail;
       try {
         try {
-          detail = await conn.api.getSession(
+          detail = await api.getSession(
             sessionId,
             bookmark ? { limit: TIMELINE_PAGE_SIZE, around: bookmark } : { limit: TIMELINE_PAGE_SIZE },
           );
         } catch (err) {
           if (bookmark && isBadRequest(err)) {
-            clearSessionBookmark(hostId, sessionId);
+            clearSessionBookmark(options.hostId, sessionId);
             anchor = null;
-            detail = await conn.api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE });
+            detail = await api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE });
           } else {
             throw err;
           }
@@ -392,8 +434,8 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
         if (current()) setLoads((l) => void (l[sessionId] = { loading: false, error: null }));
       } catch (err) {
         if (gen !== generation || !current()) return;
-        const error = isUnauthorized(err) ? null : message(err);
-        setLoads((l) => void (l[sessionId] = { loading: false, error }));
+        const loadError = isUnauthorized(err) ? null : message(err);
+        setLoads((l) => void (l[sessionId] = { loading: false, error: loadError }));
         fail(err);
       } finally {
         if (initialLoads.get(sessionId) === entry) initialLoads.delete(sessionId);
@@ -426,19 +468,19 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     const since = eventSeq;
     refreshesInFlight++;
     try {
-      const detail = await conn.api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE, before: offset });
+      const detail = await options.api().getSession(sessionId, { limit: TIMELINE_PAGE_SIZE, before: offset });
       if (gen !== generation || epoch !== timelineEpoch(sessionId)) return;
       if (!state.timelinePages[sessionId]) return;
       update((s) => applyOlderTimelinePage(s, sessionId, detail));
       replayEventsSince(since);
     } catch (err) {
       if (gen !== generation || epoch !== timelineEpoch(sessionId)) return;
-      const error = isUnauthorized(err) ? null : message(err);
+      const errMsg = isUnauthorized(err) ? null : message(err);
       update((s) => {
         const p = s.timelinePages[sessionId];
         if (p) {
           p.loadingOlder = false;
-          p.olderError = error;
+          p.olderError = errMsg;
         }
       });
       fail(err);
@@ -466,7 +508,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     const since = eventSeq;
     refreshesInFlight++;
     try {
-      const detail = await conn.api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE, after: offset });
+      const detail = await options.api().getSession(sessionId, { limit: TIMELINE_PAGE_SIZE, after: offset });
       if (gen !== generation || epoch !== timelineEpoch(sessionId)) return;
       if (!state.timelinePages[sessionId]) return;
       update((s) => applyNewerTimelinePage(s, sessionId, detail));
@@ -474,12 +516,12 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
       replayEventsSince(since);
     } catch (err) {
       if (gen !== generation || epoch !== timelineEpoch(sessionId)) return;
-      const error = isUnauthorized(err) ? null : message(err);
+      const errMsg = isUnauthorized(err) ? null : message(err);
       update((s) => {
         const p = s.timelinePages[sessionId];
         if (p) {
           p.loadingNewer = false;
-          p.newerError = error;
+          p.newerError = errMsg;
         }
       });
       fail(err);
@@ -504,7 +546,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
       }
     });
     try {
-      const detail = await conn.api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE });
+      const detail = await options.api().getSession(sessionId, { limit: TIMELINE_PAGE_SIZE });
       if (gen !== generation || epoch !== timelineEpoch(sessionId)) return;
       applyFullSessionLoad(sessionId, detail, null, since);
       replayEventsSince(since);
@@ -522,7 +564,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     const since = eventSeq;
     refreshesInFlight++;
     try {
-      const detail = await conn.api.getSession(sessionId, { limit: 0 });
+      const detail = await options.api().getSession(sessionId, { limit: 0 });
       if (gen !== generation) return;
       if (!state.loadedSessions[sessionId]) return;
       update((s) => {
@@ -546,11 +588,12 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     const epoch = bumpTimelineEpoch(sessionId);
     refreshesInFlight++;
     try {
+      const api = options.api();
       let detail: SessionDetail | null = null;
       let fallbackLatest = afterCursor == null;
       if (afterCursor) {
         try {
-          detail = await conn.api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE, after: afterCursor });
+          detail = await api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE, after: afterCursor });
         } catch (err) {
           if (!isBadRequest(err)) throw err;
           fallbackLatest = true;
@@ -558,7 +601,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
       }
       if (gen !== generation || epoch !== timelineEpoch(sessionId)) return;
       if (fallbackLatest || !detail) {
-        detail = await conn.api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE });
+        detail = await api.getSession(sessionId, { limit: TIMELINE_PAGE_SIZE });
         if (gen !== generation || epoch !== timelineEpoch(sessionId)) return;
       }
       if (!state.timelinePages[sessionId] || !state.loadedSessions[sessionId]) return;
@@ -598,7 +641,7 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
 
   function loadRoom(roomId: string): Promise<void> {
     return guarded(
-      () => conn.api.getRoom(roomId),
+      () => options.api().getRoom(roomId),
       (detail) => update((s) => applyRoomDetail(s, detail)),
     );
   }
@@ -630,8 +673,6 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     });
   }
 
-  const eventListeners = new Set<(event: DaemonEvent) => void>();
-
   function runEffect(effect: DaemonEffect): void {
     switch (effect.type) {
       case "refresh":
@@ -642,7 +683,11 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
         return;
       case "notify": {
         const { type: _type, ...notification } = effect;
-        options.onNotification?.(notification);
+        options.onNotification?.({
+          ...notification,
+          hostId: options.hostId,
+          hostName: options.hostName(),
+        });
         return;
       }
     }
@@ -663,14 +708,14 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
       effects = reduceDaemonEvent(draft, event);
     });
     for (const effect of effects) runEffect(effect);
-    for (const listener of eventListeners) listener(event);
+    options.onEvent?.(event, options.hostId);
   }
 
-  function setActiveHost(host: HostTarget): void {
+  function reset(): void {
     generation++;
-    conn.setActiveHost(host);
     setEventStream("connecting");
     setAuthRequired(false);
+    setError(null);
     update(resetDaemonState);
     setLoads(() => ({}));
     watchedSessions.clear();
@@ -686,25 +731,20 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
   }
 
   return {
+    hostId: options.hostId,
+    hostName: options.hostName,
     state,
     update,
-    remotes,
-    /** For a remotes UI that already fetched the new list. */
-    setRemotes: (list: RemoteHostStatus[]) => void setRemotes(list),
-    refreshRemotes,
     eventStream,
     setEventStream,
     authRequired,
     setAuthRequired,
+    error,
+    setError,
     protocol,
     approvals,
     elicitations,
     approvalCount,
-    activeHost: conn.activeHost as Accessor<HostTarget>,
-    setActiveHost,
-    /** Bumping it reopens the event stream and refetches everything. */
-    epoch,
-    reconnect: () => setEpoch((n) => n + 1),
     refreshAll,
     refreshStatus: refreshers.status,
     refreshSessions: refreshers.sessions,
@@ -725,16 +765,396 @@ export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOp
     loadRoom,
     resolveApprovalLocally,
     sessionLoad: (sessionId: string): SessionLoadState | undefined => loads[sessionId],
-    /** Keeps a session's detail loaded (and reloaded on reconnect) until the returned function runs. */
     watchSession: (sessionId: string) => watch(watchedSessions, sessionId, loadSession),
     watchRoom: (roomId: string) => watch(watchedRooms, roomId, loadRoom),
     applyEvent,
+    reset,
+    reportError: fail,
+  };
+}
+
+export type HostStore = ReturnType<typeof createHostStore>;
+
+export function createDaemonStore(conn: DaemonConnection, options: DaemonStoreOptions = {}) {
+  const [remotes, setRemotes] = createSignal<RemoteHostStatus[]>([]);
+  const [epoch, setEpoch] = createSignal(0);
+  const remoteMap = new Map<string, HostStore>();
+  const [remoteVersion, setRemoteVersion] = createSignal(0);
+  const bumpRemotes = () => setRemoteVersion((v) => v + 1);
+  const [remoteConnecting, setRemoteConnecting] = createSignal<Record<string, boolean>>({});
+  const [remoteErrors, setRemoteErrors] = createSignal<Record<string, string | null>>({});
+
+  const eventListeners = new Set<(event: DaemonEvent, hostId: string) => void>();
+  const dispatchEvent = (event: DaemonEvent, hostId: string) => {
+    for (const listener of eventListeners) listener(event, hostId);
+  };
+
+  const hostName = (hostId?: string | null): string => {
+    const id = normalizeHostId(hostId);
+    if (id === LOCAL_HOST_ID) return LOCAL_HOST_NAME;
+    return remotes().find((r) => r.id === id)?.name ?? id;
+  };
+
+  const localStore = createHostStore({
+    hostId: LOCAL_HOST_ID,
+    hostName: () => conn.activeHost().name,
+    api: () => conn.api,
+    isLocal: () => conn.isLocal(),
+    onError: options.onError,
+    onNotification: options.onNotification,
+    onEvent: dispatchEvent,
+  });
+
+  function hostStore(hostId?: string | null): HostStore | null {
+    const id = normalizeHostId(hostId);
+    if (id === LOCAL_HOST_ID) return localStore;
+    remoteVersion();
+    return remoteMap.get(id) ?? null;
+  }
+
+  function stateFor(hostId?: string | null): DaemonState {
+    return hostStore(hostId)?.state ?? EMPTY_DAEMON_STATE;
+  }
+
+  function apiFor(hostId?: string | null): DaemonApi {
+    return isLocalHost(hostId) ? conn.api : conn.hostApi(hostId);
+  }
+
+  function clientFor(hostId?: string | null) {
+    return isLocalHost(hostId) ? conn.client : conn.hostClient(hostId);
+  }
+
+  function attachRemoteHost(target: HostTarget): HostStore {
+    const id = normalizeHostId(target.id);
+    if (id === LOCAL_HOST_ID) return localStore;
+    conn.registerHost(target);
+    const existing = remoteMap.get(id);
+    if (existing) {
+      setRemoteErrors((prev) => ({ ...prev, [id]: null }));
+      return existing;
+    }
+    const store = createHostStore({
+      hostId: id,
+      hostName: () => remotes().find((r) => r.id === id)?.name ?? target.name,
+      api: () => conn.hostApi(id),
+      isLocal: () => false,
+      onError: options.onError,
+      onNotification: options.onNotification,
+      onEvent: dispatchEvent,
+    });
+    remoteMap.set(id, store);
+    bumpRemotes();
+    setRemoteErrors((prev) => ({ ...prev, [id]: null }));
+    return store;
+  }
+
+  function detachRemoteHost(hostId: string): void {
+    const id = normalizeHostId(hostId);
+    if (id === LOCAL_HOST_ID) return;
+    const existing = remoteMap.get(id);
+    if (existing) {
+      existing.reset();
+      remoteMap.delete(id);
+      bumpRemotes();
+    }
+    conn.unregisterHost(id);
+  }
+
+  function setRemoteConnectingState(hostId: string, connecting: boolean): void {
+    const id = normalizeHostId(hostId);
+    setRemoteConnecting((prev) => (prev[id] === connecting ? prev : { ...prev, [id]: connecting }));
+  }
+
+  function setRemoteErrorState(hostId: string, error: string | null): void {
+    const id = normalizeHostId(hostId);
+    setRemoteErrors((prev) => (prev[id] === error ? prev : { ...prev, [id]: error }));
+  }
+
+  const orderedHostStores = createMemo<Array<{ id: string; name: string; store: HostStore }>>(() => {
+    remoteVersion();
+    const list: Array<{ id: string; name: string; store: HostStore }> = [
+      { id: LOCAL_HOST_ID, name: LOCAL_HOST_NAME, store: localStore },
+    ];
+    const seen = new Set<string>([LOCAL_HOST_ID]);
+    for (const r of remotes()) {
+      const rs = remoteMap.get(r.id);
+      if (rs) {
+        list.push({ id: r.id, name: r.name, store: rs });
+        seen.add(r.id);
+      }
+    }
+    // Include any attached remote store not yet reflected in `remotes()` (e.g. in tests).
+    for (const [id, rs] of remoteMap.entries()) {
+      if (!seen.has(id)) list.push({ id, name: rs.hostName(), store: rs });
+    }
+    return list;
+  });
+
+  const hosts = createMemo<HostDescriptor[]>(() => {
+    remoteVersion();
+    const localConnState: HostConnectionState = localStore.authRequired()
+      ? "unauthorized"
+      : localStore.eventStream();
+    const list: HostDescriptor[] = [
+      {
+        id: LOCAL_HOST_ID,
+        name: LOCAL_HOST_NAME,
+        isLocal: true,
+        autoConnect: true,
+        connectionState: localConnState,
+        error: localStore.error(),
+        loaded: localStore.state.loaded,
+        status: localStore.state.status,
+        effectiveUrl: conn.localTarget().baseUrl || null,
+        sshTarget: null,
+      },
+    ];
+    const connectingMap = remoteConnecting();
+    const errorMap = remoteErrors();
+    for (const r of remotes()) {
+      const rs = remoteMap.get(r.id);
+      let connectionState: HostConnectionState;
+      if (connectingMap[r.id]) {
+        connectionState = "connecting";
+      } else if (rs) {
+        if (rs.authRequired()) connectionState = "unauthorized";
+        else if (rs.eventStream() === "open") connectionState = "open";
+        else if (rs.eventStream() === "connecting") connectionState = "connecting";
+        else connectionState = "offline";
+      } else if (errorMap[r.id]) {
+        connectionState = "error";
+      } else if (r.connected) {
+        connectionState = "connecting";
+      } else {
+        connectionState = "disconnected";
+      }
+      list.push({
+        id: r.id,
+        name: r.name,
+        isLocal: false,
+        transport: r.transport,
+        autoConnect: r.auto_connect !== false,
+        connectionState,
+        error: errorMap[r.id] ?? rs?.error() ?? r.error ?? null,
+        loaded: rs?.state.loaded ?? false,
+        status: rs?.state.status ?? null,
+        effectiveUrl: r.effective_url ?? null,
+        sshTarget: r.ssh_target ?? null,
+        remotePort: r.remote_port,
+        localTunnelPort: r.local_tunnel_port ?? null,
+        hasToken: r.has_token,
+      });
+    }
+    return list;
+  });
+
+  const hasRemotes = createMemo(() => {
+    remoteVersion();
+    return remotes().length > 0 || remoteMap.size > 0;
+  });
+
+  const allSessions = createMemo<WithHost<SessionSummary>[]>(() => {
+    const out: WithHost<SessionSummary>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const s of store.state.sessions) out.push(withHost(s, id, name));
+    }
+    return out;
+  });
+
+  const allRooms = createMemo<WithHost<RoomSummary>[]>(() => {
+    const out: WithHost<RoomSummary>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const r of store.state.rooms) out.push(withHost(r, id, name));
+    }
+    return out;
+  });
+
+  const allProjects = createMemo<WithHost<ProjectSummary>[]>(() => {
+    const out: WithHost<ProjectSummary>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const p of store.state.projects) out.push(withHost(p, id, name));
+    }
+    return out;
+  });
+
+  const allHostApprovals = createMemo<WithHost<PendingApproval>[]>(() => {
+    const out: WithHost<PendingApproval>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const a of store.approvals()) out.push(withHost(a, id, name));
+    }
+    out.sort((a, b) => a.created_at_ms - b.created_at_ms);
+    return out;
+  });
+
+  const allHostElicitations = createMemo<WithHost<PendingElicitation>[]>(() => {
+    const out: WithHost<PendingElicitation>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const e of store.elicitations()) out.push(withHost(e, id, name));
+    }
+    out.sort((a, b) => a.created_at_ms - b.created_at_ms);
+    return out;
+  });
+
+  const allPrs = createMemo<WithHost<PrListEntry>[]>(() => {
+    const out: WithHost<PrListEntry>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const pr of store.state.prs) out.push(withHost(pr, id, name));
+    }
+    return out;
+  });
+
+  const allRoutines = createMemo<WithHost<RoutineListEntry>[]>(() => {
+    const out: WithHost<RoutineListEntry>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const rt of store.state.routines) out.push(withHost(rt, id, name));
+    }
+    return out;
+  });
+
+  const allArtifacts = createMemo<WithHost<ArtifactSummary>[]>(() => {
+    const out: WithHost<ArtifactSummary>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const a of store.state.artifacts) out.push(withHost(a, id, name));
+    }
+    return out;
+  });
+
+  const allArtifactsTotalBytes = createMemo<number>(() => {
+    let total = 0;
+    for (const { store } of orderedHostStores()) total += store.state.artifactsTotalBytes;
+    return total;
+  });
+
+  const allTerminals = createMemo<WithHost<TerminalSummary>[]>(() => {
+    const out: WithHost<TerminalSummary>[] = [];
+    for (const { id, name, store } of orderedHostStores()) {
+      for (const t of store.state.terminals) out.push(withHost(t, id, name));
+    }
+    return out;
+  });
+
+  const approvalCount = createMemo<number>(() => {
+    let total = 0;
+    for (const { store } of orderedHostStores()) total += store.approvalCount();
+    return total;
+  });
+
+  async function refreshRemotes(): Promise<RemoteHostStatus[]> {
+    try {
+      const list = await conn.localApi.listRemotes();
+      setRemotes(list);
+      return list;
+    } catch {
+      // Older daemons have no remotes endpoint.
+      return remotes();
+    }
+  }
+
+  async function forTargetOrAll(
+    hostId: string | undefined,
+    fn: (store: HostStore) => Promise<void>,
+  ): Promise<void> {
+    if (hostId !== undefined) {
+      const target = hostStore(hostId);
+      if (target) await fn(target);
+      return;
+    }
+    await Promise.all([localStore, ...remoteMap.values()].map((store) => fn(store)));
+  }
+
+  function setActiveHost(host: HostTarget): void {
+    conn.setActiveHost(host);
+    localStore.reset();
+  }
+
+  return {
+    /** Local daemon's state (preserved for single-host callers and tests). */
+    state: localStore.state,
+    localStore,
+    hosts,
+    hasRemotes,
+    hostStore,
+    stateFor,
+    hostName,
+    apiFor,
+    clientFor,
+    attachRemoteHost,
+    detachRemoteHost,
+    setRemoteConnectingState,
+    setRemoteErrorState,
+    update: (fn: (draft: DaemonState) => void, hostId?: string) => {
+      hostStore(hostId)?.update(fn);
+    },
+    remotes,
+    /** For a remotes UI that already fetched the new list. */
+    setRemotes: (list: RemoteHostStatus[]) => void setRemotes(list),
+    refreshRemotes,
+    eventStream: localStore.eventStream,
+    setEventStream: localStore.setEventStream,
+    authRequired: localStore.authRequired,
+    setAuthRequired: localStore.setAuthRequired,
+    protocol: localStore.protocol,
+    /** Aggregated records across local + all connected remote hosts. */
+    allSessions,
+    allRooms,
+    allProjects,
+    approvals: allHostApprovals,
+    elicitations: allHostElicitations,
+    allPrs,
+    allRoutines,
+    allArtifacts,
+    allArtifactsTotalBytes,
+    allTerminals,
+    approvalCount,
+    activeHost: conn.activeHost as Accessor<HostTarget>,
+    setActiveHost,
+    /** Bumping it reopens the local event stream and refetches everything. */
+    epoch,
+    reconnect: () => setEpoch((n) => n + 1),
+    refreshAll: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshAll()),
+    refreshStatus: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshStatus()),
+    refreshSessions: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshSessions()),
+    refreshPrs: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshPrs()),
+    refreshArtifacts: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshArtifacts()),
+    refreshProjects: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshProjects()),
+    refreshRoutines: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshRoutines()),
+    refreshRepos: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshRepos()),
+    refreshBots: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshBots()),
+    refreshRooms: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshRooms()),
+    refreshTerminals: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshTerminals()),
+    refreshAgentCatalogs: (hostId?: string) => forTargetOrAll(hostId, (s) => s.refreshAgentCatalogs()),
+    loadSession: (sessionId: string, loadOptions?: { force?: boolean }, hostId?: string) =>
+      hostStore(hostId)?.loadSession(sessionId, loadOptions) ?? Promise.resolve(),
+    reloadSession: (sessionId: string, hostId?: string) =>
+      hostStore(hostId)?.reloadSession(sessionId) ?? Promise.resolve(),
+    loadOlder: (sessionId: string, hostId?: string) =>
+      hostStore(hostId)?.loadOlder(sessionId) ?? Promise.resolve(),
+    loadNewer: (sessionId: string, hostId?: string) =>
+      hostStore(hostId)?.loadNewer(sessionId) ?? Promise.resolve(),
+    jumpToLatest: (sessionId: string, hostId?: string) =>
+      hostStore(hostId)?.jumpToLatest(sessionId) ?? Promise.resolve(),
+    loadRoom: (roomId: string, hostId?: string) =>
+      hostStore(hostId)?.loadRoom(roomId) ?? Promise.resolve(),
+    resolveApprovalLocally: (sessionId: string, requestId: string, optionId: string | null, hostId?: string) =>
+      hostStore(hostId)?.resolveApprovalLocally(sessionId, requestId, optionId),
+    sessionLoad: (sessionId: string, hostId?: string): SessionLoadState | undefined =>
+      hostStore(hostId)?.sessionLoad(sessionId),
+    /** Keeps a session's detail loaded (and reloaded on reconnect) until the returned function runs. */
+    watchSession: (sessionId: string, hostId?: string) =>
+      hostStore(hostId)?.watchSession(sessionId) ?? (() => {}),
+    watchRoom: (roomId: string, hostId?: string) =>
+      hostStore(hostId)?.watchRoom(roomId) ?? (() => {}),
+    applyEvent: (event: DaemonEvent, hostId?: string) => {
+      hostStore(hostId)?.applyEvent(event);
+    },
     /** Sees every event after the store has applied it (e.g. to drop a selection that was removed). */
-    onEvent(listener: (event: DaemonEvent) => void): () => void {
+    onEvent(listener: (event: DaemonEvent, hostId: string) => void): () => void {
       eventListeners.add(listener);
       return () => eventListeners.delete(listener);
     },
-    reportError: fail,
+    reportError: (err: unknown, hostId?: string) => {
+      (hostStore(hostId) ?? localStore).reportError(err);
+    },
   };
 }
 

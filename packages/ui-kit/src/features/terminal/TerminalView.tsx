@@ -10,6 +10,7 @@ export type TerminalConnState = "connecting" | "live" | "closed";
 
 export interface TerminalViewProps {
   terminalId: string;
+  hostId?: string;
   onTitleChange?: (title: string) => void;
   /** Overrides the emulator from `TerminalEngineContext`. */
   engine?: TerminalEngineFactory;
@@ -69,8 +70,8 @@ export function TerminalView(props: TerminalViewProps) {
   }
 
   createEffect(
-    () => ({ id: props.terminalId, tick: reconnectTick() }),
-    ({ id }) => {
+    () => ({ id: props.terminalId, hostId: props.hostId, tick: reconnectTick() }),
+    ({ id, hostId }) => {
       const host = hostEl;
       if (!id || !host) return;
       let disposed = false;
@@ -95,7 +96,7 @@ export function TerminalView(props: TerminalViewProps) {
           }
           engine = term = created;
 
-          socket = new WebSocket(daemon.connection.client.wsUrl("/ws/terminals/{id}", { params: { id } }));
+          socket = new WebSocket(daemon.clientFor(hostId).wsUrl("/ws/terminals/{id}", { params: { id } }));
           ws = socket;
           const s = socket;
           s.onopen = () => {

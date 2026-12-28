@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
+import { HostPicker } from "../../components/HostSection";
 import { Overlay } from "../../components/Overlay";
 import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
@@ -8,6 +9,7 @@ import { INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { CreateRoomBody } from "../../daemon/endpoints";
 import type { BotProfile, RoomSummary } from "../../daemon/generated/protocol";
+import { LOCAL_HOST_ID, normalizeHostId } from "../../daemon/hosts";
 import { upsertRoom } from "../../daemon/state";
 import { agentShortName, folderName } from "../../lib/format";
 import { botColorStyle } from "../../lib/mentions";
@@ -18,14 +20,18 @@ import { ROOM_HOP_CHOICES } from "./RoomInfo";
 export function useCreateRoom() {
   const daemon = useDaemon();
   const nav = useNavigation();
-  return async (body: CreateRoomBody, options: { navigate?: boolean } = {}): Promise<RoomSummary> => {
-    const room = await daemon.api.createRoom(body);
+  return async (
+    body: CreateRoomBody,
+    options: { navigate?: boolean; hostId?: string } = {},
+  ): Promise<RoomSummary> => {
+    const hid = options.hostId;
+    const room = await daemon.apiFor(hid).createRoom(body);
     daemon.update((d) => {
       upsertRoom(d, room);
       d.roomDetails[room.id] ??= { room, messages: [], approvals: [], elicitations: [], artifacts: [] };
-    });
+    }, hid);
     if (options.navigate !== false) {
-      nav.select({ kind: "room", id: room.id }, { replace: nav.selection() !== null });
+      nav.select({ kind: "room", id: room.id, hostId: hid }, { replace: nav.selection() !== null });
     }
     return room;
   };
@@ -69,12 +75,13 @@ export function BotPicker(props: { bots: BotProfile[]; selected: string[]; onCha
 }
 
 /** A new room: folder, bots, hop limit and an optional isolated worktree. */
-export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: boolean) => void; cwd?: string }) {
+export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: boolean) => void; cwd?: string; hostId?: string }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const createRoom = useCreateRoom();
   const openBotsManager = useOpenBotsManager();
-  const s = daemon.state;
+  const [hostId, setHostId] = createSignal<string>(LOCAL_HOST_ID);
+  const s = () => daemon.stateFor(hostId());
   const [title, setTitle] = createSignal("");
   const [cwd, setCwd] = createSignal("");
   const [botIds, setBotIds] = createSignal<string[]>([]);
@@ -85,7 +92,7 @@ export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: b
 
   const quickCwds = createMemo(() => {
     const seen = new Set<string>();
-    for (const repo of s.repoView?.repos ?? []) {
+    for (const repo of s().repoView?.repos ?? []) {
       seen.add(repo.path);
       for (const wt of repo.worktrees) if (!wt.main) seen.add(wt.path);
     }
@@ -96,6 +103,8 @@ export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: b
     () => props.open,
     (open) => {
       if (!open) return;
+      const targetHost = normalizeHostId(props.hostId);
+      setHostId(targetHost);
       setCwd(props.cwd ?? quickCwds()[0] ?? "~");
       setTitle("");
       setBotIds([]);
@@ -103,6 +112,14 @@ export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: b
       setBranch("");
     },
   );
+
+  function changeHost(next: string) {
+    const hid = normalizeHostId(next);
+    if (hid === hostId()) return;
+    setHostId(hid);
+    setBotIds([]);
+    setCwd(quickCwds()[0] ?? "~");
+  }
 
   async function submit() {
     const dir = cwd().trim();
@@ -112,15 +129,18 @@ export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: b
     }
     setSubmitting(true);
     try {
-      await createRoom({
-        title: title().trim() || null,
-        cwd: dir,
-        bot_ids: botIds(),
-        concurrency_mode: "serial",
-        max_bot_hops: hops(),
-        isolate_worktree: isolate() || undefined,
-        worktree_branch: isolate() && branch().trim() ? branch().trim() : null,
-      });
+      await createRoom(
+        {
+          title: title().trim() || null,
+          cwd: dir,
+          bot_ids: botIds(),
+          concurrency_mode: "serial",
+          max_bot_hops: hops(),
+          isolate_worktree: isolate() || undefined,
+          worktree_branch: isolate() && branch().trim() ? branch().trim() : null,
+        },
+        { hostId: hostId() },
+      );
       props.onOpenChange(false);
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : String(err));
@@ -151,22 +171,23 @@ export function CreateRoomOverlay(props: { open: boolean; onOpenChange: (open: b
       }
     >
       <div data-create-room="" class="space-y-4 pb-3">
+        <HostPicker value={hostId()} onChange={changeHost} />
         <div class="space-y-2">
           <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-medium text-muted-foreground">Bots ({botIds().length} selected)</span>
-            <UiButton variant="secondary" size="sm" onClick={() => openBotsManager()}>
+            <UiButton variant="secondary" size="sm" onClick={() => openBotsManager(hostId())}>
               + Manage bots
             </UiButton>
           </div>
           <Show
-            when={s.bots.length > 0}
+            when={s().bots.length > 0}
             fallback={
               <div class="rounded-xl border border-border bg-background p-3.5 text-center text-xs text-muted-foreground">
                 No bots yet. Create personas first, or create an empty room and add bots later.
               </div>
             }
           >
-            <BotPicker bots={s.bots} selected={botIds()} onChange={setBotIds} />
+            <BotPicker bots={s().bots} selected={botIds()} onChange={setBotIds} />
           </Show>
         </div>
 

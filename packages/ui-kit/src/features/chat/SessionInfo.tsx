@@ -136,8 +136,8 @@ export function AgentModeChoices(props: {
   );
 }
 
-export function PermissionModePicker(props: { session: SessionSummary }) {
-  const controls = useSessionControls(() => props.session);
+export function PermissionModePicker(props: { session: SessionSummary; hostId?: string }) {
+  const controls = useSessionControls(() => props.session, () => props.hostId);
   return (
     <AgentModeChoices
       label="Permission mode"
@@ -248,6 +248,7 @@ export function ContextUsageStats(props: {
  */
 export function SessionMetadataContent(props: {
   session: SessionSummary;
+  hostId?: string;
   onDelete: () => void;
   /** "Convert to room": the caller opens the `PromoteRoomOverlay`. */
   onPromote: () => void;
@@ -263,7 +264,7 @@ export function SessionMetadataContent(props: {
   const platform = usePlatform();
   const features = useFeatures();
   const [pickerOpen, setPickerOpen] = createSignal(false);
-  const controls = useSessionControls(() => props.session);
+  const controls = useSessionControls(() => props.session, () => props.hostId);
   const configBusyId = controls.configBusyId;
   const [actionBusy, setActionBusy] = createSignal(false);
   const [copied, setCopied] = createSignal(false);
@@ -298,8 +299,8 @@ export function SessionMetadataContent(props: {
     if (!next || next === props.session.title) return;
     setActionBusy(true);
     try {
-      const updated = await daemon.api.renameSession(props.session.id, next);
-      daemon.update((d) => upsertSession(d, updated));
+      const updated = await daemon.apiFor(props.hostId).renameSession(props.session.id, next);
+      daemon.update((d) => upsertSession(d, updated), props.hostId);
       setTitleDraft(null);
     } catch (err) {
       toasts.error(message(err));
@@ -590,7 +591,7 @@ export function SessionMetadataContent(props: {
             size="lg"
             class="w-full"
             disabled={actionBusy()}
-            onClick={() => action(() => daemon.api.pauseSession(props.session.id, !props.session.paused))}
+            onClick={() => action(() => daemon.apiFor(props.hostId).pauseSession(props.session.id, !props.session.paused))}
           >
             {props.session.paused ? "Resume session" : "Pause session"}
           </UiButton>
@@ -601,7 +602,7 @@ export function SessionMetadataContent(props: {
               class="w-full"
               disabled={actionBusy()}
               title={props.session.worktree_path ? `Remove isolated worktree at ${props.session.worktree_path}` : undefined}
-              onClick={() => action(() => daemon.api.cleanupWorktree(props.session.id))}
+              onClick={() => action(() => daemon.apiFor(props.hostId).cleanupWorktree(props.session.id))}
             >
               Cleanup worktree
             </UiButton>
@@ -628,6 +629,7 @@ export function SessionMetadataContent(props: {
 /** Model and thinking level, context and token usage, metadata and session actions. */
 export function SessionInfoOverlay(props: {
   session: SessionSummary;
+  hostId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDelete: () => void;
@@ -646,6 +648,7 @@ export function SessionInfoOverlay(props: {
       <Show when={props.open}>
         <SessionMetadataContent
           session={props.session}
+          hostId={props.hostId}
           onDelete={props.onDelete}
           onPromote={props.onPromote}
           onClose={() => props.onOpenChange(false)}

@@ -1,15 +1,17 @@
 import { AgentIcon } from "../../components/AgentIcon";
 import { DirectoryPicker } from "../../components/DirectoryPicker";
+import { HostBadge, HostPicker } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
-import { useNavigation } from "../../app/navigation";
+import { selectionHostId, useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import { isTerminalSummary } from "../../daemon/endpoints";
+import { LOCAL_HOST_ID, normalizeHostId } from "../../daemon/hosts";
 import type {
   AgentAvailability,
   AgentKind,
@@ -89,7 +91,9 @@ export function NewSessionOverlay() {
   const nav = useNavigation();
   const { slots, newSession } = useFeatures();
   const createRoom = useCreateRoom();
-  const s = daemon.state;
+
+  const [hostId, setHostId] = createSignal<string>(LOCAL_HOST_ID);
+  const s = () => daemon.stateFor(hostId());
 
   const [mode, setMode] = createSignal<CreateMode>("acp");
   const [agent, setAgent] = createSignal<AgentKind>("claude");
@@ -122,7 +126,7 @@ export function NewSessionOverlay() {
   const reopenProject = () => Boolean(newSession.request()?.reopenProject);
   const modes = createMemo(() => MODES.filter((m) => m.id !== "room" || slots.rooms));
   const agents = createMemo(() => {
-    const list = s.status?.available_agents ?? [];
+    const list = s().status?.available_agents ?? [];
     // Only agents whose CLI and ACP adapter are ready; before the first status lands, fall back
     // to the built-in list so the form still works.
     return sortAgents(
@@ -133,16 +137,18 @@ export function NewSessionOverlay() {
   const canSubmit = () => !submitting() && (mode() === "room" || agents().length > 0);
   const quickCwds = createMemo(() => {
     const seen = new Set<string>();
-    for (const repo of s.repoView?.repos ?? []) {
+    for (const repo of s().repoView?.repos ?? []) {
       seen.add(repo.path);
       for (const wt of repo.worktrees) if (!wt.main) seen.add(wt.path);
     }
     return [...seen];
   });
-  const selectedCwd = () => {
+  const selectedCwd = (targetHostId = hostId()) => {
     const sel = nav.selection();
-    if (sel?.kind === "session") return s.sessions.find((x) => x.id === sel.id)?.cwd;
-    if (sel?.kind === "room") return s.rooms.find((r) => r.id === sel.id)?.cwd;
+    if (!sel || selectionHostId(sel) !== targetHostId) return undefined;
+    const state = daemon.stateFor(targetHostId);
+    if (sel.kind === "session") return state.sessions.find((x) => x.id === sel.id)?.cwd;
+    if (sel.kind === "room") return state.rooms.find((r) => r.id === sel.id)?.cwd;
     return undefined;
   };
 
@@ -150,7 +156,7 @@ export function NewSessionOverlay() {
   // Room bot sessions are saved as manual too; they are not a "last used" for the dialog.
   const roomSessionIds = createMemo(() => {
     const ids = new Set<string>();
-    for (const room of s.rooms) for (const member of room.members) ids.add(member.session_id);
+    for (const room of s().rooms) for (const member of room.members) ids.add(member.session_id);
     return ids;
   });
 
@@ -159,7 +165,7 @@ export function NewSessionOverlay() {
     const ready = readyAgents();
     const roomSessions = roomSessionIds();
     let latest: SessionSummary | null = null;
-    for (const session of s.sessions) {
+    for (const session of s().sessions) {
       if (!session.manual || session.runtime_kind !== "acp" || roomSessions.has(session.id) || !ready.has(session.agent))
         continue;
       if (!latest || session.created_at_ms > latest.created_at_ms) latest = session;
@@ -195,17 +201,17 @@ export function NewSessionOverlay() {
 
   function presetModelName(values: PresetValues): string {
     if (!values.model.trim()) return "Default";
-    const catalog = catalogFor(s.agentCatalogs, values.agent);
+    const catalog = catalogFor(s().agentCatalogs, values.agent);
     return findChoice(catalog.models, values.model)?.name ?? values.model;
   }
   function presetEffortName(values: PresetValues): string | null {
     if (!values.effort.trim()) return null;
-    const catalog = catalogFor(s.agentCatalogs, values.agent);
+    const catalog = catalogFor(s().agentCatalogs, values.agent);
     return findChoice(effortChoices(catalog, values.model), values.effort)?.name ?? values.effort;
   }
   function presetModeName(values: PresetValues): string | null {
     if (!values.mode.trim()) return null;
-    const catalog = catalogFor(s.agentCatalogs, values.agent);
+    const catalog = catalogFor(s().agentCatalogs, values.agent);
     return findChoice(catalog.modes, values.mode)?.name ?? values.mode;
   }
   function presetSummary(values: PresetValues): string {
@@ -225,7 +231,7 @@ export function NewSessionOverlay() {
    * preset field means the agent's configured or probed default, which the session records resolved. */
   function presetMatches(preset: SessionPreset, values: PresetValues): boolean {
     if (preset.agent !== values.agent) return false;
-    const catalog = catalogFor(s.agentCatalogs, preset.agent);
+    const catalog = catalogFor(s().agentCatalogs, preset.agent);
     const defaults = agentDefaults()[preset.agent];
     const canonical = (choices: SessionConfigChoice[], value: string) => {
       if (!value) return "";
@@ -298,10 +304,11 @@ export function NewSessionOverlay() {
     effortTouched = false;
   });
 
-  async function loadDefaults() {
+  async function loadDefaults(targetHostId = hostId()) {
     try {
       const version = presetsVersion;
-      const cfg = await daemon.api.getConfig();
+      const cfg = await daemon.apiFor(targetHostId).getConfig();
+      if (hostId() !== targetHostId) return;
       const configured = cfg?.defaultAgent as AgentKind | undefined;
       if (configured && DEFAULT_AGENTS.some((a) => a.agent === configured)) setDefaultAgent(configured);
       const agentsCfg = (cfg?.agents ?? {}) as Partial<Record<AgentKind, Partial<AgentDefaults>>>;
@@ -327,12 +334,52 @@ export function NewSessionOverlay() {
     }
   }
 
+  function changeHost(next: string) {
+    const hid = normalizeHostId(next);
+    if (hid === hostId()) return;
+    setHostId(hid);
+    setBotIds([]);
+    setAgentDefaults({});
+    setPresets([]);
+    presetsVersion += 1;
+    agentTouched = false;
+    modelTouched = false;
+    effortTouched = false;
+    setPresetName(null);
+    const start = readyAgent(defaultAgent());
+    setAgent(start);
+    setModel("");
+    setEffort("");
+    setAgentMode("");
+    setCwd(selectedCwd(hid) ?? quickCwds()[0] ?? "~");
+    const last = lastUsed();
+    if (mode() === "acp" && last) {
+      applyValues(last);
+      setStartChoice({ kind: "last" });
+    } else {
+      setStartChoice({ kind: "custom" });
+    }
+    void loadDefaults(hid);
+  }
+
   // Each open starts from the request: its folder (or the open session's, or the first repo),
   // the last combination the user started by hand, and the agent's configured defaults.
   createEffect(newSession.request, (req) => {
     if (!req) return;
+    const requestedHost = req.hostId
+      ? normalizeHostId(req.hostId)
+      : (() => {
+          const sel = nav.selection();
+          const selHost = sel ? selectionHostId(sel) : LOCAL_HOST_ID;
+          return daemon.hostStore(selHost) ? selHost : LOCAL_HOST_ID;
+        })();
+    setHostId(requestedHost);
+    setBotIds([]);
+    setAgentDefaults({});
+    setPresets([]);
+    presetsVersion += 1;
     const start = readyAgent(defaultAgent());
-    setCwd(req.cwd ?? selectedCwd() ?? quickCwds()[0] ?? "~");
+    setCwd(req.cwd ?? selectedCwd(requestedHost) ?? quickCwds()[0] ?? "~");
     setMode(req.mode ?? (req.runtime === "pty_tui" ? "pty_tui" : "acp"));
     setAgent(start);
     setModel("");
@@ -354,7 +401,7 @@ export function NewSessionOverlay() {
     } else {
       setStartChoice({ kind: "custom" });
     }
-    void loadDefaults();
+    void loadDefaults(requestedHost);
   });
 
   // The session, room and config lists can land after the dialog opens; keep the last-used
@@ -402,15 +449,16 @@ export function NewSessionOverlay() {
     modelTouched = true;
     effortTouched = true;
     const values = { agent: agent(), model: model(), effort: effort(), mode: agentMode() };
+    const hid = hostId();
     try {
-      const cfg = await daemon.api.getConfig();
+      const cfg = await daemon.apiFor(hid).getConfig();
       const preset: SessionPreset = {
         id: `preset-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         name,
         ...values,
       };
       const next = [...(cfg.sessionPresets ?? []), preset];
-      await daemon.api.putConfig({ ...cfg, sessionPresets: next });
+      await daemon.apiFor(hid).putConfig({ ...cfg, sessionPresets: next });
       presetsVersion += 1;
       setPresets(next);
       setPresetName(null);
@@ -426,10 +474,11 @@ export function NewSessionOverlay() {
   async function removePreset(preset: SessionPreset) {
     if (presetBusy()) return;
     setPresetBusy(true);
+    const hid = hostId();
     try {
-      const cfg = await daemon.api.getConfig();
+      const cfg = await daemon.apiFor(hid).getConfig();
       const next = (cfg.sessionPresets ?? []).filter((p) => p.id !== preset.id);
-      await daemon.api.putConfig({ ...cfg, sessionPresets: next });
+      await daemon.apiFor(hid).putConfig({ ...cfg, sessionPresets: next });
       presetsVersion += 1;
       setPresets(next);
       const choice = startChoice();
@@ -454,6 +503,7 @@ export function NewSessionOverlay() {
     }
     setSubmitting(true);
     const createdHandler = newSession.request()?.onCreated;
+    const hid = hostId();
     try {
       if (mode() === "room") {
         const created = await createRoom(
@@ -466,15 +516,15 @@ export function NewSessionOverlay() {
             project_id: projectId() ?? undefined,
             reopen_project: reopenProject() || undefined,
           },
-          { navigate: !createdHandler },
+          { navigate: !createdHandler, hostId: hid },
         );
         newSession.close();
         reset();
-        createdHandler?.({ kind: "room", id: created.id });
+        createdHandler?.({ kind: "room", id: created.id, hostId: hid });
         return;
       }
       const acp = mode() === "acp";
-      const created = await daemon.api.createSession({
+      const created = await daemon.apiFor(hid).createSession({
         agent: agent(),
         cwd: dir,
         runtime_kind: acp ? "acp" : "pty_tui",
@@ -489,8 +539,8 @@ export function NewSessionOverlay() {
       newSession.close();
       reset();
       if (isTerminalSummary(created)) {
-        daemon.update((d) => upsertTerminal(d, created, "start"));
-        slots.onTerminalCreated?.(created);
+        daemon.update((d) => upsertTerminal(d, created, "start"), hid);
+        slots.onTerminalCreated?.(created, hid);
         return;
       }
       // The daemon's session_created event follows; until then the response stands in for it.
@@ -498,12 +548,12 @@ export function NewSessionOverlay() {
         upsertSession(d, created, "start");
         d.timelines[created.id] ??= [];
         d.loadedSessions[created.id] = true;
-      });
+      }, hid);
       if (createdHandler) {
-        createdHandler({ kind: "session", id: created.id });
+        createdHandler({ kind: "session", id: created.id, hostId: hid });
         return;
       }
-      nav.select({ kind: "session", id: created.id }, { replace: nav.selection() !== null });
+      nav.select({ kind: "session", id: created.id, hostId: hid }, { replace: nav.selection() !== null });
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -542,6 +592,19 @@ export function NewSessionOverlay() {
       }
     >
       <div data-new-session="" class="space-y-4 pb-3">
+        <Show
+          when={!projectId()}
+          fallback={
+            <Show when={daemon.hasRemotes()}>
+              <div class="flex items-center gap-2 text-xs text-muted-foreground">
+                <span>Host</span>
+                <HostBadge hostId={hostId()} showLocal />
+              </div>
+            </Show>
+          }
+        >
+          <HostPicker value={hostId()} onChange={changeHost} />
+        </Show>
         <div>
           <label class="mb-1.5 block text-xs font-medium text-muted-foreground">Mode</label>
           <div class="grid gap-1.5" style={{ "grid-template-columns": `repeat(${modes().length}, minmax(0, 1fr))` }}>
@@ -638,24 +701,24 @@ export function NewSessionOverlay() {
             <div class="space-y-2.5">
               <div class="flex items-center justify-between gap-2">
                 <label class="block text-xs font-medium text-muted-foreground">Select bots ({botIds().length} selected)</label>
-                <UiButton variant="secondary" size="sm" onClick={() => rooms().openBotsManager()}>
+                <UiButton variant="secondary" size="sm" onClick={() => rooms().openBotsManager(hostId())}>
                   + Manage bots
                 </UiButton>
               </div>
               <Show
-                when={s.bots.length > 0}
+                when={s().bots.length > 0}
                 fallback={
                   <div class="space-y-2 rounded-xl border border-border bg-background p-3.5 text-center">
                     <div class="text-xs text-muted-foreground">
                       Create bot personas first (or create an empty room and add bots later).
                     </div>
-                    <UiButton variant="secondary" size="sm" onClick={() => rooms().openBotsManager()}>
+                    <UiButton variant="secondary" size="sm" onClick={() => rooms().openBotsManager(hostId())}>
                       + Create first bot
                     </UiButton>
                   </div>
                 }
               >
-                <BotPicker bots={s.bots} selected={botIds()} onChange={setBotIds} />
+                <BotPicker bots={s().bots} selected={botIds()} onChange={setBotIds} />
               </Show>
               <div class="flex items-center justify-between gap-2 rounded-xl border border-border bg-background px-3 py-2">
                 <div class="text-xs">
@@ -756,6 +819,7 @@ export function NewSessionOverlay() {
           </Show>
           <DirectoryPicker
             id="new-session-cwd"
+            hostId={hostId()}
             value={cwd()}
             onChange={setCwd}
             quickPaths={quickCwds()}
@@ -811,6 +875,7 @@ export function NewSessionOverlay() {
           <Show when={mode() === "acp" && editingCustom()}>
             <ModelEffortPicker
               id="new-session"
+              hostId={hostId()}
               bare
               agent={agent()}
               model={model()}

@@ -10,18 +10,24 @@ export function usePrPaletteCommands(): void {
 
   async function refresh() {
     try {
-      const res = await daemon.api.refreshPrs();
-      if (!res.accepted) {
-        const wait = res.retry_after_sec != null ? ` Retry in ${res.retry_after_sec}s.` : "";
-        toasts.error(`${res.error ?? "Refresh is cooling down."}${wait}`);
+      const targets = daemon.hosts().filter((h) => h.isLocal || daemon.hostStore(h.id) !== null);
+      const results = await Promise.all(
+        targets.map(async (h) => ({ host: h, res: await daemon.apiFor(h.id).refreshPrs() })),
+      );
+      const accepted = results.filter((r) => r.res.accepted);
+      if (accepted.length === 0) {
+        const first = results[0]?.res;
+        const wait = first?.retry_after_sec != null ? ` Retry in ${first.retry_after_sec}s.` : "";
+        toasts.error(`${first?.error ?? "Refresh is cooling down."}${wait}`);
         return;
       }
       await daemon.refreshPrs();
+      const totalChecked = accepted.reduce((acc, r) => acc + r.res.checked.length, 0);
       toasts.push({
         tone: "success",
         tag: "prs_refreshed",
         title: "PRs checked",
-        body: `Checked ${res.checked.length} PR(s).`,
+        body: `Checked ${totalChecked} PR(s).`,
       });
     } catch (err) {
       toasts.error(errorMessage(err));

@@ -1,11 +1,12 @@
 import { Show, createEffect, createSignal } from "solid-js";
-import { useNavigation } from "../../app/navigation";
+import { selectionHostId, useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
 import { LeashLoader } from "../../components/LeashLoader";
 import { UiButton } from "../../components/primitives";
 import { isNotFound } from "../../daemon/client";
 import { useDaemon } from "../../daemon/context";
+import { normalizeHostId } from "../../daemon/hosts";
 import type { RoomSummary, SessionSummary } from "../../daemon/generated/protocol";
 import { removeRoom, removeSession } from "../../daemon/state";
 import { clearComposerDraft, composerDraftKey } from "../../lib/composer-drafts";
@@ -19,44 +20,51 @@ function message(err: unknown): string {
 export function useDeleteSession() {
   const daemon = useDaemon();
   const nav = useNavigation();
-  return async (session: SessionSummary, opts: { cleanupWorktree?: boolean } = {}) => {
+  return async (session: SessionSummary, opts: { cleanupWorktree?: boolean; hostId?: string } = {}) => {
+    const hid = normalizeHostId(opts.hostId);
+    const api = daemon.apiFor(hid);
     if (opts.cleanupWorktree && session.worktree_path) {
       try {
-        await daemon.api.cleanupWorktree(session.id);
+        await api.cleanupWorktree(session.id);
       } catch {
         // Best effort: a broken worktree must not block deleting the session.
       }
     }
     try {
-      await daemon.api.stopSession(session.id);
+      await api.stopSession(session.id);
     } catch (err) {
       // Already gone on the daemon, so no removal event will come.
       if (!isNotFound(err)) throw err;
     }
-    daemon.update((d) => removeSession(d, session.id));
-    clearComposerDraft(composerDraftKey(daemon.activeHost(), "session", session.id));
+    daemon.update((d) => removeSession(d, session.id), hid);
+    clearComposerDraft(composerDraftKey({ id: hid }, "session", session.id));
     const sel = nav.selection();
-    if (sel?.kind === "session" && sel.id === session.id) nav.select(null, { replace: true });
+    if (sel?.kind === "session" && sel.id === session.id && selectionHostId(sel) === hid) {
+      nav.select(null, { replace: true });
+    }
   };
 }
 
 export function useDeleteRoom() {
   const daemon = useDaemon();
   const nav = useNavigation();
-  return async (room: RoomSummary) => {
+  return async (room: RoomSummary, opts: { hostId?: string } = {}) => {
+    const hid = normalizeHostId(opts.hostId);
     try {
-      await daemon.api.deleteRoom(room.id);
+      await daemon.apiFor(hid).deleteRoom(room.id);
     } catch (err) {
       if (!isNotFound(err)) throw err;
     }
-    daemon.update((d) => removeRoom(d, room.id));
-    clearComposerDraft(composerDraftKey(daemon.activeHost(), "room", room.id));
+    daemon.update((d) => removeRoom(d, room.id), hid);
+    clearComposerDraft(composerDraftKey({ id: hid }, "room", room.id));
     const sel = nav.selection();
-    if (sel?.kind === "room" && sel.id === room.id) nav.select(null, { replace: true });
+    if (sel?.kind === "room" && sel.id === room.id && selectionHostId(sel) === hid) {
+      nav.select(null, { replace: true });
+    }
   };
 }
 
-export function DeleteSessionOverlay(props: { session: SessionSummary | null; onClose: () => void }) {
+export function DeleteSessionOverlay(props: { session: SessionSummary | null; hostId?: string; onClose: () => void }) {
   const toasts = useToasts();
   const deleteSession = useDeleteSession();
   const [removeWorktree, setRemoveWorktree] = createSignal(false);
@@ -72,7 +80,7 @@ export function DeleteSessionOverlay(props: { session: SessionSummary | null; on
     if (!target || deleting()) return;
     setDeleting(true);
     try {
-      await deleteSession(target, { cleanupWorktree: removeWorktree() });
+      await deleteSession(target, { cleanupWorktree: removeWorktree(), hostId: props.hostId });
       props.onClose();
     } catch (err) {
       toasts.error(message(err));
@@ -143,7 +151,7 @@ export function DeleteSessionOverlay(props: { session: SessionSummary | null; on
   );
 }
 
-export function DeleteRoomOverlay(props: { room: RoomSummary | null; onClose: () => void }) {
+export function DeleteRoomOverlay(props: { room: RoomSummary | null; hostId?: string; onClose: () => void }) {
   const toasts = useToasts();
   const deleteRoom = useDeleteRoom();
   const [deleting, setDeleting] = createSignal(false);
@@ -153,7 +161,7 @@ export function DeleteRoomOverlay(props: { room: RoomSummary | null; onClose: ()
     if (!target || deleting()) return;
     setDeleting(true);
     try {
-      await deleteRoom(target);
+      await deleteRoom(target, { hostId: props.hostId });
       props.onClose();
     } catch (err) {
       toasts.error(message(err));

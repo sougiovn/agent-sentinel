@@ -2,6 +2,7 @@ import { For, Show, children, createMemo, createSignal, untrack } from "solid-js
 import type { JSX } from "@solidjs/web";
 import type { DaemonConnection } from "../daemon/connection";
 import { DaemonProvider, useDaemon } from "../daemon/context";
+import { hostKey, isLocalHost, normalizeHostId } from "../daemon/hosts";
 import type { DaemonNotification } from "../daemon/store";
 import { BottomSheet } from "../components/BottomSheet";
 import { PhosphorIcon } from "../components/PhosphorIcon";
@@ -55,12 +56,16 @@ function notificationIsOnScreen(n: DaemonNotification, navigation: Navigation): 
     const selection = navigation.selection();
     const target = notificationTarget(n);
     if (!selection || !target) return false;
+    if (normalizeHostId(selection.hostId) !== normalizeHostId(n.hostId)) return false;
     if (target.kind === "session") {
       const open = selection.kind === "session" && selection.id === target.sessionId;
       if (!open) return false;
       // Task completion is shown in the chat strip. A toast is still useful on the Diff or
       // Terminal segment, where that strip is not visible.
-      if (n.event === "todosCompleted") return visibleChatSession() === target.sessionId;
+      if (n.event === "todosCompleted") {
+        const visible = visibleChatSession();
+        return visible === hostKey(n.hostId, target.sessionId) || (isLocalHost(n.hostId) && visible === target.sessionId);
+      }
       return true;
     }
     if (target.kind === "room") return selection.kind === "room" && selection.id === target.roomId;
@@ -90,9 +95,10 @@ export function LeashProviders(props: LeashProvidersProps) {
                 onError={toasts.error}
                 onNotification={(n) => {
                   if (notificationIsOnScreen(n, navigation)) return;
+                  const title = isLocalHost(n.hostId) ? n.title : `[${n.hostName}] ${n.title}`;
                   toasts.push({
-                    tag: n.event,
-                    title: n.title,
+                    tag: `${n.hostId}:${n.event}`,
+                    title,
                     body: n.body,
                     link: notificationTarget(n),
                   });

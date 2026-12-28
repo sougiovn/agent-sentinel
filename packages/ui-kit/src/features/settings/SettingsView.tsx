@@ -1,10 +1,12 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, createStore, onCleanup, onSettled, snapshot, untrack } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, createStore, onCleanup, snapshot, untrack } from "solid-js";
 import { AgentIcon } from "../../components/AgentIcon";
+import { HostPicker } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { LeashConfig, SessionPreset } from "../../daemon/generated/protocol";
+import { isLocalHost, normalizeHostId } from "../../daemon/hosts";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { RemotesPanel } from "../remotes/RemotesManager";
 import { AgentSettingsBlock, MuxPowerupsSection, useAgentDiagnostics } from "./AgentsMuxStatus";
@@ -36,6 +38,7 @@ function message(err: unknown): string {
 function AgentsTabContent(props: {
   sections: ConfigSection[];
   cfg: LeashConfig;
+  hostId: string;
   fieldErrors: Record<string, string>;
   resetTick: number;
   onChange: (path: string, value: unknown) => void;
@@ -43,7 +46,7 @@ function AgentsTabContent(props: {
   onFieldError: (path: string, err: string | null) => void;
 }) {
   const daemon = useDaemon();
-  const { diagnostics, loading, refresh, byAgent } = useAgentDiagnostics();
+  const { diagnostics, loading, refresh, byAgent } = useAgentDiagnostics(() => props.hostId);
   const readyCount = () => diagnostics().filter((d) => d.cli_found).length;
 
   return (
@@ -56,14 +59,14 @@ function AgentsTabContent(props: {
               loading() ? (
                 <span class="inline-flex items-center gap-2">
                   <LeashLoader class="h-5 w-5" />
-                  Probing local agent CLIs and ACP adapters…
+                  Probing agent CLIs and ACP adapters…
                 </span>
               ) : (
                 "CLI commands, ACP adapters and session defaults."
               )
             }
           >
-            {readyCount()} of {diagnostics().length} agents installed locally. Uninstalled agents are collapsed below.
+            {readyCount()} of {diagnostics().length} agents installed on {daemon.hostName(props.hostId)}. Uninstalled agents are collapsed below.
           </Show>
         </p>
         <UiButton variant="outline" size="sm" disabled={loading()} onClick={() => void refresh()}>
@@ -90,10 +93,11 @@ function AgentsTabContent(props: {
               agent={section.agent!}
               title={section.title}
               diag={byAgent(section.agent!)}
+              hostId={props.hostId}
               loading={loading()}
               onInstalled={async () => {
                 await refresh();
-                void daemon.refreshStatus();
+                void daemon.refreshStatus(props.hostId);
               }}
             >
               <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -101,6 +105,7 @@ function AgentsTabContent(props: {
                   {(field) => (
                     <ConfigFieldInput
                       field={field}
+                      hostId={props.hostId}
                       value={getConfigValue(props.cfg, field.path)}
                       error={props.fieldErrors[field.path] ?? null}
                       resetTick={props.resetTick}
@@ -130,12 +135,14 @@ function AgentsTabContent(props: {
 export function SettingsView(props: {
   mode?: "page" | "modal";
   initialGroup?: SettingsTabId | null;
+  initialHostId?: string | null;
   onClose?: () => void;
 }) {
   const daemon = useDaemon();
   const bp = useBreakpoint();
   const [state, setState] = createStore<{ cfg: LeashConfig | null }>({ cfg: null });
   const [group, setGroup] = createSignal<SettingsTabId>(untrack(() => props.initialGroup ?? "general"));
+  const [hostId, setHostId] = createSignal<string>(normalizeHostId(untrack(() => props.initialHostId) ?? undefined));
   const [loading, setLoading] = createSignal(true);
   const [loadError, setLoadError] = createSignal<string | null>(null);
   const [saveState, setSaveState] = createSignal<SaveState>("idle");
@@ -161,11 +168,21 @@ export function SettingsView(props: {
     },
   );
 
+  createEffect(
+    () => props.initialHostId,
+    (next) => {
+      if (next) setHostId(normalizeHostId(next));
+    },
+  );
+
   const isModal = () => props.mode === "modal";
   const activeTab = createMemo(() => SETTINGS_TABS.find((t) => t.id === group()) ?? SETTINGS_TABS[0]!);
   const activeGroup = createMemo(() => CONFIG_GROUPS.find((g) => g.id === group()) ?? null);
-  const configError = () => daemon.state.status?.config_error ?? null;
+  const configError = () => daemon.stateFor(hostId()).status?.config_error ?? null;
   const hasValidationErrors = createMemo(() => Object.keys(fieldErrors()).length > 0 || jsonInvalid());
+  const showHostSelector = createMemo(
+    () => daemon.hasRemotes() && group() !== "remotes" && group() !== "shortcuts",
+  );
 
   function tabHasError(id: SettingsTabId): boolean {
     if (id === "json") return jsonInvalid();
@@ -190,13 +207,17 @@ export function SettingsView(props: {
     }, 2400);
   }
 
-  async function load(silent = false) {
+  async function load(silent = false, targetHostId = hostId()) {
     if (!silent) {
       setLoading(true);
       setLoadError(null);
+      setState((s) => {
+        s.cfg = null;
+      });
     }
     try {
-      const cfg = await daemon.api.getConfig();
+      const cfg = await daemon.apiFor(targetHostId).getConfig();
+      if (hostId() !== targetHostId) return;
       setState((s) => {
         s.cfg = cfg;
       });
@@ -206,12 +227,20 @@ export function SettingsView(props: {
         setResetTick((t) => t + 1);
       }
     } catch (err) {
-      if (!silent) setLoadError(message(err));
+      if (!silent && hostId() === targetHostId) setLoadError(message(err));
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && hostId() === targetHostId) setLoading(false);
     }
   }
-  onSettled(() => void load());
+
+  createEffect(hostId, (hid) => {
+    clearSavedTimer();
+    setNotice(null);
+    setSaveState("idle");
+    setFieldErrors({});
+    setJsonInvalid(false);
+    void load(false, hid);
+  });
 
   function setFieldError(path: string, err: string | null) {
     setFieldErrors((prev) => {
@@ -246,6 +275,7 @@ export function SettingsView(props: {
       setSaveState("error");
       return false;
     }
+    const hid = hostId();
     saveInFlight = true;
     clearSavedTimer();
     setSaveState("saving");
@@ -253,37 +283,41 @@ export function SettingsView(props: {
     try {
       let body = candidate;
       if (options.mergeRemotes) {
-        // Remote hosts may have changed in the host switcher or Remote Hosts tab; keep the daemon's copy.
-        const latest = await daemon.api.getConfig().catch(() => null);
+        // Remote hosts may have changed in the Hosts manager; keep the daemon's copy.
+        const latest = await daemon.apiFor(hid).getConfig().catch(() => null);
         if (latest) {
           body = { ...candidate, remotes: latest.remotes };
         }
       }
-      await daemon.api.putConfig(body);
-      if (!options.mergeRemotes) {
-        setState((s) => {
-          s.cfg = body;
-        });
-        setFieldErrors({});
-        setResetTick((t) => t + 1);
-      } else {
-        setState((s) => {
-          if (s.cfg) s.cfg.remotes = body.remotes;
-        });
+      await daemon.apiFor(hid).putConfig(body);
+      if (hostId() === hid) {
+        if (!options.mergeRemotes) {
+          setState((s) => {
+            s.cfg = body;
+          });
+          setFieldErrors({});
+          setResetTick((t) => t + 1);
+        } else {
+          setState((s) => {
+            if (s.cfg) s.cfg.remotes = body.remotes;
+          });
+        }
+        markSaved();
       }
-      markSaved();
-      void Promise.all([daemon.refreshStatus(), daemon.refreshRepos(), daemon.refreshRoutines()]);
+      void Promise.all([daemon.refreshStatus(hid), daemon.refreshRepos(hid), daemon.refreshRoutines(hid)]);
       return true;
     } catch (err) {
-      const text = message(err);
-      const field = fieldForError(text);
-      if (field) {
-        setFieldError(field.path, text);
-        const owner = groupOfField(field.path);
-        if (owner) setGroup(owner);
+      if (hostId() === hid) {
+        const text = message(err);
+        const field = fieldForError(text);
+        if (field) {
+          setFieldError(field.path, text);
+          const owner = groupOfField(field.path);
+          if (owner) setGroup(owner);
+        }
+        setNotice({ kind: "error", text });
+        setSaveState("error");
       }
-      setNotice({ kind: "error", text });
-      setSaveState("error");
       return false;
     } finally {
       saveInFlight = false;
@@ -327,19 +361,20 @@ export function SettingsView(props: {
   }
 
   async function reload() {
+    const hid = hostId();
     setReloading(true);
     setNotice(null);
     setFieldErrors({});
     setJsonInvalid(false);
     try {
-      const res = await daemon.api.reloadConfig();
+      const res = await daemon.apiFor(hid).reloadConfig();
       if (!res.ok) {
         setNotice({ kind: "error", text: res.error ?? "Reload failed" });
         setSaveState("error");
         return;
       }
-      await load();
-      void daemon.refreshStatus();
+      await load(false, hid);
+      void daemon.refreshStatus(hid);
       setSaveState("idle");
       setNotice({ kind: "success", text: "Reloaded the configuration from disk." });
     } catch (err) {
@@ -465,9 +500,11 @@ export function SettingsView(props: {
         <Switch>
           <Match when={group() === "device"}>
             <div data-settings-panel="device" class="divide-y divide-border/80">
-              <PushSettings />
-              <TokenSettings />
-              <DaemonInfo />
+              <Show when={isLocalHost(hostId())}>
+                <PushSettings />
+                <TokenSettings />
+              </Show>
+              <DaemonInfo hostId={hostId()} />
             </div>
           </Match>
 
@@ -513,6 +550,7 @@ export function SettingsView(props: {
                   <AgentsTabContent
                     sections={grp().sections}
                     cfg={cfg()}
+                    hostId={hostId()}
                     fieldErrors={fieldErrors()}
                     resetTick={resetTick()}
                     onChange={change}
@@ -554,6 +592,7 @@ export function SettingsView(props: {
                                 {(field) => (
                                   <ConfigFieldInput
                                     field={field}
+                                    hostId={hostId()}
                                     value={getConfigValue(cfg(), field.path)}
                                     error={fieldErrors()[field.path] ?? null}
                                     resetTick={resetTick()}
@@ -574,6 +613,7 @@ export function SettingsView(props: {
                         <SessionPresetsEditor
                           presets={cfg().sessionPresets ?? []}
                           defaultAgent={cfg().defaultAgent}
+                          hostId={hostId()}
                           disabled={saveState() === "saving"}
                           error={fieldErrors().sessionPresets ?? null}
                           onChange={changePresets}
@@ -581,7 +621,7 @@ export function SettingsView(props: {
                       </Show>
 
                       <Show when={grp().id === "runtime"}>
-                        <MuxPowerupsSection />
+                        <MuxPowerupsSection hostId={hostId()} />
                       </Show>
                     </>
                   )}
@@ -594,8 +634,21 @@ export function SettingsView(props: {
     </div>
   );
 
+  const hostSelectorBar = () => (
+    <Show when={showHostSelector()}>
+      <div
+        data-settings-host-bar=""
+        class="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-card/30 px-4 py-2 lg:px-6"
+      >
+        <span class="text-[11px] font-medium text-muted-foreground">Host</span>
+        <HostPicker value={hostId()} onChange={setHostId} label="" />
+      </div>
+    </Show>
+  );
+
   const banners = () => (
     <>
+      {hostSelectorBar()}
       <Show when={configError()}>
         {(err) => (
           <div class="shrink-0 border-b border-status-error/35 bg-status-error/10 px-4 py-1.5 text-xs text-status-error">

@@ -47,12 +47,13 @@ function emptyDraft(defaultAgent: AgentKind): PresetDraft {
 export function SessionPresetsEditor(props: {
   presets: SessionPreset[];
   defaultAgent: AgentKind;
+  hostId?: string;
   disabled?: boolean;
   error?: string | null;
   onChange: (next: SessionPreset[]) => void;
 }) {
   const daemon = useDaemon();
-  const disabledAgents = createMemo(() => disabledAgentsFromStatus(daemon.state.status?.available_agents));
+  const disabledAgents = createMemo(() => disabledAgentsFromStatus(daemon.stateFor(props.hostId).status?.available_agents));
   const [editingId, setEditingId] = createSignal<string | null>(null);
   const [creating, setCreating] = createSignal(false);
   const [draft, setDraft] = createSignal<PresetDraft | null>(null);
@@ -252,6 +253,7 @@ export function SessionPresetsEditor(props: {
 
             <ModelEffortPicker
               id="preset-picker"
+              hostId={props.hostId}
               agent={d().agent}
               defaultValue=""
               model={d().model}

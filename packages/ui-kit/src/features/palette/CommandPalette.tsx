@@ -7,6 +7,7 @@ import { BottomSheet } from "../../components/BottomSheet";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
+import { isLocalHost } from "../../daemon/hosts";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { useHotkeys } from "../../hooks/useHotkeys";
 import { folderName } from "../../lib/format";
@@ -200,28 +201,30 @@ function useBuiltinCommands(views: () => ShellView[], openApprovals: () => void)
         run: () => (view.id === "sessions" ? nav.select(null, { replace: true }) : nav.navigate(view.id)),
       });
     }
-    for (const s of daemon.state.sessions) {
+    for (const s of daemon.allSessions()) {
+      const hostPrefix = isLocalHost(s.hostId) ? "" : `[${s.hostName}] `;
       list.push({
-        id: `session:${s.id}`,
+        id: isLocalHost(s.hostId) ? `session:${s.id}` : `session:${s.hostId}:${s.id}`,
         group: "Sessions",
         title: s.title || folderName(s.cwd),
-        subtitle: `${s.agent} · ${s.cwd}${s.worktree_branch ? ` · branch ${s.worktree_branch}` : ""}`,
+        subtitle: `${hostPrefix}${s.agent} · ${s.cwd}${s.worktree_branch ? ` · branch ${s.worktree_branch}` : ""}`,
         badge: s.pending_approvals > 0 ? `${s.pending_approvals} approval` : s.status,
         badgeVariant: s.pending_approvals > 0 ? "warning" : "secondary",
-        keywords: `${s.agent} ${s.status} ${s.worktree_branch ?? ""} ${s.id}`,
-        run: () => nav.select({ kind: "session", id: s.id }),
+        keywords: `${s.hostName} ${s.hostId} ${s.agent} ${s.status} ${s.worktree_branch ?? ""} ${s.id}`,
+        run: () => nav.select({ kind: "session", id: s.id, hostId: s.hostId }),
       });
     }
     if (features?.slots.rooms) {
-      for (const r of daemon.state.rooms) {
+      for (const r of daemon.allRooms()) {
+        const hostPrefix = isLocalHost(r.hostId) ? "" : `[${r.hostName}] `;
         list.push({
-          id: `room:${r.id}`,
+          id: isLocalHost(r.hostId) ? `room:${r.id}` : `room:${r.hostId}:${r.id}`,
           group: "Rooms",
           title: r.title || folderName(r.cwd),
-          subtitle: `${r.members.map((m) => `@${m.handle}`).join(" ") || "no bots"} · ${r.cwd}`,
+          subtitle: `${hostPrefix}${r.members.map((m) => `@${m.handle}`).join(" ") || "no bots"} · ${r.cwd}`,
           badge: r.active_handle ? `@${r.active_handle}` : r.paused ? "paused" : undefined,
-          keywords: `room bots ${r.members.map((m) => m.handle).join(" ")}`,
-          run: () => nav.select({ kind: "room", id: r.id }),
+          keywords: `${r.hostName} ${r.hostId} room bots ${r.members.map((m) => m.handle).join(" ")}`,
+          run: () => nav.select({ kind: "room", id: r.id, hostId: r.hostId }),
         });
       }
     }

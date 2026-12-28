@@ -16,11 +16,13 @@ import { ROOM_HOP_CHOICES } from "./RoomInfo";
  * Turns a session into a room: its history becomes the room's, it joins as the first member, and
  * the chosen bots join next to it. The room opens in place of the session.
  */
-export function PromoteRoomOverlay(props: { session: SessionSummary | null; onClose: () => void }) {
+export function PromoteRoomOverlay(props: { session: SessionSummary | null; hostId?: string; onClose: () => void }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const nav = useNavigation();
   const openBotsManager = useOpenBotsManager();
+  const hostId = () => props.hostId ?? "local";
+  const hostBots = () => daemon.stateFor(hostId()).bots;
   const [title, setTitle] = createSignal("");
   const [handle, setHandle] = createSignal("");
   const [botIds, setBotIds] = createSignal<string[]>([]);
@@ -41,15 +43,15 @@ export function PromoteRoomOverlay(props: { session: SessionSummary | null; onCl
     if (!session) return;
     setSubmitting(true);
     try {
-      const room = await daemon.api.promoteSessionToRoom(session.id, {
+      const room = await daemon.apiFor(hostId()).promoteSessionToRoom(session.id, {
         title: title().trim() || null,
         existing_bot_handle: handle().trim() || null,
         additional_bot_ids: botIds(),
         max_bot_hops: hops(),
       });
-      daemon.update((d) => upsertRoom(d, room));
+      daemon.update((d) => upsertRoom(d, room), hostId());
       props.onClose();
-      nav.select({ kind: "room", id: room.id }, { replace: true });
+      nav.select({ kind: "room", id: room.id, hostId: hostId() }, { replace: true });
     } catch (err) {
       toasts.error(err instanceof Error ? err.message : String(err));
     } finally {
@@ -116,12 +118,12 @@ export function PromoteRoomOverlay(props: { session: SessionSummary | null; onCl
             <div class="space-y-2">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-xs font-medium text-muted-foreground">Add bots ({botIds().length} selected)</span>
-                <UiButton variant="secondary" size="sm" onClick={() => openBotsManager()}>
+                <UiButton variant="secondary" size="sm" onClick={() => openBotsManager(hostId())}>
                   + Manage bots
                 </UiButton>
               </div>
-              <Show when={daemon.state.bots.length > 0} fallback={<div class="text-xs text-muted-foreground">No other bots yet.</div>}>
-                <BotPicker bots={daemon.state.bots} selected={botIds()} onChange={setBotIds} />
+              <Show when={hostBots().length > 0} fallback={<div class="text-xs text-muted-foreground">No other bots yet.</div>}>
+                <BotPicker bots={hostBots()} selected={botIds()} onChange={setBotIds} />
               </Show>
             </div>
             <div>

@@ -10,6 +10,7 @@ export function RoomDetailPane(props: RoomDetailProps) {
   return (
     <RoomChat
       roomId={props.roomId}
+      hostId={props.hostId}
       onBack={bp.isWide() ? undefined : props.onBack}
       onSegmentChange={(seg) => props.setSwipeBack(seg === "chat")}
       embedded={props.embedded}
@@ -24,7 +25,7 @@ export function RoomDetailPane(props: RoomDetailProps) {
  * The `rooms` feature slot backed by ui-kit's room chat. `openBotsManager` is usually a
  * `createBotsManagerController().open` shared with `<BotsManagerProvider>`.
  */
-export function roomsSlot(options: { openBotsManager: () => void }): NonNullable<FeatureSlots["rooms"]> {
+export function roomsSlot(options: { openBotsManager: (hostId?: string) => void }): NonNullable<FeatureSlots["rooms"]> {
   return {
     renderDetail: (p) => <RoomDetailPane {...p} />,
     openBotsManager: options.openBotsManager,

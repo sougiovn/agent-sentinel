@@ -3,6 +3,7 @@ import { useNavigation } from "../../app/navigation";
 import { prHash, type RouteSelection } from "../../app/route-selection";
 import { useToasts } from "../../app/toasts";
 import { useHeaderActions } from "../../components/chrome";
+import { HostSection } from "../../components/HostSection";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
@@ -106,11 +107,10 @@ function ProjectListRow(props: { project: ProjectSummary; selected: boolean; onS
   );
 }
 
-function ProjectsList(props: { selection: RouteSelection; onNew: () => void }) {
+function ProjectsList(props: { selection: RouteSelection; onNew: (hostId?: string) => void }) {
   const daemon = useDaemon();
   const projects = useProjects();
   const [status, setStatus] = createSignal<ProjectStatus>("open");
-  const filtered = createMemo(() => filterProjectsByStatus(projects(), status()));
   const countFor = (s: ProjectStatus) => projects().filter((p) => p.status === s).length;
 
   return (
@@ -151,34 +151,86 @@ function ProjectsList(props: { selection: RouteSelection; onNew: () => void }) {
           </For>
         </div>
       </ListHeader>
-      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 py-3">
-        <Show
-          when={filtered().length > 0}
-          fallback={
-            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading projects" />}>
-              <EmptyState>
-                <div class="space-y-2">
-                  <div>No {projectStatusLabel(status()).toLowerCase()} projects.</div>
-                  <UiButton size="sm" onClick={() => props.onNew()}>
-                    + New Project
-                  </UiButton>
-                </div>
-              </EmptyState>
-            </Show>
-          }
-        >
-          <For each={filtered()} keyed={(p) => p.id}>
-            {(project) => (
-              <ProjectListRow
-                project={project()}
-                selected={props.selection.selected() === project().id}
-                onSelect={() =>
-                  props.selection.select(project().id, { replace: props.selection.selected() !== null })
+      <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-3">
+        <For each={daemon.hosts()} keyed={(h) => h.id}>
+          {(host) => {
+            const hostState = () => daemon.stateFor(host().id);
+            const hostProjects = createMemo(() => filterProjectsByStatus(hostState().projects, status()));
+            return (
+              <HostSection
+                view="projects"
+                host={host()}
+                count={hostProjects().length}
+                bare={!daemon.hasRemotes()}
+                bodyClass="space-y-2"
+                action={
+                  <Show when={host().isLocal || daemon.hostStore(host().id) !== null}>
+                    <button
+                      type="button"
+                      title={`New project on ${host().name}`}
+                      aria-label={`New project on ${host().name}`}
+                      onClick={() => props.onNew(host().id)}
+                      class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <PhosphorIcon name="plus" class="h-3 w-3" />
+                    </button>
+                  </Show>
                 }
-              />
-            )}
-          </For>
-        </Show>
+              >
+                <Show
+                  when={hostProjects().length > 0}
+                  fallback={
+                    <Show
+                      when={hostState().loaded}
+                      fallback={
+                        <ListSkeleton
+                          label={daemon.hasRemotes() ? `Loading projects on ${host().name}` : "Loading projects"}
+                          rows={daemon.hasRemotes() ? 2 : 5}
+                        />
+                      }
+                    >
+                      <Show
+                        when={!daemon.hasRemotes()}
+                        fallback={
+                          <div class="px-2 py-2 text-xs text-muted-foreground">
+                            No {projectStatusLabel(status()).toLowerCase()} projects.
+                          </div>
+                        }
+                      >
+                        <EmptyState>
+                          <div class="space-y-2">
+                            <div>No {projectStatusLabel(status()).toLowerCase()} projects.</div>
+                            <UiButton size="sm" onClick={() => props.onNew(host().id)}>
+                              + New Project
+                            </UiButton>
+                          </div>
+                        </EmptyState>
+                      </Show>
+                    </Show>
+                  }
+                >
+                  <For each={hostProjects()} keyed={(p) => p.id}>
+                    {(project) => (
+                      <ProjectListRow
+                        project={project()}
+                        selected={
+                          props.selection.selected() === project().id &&
+                          props.selection.selectedHost() === host().id
+                        }
+                        onSelect={() =>
+                          props.selection.select(project().id, {
+                            hostId: host().id,
+                            replace: props.selection.selected() !== null,
+                          })
+                        }
+                      />
+                    )}
+                  </For>
+                </Show>
+              </HostSection>
+            );
+          }}
+        </For>
       </div>
     </div>
   );
@@ -223,7 +275,9 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [createOpen, setCreateOpen] = createSignal(false);
+  const [createHostId, setCreateHostId] = createSignal<string | undefined>(undefined);
   const [attachExistingOpen, setAttachExistingOpen] = createSignal(false);
+  const activeHostId = () => sel.selectedHost();
   const [selectedNode, setSelectedNode] = createSignal<ProjectNodeRef | null>(null);
   const [pendingNodeKey, setPendingNodeKey] = createSignal<string | null>(null);
   const [detachTarget, setDetachTarget] = createSignal<{
@@ -282,24 +336,29 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
     },
   ]);
 
-  async function loadDetail(id: string | null, options: { silent?: boolean } = {}) {
+  async function loadDetail(id: string | null, hostId: string, options: { silent?: boolean } = {}) {
     const current = ++seq;
     if (!id) {
-      props.header.setDetail(null);
+      props.header.setDetail(null, hostId);
       setError(null);
       setLoading(false);
       return;
     }
-    if (!options.silent || detail()?.project.id !== id) setLoading(true);
+    if (!daemon.hostStore(hostId)) {
+      setLoading(true);
+      setError(null);
+      return;
+    }
+    if (!options.silent || detail()?.project.id !== id || props.header.detailHost() !== hostId) setLoading(true);
     setError(null);
     try {
-      const next = await daemon.api.getProject(id);
+      const next = await daemon.apiFor(hostId).getProject(id);
       if (current !== seq) return;
-      props.header.setDetail(next);
+      props.header.setDetail(next, hostId);
     } catch (err) {
       if (current !== seq) return;
       if (!options.silent) {
-        props.header.setDetail(null);
+        props.header.setDetail(null, hostId);
         setError(errorMessage(err));
       }
     } finally {
@@ -308,20 +367,21 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
   }
 
   createEffect(
-    () => sel.selected(),
-    (id) => {
+    () => ({ id: sel.selected(), hostId: sel.selectedHost(), ready: daemon.hostStore(sel.selectedHost()) !== null }),
+    ({ id, hostId }) => {
       setSelectedNode(null);
       setPendingNodeKey(null);
       setGraphFullscreen(false);
       setRenameTarget(null);
       props.header.resetDescriptionEditing();
-      void loadDetail(id);
+      void loadDetail(id, hostId);
     },
   );
 
-  // Keep the open detail fresh while attention, PRs, sessions or rooms change.
+  // Keep the open detail fresh while attention, PRs, sessions or rooms change on its host.
   onCleanup(
-    daemon.onEvent((ev) => {
+    daemon.onEvent((ev, evHostId) => {
+      if (evHostId !== sel.selectedHost()) return;
       switch (ev.type) {
         case "projects_changed":
         case "artifacts_changed":
@@ -335,21 +395,23 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
         case "elicitation_requested":
         case "elicitation_resolved": {
           const id = sel.selected();
-          if (id) void loadDetail(id, { silent: true });
+          if (id) void loadDetail(id, evHostId, { silent: true });
           break;
         }
       }
     }),
   );
 
-  const applyDetail = (updated: ProjectDetail) => props.header.applyDetail(updated);
+  const applyDetail = (updated: ProjectDetail, hostId = activeHostId()) => props.header.applyDetail(updated, hostId);
 
   function launchNew(mode: "acp" | "room", reopen: boolean) {
     const d = detail();
     if (!d) return;
     const projectId = d.project.id;
+    const hid = activeHostId();
     const cwd = d.repos.flatMap((r) => r.local_paths)[0];
     newSession.open({
+      hostId: hid,
       projectId,
       mode,
       reopenProject: reopen || undefined,
@@ -357,8 +419,8 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
       onCreated: (created) => {
         setPendingNodeKey(projectNodeKey(created.kind, created.id));
         setSelectedNode(created);
-        void loadDetail(projectId, { silent: true });
-        void daemon.refreshProjects();
+        void loadDetail(projectId, hid, { silent: true });
+        void daemon.refreshProjects(hid);
       },
     });
   }
@@ -381,12 +443,12 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
   const activeId = () => sel.selected();
   const projectDetail = () => {
     const d = detail();
-    return d && d.project.id === activeId() ? d : null;
+    return d && d.project.id === activeId() && props.header.detailHost() === activeHostId() ? d : null;
   };
 
   const refreshProject = () => {
     const d = projectDetail();
-    if (d) void loadDetail(d.project.id, { silent: true });
+    if (d) void loadDetail(d.project.id, activeHostId(), { silent: true });
   };
 
   const beginRenameNode = (node: { kind: "session" | "room"; id: string }) => {
@@ -427,34 +489,37 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
   const archiveProjectNode = async (node: { kind: "session" | "room"; id: string }) => {
     const d = projectDetail();
     if (!d) return;
+    const hid = activeHostId();
+    const hostState = daemon.stateFor(hid);
     const archivedAt = Date.now();
     const previousSession =
-      node.kind === "session" ? daemon.state.sessions.find((s) => s.id === node.id) : undefined;
-    const previousRoom = node.kind === "room" ? daemon.state.rooms.find((r) => r.id === node.id) : undefined;
+      node.kind === "session" ? hostState.sessions.find((s) => s.id === node.id) : undefined;
+    const previousRoom = node.kind === "room" ? hostState.rooms.find((r) => r.id === node.id) : undefined;
     // Switch an open chat to its archived read-only state right away; the graph and detail refresh
     // once the daemon confirms the archive.
     if (node.kind === "session") {
-      daemon.update((state) => archiveSessionLocally(state, node.id, archivedAt));
+      daemon.update((state) => archiveSessionLocally(state, node.id, archivedAt), hid);
     } else {
-      daemon.update((state) => archiveRoomLocally(state, node.id, archivedAt));
+      daemon.update((state) => archiveRoomLocally(state, node.id, archivedAt), hid);
     }
     try {
+      const api = daemon.apiFor(hid);
       if (node.kind === "session") {
-        await daemon.api.stopSession(node.id);
+        await api.stopSession(node.id);
       } else {
-        await daemon.api.deleteRoom(node.id);
+        await api.deleteRoom(node.id);
       }
       markProjectNodeArchived(node, archivedAt);
-      void daemon.refreshProjects();
-      await loadDetail(d.project.id, { silent: true });
+      void daemon.refreshProjects(hid);
+      await loadDetail(d.project.id, hid, { silent: true });
     } catch (err) {
       if (node.kind === "session") {
-        if (previousSession) daemon.update((state) => restoreSessionLocally(state, previousSession));
+        if (previousSession) daemon.update((state) => restoreSessionLocally(state, previousSession), hid);
       } else if (previousRoom) {
-        daemon.update((state) => restoreRoomLocally(state, previousRoom));
+        daemon.update((state) => restoreRoomLocally(state, previousRoom), hid);
       }
       toasts.error(errorMessage(err));
-      void loadDetail(d.project.id, { silent: true });
+      void loadDetail(d.project.id, hid, { silent: true });
     }
   };
 
@@ -486,14 +551,19 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
   const attentionTarget = (item: ProjectDetail["attention"][number]) => {
     if (item.room_id) setSelectedNode({ kind: "room", id: item.room_id });
     else if (item.session_id) setSelectedNode({ kind: "session", id: item.session_id });
-    else if (item.pr_id) nav.open(prHash(item.pr_id));
+    else if (item.pr_id) nav.open(prHash(item.pr_id, activeHostId()));
+  };
+
+  const openCreate = (hostId?: string) => {
+    setCreateHostId(hostId);
+    setCreateOpen(true);
   };
 
   return (
     <div data-view-root="projects" class="flex h-full min-h-0 flex-col">
       <SplitView
         railId="projects"
-        list={<ProjectsList selection={sel} onNew={() => setCreateOpen(true)} />}
+        list={<ProjectsList selection={sel} onNew={openCreate} />}
         hasDetail={sel.selected() !== null}
         onBack={() => sel.back()}
         listWidth="w-80 xl:w-96"
@@ -668,7 +738,7 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                       artifacts={d().artifacts ?? []}
                       showOrigin
                       emptyText="No artifacts linked to this project yet."
-                      onOpen={(artifact) => nav.open(artifactDeepLink(artifact))}
+                      onOpen={(artifact) => nav.open(artifactDeepLink(artifact, activeHostId()))}
                     />
                     </Show>
 
@@ -734,6 +804,7 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                   <ProjectNodePanel
                     mode={inlineLayout() ? "inline" : bp.isWide() ? "drawer" : "sheet"}
                     hostWidth={detailWidth}
+                    hostId={activeHostId()}
                     node={selectedNode()}
                     detail={d()}
                     onClose={() => setSelectedNode(null)}
@@ -742,7 +813,7 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
                       if (!inlineLayout()) setSelectedNode(null);
                       setDetachTarget({ projectId: d().project.id, ...target });
                     }}
-                    onChanged={() => void loadDetail(d().project.id, { silent: true })}
+                    onChanged={() => void loadDetail(d().project.id, activeHostId(), { silent: true })}
                   />
                 </div>
               )}
@@ -753,20 +824,23 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
 
       <CreateProjectOverlay
         open={createOpen()}
+        hostId={createHostId()}
         onOpenChange={setCreateOpen}
-        onCreated={(created) => {
-          applyDetail(created);
-          sel.select(created.project.id, { replace: sel.selected() !== null });
+        onCreated={(created, createdHostId) => {
+          applyDetail(created, createdHostId);
+          sel.select(created.project.id, { hostId: createdHostId, replace: sel.selected() !== null });
         }}
       />
       <AttachExistingOverlay
         open={attachExistingOpen()}
+        hostId={activeHostId()}
         onOpenChange={setAttachExistingOpen}
         detail={projectDetail()}
-        onAttached={applyDetail}
+        onAttached={(updated) => applyDetail(updated, activeHostId())}
       />
       <ProjectNodeRenameOverlay
         target={renameTarget()}
+        hostId={activeHostId()}
         onOpenChange={(open) => {
           if (!open) setRenameTarget(null);
         }}
@@ -780,8 +854,9 @@ export function ProjectsView(props: { selection: RouteSelection; header: Project
               if (!open) setDetachTarget(null);
             }}
             projectId={target().projectId}
+            hostId={activeHostId()}
             target={{ kind: target().kind, id: target().id, label: target().label }}
-            onDetached={applyDetail}
+            onDetached={(updated) => applyDetail(updated, activeHostId())}
           />
         )}
       </Show>

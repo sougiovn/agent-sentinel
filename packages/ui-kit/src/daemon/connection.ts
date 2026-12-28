@@ -1,9 +1,10 @@
 import { createSignal, type Accessor } from "solid-js";
 import { createDaemonClient, type DaemonClient, type DaemonTarget } from "./client";
 import { createDaemonApi, type DaemonApi } from "./endpoints";
+import { LOCAL_HOST_ID, LOCAL_HOST_NAME, isLocalHost, normalizeHostId } from "./hosts";
 import type { Platform } from "../platform";
 
-/** A daemon the UI can look at: the local one, or a remote host reached through it. */
+/** A daemon the UI can talk to: the local one, or a remote host reached through it. */
 export interface HostTarget {
   /** "local" or a remote host id. */
   id: string;
@@ -14,8 +15,8 @@ export interface HostTarget {
 }
 
 export const LOCAL_HOST: Readonly<HostTarget> = Object.freeze({
-  id: "local",
-  name: "Local",
+  id: LOCAL_HOST_ID,
+  name: LOCAL_HOST_NAME,
   baseUrl: "",
   token: null,
 });
@@ -33,15 +34,35 @@ const REMOTE_METHODS = [
   "remoteToken",
 ] as const satisfies ReadonlyArray<keyof DaemonApi>;
 
+interface RemoteEntry {
+  target: HostTarget;
+  client: DaemonClient;
+  api: DaemonApi;
+}
+
 export interface DaemonConnection {
   /** The daemon on this machine. It manages remote hosts, so remote-host calls always go here. */
   localClient: DaemonClient;
   localApi: DaemonApi;
-  /** The active host: local, or the selected remote. */
+  /** The default client (local daemon, or legacy active host when `setActiveHost` is used). */
   client: DaemonClient;
-  /** The active host's API, with remote-host management routed to the local daemon. */
+  /** The default API, with remote-host management always routed to the local daemon. */
   api: DaemonApi;
   localTarget(): DaemonTarget;
+  /** Target `{ baseUrl, token }` for any registered host (`"local"` or a remote host id). */
+  hostTarget(hostId?: string | null): DaemonTarget;
+  /** Client bound to a specific host; falls back to `localClient` for `"local"`. */
+  hostClient(hostId?: string | null): DaemonClient;
+  /** API bound to a specific host (remote-host management methods still route to `localApi`). */
+  hostApi(hostId?: string | null): DaemonApi;
+  /** Registers or updates a remote host's HTTP/WS client in the multi-host pool. */
+  registerHost(host: HostTarget): DaemonApi;
+  /** Removes a remote host from the pool. */
+  unregisterHost(hostId: string): void;
+  /** Whether `hostId` is currently registered (`"local"` is always true). */
+  hasHost(hostId: string): boolean;
+  /** All currently registered remote host targets. */
+  registeredHosts: Accessor<HostTarget[]>;
   /** Asks the platform for the local daemon again (a restart or a new token changes it). */
   resolveLocal(): Promise<DaemonTarget>;
   activeHost: Accessor<HostTarget>;
@@ -66,8 +87,8 @@ function normalizeHost(host: HostTarget): HostTarget {
 }
 
 /**
- * Builds the clients once per app. Apps create it at module scope so code that is not under the
- * provider yet (the existing views' `lib/api.ts`) shares the same clients as `<DaemonProvider>`.
+ * Builds the clients once per app. Manages the local daemon plus a pool of direct clients for
+ * every connected remote host so views can query and mutate multiple hosts concurrently.
  */
 export function createDaemonConnection(options: DaemonConnectionOptions): DaemonConnection {
   let local: DaemonTarget = { baseUrl: "", token: null };
@@ -100,9 +121,82 @@ export function createDaemonConnection(options: DaemonConnectionOptions): Daemon
     },
   );
   const localApi = createDaemonApi(localClient);
-  const api: DaemonApi = { ...createDaemonApi(client) };
-  for (const name of REMOTE_METHODS) {
-    (api as Record<string, unknown>)[name] = localApi[name];
+  const withLocalRemotes = (targetApi: DaemonApi): DaemonApi => {
+    const wrapped: DaemonApi = { ...targetApi };
+    for (const name of REMOTE_METHODS) {
+      (wrapped as Record<string, unknown>)[name] = localApi[name];
+    }
+    return wrapped;
+  };
+  const api: DaemonApi = withLocalRemotes(createDaemonApi(client));
+
+  const remotePool = new Map<string, RemoteEntry>();
+  const [registeredVersion, setRegisteredVersion] = createSignal(0);
+  const syncRegistered = () => {
+    setRegisteredVersion((v) => v + 1);
+  };
+  const registeredHosts = (): HostTarget[] => {
+    registeredVersion();
+    return [...remotePool.values()].map((e) => e.target);
+  };
+
+  function registerHost(host: HostTarget): DaemonApi {
+    const normalized = normalizeHost(host);
+    if (isLocalHost(normalized.id)) return localApi;
+    const existing = remotePool.get(normalized.id);
+    if (existing) {
+      existing.target = normalized;
+      syncRegistered();
+      return existing.api;
+    }
+    const entry: RemoteEntry = {
+      target: normalized,
+      client: null as unknown as DaemonClient,
+      api: null as unknown as DaemonApi,
+    };
+    entry.client = createDaemonClient(
+      () => ({ baseUrl: entry.target.baseUrl, token: entry.target.token }),
+      // Remote hosts always use their full `baseUrl`, never the local PWA's subpath.
+      { basePath: "", fetch: options.fetch },
+    );
+    entry.api = withLocalRemotes(createDaemonApi(entry.client));
+    remotePool.set(normalized.id, entry);
+    syncRegistered();
+    return entry.api;
+  }
+
+  function unregisterHost(hostId: string): void {
+    const id = normalizeHostId(hostId);
+    if (id === LOCAL_HOST_ID) return;
+    if (remotePool.delete(id)) syncRegistered();
+  }
+
+  function hasHost(hostId: string): boolean {
+    const id = normalizeHostId(hostId);
+    return id === LOCAL_HOST_ID || remotePool.has(id);
+  }
+
+  function hostTarget(hostId?: string | null): DaemonTarget {
+    const id = normalizeHostId(hostId);
+    if (id === LOCAL_HOST_ID) return local;
+    const entry = remotePool.get(id);
+    return entry ? { baseUrl: entry.target.baseUrl, token: entry.target.token } : { baseUrl: "", token: null };
+  }
+
+  function hostClient(hostId?: string | null): DaemonClient {
+    const id = normalizeHostId(hostId);
+    if (id === LOCAL_HOST_ID) return localClient;
+    const entry = remotePool.get(id);
+    if (!entry) throw new Error(`Remote host "${id}" is not connected`);
+    return entry.client;
+  }
+
+  function hostApi(hostId?: string | null): DaemonApi {
+    const id = normalizeHostId(hostId);
+    if (id === LOCAL_HOST_ID) return localApi;
+    const entry = remotePool.get(id);
+    if (!entry) throw new Error(`Remote host "${id}" is not connected`);
+    return entry.api;
   }
 
   const resolveLocal = async () => {
@@ -116,6 +210,13 @@ export function createDaemonConnection(options: DaemonConnectionOptions): Daemon
     client,
     api,
     localTarget: () => local,
+    hostTarget,
+    hostClient,
+    hostApi,
+    registerHost,
+    unregisterHost,
+    hasHost,
+    registeredHosts,
     resolveLocal,
     activeHost,
     isLocal,

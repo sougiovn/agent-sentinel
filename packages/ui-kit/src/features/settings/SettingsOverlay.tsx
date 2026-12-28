@@ -39,7 +39,12 @@ export function SettingsOverlay() {
           <DialogTitle class="sr-only">Settings</DialogTitle>
           <DialogDescription class="sr-only">Configure Leash daemon settings, presets, agents, remotes and JSON</DialogDescription>
           <Show when={open()}>
-            <SettingsView mode="modal" initialGroup={settings.initialGroup()} onClose={close} />
+            <SettingsView
+              mode="modal"
+              initialGroup={settings.initialGroup()}
+              initialHostId={settings.initialHostId()}
+              onClose={close}
+            />
           </Show>
         </DialogContent>
       </Dialog>

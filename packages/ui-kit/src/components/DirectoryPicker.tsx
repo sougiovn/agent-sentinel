@@ -40,6 +40,8 @@ export function DirectoryPicker(props: {
   id?: string;
   value: string;
   onChange: (path: string) => void;
+  /** Daemon host whose filesystem to browse (defaults to local). */
+  hostId?: string;
   /** Extra quick places, normally the repos and worktrees the daemon knows. */
   quickPaths?: string[];
   placeholder?: string;
@@ -83,6 +85,7 @@ export function DirectoryPicker(props: {
         <Portal>
           <DirectoryBrowser
             start={start()}
+            hostId={props.hostId}
             quickPaths={props.quickPaths ?? []}
             onPick={(path) => {
               props.onChange(path);
@@ -98,6 +101,7 @@ export function DirectoryPicker(props: {
 
 function DirectoryBrowser(props: {
   start: string;
+  hostId?: string;
   quickPaths: string[];
   onPick: (path: string) => void;
   onClose: () => void;
@@ -123,7 +127,7 @@ function DirectoryBrowser(props: {
     setLoading(true);
     setError(null);
     try {
-      const next = await daemon.api.listDirs(path);
+      const next = await daemon.apiFor(props.hostId).listDirs(path);
       if (seq !== requestSeq) return;
       setListing(next);
       setPathInput(next.path);
@@ -176,7 +180,7 @@ function DirectoryBrowser(props: {
     setCreating(true);
     setError(null);
     try {
-      const created = await daemon.api.createDir(joinPath(current.path, name));
+      const created = await daemon.apiFor(props.hostId).createDir(joinPath(current.path, name));
       setNewName(null);
       await load(created.path);
     } catch (err) {

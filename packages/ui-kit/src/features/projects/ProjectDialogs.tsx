@@ -1,12 +1,14 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { projectHash } from "../../app/route-selection";
 import { useToasts } from "../../app/toasts";
+import { HostPicker } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { Overlay } from "../../components/Overlay";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
+import { LOCAL_HOST_ID, normalizeHostId } from "../../daemon/hosts";
 import type {
   PrListEntry,
   ProjectAttachRequest,
@@ -39,20 +41,25 @@ function lifecycleVariant(pr: PrListEntry) {
 export function CreateProjectOverlay(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Target host; fixed when creating from a session/room, selectable otherwise when remotes exist. */
+  hostId?: string;
   fromSessionId?: string | null;
   fromRoomId?: string | null;
-  onCreated?: (detail: ProjectDetail) => void;
+  onCreated?: (detail: ProjectDetail, hostId: string) => void;
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
+  const [hostId, setHostId] = createSignal<string>(untrack(() => normalizeHostId(props.hostId)));
   const [title, setTitle] = createSignal("");
   const [description, setDescription] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  const hostLocked = () => Boolean(props.fromSessionId || props.fromRoomId);
 
   createEffect(
-    () => props.open,
-    (open) => {
+    () => ({ open: props.open, hostId: props.hostId }),
+    ({ open, hostId: requested }) => {
       if (!open) return;
+      setHostId(normalizeHostId(requested));
       setTitle("");
       setDescription("");
     },
@@ -62,15 +69,16 @@ export function CreateProjectOverlay(props: {
     const trimmed = title().trim();
     if (!trimmed || busy()) return;
     setBusy(true);
+    const targetHost = hostLocked() ? normalizeHostId(props.hostId) : hostId();
     try {
-      const detail = await daemon.api.createProject({
+      const detail = await daemon.apiFor(targetHost).createProject({
         title: trimmed,
         description: description().trim() || undefined,
         from_session_id: props.fromSessionId ?? undefined,
         from_room_id: props.fromRoomId ?? undefined,
       });
-      void daemon.refreshProjects();
-      props.onCreated?.(detail);
+      void daemon.refreshProjects(targetHost);
+      props.onCreated?.(detail, targetHost);
       props.onOpenChange(false);
     } catch (err) {
       toasts.error(errorMessage(err));
@@ -106,6 +114,9 @@ export function CreateProjectOverlay(props: {
       }
     >
       <div data-create-project="" class="space-y-4 pb-2">
+        <Show when={!hostLocked()}>
+          <HostPicker value={hostId()} onChange={setHostId} />
+        </Show>
         <Show when={props.fromSessionId || props.fromRoomId}>
           <div class="rounded-xl border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
             The existing {props.fromRoomId ? "room" : "session"} will be attached to this project.
@@ -144,6 +155,7 @@ export type ProjectNodeRenameTarget = { kind: "session" | "room"; id: string; ti
 /** Renames a session or room from a Project graph node. */
 export function ProjectNodeRenameOverlay(props: {
   target: ProjectNodeRenameTarget | null;
+  hostId?: string;
   onOpenChange: (open: boolean) => void;
   onRenamed?: () => void;
 }) {
@@ -184,12 +196,13 @@ export function ProjectNodeRenameOverlay(props: {
     }
     setBusy(true);
     try {
+      const api = daemon.apiFor(props.hostId);
       if (target.kind === "session") {
-        const updated = await daemon.api.renameSession(target.id, next);
-        daemon.update((d) => upsertSession(d, updated));
+        const updated = await api.renameSession(target.id, next);
+        daemon.update((d) => upsertSession(d, updated), props.hostId);
       } else {
-        const updated = await daemon.api.updateRoom(target.id, { title: next });
-        daemon.update((d) => upsertRoom(d, updated));
+        const updated = await api.updateRoom(target.id, { title: next });
+        daemon.update((d) => upsertRoom(d, updated), props.hostId);
       }
       props.onRenamed?.();
       props.onOpenChange(false);
@@ -320,6 +333,7 @@ export function ProjectDetachDialog(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectId: string;
+  hostId?: string;
   target: { kind: "session" | "room"; id: string; label: string } | null;
   onDetached?: (detail: ProjectDetail) => void;
 }) {
@@ -332,15 +346,16 @@ export function ProjectDetachDialog(props: {
   let seq = 0;
 
   createEffect(
-    () => ({ open: props.open, target: props.target, projectId: props.projectId }),
-    ({ open, target, projectId }) => {
+    () => ({ open: props.open, target: props.target, projectId: props.projectId, hostId: props.hostId }),
+    ({ open, target, projectId, hostId }) => {
       if (!open || !target) return;
       const current = ++seq;
       setLoading(true);
       setError(null);
       setPreview(null);
       const query = target.kind === "session" ? { session_id: target.id } : { room_id: target.id };
-      daemon.api
+      daemon
+        .apiFor(hostId)
         .projectDetachPreview(projectId, query)
         .then((result) => {
           if (current === seq) setPreview(result);
@@ -364,8 +379,8 @@ export function ProjectDetachDialog(props: {
     setBusy(true);
     try {
       const body = target.kind === "session" ? { session_id: target.id } : { room_id: target.id };
-      const detail = await daemon.api.detachProject(props.projectId, body);
-      void daemon.refreshProjects();
+      const detail = await daemon.apiFor(props.hostId).detachProject(props.projectId, body);
+      void daemon.refreshProjects(props.hostId);
       props.onDetached?.(detail);
       props.onOpenChange(false);
     } catch (err) {
@@ -518,6 +533,7 @@ export function ProjectDetachDialog(props: {
 export function AttachToProjectOverlay(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  hostId?: string;
   sessionId?: string | null;
   roomId?: string | null;
   onAttached?: (detail: ProjectDetail) => void;
@@ -527,7 +543,7 @@ export function AttachToProjectOverlay(props: {
   const [selected, setSelected] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
   const [reopenFor, setReopenFor] = createSignal<ProjectSummary | null>(null);
-  const projects = createMemo(() => daemon.state.projects);
+  const projects = createMemo(() => daemon.stateFor(props.hostId).projects);
 
   createEffect(
     () => props.open,
@@ -547,8 +563,8 @@ export function AttachToProjectOverlay(props: {
       const body: ProjectAttachRequest = props.sessionId
         ? { session_id: props.sessionId, reopen_project: reopen || undefined }
         : { room_id: props.roomId, reopen_project: reopen || undefined };
-      const detail = await daemon.api.attachProject(project.id, body);
-      void daemon.refreshProjects();
+      const detail = await daemon.apiFor(props.hostId).attachProject(project.id, body);
+      void daemon.refreshProjects(props.hostId);
       props.onAttached?.(detail);
       setReopenFor(null);
       props.onOpenChange(false);
@@ -657,6 +673,7 @@ export function AttachToProjectOverlay(props: {
 export function AttachExistingOverlay(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  hostId?: string;
   detail: ProjectDetail | null;
   onAttached?: (detail: ProjectDetail) => void;
 }) {
@@ -667,9 +684,9 @@ export function AttachExistingOverlay(props: {
   const [reopenOpen, setReopenOpen] = createSignal(false);
 
   const sessions = createMemo(() =>
-    daemon.state.sessions.filter((s) => !s.project_id && !s.archived_at && s.status !== "exited"),
+    daemon.stateFor(props.hostId).sessions.filter((s) => !s.project_id && !s.archived_at && s.status !== "exited"),
   );
-  const rooms = createMemo(() => daemon.state.rooms.filter((r) => !r.project_id && !r.archived_at));
+  const rooms = createMemo(() => daemon.stateFor(props.hostId).rooms.filter((r) => !r.project_id && !r.archived_at));
 
   createEffect(
     () => props.open,
@@ -690,8 +707,8 @@ export function AttachExistingOverlay(props: {
         target.kind === "session"
           ? { session_id: target.id, reopen_project: reopen || undefined }
           : { room_id: target.id, reopen_project: reopen || undefined };
-      const updated = await daemon.api.attachProject(detail.project.id, body);
-      void daemon.refreshProjects();
+      const updated = await daemon.apiFor(props.hostId).attachProject(detail.project.id, body);
+      void daemon.refreshProjects(props.hostId);
       props.onAttached?.(updated);
       setReopenOpen(false);
       props.onOpenChange(false);
@@ -829,20 +846,21 @@ export function AttachExistingOverlay(props: {
   );
 }
 
-export function ProjectPill(props: { projectId: string; class?: string }) {
+export function ProjectPill(props: { projectId: string; hostId?: string; class?: string }) {
   const daemon = useDaemon();
   const nav = useNavigation();
-  const project = createMemo(() => daemon.state.projects.find((p) => p.id === props.projectId) ?? null);
+  const hostId = () => props.hostId ?? LOCAL_HOST_ID;
+  const project = createMemo(() => daemon.stateFor(hostId()).projects.find((p) => p.id === props.projectId) ?? null);
   return (
     <a
-      href={projectHash(props.projectId)}
+      href={projectHash(props.projectId, hostId())}
       data-project-pill={props.projectId}
       title={project()?.title ?? `Open project ${props.projectId}`}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        nav.open(projectHash(props.projectId));
+        nav.open(projectHash(props.projectId, hostId()));
       }}
       class={[
         "inline-flex max-w-full min-h-6 cursor-pointer touch-manipulation items-center gap-1 truncate rounded-md border border-border bg-secondary px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent active:bg-accent",

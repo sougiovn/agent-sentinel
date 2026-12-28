@@ -15,6 +15,7 @@ const TONE_VARIANT: Record<ApprovalTone, ButtonVariant> = {
 
 export function ApprovalCard(props: {
   approval: PendingApproval;
+  hostId?: string;
   /** The inbox shows which session asks and links to it; the chat already knows. */
   onOpenSession?: (sessionId: string) => void;
 }) {
@@ -24,19 +25,23 @@ export function ApprovalCard(props: {
   const [busy, setBusy] = createSignal(false);
   const rawInput = createMemo(() => stringifyCompact(props.approval.raw_input));
   const choices = createMemo(() => approvalChoices(props.approval));
-  const session = createMemo(() => daemon.state.sessions.find((s) => s.id === props.approval.session_id) ?? null);
+  const session = createMemo(
+    () => daemon.stateFor(props.hostId).sessions.find((s) => s.id === props.approval.session_id) ?? null,
+  );
 
   async function decide(optionId: string | null) {
     setBusy(true);
     try {
-      await daemon.api.resolveApproval(props.approval.session_id, props.approval.request_id, { option_id: optionId });
+      await daemon
+        .apiFor(props.hostId)
+        .resolveApproval(props.approval.session_id, props.approval.request_id, { option_id: optionId });
       // Remove it now so the card can't be answered twice while its event is in flight.
-      daemon.resolveApprovalLocally(props.approval.session_id, props.approval.request_id, optionId);
+      daemon.resolveApprovalLocally(props.approval.session_id, props.approval.request_id, optionId, props.hostId);
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err);
       if (/approval request not found/i.test(text)) {
         // A stale card won the race; the daemon already resolved it.
-        daemon.resolveApprovalLocally(props.approval.session_id, props.approval.request_id, optionId);
+        daemon.resolveApprovalLocally(props.approval.session_id, props.approval.request_id, optionId, props.hostId);
         return;
       }
       toasts.error(text);

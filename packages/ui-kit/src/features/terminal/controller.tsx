@@ -6,19 +6,22 @@ import { useToasts } from "../../app/toasts";
 import { useDaemon } from "../../daemon/context";
 import type { CreateTerminalBody } from "../../daemon/endpoints";
 import type { TerminalSummary } from "../../daemon/generated/protocol";
+import { normalizeHostId, type WithHost } from "../../daemon/hosts";
 import { removeTerminal, upsertTerminal } from "../../daemon/state";
 
-export type SpawnTerminalRequest = Partial<CreateTerminalBody>;
+export type SpawnTerminalRequest = Partial<CreateTerminalBody> & { hostId?: string };
 
-/** Coordinates open terminals, URL selection (`#/terminals/{id}`), spawning and killing. */
+/** Coordinates open terminals across all hosts, URL selection (`#/terminals/{id}`), spawning and killing. */
 export interface TerminalController {
-  terminals: Accessor<TerminalSummary[]>;
+  terminals: Accessor<WithHost<TerminalSummary>[]>;
   /** The selected terminal id in the Terminals view, if any. */
   selectedId: Accessor<string | null>;
+  /** The host owning the selected terminal. */
+  selectedHost: Accessor<string>;
   /** The selected terminal summary while it still exists in the daemon store. */
-  active: Accessor<TerminalSummary | null>;
-  /** Opens the Terminals view, selecting `id` when given. */
-  open(id?: string | null): void;
+  active: Accessor<WithHost<TerminalSummary> | null>;
+  /** Opens the Terminals view, selecting `id` on `hostId` when given. */
+  open(id?: string | null, hostId?: string): void;
   /** Selects a terminal (or `null` for the list) and updates `#/terminals`. */
   select: RouteSelection["select"];
   /** Goes back to the terminal list (pops history on narrow screens). */
@@ -30,7 +33,7 @@ export interface TerminalController {
    * Terminals view. Errors become a toast and resolve to null.
    */
   spawn(request?: SpawnTerminalRequest): Promise<TerminalSummary | null>;
-  kill(id: string): Promise<void>;
+  kill(id: string, hostId?: string): Promise<void>;
 }
 
 export function createTerminalController(): TerminalController {
@@ -39,43 +42,48 @@ export function createTerminalController(): TerminalController {
   const nav = useNavigation();
   const selection = createRouteSelection("terminals");
 
-  const terminals = () => daemon.state.terminals;
+  const terminals = daemon.allTerminals;
   const active = createMemo(() => {
     const id = selection.selected();
     if (!id) return null;
-    return terminals().find((t) => t.id === id) ?? null;
+    const hostId = selection.selectedHost();
+    return terminals().find((t) => t.id === id && t.hostId === hostId) ?? null;
   });
 
   const controller: TerminalController = {
     terminals,
     selectedId: selection.selected,
+    selectedHost: selection.selectedHost,
     active,
-    open(id) {
-      if (id) selection.select(id, { replace: selection.selected() !== null });
+    open(id, hostId) {
+      if (id) selection.select(id, { hostId, replace: selection.selected() !== null });
       else nav.navigate("terminals");
     },
     select: selection.select,
     back: selection.back,
     syncHash: selection.syncHash,
     async spawn(request = {}) {
+      const { hostId, ...body } = request;
+      const hid = normalizeHostId(hostId);
       try {
-        const term = await daemon.api.createTerminal({
-          ...request,
-          cwd: request.cwd ?? "~",
+        const term = await daemon.apiFor(hid).createTerminal({
+          ...body,
+          cwd: body.cwd ?? "~",
         });
-        daemon.update((d) => upsertTerminal(d, term, "start"));
-        controller.open(term.id);
+        daemon.update((d) => upsertTerminal(d, term, "start"), hid);
+        controller.open(term.id, hid);
         return term;
       } catch (err) {
         toasts.error(err instanceof Error ? err.message : String(err));
         return null;
       }
     },
-    async kill(id) {
+    async kill(id, hostId) {
+      const hid = normalizeHostId(hostId);
       try {
-        await daemon.api.killTerminal(id);
-        daemon.update((d) => removeTerminal(d, id));
-        if (selection.selected() === id && nav.view() === "terminals") {
+        await daemon.apiFor(hid).killTerminal(id);
+        daemon.update((d) => removeTerminal(d, id), hid);
+        if (selection.selected() === id && selection.selectedHost() === hid && nav.view() === "terminals") {
           selection.select(null, { replace: true });
         }
       } catch (err) {

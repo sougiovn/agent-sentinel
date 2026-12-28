@@ -9,6 +9,7 @@ import { LeashLoader } from "../../components/LeashLoader";
 import { Badge, UiButton } from "../../components/primitives";
 import { SideDrawer } from "../../components/SideDrawer";
 import { useDaemon, useSessionDetail } from "../../daemon/context";
+import { hostKey, isLocalHost, normalizeHostId } from "../../daemon/hosts";
 import type { ArtifactSummary, QueuedPrompt, SessionSummary, TimelineItem } from "../../daemon/generated/protocol";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
@@ -73,6 +74,7 @@ function message(err: unknown): string {
 /** A session's chat with its diff and terminal one tap away; reads everything from the store. */
 export function SessionChat(props: {
   sessionId: string;
+  hostId?: string;
   /** Back to the list; shown on narrow screens, where the chat is pushed over it. */
   onBack?: () => void;
   /** The diff and terminal own horizontal swipes, so a parent swipe-back should stand down. */
@@ -87,7 +89,8 @@ export function SessionChat(props: {
   onDetachFromProject?: () => void;
   onOpenInSessions?: () => void;
 }) {
-  const detail = useSessionDetail(() => props.sessionId);
+  const hostId = () => normalizeHostId(props.hostId);
+  const detail = useSessionDetail(() => props.sessionId, hostId);
   const bp = useBreakpoint();
   return (
     <Show
@@ -141,6 +144,7 @@ export function SessionChat(props: {
       {(session) => (
         <LoadedSessionChat
           session={session()}
+          hostId={hostId()}
           detail={detail}
           onBack={props.onBack}
           onSegmentChange={props.onSegmentChange}
@@ -169,6 +173,7 @@ function BackButton(props: { onClick: () => void; label: string }) {
 
 function SessionActionsContent(props: {
   session: SessionSummary;
+  hostId: string;
   segment: ChatSegment;
   artifacts: ArtifactSummary[];
   activeTerminalId: string | null;
@@ -219,7 +224,7 @@ function SessionActionsContent(props: {
           >
             {(pid) => (
               <div class="space-y-2">
-                <ProjectPill projectId={pid()} />
+                <ProjectPill projectId={pid()} hostId={props.hostId} />
                 <Show when={props.onOpenInSessions && !archived()}>
                   <UiButton
                     size="md"
@@ -315,7 +320,7 @@ function SessionActionsContent(props: {
         artifacts={props.artifacts}
         onOpen={(artifact) => {
           props.onClose();
-          nav.open(artifactDeepLink(artifact));
+          nav.open(artifactDeepLink(artifact, props.hostId));
         }}
       />
       <Show
@@ -324,13 +329,14 @@ function SessionActionsContent(props: {
           <Show when={!archived()}>
             <div>
               <div class="mb-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Permission mode</div>
-              <PermissionModePicker session={props.session} />
+              <PermissionModePicker session={props.session} hostId={props.hostId} />
             </div>
           </Show>
         }
       >
         <SessionMetadataContent
           session={props.session}
+          hostId={props.hostId}
           onDelete={() => {
             props.onClose();
             props.onDelete();
@@ -348,6 +354,7 @@ function SessionActionsContent(props: {
 
 function LoadedSessionChat(props: {
   session: SessionSummary;
+  hostId: string;
   detail: ReturnType<typeof useSessionDetail>;
   onBack?: () => void;
   onSegmentChange?: (segment: ChatSegment) => void;
@@ -361,6 +368,9 @@ function LoadedSessionChat(props: {
   const nav = useNavigation();
   const bp = useBreakpoint();
   const { slots } = useFeatures();
+  const hostId = () => props.hostId;
+  const hostState = () => daemon.stateFor(hostId());
+  const hostApi = () => daemon.apiFor(hostId());
 
   const [segment, setSegment] = createSignal<ChatSegment>("chat");
   const [diffMounted, setDiffMounted] = createSignal(false);
@@ -396,13 +406,18 @@ function LoadedSessionChat(props: {
   // Header actions outlive this component briefly when a session is removed/archived, so they
   // read the stable store by id instead of the disposed <Show> accessor.
   const headerSessionId = session().id;
-  const headerSession = () =>
-    daemon.state.sessions.find((s) => s.id === headerSessionId) ??
-    daemon.state.archivedSessions[headerSessionId] ??
-    null;
+  const headerHostId = hostId();
+  const headerSession = () => {
+    const st = daemon.stateFor(headerHostId);
+    return (
+      st.sessions.find((s) => s.id === headerSessionId) ??
+      st.archivedSessions[headerSessionId] ??
+      null
+    );
+  };
   const archived = () => session().archived_at != null;
   const model = sessionModel(session);
-  const controls = useSessionControls(session);
+  const controls = useSessionControls(session, hostId);
   const contextPercent = createMemo(() => contextUsagePercent(session().usage ?? null));
   const chatWidth = useElementWidth(rootEl);
   const inlineActions = () =>
@@ -429,9 +444,9 @@ function LoadedSessionChat(props: {
     const found = entries().find((e) => e.type === "activity_group" && e.id === id);
     return (found as ActivityGroupEntry | undefined) ?? null;
   });
-  const linkedPrs = createMemo(() => daemon.state.prs.filter((p) => p.session_id === session().id));
+  const linkedPrs = createMemo(() => hostState().prs.filter((p) => p.session_id === session().id));
   const linkedItems = createMemo(() =>
-    daemon.state.routines.flatMap((r) => r.items).filter((i) => i.session_id === session().id && !i.dismissed),
+    hostState().routines.flatMap((r) => r.items).filter((i) => i.session_id === session().id && !i.dismissed),
   );
   // SessionDetail.artifacts is the source of truth; the watched global list (refreshed on
   // artifacts_changed) is merged in so newly published artifacts show up immediately.
@@ -439,28 +454,30 @@ function LoadedSessionChat(props: {
   let artifactsSeq = 0;
   const loadSessionArtifacts = (id = session().id) => {
     const current = ++artifactsSeq;
-    daemon.api.getSession(id, { limit: 0 }).then(
-      (detail) => {
-        if (current === artifactsSeq) setDetailArtifacts(detail.artifacts ?? []);
-      },
-      () => {},
-    );
+    hostApi()
+      .getSession(id, { limit: 0 })
+      .then(
+        (detail) => {
+          if (current === artifactsSeq) setDetailArtifacts(detail.artifacts ?? []);
+        },
+        () => {},
+      );
   };
   createEffect(
-    () => session().id,
-    (id) => {
+    () => ({ id: session().id, hid: hostId() }),
+    ({ id }) => {
       artifactsSeq++;
       setDetailArtifacts([]);
       loadSessionArtifacts(id);
     },
   );
   onCleanup(
-    daemon.onEvent((ev) => {
-      if (ev.type === "artifacts_changed") loadSessionArtifacts();
+    daemon.onEvent((ev, evHostId) => {
+      if (ev.type === "artifacts_changed" && evHostId === hostId()) loadSessionArtifacts();
     }),
   );
   const listedArtifacts = () => {
-    const state = daemon.state as { artifacts?: ArtifactSummary[] };
+    const state = hostState() as { artifacts?: ArtifactSummary[] };
     return state.artifacts ?? [];
   };
   const sessionArtifacts = createMemo(() =>
@@ -473,7 +490,7 @@ function LoadedSessionChat(props: {
     () =>
       localTerminalId() ??
       session().terminal_id ??
-      daemon.state.terminals.find((t) => t.session_id === session().id)?.id ??
+      hostState().terminals.find((t) => t.session_id === session().id)?.id ??
       null,
   );
   const title = () => session().title || folderName(session().cwd);
@@ -500,19 +517,19 @@ function LoadedSessionChat(props: {
 
   const editQueuedPrompt = (item: QueuedPrompt) =>
     void runQueueAction(async () => {
-      await daemon.api.removeQueuedPrompt(session().id, item.id);
+      await hostApi().removeQueuedPrompt(session().id, item.id);
       restoreQueuedIntoComposer?.(item);
     });
 
   const removeQueuedPrompt = (item: QueuedPrompt) =>
-    void runQueueAction(() => daemon.api.removeQueuedPrompt(session().id, item.id));
+    void runQueueAction(() => hostApi().removeQueuedPrompt(session().id, item.id));
 
   const retryLastPrompt = () => {
     const prev = lastUserMessage();
     if (!prev) return;
     stick.scrollToBottom(false);
     void runQueueAction(() =>
-      daemon.api.sendPrompt(session().id, {
+      hostApi().sendPrompt(session().id, {
         text: prev.text,
         images: prev.images?.map(({ data_b64, mime_type, name }) => ({ data_b64, mime_type, name })) ?? [],
         files:
@@ -531,11 +548,11 @@ function LoadedSessionChat(props: {
 
   const runNextQueued = () => {
     stick.scrollToBottom(false);
-    void runQueueAction(() => daemon.api.drainPromptQueue(session().id));
+    void runQueueAction(() => hostApi().drainPromptQueue(session().id));
   };
 
   const clearQueuedPrompts = () =>
-    void runQueueAction(() => daemon.api.clearPromptQueue(session().id));
+    void runQueueAction(() => hostApi().clearPromptQueue(session().id));
 
   function selectSegment(next: ChatSegment) {
     if (next === "diff") {
@@ -548,9 +565,9 @@ function LoadedSessionChat(props: {
 
   createEffect(segment, (seg) => void props.onSegmentChange?.(seg));
   createEffect(segment, (seg) => {
-    const id = session().id;
-    lastSessionId = id;
-    setVisibleChatSession(seg === "chat" ? id : null);
+    const key = hostKey(hostId(), session().id);
+    lastSessionId = key;
+    setVisibleChatSession(seg === "chat" ? key : null);
   });
   onCleanup(() => {
     if (visibleChatSession() === lastSessionId) setVisibleChatSession(null);
@@ -722,7 +739,7 @@ function LoadedSessionChat(props: {
   let bookmarkCursor: string | null = null;
   let trackedSessionId = session().id;
   let bookmarkSessionId = trackedSessionId;
-  let bookmarkHostId = daemon.activeHost().id;
+  let bookmarkHostId = hostId();
   let suppressBookmarkScroll = false;
 
   function bottomVisibleCursor(): string | null {
@@ -768,7 +785,7 @@ function LoadedSessionChat(props: {
     if (!cursor) return;
     bookmarkCursor = cursor;
     bookmarkSessionId = session().id;
-    bookmarkHostId = daemon.activeHost().id;
+    bookmarkHostId = hostId();
     if (bookmarkTimer !== null) clearTimeout(bookmarkTimer);
     bookmarkTimer = setTimeout(() => {
       bookmarkTimer = null;
@@ -853,7 +870,7 @@ function LoadedSessionChat(props: {
       bookmarkCursor = null;
       bookmarkTimer = null;
       bookmarkSessionId = id;
-      bookmarkHostId = daemon.activeHost().id;
+      bookmarkHostId = hostId();
       positionedAnchor = null;
       pendingOlderAnchor = null;
       autoFillAttempts = 0;
@@ -942,12 +959,12 @@ function LoadedSessionChat(props: {
   async function openShell() {
     setCreatingTerm(true);
     try {
-      const term = await daemon.api.createTerminal({
+      const term = await hostApi().createTerminal({
         cwd: session().cwd,
         session_id: session().id,
         title: `${folderName(session().cwd)} shell`,
       });
-      daemon.update((d) => upsertTerminal(d, term));
+      daemon.update((d) => upsertTerminal(d, term), hostId());
       setLocalTerminalId(term.id);
     } catch (err) {
       toasts.error(message(err));
@@ -1036,7 +1053,13 @@ function LoadedSessionChat(props: {
               {(pr) => (
                 <button
                   type="button"
-                  onClick={() => nav.open({ kind: "view", view: "prs", rest: [pr.id] })}
+                  onClick={() =>
+                    nav.open(
+                      isLocalHost(hostId())
+                        ? { kind: "view", view: "prs", rest: [pr.id] }
+                        : { kind: "view", view: "prs", rest: [pr.id], hostId: hostId() },
+                    )
+                  }
                   class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-accent-gold/40 bg-accent-gold-soft/70 px-2 py-0.5 text-action hover:bg-accent-gold-soft active:bg-accent-gold-soft"
                 >
                   <span>PR {repoGroupFromPrId(pr.id).number || pr.id}</span>
@@ -1050,7 +1073,13 @@ function LoadedSessionChat(props: {
               {(item) => (
                 <button
                   type="button"
-                  onClick={() => nav.open({ kind: "view", view: "routines", rest: [item.routine_id] })}
+                  onClick={() =>
+                    nav.open(
+                      isLocalHost(hostId())
+                        ? { kind: "view", view: "routines", rest: [item.routine_id] }
+                        : { kind: "view", view: "routines", rest: [item.routine_id], hostId: hostId() },
+                    )
+                  }
                   class="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-foreground hover:bg-accent active:bg-accent"
                 >
                   <span class="font-mono">{item.item_key}</span>
@@ -1288,7 +1317,7 @@ function LoadedSessionChat(props: {
                 <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                   <div class="mx-auto w-full max-w-4xl space-y-2">
                     <For each={props.detail.approvals()} keyed={(a) => a.request_id}>
-                      {(approval) => <ApprovalCard approval={approval()} />}
+                      {(approval) => <ApprovalCard approval={approval()} hostId={hostId()} />}
                     </For>
                   </div>
                 </div>
@@ -1300,6 +1329,7 @@ function LoadedSessionChat(props: {
                 fallback={
                   <Composer
                     session={session()}
+                    hostId={hostId()}
                     todos={props.detail.todos()}
                     controls={controls}
                     model={model}
@@ -1318,7 +1348,7 @@ function LoadedSessionChat(props: {
                 {(elicitation) => (
                   <div class="shrink-0 border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                     <div class="mx-auto w-full max-w-4xl">
-                      <ElicitationCard elicitation={elicitation} />
+                      <ElicitationCard elicitation={elicitation} hostId={hostId()} />
                       <Show when={props.detail.elicitations().length > 1}>
                         <div class="mt-1 text-center text-[11px] text-muted-foreground">
                           {props.detail.elicitations().length - 1} more question
@@ -1343,6 +1373,9 @@ function LoadedSessionChat(props: {
             {slots.renderDiff({
               get session() {
                 return session();
+              },
+              get hostId() {
+                return hostId();
               },
               get prId() {
                 return linkedPrs()[0]?.id ?? null;
@@ -1386,7 +1419,7 @@ function LoadedSessionChat(props: {
                 </div>
               }
             >
-              {(tid) => slots.renderTerminal({ get terminalId() { return tid(); } })}
+              {(tid) => slots.renderTerminal({ get terminalId() { return tid(); }, get hostId() { return hostId(); } })}
             </Show>
           </Show>
         </div>
@@ -1419,6 +1452,7 @@ function LoadedSessionChat(props: {
         >
           <SessionActionsContent
             session={session()}
+            hostId={hostId()}
             segment={segment()}
             artifacts={sessionArtifacts()}
             activeTerminalId={activeTerminalId()}
@@ -1437,6 +1471,7 @@ function LoadedSessionChat(props: {
 
       <SessionInfoOverlay
         session={session()}
+        hostId={hostId()}
         open={infoOpen()}
         onOpenChange={setInfoOpen}
         onDelete={() => setDeleteOpen(true)}
@@ -1456,6 +1491,7 @@ function LoadedSessionChat(props: {
       >
         <SessionActionsContent
           session={session()}
+          hostId={hostId()}
           segment={segment()}
           artifacts={sessionArtifacts()}
           activeTerminalId={activeTerminalId()}
@@ -1469,35 +1505,45 @@ function LoadedSessionChat(props: {
         />
       </SideDrawer>
 
-      <DeleteSessionOverlay session={deleteOpen() ? session() : null} onClose={() => setDeleteOpen(false)} />
+      <DeleteSessionOverlay
+        session={deleteOpen() ? session() : null}
+        hostId={hostId()}
+        onClose={() => setDeleteOpen(false)}
+      />
       <CreateProjectOverlay
         open={projectDialog() === "create"}
+        hostId={hostId()}
         onOpenChange={(open) => {
           if (!open) setProjectDialog(null);
         }}
         fromSessionId={session().id}
-        onCreated={(detail) => {
+        onCreated={(detail, createdHostId) => {
           setProjectDialog(null);
-          void daemon.refreshSessions();
-          void daemon.refreshProjects();
+          void daemon.refreshSessions(createdHostId);
+          void daemon.refreshProjects(createdHostId);
           setActionsOpen(false);
-          nav.open(projectHash(detail.project.id));
+          nav.open(projectHash(detail.project.id, createdHostId));
         }}
       />
       <AttachToProjectOverlay
         open={projectDialog() === "attach"}
+        hostId={hostId()}
         onOpenChange={(open) => {
           if (!open) setProjectDialog(null);
         }}
         sessionId={session().id}
         onAttached={() => {
           setProjectDialog(null);
-          void daemon.refreshSessions();
-          void daemon.refreshProjects();
+          void daemon.refreshSessions(hostId());
+          void daemon.refreshProjects(hostId());
         }}
       />
       <Show when={slots.rooms}>
-        <PromoteRoomOverlay session={promoteOpen() ? session() : null} onClose={() => setPromoteOpen(false)} />
+        <PromoteRoomOverlay
+          session={promoteOpen() ? session() : null}
+          hostId={hostId()}
+          onClose={() => setPromoteOpen(false)}
+        />
       </Show>
       <StepsOverlay group={openGroup()} onClose={() => setOpenGroupId(null)} />
     </div>

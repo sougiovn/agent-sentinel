@@ -12,6 +12,7 @@ import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import { artifactUrls } from "../../daemon/endpoints";
 import type { ArtifactSummary } from "../../daemon/generated/protocol";
+import { isLocalHost, normalizeHostId } from "../../daemon/hosts";
 import { removeArtifact } from "../../daemon/state";
 import { agentDisplayName, errorMessage, formatRelativeTime, formatTimestamp } from "../../lib/format";
 import { usePlatform } from "../../platform";
@@ -32,36 +33,39 @@ const CONTEXT_CHIP_TONES = {
   project: "border-accent-gold/40 bg-accent-gold-soft/70 text-action hover:bg-accent-gold-soft",
 } as const;
 
-/** Capability URLs for the active daemon connection (remote host, local loopback, or PWA base path). */
-function useArtifactUrls(artifact: () => ArtifactSummary) {
+/** Capability URLs for an artifact on its owning daemon (remote host, local loopback, or PWA base path). */
+function useArtifactUrls(artifact: () => ArtifactSummary, hostId: () => string) {
   const daemon = useDaemon();
   const platform = usePlatform();
   return createMemo(() => {
     // Re-read after a reconnect: the local daemon's loopback address can change.
     daemon.epoch();
-    const host = daemon.connection.activeHost();
-    const baseUrl = host.baseUrl || daemon.connection.localTarget().baseUrl || "";
-    return artifactUrls(baseUrl, platform.basePath, artifact().id);
+    const hid = hostId();
+    const target = daemon.connection.hostTarget(hid);
+    const baseUrl = target.baseUrl || (isLocalHost(hid) ? daemon.connection.activeHost().baseUrl : "") || "";
+    const basePath = isLocalHost(hid) ? platform.basePath : "";
+    return artifactUrls(baseUrl, basePath, artifact().id);
   });
 }
 
-function ContextChips(props: { artifact: ArtifactSummary }) {
+function ContextChips(props: { artifact: ArtifactSummary; hostId: string }) {
   const daemon = useDaemon();
   const nav = useNavigation();
+  const hostState = () => daemon.stateFor(props.hostId);
   const sessionTitle = () => {
     const a = props.artifact;
     if (!a.session_id) return "";
-    return a.session_title || daemon.state.sessions.find((s) => s.id === a.session_id)?.title || a.session_id;
+    return a.session_title || hostState().sessions.find((s) => s.id === a.session_id)?.title || a.session_id;
   };
   const roomTitle = () => {
     const a = props.artifact;
     if (!a.room_id) return "";
-    return a.room_title || daemon.state.rooms.find((r) => r.id === a.room_id)?.title || a.room_id;
+    return a.room_title || hostState().rooms.find((r) => r.id === a.room_id)?.title || a.room_id;
   };
   const projectTitle = () => {
     const a = props.artifact;
     if (!a.project_id) return "";
-    return daemon.state.projects.find((p) => p.id === a.project_id)?.title || a.project_id;
+    return hostState().projects.find((p) => p.id === a.project_id)?.title || a.project_id;
   };
   return (
     <div data-artifact-contexts="" class="flex flex-wrap items-center gap-1.5">
@@ -72,7 +76,7 @@ function ContextChips(props: { artifact: ArtifactSummary }) {
             data-artifact-context="session"
             data-artifact-session={sid()}
             title={`Open session ${sid()}`}
-            onClick={() => nav.select({ kind: "session", id: sid() })}
+            onClick={() => nav.select({ kind: "session", id: sid(), hostId: props.hostId })}
             class={`${CONTEXT_CHIP_CLS} ${CONTEXT_CHIP_TONES.session}`}
           >
             <PhosphorIcon name="chats-circle" class="h-3 w-3 shrink-0" />
@@ -88,7 +92,7 @@ function ContextChips(props: { artifact: ArtifactSummary }) {
             data-artifact-context="room"
             data-artifact-room={rid()}
             title={`Open room ${rid()}`}
-            onClick={() => nav.select({ kind: "room", id: rid() })}
+            onClick={() => nav.select({ kind: "room", id: rid(), hostId: props.hostId })}
             class={`${CONTEXT_CHIP_CLS} ${CONTEXT_CHIP_TONES.room}`}
           >
             <PhosphorIcon name="folders" class="h-3 w-3 shrink-0" />
@@ -104,7 +108,7 @@ function ContextChips(props: { artifact: ArtifactSummary }) {
             data-artifact-context="project"
             data-artifact-project={pid()}
             title={`Open project ${pid()}`}
-            onClick={() => nav.open(projectHash(pid()))}
+            onClick={() => nav.open(projectHash(pid(), props.hostId))}
             class={`${CONTEXT_CHIP_CLS} ${CONTEXT_CHIP_TONES.project}`}
           >
             <PhosphorIcon name="kanban" class="h-3 w-3 shrink-0" />
@@ -191,6 +195,7 @@ function FileArtifactCard(props: { artifact: ArtifactSummary; downloadUrl: strin
 /** Full artifact viewer: sandboxed embed for HTML/Markdown, media previews, file card, actions. */
 export function ArtifactViewer(props: {
   artifact: ArtifactSummary;
+  hostId?: string;
   onBack?: () => void;
   /** Called after the artifact was deleted (so the parent can clear the route selection). */
   onDeleted?: (id: string) => void;
@@ -199,7 +204,8 @@ export function ArtifactViewer(props: {
   const platform = usePlatform();
   const toasts = useToasts();
   const openExternal = useOpenExternal();
-  const urls = useArtifactUrls(() => props.artifact);
+  const hostId = () => normalizeHostId(props.hostId);
+  const urls = useArtifactUrls(() => props.artifact, hostId);
   const shareUrl = () => artifactShareUrl(props.artifact, urls().direct);
   const [copied, setCopied] = createSignal(false);
   const [lightboxOpen, setLightboxOpen] = createSignal(false);
@@ -226,9 +232,9 @@ export function ArtifactViewer(props: {
     if (deleting()) return;
     setDeleting(true);
     try {
-      const res = await daemon.api.deleteArtifact(target.id);
-      daemon.update((d) => removeArtifact(d, target.id));
-      if (!res.deleted) void daemon.refreshArtifacts();
+      const res = await daemon.apiFor(hostId()).deleteArtifact(target.id);
+      daemon.update((d) => removeArtifact(d, target.id), hostId());
+      if (!res.deleted) void daemon.refreshArtifacts(hostId());
       setDeleteOpen(false);
       props.onDeleted?.(target.id);
     } catch (err) {
@@ -289,7 +295,7 @@ export function ArtifactViewer(props: {
             {formatRelativeTime(props.artifact.created_at)}
           </span>
         </div>
-        <ContextChips artifact={props.artifact} />
+        <ContextChips artifact={props.artifact} hostId={hostId()} />
       </DetailHeader>
 
       <div class="flex min-h-0 flex-1 flex-col overflow-hidden">

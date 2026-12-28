@@ -1,4 +1,5 @@
 import { createContext, createSignal, onCleanup, useContext, type Accessor } from "solid-js";
+import { isLocalHost, normalizeHostId } from "../daemon/hosts";
 import type { Platform } from "../platform";
 import { parseDeepLink, selectionHash, viewHash, type DeepLink } from "./deep-link";
 
@@ -6,13 +7,19 @@ import { parseDeepLink, selectionHash, viewHash, type DeepLink } from "./deep-li
 export type DeepLinkHandler = (link: DeepLink) => boolean;
 
 /** What the sessions view shows next to (or pushed over) its list. */
-export type Selection = { kind: "session"; id: string } | { kind: "room"; id: string };
+export type Selection =
+  | { kind: "session"; id: string; hostId?: string }
+  | { kind: "room"; id: string; hostId?: string };
+
+export function selectionHostId(selection: Selection | null | undefined): string {
+  return normalizeHostId(selection?.hostId);
+}
 
 export interface Navigation {
   /** The requested view id; the shell falls back to its first view when no view has this id. */
   view: Accessor<string | null>;
   navigate(viewId: string): void;
-  /** The open session or room (`#/session/{id}`, `#/room/{id}`). */
+  /** The open session or room (`#/session/{id}`, `#/host/{hostId}/session/{id}`, …). */
   selection: Accessor<Selection | null>;
   /**
    * Opens a session or room in the sessions view, or goes back to its list with `null`. Opening
@@ -33,14 +40,31 @@ export interface Navigation {
 
 const DETAIL_STATE = "detail";
 
+function normalizeSelection(sel: Selection | null): Selection | null {
+  if (!sel) return null;
+  if (!sel.hostId || isLocalHost(sel.hostId)) return { kind: sel.kind, id: sel.id };
+  return { kind: sel.kind, id: sel.id, hostId: sel.hostId };
+}
+
 function selectionOf(link: DeepLink | null): Selection | null {
-  if (link?.kind === "session") return { kind: "session", id: link.sessionId };
-  if (link?.kind === "room") return { kind: "room", id: link.roomId };
+  if (link?.kind === "session") {
+    return normalizeSelection({ kind: "session", id: link.sessionId, hostId: link.hostId });
+  }
+  if (link?.kind === "room") {
+    return normalizeSelection({ kind: "room", id: link.roomId, hostId: link.hostId });
+  }
   return null;
 }
 
 function sameSelection(a: Selection | null, b: Selection | null): boolean {
-  return a === b || (a !== null && b !== null && a.kind === b.kind && a.id === b.id);
+  return (
+    a === b ||
+    (a !== null &&
+      b !== null &&
+      a.kind === b.kind &&
+      a.id === b.id &&
+      normalizeHostId(a.hostId) === normalizeHostId(b.hostId))
+  );
 }
 
 function historyState(): { leashNav?: string } | null {
@@ -84,17 +108,19 @@ export function createNavigation(platform: Pick<Platform, "onNavigate">): Naviga
   };
 
   const apply = (next: Selection | null) => {
-    current = next;
-    setSelection(next);
+    const norm = normalizeSelection(next);
+    current = norm;
+    setSelection(norm);
     currentView = "sessions";
     setView("sessions");
   };
 
   const select = (next: Selection | null, options: { replace?: boolean } = {}) => {
+    const norm = normalizeSelection(next);
     const prev = current;
-    if (sameSelection(prev, next) && currentView === "sessions") return;
-    apply(next);
-    if (hasWindow) writeHash(hashFor("sessions"), Boolean(next && !prev && !options.replace));
+    if (sameSelection(prev, norm) && currentView === "sessions") return;
+    apply(norm);
+    if (hasWindow) writeHash(hashFor("sessions"), Boolean(norm && !prev && !options.replace));
   };
 
   const back = () => {

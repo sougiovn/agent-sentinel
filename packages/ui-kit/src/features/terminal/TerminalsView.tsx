@@ -1,10 +1,12 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
+import { HostSection } from "../../components/HostSection";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { EmptyState, ListHeader, ListSkeleton } from "../../components/panes";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon } from "../../daemon/context";
 import type { TerminalSummary } from "../../daemon/generated/protocol";
+import { hostKey, normalizeHostId } from "../../daemon/hosts";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { folderName, formatRelativeTime } from "../../lib/format";
 import { useTerminalController } from "./controller";
@@ -98,20 +100,10 @@ function TerminalListRow(props: {
   );
 }
 
-export function TerminalList(props: { spawning: boolean; onSpawn: () => void }) {
+export function TerminalList(props: { spawning: boolean; onSpawn: (hostId?: string) => void }) {
   const daemon = useDaemon();
   const terminals = useTerminalController();
   const [query, setQuery] = createSignal("");
-
-  const sessionTitles = createMemo(() => {
-    const map = new Map<string, string>();
-    for (const s of daemon.state.sessions) {
-      map.set(s.id, s.title || folderName(s.cwd));
-    }
-    return map;
-  });
-
-  const visible = createMemo(() => filterTerminals(terminals.terminals(), query(), sessionTitles()));
 
   return (
     <div data-terminal-list="" class="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -141,29 +133,86 @@ export function TerminalList(props: { spawning: boolean; onSpawn: () => void }) 
           class={`${INPUT_CLS} mt-2`}
         />
       </ListHeader>
-      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 py-3">
-        <For
-          each={visible()}
-          keyed={(t) => t.id}
-          fallback={
-            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading terminals" />}>
-              <EmptyState>
-                <Show when={terminals.terminals().length > 0} fallback="No terminals running yet.">
-                  No terminals match the filter.
-                </Show>
-              </EmptyState>
-            </Show>
-          }
-        >
-          {(t) => (
-            <TerminalListRow
-              terminal={t()}
-              sessionTitle={t().session_id ? sessionTitles().get(t().session_id!) : undefined}
-              selected={terminals.selectedId() === t().id}
-              onSelect={() => terminals.select(t().id, { replace: terminals.selectedId() !== null })}
-              onKill={() => void terminals.kill(t().id)}
-            />
-          )}
+      <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-3">
+        <For each={daemon.hosts()} keyed={(h) => h.id}>
+          {(host) => {
+            const hostState = () => daemon.stateFor(host().id);
+            const sessionTitles = createMemo(() => {
+              const map = new Map<string, string>();
+              for (const s of hostState().sessions) map.set(s.id, s.title || folderName(s.cwd));
+              return map;
+            });
+            const visible = createMemo(() => filterTerminals(hostState().terminals, query(), sessionTitles()));
+            return (
+              <HostSection
+                view="terminals"
+                host={host()}
+                count={visible().length}
+                bare={!daemon.hasRemotes()}
+                bodyClass="space-y-2"
+                action={
+                  <Show when={host().isLocal || daemon.hostStore(host().id) !== null}>
+                    <button
+                      type="button"
+                      title={`New shell on ${host().name}`}
+                      aria-label={`New shell on ${host().name}`}
+                      disabled={props.spawning}
+                      onClick={() => props.onSpawn(host().id)}
+                      class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-45"
+                    >
+                      <PhosphorIcon name="plus" class="h-3 w-3" />
+                    </button>
+                  </Show>
+                }
+              >
+                <For
+                  each={visible()}
+                  keyed={(t) => t.id}
+                  fallback={
+                    <Show
+                      when={hostState().loaded}
+                      fallback={
+                        <ListSkeleton
+                          label={daemon.hasRemotes() ? `Loading terminals on ${host().name}` : "Loading terminals"}
+                          rows={daemon.hasRemotes() ? 2 : 5}
+                        />
+                      }
+                    >
+                      <Show
+                        when={!daemon.hasRemotes()}
+                        fallback={
+                          <div class="px-2 py-2 text-xs text-muted-foreground">
+                            {hostState().terminals.length > 0 ? "No terminals match the filter." : "No terminals running."}
+                          </div>
+                        }
+                      >
+                        <EmptyState>
+                          <Show when={hostState().terminals.length > 0} fallback="No terminals running yet.">
+                            No terminals match the filter.
+                          </Show>
+                        </EmptyState>
+                      </Show>
+                    </Show>
+                  }
+                >
+                  {(t) => (
+                    <TerminalListRow
+                      terminal={t()}
+                      sessionTitle={t().session_id ? sessionTitles().get(t().session_id!) : undefined}
+                      selected={terminals.selectedId() === t().id && terminals.selectedHost() === host().id}
+                      onSelect={() =>
+                        terminals.select(t().id, {
+                          hostId: host().id,
+                          replace: terminals.selectedId() !== null,
+                        })
+                      }
+                      onKill={() => void terminals.kill(t().id, host().id)}
+                    />
+                  )}
+                </For>
+              </HostSection>
+            );
+          }}
         </For>
       </div>
     </div>
@@ -172,21 +221,25 @@ export function TerminalList(props: { spawning: boolean; onSpawn: () => void }) 
 
 function TerminalDetail(props: {
   terminalId: string;
+  hostId: string;
   onBack?: () => void;
   spawning: boolean;
-  onSpawn: () => void;
+  onSpawn: (hostId?: string) => void;
 }) {
   const daemon = useDaemon();
   const terminals = useTerminalController();
   const bp = useBreakpoint();
-  const summary = createMemo(() => terminals.terminals().find((t) => t.id === props.terminalId) ?? null);
+  const hostId = () => normalizeHostId(props.hostId);
+  const summary = createMemo(
+    () => terminals.terminals().find((t) => t.id === props.terminalId && t.hostId === hostId()) ?? null,
+  );
 
   function handleTitleChange(title: string) {
     if (!title) return;
     daemon.update((d) => {
       const existing = d.terminals.find((t) => t.id === props.terminalId);
       if (existing && existing.title !== title) existing.title = title;
-    });
+    }, hostId());
   }
 
   return (
@@ -219,7 +272,7 @@ function TerminalDetail(props: {
               variant="secondary"
               size="sm"
               disabled={props.spawning}
-              onClick={() => props.onSpawn()}
+              onClick={() => props.onSpawn(hostId())}
               title="Open another shell"
             >
               <PhosphorIcon name="plus" class="h-3.5 w-3.5" />
@@ -228,7 +281,7 @@ function TerminalDetail(props: {
               variant="destructive"
               size="sm"
               onClick={async () => {
-                await terminals.kill(props.terminalId);
+                await terminals.kill(props.terminalId, hostId());
                 props.onBack?.();
               }}
             >
@@ -238,13 +291,13 @@ function TerminalDetail(props: {
         </header>
       </Show>
       <div class="flex min-h-0 flex-1 flex-col">
-        <TerminalView terminalId={props.terminalId} onTitleChange={handleTitleChange} />
+        <TerminalView terminalId={props.terminalId} hostId={hostId()} onTitleChange={handleTitleChange} />
       </div>
     </div>
   );
 }
 
-/** `#/terminals` and `#/terminals/{id}`: standalone PTY shells and attached multiplexers. */
+/** `#/terminals` and `#/terminals/{id}`: standalone PTY shells and attached multiplexers across hosts. */
 export function TerminalsView() {
   const daemon = useDaemon();
   const bp = useBreakpoint();
@@ -253,37 +306,49 @@ export function TerminalsView() {
 
   onSettled(() => terminals.syncHash());
 
-  const firstId = createMemo(() => terminals.terminals()[0]?.id ?? null);
+  const firstTarget = createMemo(() => {
+    const t = terminals.terminals()[0];
+    return t ? { id: t.id, hostId: t.hostId } : null;
+  });
 
-  // Auto-select the first terminal on wide screens, and clear stale selections once loaded.
+  // Auto-select the first terminal on wide screens, and clear stale selections once its host has loaded.
   createEffect(
     () => ({
       wide: bp.isWide(),
-      loaded: daemon.state.loaded,
       selected: terminals.selectedId(),
+      selectedHost: terminals.selectedHost(),
+      hostLoaded: daemon.stateFor(terminals.selectedHost()).loaded,
       list: terminals.terminals(),
-      first: firstId(),
+      first: firstTarget(),
     }),
-    ({ wide, loaded, selected, list, first }) => {
-      if (selected && loaded && !list.some((t) => t.id === selected)) {
-        terminals.select(wide ? first : null, { replace: true });
+    ({ wide, selected, selectedHost, hostLoaded, list, first }) => {
+      if (selected && hostLoaded && !list.some((t) => t.id === selected && t.hostId === selectedHost)) {
+        terminals.select(wide && first ? first.id : null, {
+          hostId: wide && first ? first.hostId : undefined,
+          replace: true,
+        });
         return;
       }
       if (wide && !selected && first) {
-        terminals.select(first, { replace: true });
+        terminals.select(first.id, { hostId: first.hostId, replace: true });
       }
     },
   );
 
-  async function spawn() {
+  async function spawn(hostId?: string) {
     if (spawning()) return;
     setSpawning(true);
     try {
-      await terminals.spawn();
+      await terminals.spawn({ hostId });
     } finally {
       setSpawning(false);
     }
   }
+
+  const activeComposite = () => {
+    const a = terminals.active();
+    return a ? hostKey(a.hostId, a.id) : null;
+  };
 
   return (
     <div data-view-root="terminals" class="flex h-full min-h-0 flex-col">
@@ -297,7 +362,7 @@ export function TerminalsView() {
           <div data-terminal-empty="" class="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
             <h2 class="text-base font-semibold">Terminals</h2>
             <p class="max-w-md text-xs text-muted-foreground">
-              Open interactive PTY shells on the active host or inspect terminals launched from repos, PTY agents, and multiplexers.
+              Open interactive PTY shells on your local or remote hosts, or inspect terminals launched from repos, PTY agents, and multiplexers.
             </p>
             <UiButton disabled={spawning()} onClick={() => void spawn()}>
               <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> New shell
@@ -305,15 +370,21 @@ export function TerminalsView() {
           </div>
         }
         detail={
-          <Show when={terminals.active()?.id ?? null} keyed>
-            {(id: string) => (
-              <TerminalDetail
-                terminalId={id}
-                onBack={bp.isWide() ? undefined : () => terminals.back()}
-                spawning={spawning()}
-                onSpawn={() => void spawn()}
-              />
-            )}
+          <Show when={activeComposite()} keyed>
+            {(composite: string) => {
+              const at = composite.indexOf("\0");
+              const hid = at < 0 ? "local" : composite.slice(0, at);
+              const id = at < 0 ? composite : composite.slice(at + 1);
+              return (
+                <TerminalDetail
+                  terminalId={id}
+                  hostId={hid}
+                  onBack={bp.isWide() ? undefined : () => terminals.back()}
+                  spawning={spawning()}
+                  onSpawn={spawn}
+                />
+              );
+            }}
           </Show>
         }
       />

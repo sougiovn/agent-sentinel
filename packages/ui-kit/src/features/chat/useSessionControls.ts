@@ -10,7 +10,10 @@ function message(err: unknown): string {
 }
 
 /** Changing a session's ACP config options: the agent's permission mode, model, thinking level. */
-export function useSessionControls(session: Accessor<SessionSummary>) {
+export function useSessionControls(
+  session: Accessor<SessionSummary>,
+  hostId?: Accessor<string | null | undefined>,
+) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const [configBusyId, setConfigBusyId] = createSignal<string | null>(null);
@@ -25,9 +28,10 @@ export function useSessionControls(session: Accessor<SessionSummary>) {
   async function selectConfig(configId: string, value: string): Promise<boolean> {
     if (configBusyId()) return false;
     setConfigBusyId(configId);
+    const hid = hostId?.() ?? undefined;
     try {
-      const updated = await daemon.api.setSessionConfigOption(session().id, { config_id: configId, value });
-      daemon.update((d) => upsertSession(d, updated));
+      const updated = await daemon.apiFor(hid).setSessionConfigOption(session().id, { config_id: configId, value });
+      daemon.update((d) => upsertSession(d, updated), hid);
       return true;
     } catch (err) {
       toasts.error(message(err));

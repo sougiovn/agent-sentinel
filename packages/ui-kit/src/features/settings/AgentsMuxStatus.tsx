@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onSettled } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { useToasts } from "../../app/toasts";
 import { AgentIcon } from "../../components/AgentIcon";
@@ -6,6 +6,7 @@ import { LeashLoader } from "../../components/LeashLoader";
 import { Badge, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentDiagnostic, AgentKind, InstallAdapterResult, MultiplexerInfo } from "../../daemon/generated/protocol";
+import { normalizeHostId } from "../../daemon/hosts";
 import { upsertTerminal } from "../../daemon/state";
 import { sortAgents } from "../../lib/format";
 import { useFeatures } from "../context";
@@ -26,28 +27,33 @@ function Row(props: { label: string; value: string; accent?: boolean }) {
 }
 
 /** Shared hook to probe and refresh agent CLI/ACP diagnostics. */
-export function useAgentDiagnostics() {
+export function useAgentDiagnostics(hostId?: () => string | undefined) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const [diagnostics, setDiagnostics] = createSignal<AgentDiagnostic[]>([]);
   const [loading, setLoading] = createSignal(true);
+  const currentHostId = () => normalizeHostId(hostId?.());
 
-  async function refresh() {
+  async function refresh(targetHostId = currentHostId()) {
     setLoading(true);
     try {
-      const list = await daemon.api.agentDiagnostics();
+      const list = await daemon.apiFor(targetHostId).agentDiagnostics();
+      if (currentHostId() !== targetHostId) return;
       setDiagnostics(sortAgents(list, (d) => d.agent));
     } catch (err) {
-      toasts.error(message(err));
+      if (currentHostId() === targetHostId) toasts.error(message(err));
     } finally {
-      setLoading(false);
+      if (currentHostId() === targetHostId) setLoading(false);
     }
   }
-  onSettled(() => void refresh());
+  createEffect(currentHostId, (hid) => {
+    setDiagnostics([]);
+    void refresh(hid);
+  });
 
   const byAgent = (agent: AgentKind) => diagnostics().find((d) => d.agent === agent) ?? null;
 
-  return { diagnostics, loading, refresh, byAgent };
+  return { diagnostics, loading, refresh: () => refresh(currentHostId()), byAgent };
 }
 
 /**
@@ -61,6 +67,7 @@ export function AgentSettingsBlock(props: {
   agent: AgentKind;
   title: string;
   diag: AgentDiagnostic | null;
+  hostId?: string;
   loading?: boolean;
   onInstalled: () => Promise<void>;
   children: JSX.Element;
@@ -77,7 +84,7 @@ export function AgentSettingsBlock(props: {
   async function installAdapter() {
     setInstalling(true);
     try {
-      setInstall(await daemon.api.installAgentAdapter(props.agent));
+      setInstall(await daemon.apiFor(props.hostId).installAgentAdapter(props.agent));
       await props.onInstalled();
     } catch (err) {
       toasts.error(message(err));
@@ -242,7 +249,7 @@ export function AgentSettingsBlock(props: {
   );
 }
 
-function AgentCard(props: { diag: AgentDiagnostic; onInstalled: () => Promise<void> }) {
+function AgentCard(props: { diag: AgentDiagnostic; hostId?: string; onInstalled: () => Promise<void> }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const [installing, setInstalling] = createSignal(false);
@@ -252,7 +259,7 @@ function AgentCard(props: { diag: AgentDiagnostic; onInstalled: () => Promise<vo
   async function installAdapter() {
     setInstalling(true);
     try {
-      setInstall(await daemon.api.installAgentAdapter(agent()));
+      setInstall(await daemon.apiFor(props.hostId).installAgentAdapter(agent()));
       await props.onInstalled();
     } catch (err) {
       toasts.error(message(err));
@@ -339,7 +346,7 @@ function AgentCard(props: { diag: AgentDiagnostic; onInstalled: () => Promise<vo
   );
 }
 
-function MuxCard(props: { mux: MultiplexerInfo }) {
+function MuxCard(props: { mux: MultiplexerInfo; hostId?: string }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const { slots } = useFeatures();
@@ -347,11 +354,12 @@ function MuxCard(props: { mux: MultiplexerInfo }) {
   const embeddable = () => props.mux.available && props.mux.supports_embed_attach;
 
   async function attach(target?: string) {
+    const hid = normalizeHostId(props.hostId);
     setAttaching(target ?? "");
     try {
-      const term = await daemon.api.attachMultiplexer(props.mux.name, { target: target ?? null });
-      daemon.update((d) => upsertTerminal(d, term, "start"));
-      slots.onTerminalCreated?.(term);
+      const term = await daemon.apiFor(hid).attachMultiplexer(props.mux.name, { target: target ?? null });
+      daemon.update((d) => upsertTerminal(d, term, "start"), hid);
+      slots.onTerminalCreated?.(term, hid);
     } catch (err) {
       toasts.error(message(err));
     } finally {
@@ -425,9 +433,9 @@ function MuxCard(props: { mux: MultiplexerInfo }) {
 }
 
 /** Standalone diagnostics section (used by `AgentsMuxStatus`). */
-export function AgentDiagnosticsSection() {
+export function AgentDiagnosticsSection(props: { hostId?: string } = {}) {
   const daemon = useDaemon();
-  const { diagnostics, loading, refresh } = useAgentDiagnostics();
+  const { diagnostics, loading, refresh } = useAgentDiagnostics(() => props.hostId);
 
   return (
     <section data-settings-section="agent-status" class="space-y-4 py-6 first:pt-0 last:pb-0">
@@ -461,9 +469,10 @@ export function AgentDiagnosticsSection() {
             {(diag) => (
               <AgentCard
                 diag={diag()}
+                hostId={props.hostId}
                 onInstalled={async () => {
                   await refresh();
-                  void daemon.refreshStatus();
+                  void daemon.refreshStatus(props.hostId);
                 }}
               />
             )}
@@ -475,23 +484,29 @@ export function AgentDiagnosticsSection() {
 }
 
 /** External multiplexers whose sessions can be attached as embedded terminals, for Settings › Runtime & Mux. */
-export function MuxPowerupsSection() {
+export function MuxPowerupsSection(props: { hostId?: string } = {}) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const [muxes, setMuxes] = createSignal<MultiplexerInfo[]>([]);
   const [loading, setLoading] = createSignal(true);
+  const currentHostId = () => normalizeHostId(props.hostId);
 
-  async function refresh() {
+  async function refresh(targetHostId = currentHostId()) {
     setLoading(true);
     try {
-      setMuxes(await daemon.api.listMultiplexers());
+      const list = await daemon.apiFor(targetHostId).listMultiplexers();
+      if (currentHostId() !== targetHostId) return;
+      setMuxes(list);
     } catch (err) {
-      toasts.error(message(err));
+      if (currentHostId() === targetHostId) toasts.error(message(err));
     } finally {
-      setLoading(false);
+      if (currentHostId() === targetHostId) setLoading(false);
     }
   }
-  onSettled(() => void refresh());
+  createEffect(currentHostId, (hid) => {
+    setMuxes([]);
+    void refresh(hid);
+  });
 
   return (
     <section data-settings-section="mux-powerups" class="space-y-4 py-6 first:pt-0 last:pb-0">
@@ -522,7 +537,7 @@ export function MuxPowerupsSection() {
       >
         <div class="grid grid-cols-1 gap-3 xl:grid-cols-2">
           <For each={muxes()} keyed={(m) => m.name}>
-            {(mux) => <MuxCard mux={mux()} />}
+            {(mux) => <MuxCard mux={mux()} hostId={props.hostId} />}
           </For>
         </div>
       </Show>
@@ -534,11 +549,11 @@ export function MuxPowerupsSection() {
  * Combined agent diagnostics and multiplexer power-ups panel. Kept exported for callers and tests
  * that render both together.
  */
-export function AgentsMuxStatus() {
+export function AgentsMuxStatus(props: { hostId?: string } = {}) {
   return (
     <div class="divide-y divide-border/80">
-      <AgentDiagnosticsSection />
-      <MuxPowerupsSection />
+      <AgentDiagnosticsSection hostId={props.hostId} />
+      <MuxPowerupsSection hostId={props.hostId} />
     </div>
   );
 }

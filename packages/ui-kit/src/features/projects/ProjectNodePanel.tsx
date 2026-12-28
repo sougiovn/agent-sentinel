@@ -207,6 +207,7 @@ function EmbeddedWorkHeader(props: {
 
 function EmbeddedWorkChat(props: {
   node: { kind: "session" | "room"; id: string };
+  hostId?: string;
   sessionNode: ProjectSessionNode | null;
   roomNode: ProjectRoomNode | null;
   onClose: () => void;
@@ -226,7 +227,7 @@ function EmbeddedWorkChat(props: {
         ? props.node.id
         : null,
     (id) => {
-      if (id) void daemon.loadSession(id);
+      if (id) void daemon.loadSession(id, undefined, props.hostId);
     },
   );
   createEffect(
@@ -235,7 +236,7 @@ function EmbeddedWorkChat(props: {
         ? props.node.id
         : null,
     (id) => {
-      if (id) void daemon.loadRoom(id);
+      if (id) void daemon.loadRoom(id, props.hostId);
     },
   );
 
@@ -252,6 +253,7 @@ function EmbeddedWorkChat(props: {
           {(id: string) => (
             <SessionChat
               sessionId={id}
+              hostId={props.hostId}
               embedded
               onBack={props.onClose}
               onSegmentChange={(seg) => props.onSwipeBackChange?.(seg === "chat")}
@@ -266,6 +268,7 @@ function EmbeddedWorkChat(props: {
             slots.rooms ? (
               slots.rooms.renderDetail({
                 roomId: id,
+                hostId: props.hostId,
                 onBack: props.onClose,
                 setSwipeBack: (enabled) => props.onSwipeBackChange?.(enabled),
                 embedded: true,
@@ -288,6 +291,7 @@ function EmbeddedWorkChat(props: {
 export function ProjectNodePanel(props: {
   mode: ProjectNodePanelMode;
   hostWidth: () => number;
+  hostId?: string;
   node: ProjectNodeRef | null;
   detail: ProjectDetail;
   onClose: () => void;
@@ -546,7 +550,7 @@ export function ProjectNodePanel(props: {
     const node = shownNode();
     if (!isChatNodeRef(node)) return;
     props.onClose();
-    nav.select({ kind: node.kind, id: node.id });
+    nav.select({ kind: node.kind, id: node.id, hostId: props.hostId });
   };
 
   // Reset transient state when switching nodes.
@@ -587,6 +591,7 @@ export function ProjectNodePanel(props: {
       {(node) => (
         <NodeDetails
           node={node()}
+          hostId={props.hostId}
           detail={props.detail}
           onClose={props.onClose}
           onSelect={props.onSelect}
@@ -631,6 +636,7 @@ export function ProjectNodePanel(props: {
                     <SwipeBackView enabled={swipeBack()} onBack={props.onClose}>
                       <EmbeddedWorkChat
                         node={node()}
+                        hostId={props.hostId}
                         sessionNode={sessionNode()}
                         roomNode={roomNode()}
                         onClose={props.onClose}
@@ -685,6 +691,7 @@ export function ProjectNodePanel(props: {
                     />
                     <EmbeddedWorkChat
                       node={node()}
+                      hostId={props.hostId}
                       sessionNode={sessionNode()}
                       roomNode={roomNode()}
                       onClose={props.onClose}
@@ -795,6 +802,7 @@ export function ProjectNodePanel(props: {
                     />
                     <EmbeddedWorkChat
                       node={chat()}
+                      hostId={props.hostId}
                       sessionNode={sessionNode()}
                       roomNode={roomNode()}
                       onClose={props.onClose}
@@ -815,6 +823,7 @@ export function ProjectNodePanel(props: {
 
 function NodeDetails(props: {
   node: ProjectNodeRef;
+  hostId?: string;
   detail: ProjectDetail;
   onClose: () => void;
   onSelect: (node: ProjectNodeRef) => void;
@@ -829,8 +838,8 @@ function NodeDetails(props: {
     setBusy(true);
     try {
       await run();
-      void daemon.refreshPrs();
-      void daemon.refreshProjects();
+      void daemon.refreshPrs(props.hostId);
+      void daemon.refreshProjects(props.hostId);
       props.onChanged();
     } catch (err) {
       toasts.error(errorMessage(err));
@@ -914,7 +923,7 @@ function NodeDetails(props: {
                 >
                   Open on GitHub <PhosphorIcon name="arrow-square-out" class="h-3.5 w-3.5" />
                 </ExternalLink>
-                <UiButton size="lg" variant="secondary" class="w-full" disabled={busy()} onClick={() => void run(() => daemon.api.checkPrs(pr().id))}>
+                <UiButton size="lg" variant="secondary" class="w-full" disabled={busy()} onClick={() => void run(() => daemon.apiFor(props.hostId).checkPrs(pr().id))}>
                   {busy() ? (
                     <>
                       <LeashLoader class="h-4 w-4" /> Checking…
@@ -926,7 +935,7 @@ function NodeDetails(props: {
                   )}
                 </UiButton>
                 <Show when={lifecycle() === "open" && paused()}>
-                  <UiButton size="lg" class="w-full" disabled={busy()} onClick={() => void run(() => daemon.api.resumePr({ pr_id: pr().id }))}>
+                  <UiButton size="lg" class="w-full" disabled={busy()} onClick={() => void run(() => daemon.apiFor(props.hostId).resumePr({ pr_id: pr().id }))}>
                     Resume watching
                   </UiButton>
                 </Show>
@@ -936,7 +945,7 @@ function NodeDetails(props: {
                     variant="outline"
                     class="w-full"
                     disabled={busy()}
-                    onClick={() => void run(() => daemon.api.unwatchPr(pr().id))}
+                    onClick={() => void run(() => daemon.apiFor(props.hostId).unwatchPr(pr().id))}
                   >
                     Pause watching
                   </UiButton>

@@ -26,6 +26,7 @@ function message(err: unknown): string {
  */
 export function RoomComposer(props: {
   room: RoomSummary;
+  hostId?: string;
   replyTo: RoomMessage | null;
   onCancelReply: () => void;
   onOpenImage: (url: string) => void;
@@ -35,7 +36,10 @@ export function RoomComposer(props: {
   const daemon = useDaemon();
   const toasts = useToasts();
   const bp = useBreakpoint();
-  const draftKey = createMemo(() => composerDraftKey(daemon.activeHost(), "room", props.room.id));
+  const hostId = () => props.hostId ?? "local";
+  const draftKey = createMemo(() =>
+    composerDraftKey({ id: hostId() }, "room", props.room.id),
+  );
   const attachments = useComposerAttachments(draftKey);
   const [text, setTextSignal] = createSignal(untrack(() => readDraftText(draftKey())));
   const [cursor, setCursor] = createSignal(0);
@@ -168,7 +172,7 @@ export function RoomComposer(props: {
     }
     props.onSend?.();
     try {
-      await daemon.api.sendRoomMessage(props.room.id, {
+      await daemon.apiFor(hostId()).sendRoomMessage(props.room.id, {
         text: body,
         images: imgs.map(({ data_b64, mime_type, name }) => ({ data_b64, mime_type, name })),
         files: fs.map(({ data_b64, mime_type, name, size }) => ({ data_b64, mime_type, name, size })),
@@ -190,8 +194,8 @@ export function RoomComposer(props: {
   async function stopAll() {
     setStopping(true);
     try {
-      const room = await daemon.api.stopRoom(props.room.id);
-      daemon.update((d) => upsertRoom(d, room));
+      const room = await daemon.apiFor(hostId()).stopRoom(props.room.id);
+      daemon.update((d) => upsertRoom(d, room), hostId());
     } catch (err) {
       toasts.error(message(err));
     } finally {

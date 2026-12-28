@@ -1,14 +1,16 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
-import { useNavigation, type Selection } from "../../app/navigation";
+import { selectionHostId, useNavigation, type Selection } from "../../app/navigation";
 import { projectHash, routineHash } from "../../app/route-selection";
 import { AgentIcon } from "../../components/AgentIcon";
+import { HostSection } from "../../components/HostSection";
 import { ExternalLink } from "../../components/links";
 import { PhosphorIcon, type PhosphorIconName } from "../../components/PhosphorIcon";
 import { ListSkeleton } from "../../components/panes";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { PrListEntry, RoomSummary, RoutineItemRow, SessionSummary } from "../../daemon/generated/protocol";
+import { hostKey, normalizeHostId, type HostDescriptor } from "../../daemon/hosts";
 import {
   abbreviateHome,
   folderName,
@@ -246,7 +248,7 @@ function PrTip(props: { prs: PrListEntry[] }) {
   );
 }
 
-function TicketTip(props: { items: RoutineItemRow[] }) {
+function TicketTip(props: { items: RoutineItemRow[]; hostId: string }) {
   return (
     <div>
       <div class="mb-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -269,7 +271,7 @@ function TicketTip(props: { items: RoutineItemRow[] }) {
                 {content}
               </ExternalLink>
             ) : (
-              <a href={routineHash(item.routine_id)} class={linkClass} onClick={(e) => e.stopPropagation()}>
+              <a href={routineHash(item.routine_id, props.hostId)} class={linkClass} onClick={(e) => e.stopPropagation()}>
                 {content}
               </a>
             );
@@ -298,10 +300,10 @@ function PrIndicator(props: { prs: PrListEntry[] }) {
   );
 }
 
-function TicketIndicator(props: { items: RoutineItemRow[] }) {
+function TicketIndicator(props: { items: RoutineItemRow[]; hostId: string }) {
   const label = () => `${props.items.length} linked ticket${props.items.length === 1 ? "" : "s"}`;
   return (
-    <HoverTip tip={<TicketTip items={props.items} />}>
+    <HoverTip tip={<TicketTip items={props.items} hostId={props.hostId} />}>
       <button
         type="button"
         data-ticket-indicator=""
@@ -824,6 +826,7 @@ function SessionStatusSlot(props: { session: SessionSummary; unread: boolean; dr
 }
 
 function SessionRow(props: {
+  hostId: string;
   session: SessionSummary;
   prs: PrListEntry[];
   items: RoutineItemRow[];
@@ -907,7 +910,7 @@ function SessionRow(props: {
       <Show when={props.projectId}>
         {(pid) => (
           <div class="mt-1 min-w-0 px-2.5 pointer-coarse:px-3.5">
-            <ProjectPill projectId={pid()} />
+            <ProjectPill projectId={pid()} hostId={props.hostId} />
           </div>
         )}
       </Show>
@@ -920,7 +923,7 @@ function SessionRow(props: {
             <QueuedIndicator count={props.session.queued_prompts} />
           </Show>
           <Show when={props.items.length > 0}>
-            <TicketIndicator items={props.items} />
+            <TicketIndicator items={props.items} hostId={props.hostId} />
           </Show>
           <Show when={props.session.runtime_kind !== "acp"}>
             <span data-runtime-indicator="" class="shrink-0 font-mono text-[9px] text-muted-foreground">
@@ -999,6 +1002,7 @@ function RoomChips(props: { room: RoomSummary }) {
 }
 
 function RoomRow(props: {
+  hostId: string;
   room: RoomSummary;
   home: string;
   projectId?: string | null;
@@ -1114,7 +1118,7 @@ function RoomRow(props: {
           <Show when={props.projectId}>
             {(pid) => (
               <div class="pt-0.5">
-                <ProjectPill projectId={pid()} />
+                <ProjectPill projectId={pid()} hostId={props.hostId} />
               </div>
             )}
           </Show>
@@ -1147,6 +1151,12 @@ function RoomRow(props: {
 }
 
 /** Sessions (and rooms) grouped by folder, with search and a collapsible "Done" group. */
+interface HostTargetRef {
+  hostId: string;
+  kind: "session" | "room";
+  id: string;
+}
+
 export function SessionList() {
   const daemon = useDaemon();
   const nav = useNavigation();
@@ -1154,56 +1164,78 @@ export function SessionList() {
   const { slots } = useFeatures();
   const bp = useBreakpoint();
   const mobile = () => !bp.isWide();
-  const s = daemon.state;
   const [query, setQuery] = createSignal("");
-  const [doneOpen, setDoneOpen] = createSignal(false);
-  const [deleteSessionId, setDeleteSessionId] = createSignal<string | null>(null);
-  const [deleteRoomId, setDeleteRoomId] = createSignal<string | null>(null);
-  const [menu, setMenu] = createSignal<{ kind: "session" | "room"; id: string; x: number; y: number } | null>(null);
+  const [doneOpenByHost, setDoneOpenByHost] = createSignal<Record<string, boolean>>({});
+  const [deleteSessionTarget, setDeleteSessionTarget] = createSignal<{ hostId: string; id: string } | null>(null);
+  const [deleteRoomTarget, setDeleteRoomTarget] = createSignal<{ hostId: string; id: string } | null>(null);
+  const [menu, setMenu] = createSignal<(HostTargetRef & { x: number; y: number }) | null>(null);
   const [swipeOpenKey, setSwipeOpenKey] = createSignal<string | null>(null);
-  const [createProjectTarget, setCreateProjectTarget] = createSignal<{ kind: "session" | "room"; id: string } | null>(null);
-  const [attachProjectTarget, setAttachProjectTarget] = createSignal<{ kind: "session" | "room"; id: string } | null>(null);
+  const [createProjectTarget, setCreateProjectTarget] = createSignal<HostTargetRef | null>(null);
+  const [attachProjectTarget, setAttachProjectTarget] = createSignal<HostTargetRef | null>(null);
   const [readMarks, setReadMarks] = createSignal<Record<string, number>>(loadReadMarks());
   const [draftVersion, setDraftVersion] = createSignal(0);
   onCleanup(onDraftChange(() => setDraftVersion((v) => v + 1)));
-  const rowHasDraft = (kind: "session" | "room", id: string) => {
+
+  const rowHasDraft = (hostId: string, kind: "session" | "room", id: string) => {
     draftVersion();
-    return hasDraft(composerDraftKey(daemon.activeHost(), kind, id));
+    const target = { id: hostId, baseUrl: daemon.connection.hostTarget(hostId).baseUrl };
+    return hasDraft(composerDraftKey(target, kind, id));
   };
 
-  const readKey = (sessionId: string) => `${daemon.activeHost().id}:${sessionId}`;
-  const links = createMemo(() => linksBySession(s.prs, s.routines));
-  const routineIds = createMemo(() => routineSessionIds(s.routines));
-  const visibleSessionCount = createMemo(() => s.sessions.filter((x) => !routineIds().has(x.id)).length);
-  const grouped = createMemo(() =>
-    groupSessions({
-      sessions: s.sessions,
-      rooms: slots.rooms ? s.rooms : [],
-      links: links(),
-      routines: s.routines,
-      query: query(),
-    }),
-  );
-  const isEmpty = () => grouped().groups.length === 0 && grouped().done.length === 0;
+  const readKey = (hostId: string, sessionId: string) => `${hostId}:${sessionId}`;
+
+  const visibleSessionCount = createMemo(() => {
+    let total = 0;
+    for (const host of daemon.hosts()) {
+      const st = daemon.hostStore(host.id)?.state;
+      if (!st) continue;
+      const routineIds = routineSessionIds(st.routines);
+      total += st.sessions.filter((x) => !routineIds.has(x.id)).length;
+    }
+    return total;
+  });
+
+  const totalBotsCount = createMemo(() => {
+    let total = 0;
+    for (const host of daemon.hosts()) {
+      total += daemon.hostStore(host.id)?.state.bots.length ?? 0;
+    }
+    return total;
+  });
+
   const isSelected = (sel: Selection) => {
     const cur = nav.selection();
-    return cur?.kind === sel.kind && cur.id === sel.id;
+    return (
+      cur?.kind === sel.kind &&
+      cur.id === sel.id &&
+      selectionHostId(cur) === selectionHostId(sel)
+    );
   };
   const select = (sel: Selection) => {
     setSwipeOpenKey(null);
     nav.select(sel, { replace: nav.selection() !== null });
   };
-  const pendingDelete = createMemo(() => s.sessions.find((x) => x.id === deleteSessionId()) ?? null);
-  const pendingDeleteRoom = createMemo(() => s.rooms.find((r) => r.id === deleteRoomId()) ?? null);
-  const home = () => s.status?.home ?? "";
 
-  // Seed newly seen sessions as read so they start gray; later activity while unselected turns green.
+  const pendingDelete = createMemo(() => {
+    const target = deleteSessionTarget();
+    if (!target) return null;
+    const session = daemon.stateFor(target.hostId).sessions.find((x) => x.id === target.id);
+    return session ? { hostId: target.hostId, session } : null;
+  });
+  const pendingDeleteRoom = createMemo(() => {
+    const target = deleteRoomTarget();
+    if (!target) return null;
+    const room = daemon.stateFor(target.hostId).rooms.find((r) => r.id === target.id);
+    return room ? { hostId: target.hostId, room } : null;
+  });
+
+  // Seed newly seen sessions across all connected hosts as read so they start gray; later activity while unselected turns green.
   createEffect(
-    () => ({ host: daemon.activeHost().id, sessions: s.sessions, marks: readMarks() }),
-    ({ host, sessions, marks }) => {
+    () => ({ sessions: daemon.allSessions(), marks: readMarks() }),
+    ({ sessions, marks }) => {
       let next: Record<string, number> | null = null;
       for (const sess of sessions) {
-        const key = `${host}:${sess.id}`;
+        const key = readKey(sess.hostId, sess.id);
         if (!(key in marks)) {
           if (!next) next = { ...marks };
           next[key] = sess.updated_at_ms;
@@ -1221,15 +1253,15 @@ export function SessionList() {
     () => ({
       sel: nav.selection(),
       view: nav.view(),
-      sessions: s.sessions,
+      sessions: daemon.allSessions(),
       marks: readMarks(),
-      host: daemon.activeHost().id,
     }),
-    ({ sel, view, sessions, marks, host }) => {
+    ({ sel, view, sessions, marks }) => {
       if (sel?.kind !== "session" || (view !== null && view !== "sessions")) return;
-      const sess = sessions.find((x) => x.id === sel.id);
+      const hostId = selectionHostId(sel);
+      const sess = sessions.find((x) => x.hostId === hostId && x.id === sel.id);
       if (!sess) return;
-      const key = `${host}:${sess.id}`;
+      const key = readKey(hostId, sess.id);
       if (marks[key] === sess.updated_at_ms) return;
       const next = { ...marks, [key]: sess.updated_at_ms };
       setReadMarks(next);
@@ -1237,9 +1269,9 @@ export function SessionList() {
     },
   );
 
-  const isUnread = (session: SessionSummary) => {
+  const isUnread = (hostId: string, session: SessionSummary) => {
     if (session.status !== "idle") return false;
-    const mark = readMarks()[readKey(session.id)];
+    const mark = readMarks()[readKey(hostId, session.id)];
     return mark !== undefined && session.updated_at_ms > mark;
   };
 
@@ -1267,113 +1299,247 @@ export function SessionList() {
     },
   );
 
-  const openMenu = (kind: "session" | "room", id: string, x: number, y: number) => {
+  const openMenu = (hostId: string, kind: "session" | "room", id: string, x: number, y: number) => {
     setSwipeOpenKey(null);
-    setMenu({ kind, id, x, y });
+    setMenu({ hostId, kind, id, x, y });
   };
-  const swipeKey = (kind: "session" | "room", id: string) => `${kind}:${id}`;
-  const isSwipeOpen = (kind: "session" | "room", id: string) => swipeOpenKey() === swipeKey(kind, id);
-  const setSwipeOpen = (kind: "session" | "room", id: string, open: boolean) =>
+  const swipeKey = (hostId: string, kind: "session" | "room", id: string) => hostKey(hostId, `${kind}:${id}`);
+  const isSwipeOpen = (hostId: string, kind: "session" | "room", id: string) =>
+    swipeOpenKey() === swipeKey(hostId, kind, id);
+  const setSwipeOpen = (hostId: string, kind: "session" | "room", id: string, open: boolean) =>
     setSwipeOpenKey((current) => {
-      const key = swipeKey(kind, id);
+      const key = swipeKey(hostId, kind, id);
       return open ? key : current === key ? null : current;
     });
-  const removeTarget = (kind: "session" | "room", id: string) => {
+  const removeTarget = (hostId: string, kind: "session" | "room", id: string) => {
     setSwipeOpenKey(null);
-    if (kind === "session") setDeleteSessionId(id);
-    else setDeleteRoomId(id);
+    if (kind === "session") setDeleteSessionTarget({ hostId, id });
+    else setDeleteRoomTarget({ hostId, id });
   };
-  const beginCreateProject = (kind: "session" | "room", id: string) => {
+  const beginCreateProject = (hostId: string, kind: "session" | "room", id: string) => {
     setSwipeOpenKey(null);
-    setCreateProjectTarget({ kind, id });
+    setCreateProjectTarget({ hostId, kind, id });
   };
-  const beginAttachProject = (kind: "session" | "room", id: string) => {
+  const beginAttachProject = (hostId: string, kind: "session" | "room", id: string) => {
     setSwipeOpenKey(null);
-    setAttachProjectTarget({ kind, id });
+    setAttachProjectTarget({ hostId, kind, id });
   };
-  const openProject = (projectId: string) => {
+  const openProject = (hostId: string, projectId: string) => {
     setSwipeOpenKey(null);
-    nav.open(projectHash(projectId));
+    nav.open(projectHash(projectId, hostId));
   };
   const removeMenuTarget = () => {
     const target = menu();
     setMenu(null);
-    if (target) removeTarget(target.kind, target.id);
+    if (target) removeTarget(target.hostId, target.kind, target.id);
   };
   const createProjectFromMenu = () => {
     const target = menu();
     setMenu(null);
-    if (target) beginCreateProject(target.kind, target.id);
+    if (target) beginCreateProject(target.hostId, target.kind, target.id);
   };
   const attachMenuTargetToProject = () => {
     const target = menu();
     setMenu(null);
-    if (target) beginAttachProject(target.kind, target.id);
+    if (target) beginAttachProject(target.hostId, target.kind, target.id);
   };
   const openProjectFromMenu = (projectId: string) => {
+    const target = menu();
     setMenu(null);
-    openProject(projectId);
+    openProject(target?.hostId ?? normalizeHostId(null), projectId);
   };
 
-  const sessionRow = (session: () => SessionSummary, divided: () => boolean) => {
-    const linkedPrs = () => links().prs.get(session().id) ?? [];
+  const toggleDone = (hostId: string) => {
+    setDoneOpenByHost((prev) => ({ ...prev, [hostId]: !prev[hostId] }));
+  };
+
+  const renderHostSessions = (host: () => HostDescriptor) => {
+    const hostId = () => host().id;
+    const st = () => daemon.stateFor(hostId());
+    const home = () => st().status?.home ?? "";
+    const links = createMemo(() => linksBySession(st().prs, st().routines));
+    const grouped = createMemo(() =>
+      groupSessions({
+        sessions: st().sessions,
+        rooms: slots.rooms ? st().rooms : [],
+        links: links(),
+        routines: st().routines,
+        query: query(),
+      }),
+    );
+    const hostCount = createMemo(
+      () => grouped().groups.reduce((sum, g) => sum + g.items.length, 0) + grouped().done.length,
+    );
+    const hostIsEmpty = () => grouped().groups.length === 0 && grouped().done.length === 0;
+    const doneOpen = () => Boolean(doneOpenByHost()[hostId()]);
+
+    const sessionRow = (session: () => SessionSummary, divided: () => boolean) => {
+      const linkedPrs = () => links().prs.get(session().id) ?? [];
+      return (
+        <SessionRow
+          hostId={hostId()}
+          session={session()}
+          prs={linkedPrs()}
+          items={links().items.get(session().id) ?? []}
+          branches={sessionBranches(session(), linkedPrs(), st().repoView)}
+          home={home()}
+          projectId={session().project_id ?? null}
+          approvals={st().approvals[session().id]?.length ?? 0}
+          elicitations={st().elicitations[session().id]?.length ?? 0}
+          unread={isUnread(hostId(), session())}
+          draft={rowHasDraft(hostId(), "session", session().id)}
+          divided={divided}
+          selected={isSelected({ kind: "session", id: session().id, hostId: hostId() })}
+          onSelect={() => select({ kind: "session", id: session().id, hostId: hostId() })}
+          openMenu={(x, y) => openMenu(hostId(), "session", session().id, x, y)}
+          mobile={mobile()}
+          swipeOpen={isSwipeOpen(hostId(), "session", session().id)}
+          onSwipeOpenChange={(open) => setSwipeOpen(hostId(), "session", session().id, open)}
+          onRemove={() => removeTarget(hostId(), "session", session().id)}
+          onCreateProject={() => beginCreateProject(hostId(), "session", session().id)}
+          onAttachProject={() => beginAttachProject(hostId(), "session", session().id)}
+          onOpenProject={(pid) => openProject(hostId(), pid)}
+        />
+      );
+    };
+
+    const item = (entry: () => SessionListItem, divided: () => boolean) => (
+      <Switch>
+        <Match when={entry().kind === "session" ? (entry() as Extract<SessionListItem, { kind: "session" }>).session : null}>
+          {(session) => sessionRow(session, divided)}
+        </Match>
+        <Match when={entry().kind === "room" ? (entry() as Extract<SessionListItem, { kind: "room" }>).room : null}>
+          {(room) => (
+            <RoomRow
+              hostId={hostId()}
+              room={room()}
+              home={home()}
+              projectId={room().project_id ?? null}
+              approvals={st().roomDetails[room().id]?.approvals?.length ?? 0}
+              elicitations={st().roomDetails[room().id]?.elicitations?.length ?? 0}
+              draft={rowHasDraft(hostId(), "room", room().id)}
+              divided={divided}
+              selected={isSelected({ kind: "room", id: room().id, hostId: hostId() })}
+              onSelect={() => select({ kind: "room", id: room().id, hostId: hostId() })}
+              openMenu={(x, y) => openMenu(hostId(), "room", room().id, x, y)}
+              mobile={mobile()}
+              swipeOpen={isSwipeOpen(hostId(), "room", room().id)}
+              onSwipeOpenChange={(open) => setSwipeOpen(hostId(), "room", room().id, open)}
+              onRemove={() => removeTarget(hostId(), "room", room().id)}
+              onCreateProject={() => beginCreateProject(hostId(), "room", room().id)}
+              onAttachProject={() => beginAttachProject(hostId(), "room", room().id)}
+              onOpenProject={(pid) => openProject(hostId(), pid)}
+            />
+          )}
+        </Match>
+      </Switch>
+    );
+
     return (
-      <SessionRow
-        session={session()}
-        prs={linkedPrs()}
-        items={links().items.get(session().id) ?? []}
-        branches={sessionBranches(session(), linkedPrs(), s.repoView)}
-        home={home()}
-        projectId={session().project_id ?? null}
-        approvals={s.approvals[session().id]?.length ?? 0}
-        elicitations={s.elicitations[session().id]?.length ?? 0}
-        unread={isUnread(session())}
-        draft={rowHasDraft("session", session().id)}
-        divided={divided}
-        selected={isSelected({ kind: "session", id: session().id })}
-        onSelect={() => select({ kind: "session", id: session().id })}
-        openMenu={(x, y) => openMenu("session", session().id, x, y)}
-        mobile={mobile()}
-        swipeOpen={isSwipeOpen("session", session().id)}
-        onSwipeOpenChange={(open) => setSwipeOpen("session", session().id, open)}
-        onRemove={() => removeTarget("session", session().id)}
-        onCreateProject={() => beginCreateProject("session", session().id)}
-        onAttachProject={() => beginAttachProject("session", session().id)}
-        onOpenProject={openProject}
-      />
+      <HostSection
+        view="sessions"
+        host={host()}
+        count={hostCount()}
+        bare={!daemon.hasRemotes()}
+        bodyClass="space-y-4"
+        action={
+          <Show when={host().isLocal || daemon.hostStore(hostId()) !== null}>
+            <button
+              type="button"
+              title={`New session on ${host().name}`}
+              aria-label={`New session on ${host().name}`}
+              onClick={() => newSession.open({ hostId: hostId() })}
+              class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <PhosphorIcon name="plus" class="h-3 w-3" />
+            </button>
+          </Show>
+        }
+      >
+        <Show
+          when={!hostIsEmpty()}
+          fallback={
+            <Show
+              when={st().loaded}
+              fallback={
+                <ListSkeleton
+                  label={daemon.hasRemotes() ? `Loading sessions on ${host().name}` : "Loading sessions"}
+                  rows={daemon.hasRemotes() ? 2 : 5}
+                />
+              }
+            >
+              <Show
+                when={!daemon.hasRemotes()}
+                fallback={
+                  <div class="px-2.5 py-2 text-xs text-muted-foreground">
+                    {query().trim() ? "No matching sessions." : "No active sessions."}
+                  </div>
+                }
+              >
+                <div data-sessions-empty="" class="flex flex-col items-center justify-center gap-3 py-14 text-center">
+                  <div class="text-sm font-semibold text-foreground">
+                    {query().trim() ? "No sessions match" : "No active sessions"}
+                  </div>
+                  <div class="max-w-xs text-xs text-muted-foreground">
+                    Start an ACP session for structured chat, tool calls and inline approvals, or a PTY TUI agent.
+                  </div>
+                  <UiButton size="lg" onClick={() => newSession.open({ hostId: hostId() })}>
+                    <PhosphorIcon name="plus" class="h-4 w-4" /> New session
+                  </UiButton>
+                </div>
+              </Show>
+            </Show>
+          }
+        >
+          <For each={grouped().groups} keyed={(g) => g.cwd}>
+            {(group) => (
+              <section data-session-group={group().cwd} class="space-y-1">
+                <div class="flex min-w-0 items-center justify-between gap-2 px-2.5" title={group().cwd}>
+                  <h2 class="truncate font-sans text-xs font-semibold uppercase tracking-wider text-muted-foreground pointer-fine:text-[11px]">
+                    {group().label}
+                  </h2>
+                  <span class="shrink-0 text-[11px] text-muted-foreground">{group().items.length}</span>
+                </div>
+                <For each={group().items} keyed={(i) => i.key}>
+                  {(entry, index) => item(entry, () => index() > 0)}
+                </For>
+              </section>
+            )}
+          </For>
+
+          <Show when={grouped().done.length > 0}>
+            <section data-session-group="done" class="space-y-1 pt-1">
+              <button
+                type="button"
+                aria-expanded={doneOpen() ? "true" : "false"}
+                onClick={() => toggleDone(hostId())}
+                class="flex w-full cursor-pointer items-center justify-between rounded-lg border border-border/70 bg-card/50 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground active:bg-accent"
+              >
+                <span class="flex items-center gap-1">
+                  <PhosphorIcon name={doneOpen() ? "caret-down" : "caret-right"} class="h-3.5 w-3.5" /> Done (
+                  {grouped().done.length})
+                </span>
+                <span>{doneOpen() ? "Hide" : "Show"}</span>
+              </button>
+              <Show when={doneOpen()}>
+                <div class="opacity-80">
+                  <For each={grouped().done} keyed={(x) => x.id}>
+                    {(session, index) => sessionRow(session, () => index() > 0)}
+                  </For>
+                </div>
+              </Show>
+            </section>
+          </Show>
+        </Show>
+      </HostSection>
     );
   };
 
-  const item = (entry: () => SessionListItem, divided: () => boolean) => (
-    <Switch>
-      <Match when={entry().kind === "session" ? (entry() as Extract<SessionListItem, { kind: "session" }>).session : null}>
-        {(session) => sessionRow(session, divided)}
-      </Match>
-      <Match when={entry().kind === "room" ? (entry() as Extract<SessionListItem, { kind: "room" }>).room : null}>
-        {(room) => (
-          <RoomRow
-            room={room()}
-            home={home()}
-            projectId={room().project_id ?? null}
-            approvals={s.roomDetails[room().id]?.approvals?.length ?? 0}
-            elicitations={s.roomDetails[room().id]?.elicitations?.length ?? 0}
-            draft={rowHasDraft("room", room().id)}
-            divided={divided}
-            selected={isSelected({ kind: "room", id: room().id })}
-            onSelect={() => select({ kind: "room", id: room().id })}
-            openMenu={(x, y) => openMenu("room", room().id, x, y)}
-            mobile={mobile()}
-            swipeOpen={isSwipeOpen("room", room().id)}
-            onSwipeOpenChange={(open) => setSwipeOpen("room", room().id, open)}
-            onRemove={() => removeTarget("room", room().id)}
-            onCreateProject={() => beginCreateProject("room", room().id)}
-            onAttachProject={() => beginAttachProject("room", room().id)}
-            onOpenProject={openProject}
-          />
-        )}
-      </Match>
-    </Switch>
+  const connectedHostCount = createMemo(
+    () => daemon.hosts().filter((h) => h.connectionState === "open").length,
   );
+  const hostPillLabel = () =>
+    daemon.hasRemotes() ? `${connectedHostCount()}/${daemon.hosts().length} hosts` : daemon.activeHost().name;
 
   return (
     <div data-session-list="" class="flex h-full min-h-0 min-w-0 flex-col bg-background">
@@ -1394,14 +1560,19 @@ export function SessionList() {
               ].join(" ")}
             >
               <span class={`h-1.5 w-1.5 shrink-0 rounded-full ${daemon.eventStream() === "open" ? "bg-status-running" : "bg-status-waiting"}`} />
-              <span class="truncate">{daemon.activeHost().name}</span>
+              <span class="truncate">{hostPillLabel()}</span>
             </span>
           </div>
           <div class="flex min-w-0 flex-wrap items-center gap-1.5">
             <Show when={slots.rooms}>
               {(rooms) => (
-                <UiButton variant="secondary" size="sm" onClick={() => rooms().openBotsManager()} title="Manage bots & personas">
-                  <PhosphorIcon name="robot" class="h-3.5 w-3.5" /> {s.bots.length > 0 ? s.bots.length : "Bots"}
+                <UiButton
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => rooms().openBotsManager(selectionHostId(nav.selection()))}
+                  title="Manage bots & personas"
+                >
+                  <PhosphorIcon name="robot" class="h-3.5 w-3.5" /> {totalBotsCount() > 0 ? totalBotsCount() : "Bots"}
                 </UiButton>
               )}
             </Show>
@@ -1428,72 +1599,19 @@ export function SessionList() {
         class="scroll-touch min-h-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-3.5 py-3 pointer-fine:px-2.5"
         onScroll={() => setSwipeOpenKey(null)}
       >
-        <Show
-          when={!isEmpty()}
-          fallback={
-            <Show when={s.loaded} fallback={<ListSkeleton label="Loading sessions" />}>
-              <div data-sessions-empty="" class="flex flex-col items-center justify-center gap-3 py-14 text-center">
-                <div class="text-sm font-semibold text-foreground">
-                  {query().trim() ? "No sessions match" : "No active sessions"}
-                </div>
-                <div class="max-w-xs text-xs text-muted-foreground">
-                  Start an ACP session for structured chat, tool calls and inline approvals, or a PTY TUI agent.
-                </div>
-                <UiButton size="lg" onClick={() => newSession.open()}>
-                  <PhosphorIcon name="plus" class="h-4 w-4" /> New session
-                </UiButton>
-              </div>
-            </Show>
-          }
-        >
-          <For each={grouped().groups} keyed={(g) => g.cwd}>
-            {(group) => (
-              <section data-session-group={group().cwd} class="space-y-1">
-                <div class="flex min-w-0 items-center justify-between gap-2 px-2.5" title={group().cwd}>
-                  <h2 class="truncate font-sans text-xs font-semibold uppercase tracking-wider text-muted-foreground pointer-fine:text-[11px]">
-                    {group().label}
-                  </h2>
-                  <span class="shrink-0 text-[11px] text-muted-foreground">{group().items.length}</span>
-                </div>
-                <For each={group().items} keyed={(i) => i.key}>
-                  {(entry, index) => item(entry, () => index() > 0)}
-                </For>
-              </section>
-            )}
-          </For>
-
-          <Show when={grouped().done.length > 0}>
-            <section data-session-group="done" class="space-y-1 pt-1">
-              <button
-                type="button"
-                aria-expanded={doneOpen() ? "true" : "false"}
-                onClick={() => setDoneOpen((v) => !v)}
-                class="flex w-full cursor-pointer items-center justify-between rounded-lg border border-border/70 bg-card/50 px-3 py-2 text-xs font-medium text-muted-foreground hover:text-foreground active:bg-accent"
-              >
-                <span class="flex items-center gap-1">
-                  <PhosphorIcon name={doneOpen() ? "caret-down" : "caret-right"} class="h-3.5 w-3.5" /> Done (
-                  {grouped().done.length})
-                </span>
-                <span>{doneOpen() ? "Hide" : "Show"}</span>
-              </button>
-              <Show when={doneOpen()}>
-                <div class="opacity-80">
-                  <For each={grouped().done} keyed={(x) => x.id}>
-                    {(session, index) => sessionRow(session, () => index() > 0)}
-                  </For>
-                </div>
-              </Show>
-            </section>
-          </Show>
-        </Show>
+        <For each={daemon.hosts()} keyed={(h) => h.id}>
+          {(host) => renderHostSessions(host)}
+        </For>
       </div>
 
       <Show when={menu()}>
         {(m) => {
-          const projectId = () =>
-            m().kind === "session"
-              ? (s.sessions.find((x) => x.id === m().id)?.project_id ?? null)
-              : (s.rooms.find((r) => r.id === m().id)?.project_id ?? null);
+          const projectId = () => {
+            const st = daemon.stateFor(m().hostId);
+            return m().kind === "session"
+              ? (st.sessions.find((x) => x.id === m().id)?.project_id ?? null)
+              : (st.rooms.find((r) => r.id === m().id)?.project_id ?? null);
+          };
           return (
             <ContextMenuButton
               kind={m().kind}
@@ -1508,37 +1626,48 @@ export function SessionList() {
           );
         }}
       </Show>
-      <DeleteSessionOverlay session={pendingDelete()} onClose={() => setDeleteSessionId(null)} />
+      <DeleteSessionOverlay
+        session={pendingDelete()?.session ?? null}
+        hostId={pendingDelete()?.hostId}
+        onClose={() => setDeleteSessionTarget(null)}
+      />
       <Show when={slots.rooms}>
-        <DeleteRoomOverlay room={pendingDeleteRoom()} onClose={() => setDeleteRoomId(null)} />
+        <DeleteRoomOverlay
+          room={pendingDeleteRoom()?.room ?? null}
+          hostId={pendingDeleteRoom()?.hostId}
+          onClose={() => setDeleteRoomTarget(null)}
+        />
       </Show>
       <CreateProjectOverlay
         open={createProjectTarget() !== null}
+        hostId={createProjectTarget()?.hostId}
         onOpenChange={(open) => {
           if (!open) setCreateProjectTarget(null);
         }}
         fromSessionId={createProjectTarget()?.kind === "session" ? createProjectTarget()!.id : null}
         fromRoomId={createProjectTarget()?.kind === "room" ? createProjectTarget()!.id : null}
-        onCreated={(detail) => {
+        onCreated={(detail, hostId) => {
           setCreateProjectTarget(null);
-          void daemon.refreshSessions();
-          void daemon.refreshRooms();
-          void daemon.refreshProjects();
-          nav.open(projectHash(detail.project.id));
+          void daemon.refreshSessions(hostId);
+          void daemon.refreshRooms(hostId);
+          void daemon.refreshProjects(hostId);
+          nav.open(projectHash(detail.project.id, hostId));
         }}
       />
       <AttachToProjectOverlay
         open={attachProjectTarget() !== null}
+        hostId={attachProjectTarget()?.hostId}
         onOpenChange={(open) => {
           if (!open) setAttachProjectTarget(null);
         }}
         sessionId={attachProjectTarget()?.kind === "session" ? attachProjectTarget()!.id : null}
         roomId={attachProjectTarget()?.kind === "room" ? attachProjectTarget()!.id : null}
         onAttached={() => {
+          const hid = attachProjectTarget()?.hostId;
           setAttachProjectTarget(null);
-          void daemon.refreshSessions();
-          void daemon.refreshRooms();
-          void daemon.refreshProjects();
+          void daemon.refreshSessions(hid);
+          void daemon.refreshRooms(hid);
+          void daemon.refreshProjects(hid);
         }}
       />
     </div>

@@ -2,6 +2,7 @@ import { For, Show } from "solid-js";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge } from "../../components/primitives";
 import type { ArtifactSummary } from "../../daemon/generated/protocol";
+import { isLocalHost } from "../../daemon/hosts";
 import {
   artifactKindIcon,
   artifactKindLabel,
@@ -129,7 +130,9 @@ export function mergeArtifacts(...lists: ArtifactSummary[][]): ArtifactSummary[]
   return [...byId.values()].sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0));
 }
 
-/** The artifact's active-daemon route hash (`#/artifacts/{id}`). */
-export function artifactDeepLink(artifact: Pick<ArtifactSummary, "id">) {
-  return { kind: "view" as const, view: "artifacts", rest: [artifact.id] };
+/** The artifact's route link (`#/artifacts/{id}` or `#/host/{hostId}/artifacts/{id}`). */
+export function artifactDeepLink(artifact: Pick<ArtifactSummary, "id">, hostId?: string | null) {
+  return hostId && !isLocalHost(hostId)
+    ? { kind: "view" as const, view: "artifacts", rest: [artifact.id], hostId }
+    : { kind: "view" as const, view: "artifacts", rest: [artifact.id] };
 }

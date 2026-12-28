@@ -51,15 +51,16 @@ export function aggregateRoomUsage(room: Pick<RoomSummary, "members">): SessionU
 }
 
 /** Room PATCH that keeps the store in step with the answer. */
-export function useRoomActions(room: () => RoomSummary) {
+export function useRoomActions(room: () => RoomSummary, hostId?: () => string | null | undefined) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const [busy, setBusy] = createSignal(false);
+  const hid = () => hostId?.() ?? undefined;
   async function run(call: () => Promise<RoomSummary>): Promise<boolean> {
     setBusy(true);
     try {
       const updated = await call();
-      daemon.update((d) => upsertRoom(d, updated));
+      daemon.update((d) => upsertRoom(d, updated), hid());
       return true;
     } catch (err) {
       toasts.error(message(err));
@@ -70,16 +71,17 @@ export function useRoomActions(room: () => RoomSummary) {
   }
   return {
     busy,
-    update: (body: UpdateRoomRequest) => run(() => daemon.api.updateRoom(room().id, body)),
-    stop: () => run(() => daemon.api.stopRoom(room().id)),
-    continueHandoff: () => run(() => daemon.api.continueRoomHandoff(room().id)),
-    addMember: (botId: string) => run(() => daemon.api.addRoomMember(room().id, { bot_id: botId })),
-    removeMember: (handle: string) => run(() => daemon.api.removeRoomMember(room().id, handle)),
+    update: (body: UpdateRoomRequest) => run(() => daemon.apiFor(hid()).updateRoom(room().id, body)),
+    stop: () => run(() => daemon.apiFor(hid()).stopRoom(room().id)),
+    continueHandoff: () => run(() => daemon.apiFor(hid()).continueRoomHandoff(room().id)),
+    addMember: (botId: string) => run(() => daemon.apiFor(hid()).addRoomMember(room().id, { bot_id: botId })),
+    removeMember: (handle: string) => run(() => daemon.apiFor(hid()).removeRoomMember(room().id, handle)),
   };
 }
 
 function MemberCard(props: {
   room: RoomSummary;
+  hostId?: string;
   member: RoomMemberSummary;
   onRemove: () => void;
   removing: boolean;
@@ -104,7 +106,7 @@ function MemberCard(props: {
     setBusy(true);
     try {
       await run();
-      await daemon.loadRoom(props.room.id);
+      await daemon.loadRoom(props.room.id, props.hostId);
     } catch (err) {
       toasts.error(message(err));
     } finally {
@@ -172,7 +174,7 @@ function MemberCard(props: {
                         selected()
                           ? setPickerOpen(false)
                           : void call(async () => {
-                              await daemon.api.setSessionConfigOption(props.member.session_id, { config_id: opt().id, value: choice().value });
+                              await daemon.apiFor(props.hostId).setSessionConfigOption(props.member.session_id, { config_id: opt().id, value: choice().value });
                               setPickerOpen(false);
                             })
                       }
@@ -204,7 +206,7 @@ function MemberCard(props: {
                     onClick={() => {
                       if (opt().current_value === choice().value) return;
                       void call(() =>
-                        daemon.api.setSessionConfigOption(props.member.session_id, { config_id: opt().id, value: choice().value }),
+                        daemon.apiFor(props.hostId).setSessionConfigOption(props.member.session_id, { config_id: opt().id, value: choice().value }),
                       );
                     }}
                     class={[
@@ -229,7 +231,7 @@ function MemberCard(props: {
           disabled={busy()}
           onPick={(value) => {
             const opt = modeOption(props.member.config_options);
-            if (opt) void call(() => daemon.api.setSessionConfigOption(props.member.session_id, { config_id: opt.id, value }));
+            if (opt) void call(() => daemon.apiFor(props.hostId).setSessionConfigOption(props.member.session_id, { config_id: opt.id, value }));
           }}
         />
       </Show>
@@ -240,6 +242,7 @@ function MemberCard(props: {
 /** The room's title, members (with per-bot model and permission mode), hop limit and folder. */
 export function RoomInfoOverlay(props: {
   room: RoomSummary;
+  hostId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Opens with the add-bot picker shown. */
@@ -247,7 +250,7 @@ export function RoomInfoOverlay(props: {
 }) {
   const daemon = useDaemon();
   const openBotsManager = useOpenBotsManager();
-  const actions = useRoomActions(() => props.room);
+  const actions = useRoomActions(() => props.room, () => props.hostId);
   const [adding, setAdding] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal<string | null>(null);
   const archived = () => props.room.archived_at != null;
@@ -258,7 +261,7 @@ export function RoomInfoOverlay(props: {
   );
   const addable = createMemo(() => {
     const inRoom = new Set(props.room.members.map((m) => m.bot_id));
-    return daemon.state.bots.filter((b) => !inRoom.has(b.id));
+    return daemon.stateFor(props.hostId).bots.filter((b) => !inRoom.has(b.id));
   });
 
   async function saveTitle() {
@@ -371,6 +374,7 @@ export function RoomInfoOverlay(props: {
             {(member) => (
               <MemberCard
                 room={props.room}
+                hostId={props.hostId}
                 member={member()}
                 removing={actions.busy()}
                 readOnly={archived()}

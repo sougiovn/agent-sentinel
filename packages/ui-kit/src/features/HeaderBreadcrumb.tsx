@@ -2,13 +2,15 @@ import type { JSX } from "@solidjs/web";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid";
 import { Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
 import type { ShellView } from "../app/LeashApp";
-import { useNavigation } from "../app/navigation";
+import { selectionHostId, useNavigation } from "../app/navigation";
 import { useToasts } from "../app/toasts";
 import { AgentIcon } from "../components/AgentIcon";
+import { HostBadge } from "../components/HostSection";
 import { useShellChrome } from "../components/chrome";
 import { PhosphorIcon } from "../components/PhosphorIcon";
 import { useDaemon } from "../daemon/context";
 import type { RoomSummary, SessionSummary, TerminalSummary } from "../daemon/generated/protocol";
+import type { WithHost } from "../daemon/hosts";
 import { upsertRoom, upsertSession } from "../daemon/state";
 import { folderName } from "../lib/format";
 import { roomTitle } from "./rooms/RoomInfo";
@@ -29,6 +31,7 @@ function errorMessage(err: unknown): string {
 function EditableBreadcrumb(props: {
   kind: "session" | "room";
   itemId: string;
+  hostId: string;
   label: string;
   icon: JSX.Element;
   /** Full display title, falling back to the folder name when untitled. */
@@ -124,6 +127,7 @@ function EditableBreadcrumb(props: {
         Session
       </button>
       <PhosphorIcon name="caret-right" class="h-3 w-3 shrink-0 text-muted-foreground/70" />
+      <HostBadge hostId={props.hostId} />
       {props.icon}
 
       <Show
@@ -219,7 +223,7 @@ function EditableBreadcrumb(props: {
   );
 }
 
-function SessionBreadcrumb(props: { session: SessionSummary }) {
+function SessionBreadcrumb(props: { session: SessionSummary; hostId: string }) {
   const daemon = useDaemon();
   const [deleteTarget, setDeleteTarget] = createSignal<SessionSummary | null>(null);
   const fullTitle = () => props.session.title || folderName(props.session.cwd);
@@ -228,22 +232,23 @@ function SessionBreadcrumb(props: { session: SessionSummary }) {
       <EditableBreadcrumb
         kind="session"
         itemId={props.session.id}
+        hostId={props.hostId}
         label="Session"
         icon={<AgentIcon agent={props.session.agent} labelled class="h-4 w-4 shrink-0" />}
         title={fullTitle()}
         currentValue={props.session.title}
         onSave={async (next) => {
-          const updated = await daemon.api.renameSession(props.session.id, next);
-          daemon.update((d) => upsertSession(d, updated));
+          const updated = await daemon.apiFor(props.hostId).renameSession(props.session.id, next);
+          daemon.update((d) => upsertSession(d, updated), props.hostId);
         }}
         onRemove={() => setDeleteTarget(props.session)}
       />
-      <DeleteSessionOverlay session={deleteTarget()} onClose={() => setDeleteTarget(null)} />
+      <DeleteSessionOverlay session={deleteTarget()} hostId={props.hostId} onClose={() => setDeleteTarget(null)} />
     </>
   );
 }
 
-function RoomBreadcrumb(props: { room: RoomSummary }) {
+function RoomBreadcrumb(props: { room: RoomSummary; hostId: string }) {
   const daemon = useDaemon();
   const [deleteTarget, setDeleteTarget] = createSignal<RoomSummary | null>(null);
   const title = () => roomTitle(props.room);
@@ -252,22 +257,23 @@ function RoomBreadcrumb(props: { room: RoomSummary }) {
       <EditableBreadcrumb
         kind="room"
         itemId={props.room.id}
+        hostId={props.hostId}
         label="Room"
         icon={<PhosphorIcon name="chats-circle" class="h-4 w-4 shrink-0 text-muted-foreground" />}
         title={title()}
         currentValue={props.room.title}
         onSave={async (next) => {
-          const updated = await daemon.api.updateRoom(props.room.id, { title: next });
-          daemon.update((d) => upsertRoom(d, updated));
+          const updated = await daemon.apiFor(props.hostId).updateRoom(props.room.id, { title: next });
+          daemon.update((d) => upsertRoom(d, updated), props.hostId);
         }}
         onRemove={() => setDeleteTarget(props.room)}
       />
-      <DeleteRoomOverlay room={deleteTarget()} onClose={() => setDeleteTarget(null)} />
+      <DeleteRoomOverlay room={deleteTarget()} hostId={props.hostId} onClose={() => setDeleteTarget(null)} />
     </>
   );
 }
 
-function TerminalBreadcrumb(props: { terminal: TerminalSummary }) {
+function TerminalBreadcrumb(props: { terminal: WithHost<TerminalSummary> }) {
   const chrome = useShellChrome();
   const title = () => props.terminal.title || props.terminal.id.slice(0, 8);
   return (
@@ -285,6 +291,7 @@ function TerminalBreadcrumb(props: { terminal: TerminalSummary }) {
         Terminals
       </button>
       <PhosphorIcon name="caret-right" class="h-3 w-3 shrink-0 text-muted-foreground/70" />
+      <HostBadge hostId={props.terminal.hostId} hostName={props.terminal.hostName} />
       <PhosphorIcon name="terminal-window" class="h-4 w-4 shrink-0 text-muted-foreground" />
       <span data-breadcrumb-terminal-name="" title={title()} class="min-w-0 truncate font-mono font-medium text-foreground">
         {truncateSessionName(title())}
@@ -337,14 +344,18 @@ export function HeaderBreadcrumb(props: { views: ShellView[] }) {
     if (activeView()?.id !== "sessions") return null;
     const sel = nav.selection();
     if (!sel || sel.kind !== "session") return null;
-    return daemon.state.sessions.find((s) => s.id === sel.id) ?? null;
+    const hid = selectionHostId(sel);
+    const session = daemon.stateFor(hid).sessions.find((s) => s.id === sel.id);
+    return session ? { session, hostId: hid } : null;
   });
 
   const activeRoom = createMemo(() => {
     if (activeView()?.id !== "sessions") return null;
     const sel = nav.selection();
     if (!sel || sel.kind !== "room") return null;
-    return daemon.state.rooms.find((r) => r.id === sel.id) ?? null;
+    const hid = selectionHostId(sel);
+    const room = daemon.stateFor(hid).rooms.find((r) => r.id === sel.id);
+    return room ? { room, hostId: hid } : null;
   });
 
   const activeTerminal = createMemo(() => {
@@ -355,10 +366,10 @@ export function HeaderBreadcrumb(props: { views: ShellView[] }) {
   return (
     <Switch>
       <Match when={activeSession()}>
-        {(sess) => <SessionBreadcrumb session={sess()} />}
+        {(item) => <SessionBreadcrumb session={item().session} hostId={item().hostId} />}
       </Match>
       <Match when={activeRoom()}>
-        {(rm) => <RoomBreadcrumb room={rm()} />}
+        {(item) => <RoomBreadcrumb room={item().room} hostId={item().hostId} />}
       </Match>
       <Match when={activeTerminal()}>
         {(term) => <TerminalBreadcrumb terminal={term()} />}

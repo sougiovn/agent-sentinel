@@ -1,12 +1,14 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 import { useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { AgentIcon } from "../../components/AgentIcon";
+import { HostPicker } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { Overlay } from "../../components/Overlay";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
+import { normalizeHostId } from "../../daemon/hosts";
 import type { AgentKind, MyPr, NewWatchConfig, WatchPrResult } from "../../daemon/generated/protocol";
 import { AGENT_ORDER, agentDisplayName, errorMessage, folderName, sortAgents } from "../../lib/format";
 import { filterMyPrs, watchRefs } from "./grouping";
@@ -27,13 +29,16 @@ const CHECK_CLS = "flex cursor-pointer touch-manipulation items-center gap-2 tex
 export function WatchPrOverlay(props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  hostId?: string;
   /** Preselects an existing session to resume for review feedback. */
   sessionId?: string | null;
 }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const nav = useNavigation();
-  const s = daemon.state;
+  const [hostId, setHostId] = createSignal<string>(untrack(() => normalizeHostId(props.hostId)));
+  const s = () => daemon.stateFor(hostId());
+  const api = () => daemon.apiFor(hostId());
 
   const [myPrs, setMyPrs] = createSignal<MyPr[]>([]);
   const [loadingMyPrs, setLoadingMyPrs] = createSignal(false);
@@ -55,24 +60,24 @@ export function WatchPrOverlay(props: {
   const touched = new Set<Field>();
 
   const agents = createMemo<AgentKind[]>(() => {
-    const list = (s.status?.available_agents ?? []).filter((a) => a.acp_supported).map((a) => a.agent);
+    const list = (s().status?.available_agents ?? []).filter((a) => a.acp_supported).map((a) => a.agent);
     return list.length > 0 ? sortAgents(list, (a) => a) : FALLBACK_AGENTS;
   });
   const sessions = createMemo(() =>
-    s.sessions.filter((x) => x.runtime_kind !== "pty_tui" && x.status !== "exited"),
+    s().sessions.filter((x) => x.runtime_kind !== "pty_tui" && x.status !== "exited"),
   );
   const repoPaths = createMemo(() => {
     const seen = new Set<string>();
-    for (const repo of s.repoView?.repos ?? []) for (const wt of repo.worktrees) seen.add(wt.path);
+    for (const repo of s().repoView?.repos ?? []) for (const wt of repo.worktrees) seen.add(wt.path);
     return [...seen];
   });
   const visibleMyPrs = createMemo(() => filterMyPrs(myPrs(), filter()));
 
-  async function loadMyPrs() {
+  async function loadMyPrs(targetHost = hostId()) {
     setLoadingMyPrs(true);
     setMyPrsError(null);
     try {
-      setMyPrs(await daemon.api.listMyPrs());
+      setMyPrs(await daemon.apiFor(targetHost).listMyPrs());
     } catch (err) {
       setMyPrsError(errorMessage(err));
     } finally {
@@ -80,9 +85,9 @@ export function WatchPrOverlay(props: {
     }
   }
 
-  async function loadDefaults() {
+  async function loadDefaults(targetHost = hostId()) {
     try {
-      const nw = (await daemon.api.getConfig())?.newWatch;
+      const nw = (await daemon.apiFor(targetHost).getConfig())?.newWatch;
       if (!nw) return;
       if (!touched.has("model")) setModel(nw.model ?? "");
       if (!touched.has("effort")) setEffort(nw.effort ?? "");
@@ -96,23 +101,35 @@ export function WatchPrOverlay(props: {
 
   function pickSession(id: string) {
     setSessionId(id);
-    const session = s.sessions.find((x) => x.id === id);
+    const session = s().sessions.find((x) => x.id === id);
     if (!session) return;
     setAgent(session.agent);
     setCwd(session.cwd);
   }
 
   createEffect(
-    () => props.open,
-    (open) => {
+    () => ({ open: props.open, hostId: props.hostId }),
+    ({ open, hostId: requested }) => {
       if (!open) return;
+      const hid = normalizeHostId(requested);
+      setHostId(hid);
       setResults([]);
       touched.clear();
       if (props.sessionId) pickSession(props.sessionId);
-      void loadMyPrs();
-      void loadDefaults();
+      void loadMyPrs(hid);
+      void loadDefaults(hid);
     },
   );
+
+  const changeHost = (nextHostId: string) => {
+    if (nextHostId === hostId()) return;
+    setHostId(nextHostId);
+    setSessionId(NEW_SESSION);
+    setResults([]);
+    touched.clear();
+    void loadMyPrs(nextHostId);
+    void loadDefaults(nextHostId);
+  };
 
   const togglePicked = (url: string) =>
     setPicked((prev) => (prev.includes(url) ? prev.filter((u) => u !== url) : [...prev, url]));
@@ -124,8 +141,9 @@ export function WatchPrOverlay(props: {
       return;
     }
     setSubmitting(true);
+    const targetHost = hostId();
     try {
-      const res = await daemon.api.watchPrs({
+      const res = await api().watchPrs({
         prs,
         agent: agent(),
         cwd: cwd().trim() || "~",
@@ -137,14 +155,14 @@ export function WatchPrOverlay(props: {
         start_now: startNow(),
       });
       setResults(res);
-      void daemon.refreshPrs();
+      void daemon.refreshPrs(targetHost);
       const first = res.find((r) => r.ok && r.pr_id);
       if (res.every((r) => r.ok)) {
         setPicked([]);
         setPasted("");
         props.onOpenChange(false);
       }
-      if (first?.pr_id) nav.open(prHash(first.pr_id));
+      if (first?.pr_id) nav.open(prHash(first.pr_id, targetHost));
     } catch (err) {
       toasts.error(errorMessage(err));
     } finally {
@@ -182,6 +200,7 @@ export function WatchPrOverlay(props: {
       }
     >
       <div data-watch-pr="" class="space-y-4 text-xs">
+        <HostPicker value={hostId()} onChange={changeHost} />
         <div class="space-y-2">
           <div class="flex items-center gap-2">
             <input
@@ -192,7 +211,7 @@ export function WatchPrOverlay(props: {
               placeholder="Filter by repo, #number or title…"
               class={INPUT_CLS}
             />
-            <UiButton size="sm" variant="outline" disabled={loadingMyPrs()} onClick={loadMyPrs}>
+            <UiButton size="sm" variant="outline" disabled={loadingMyPrs()} onClick={() => void loadMyPrs()}>
               {loadingMyPrs() ? (
                 <>
                   <LeashLoader class="h-4 w-4" />
@@ -345,6 +364,7 @@ export function WatchPrOverlay(props: {
           <ModelEffortPicker
             id="watch-pr"
             bare
+            hostId={hostId()}
             agent={agent()}
             model={model()}
             effort={effort()}

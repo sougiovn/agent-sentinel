@@ -253,12 +253,14 @@ export function ConfigFieldInput(props: {
   /** Reads and writes another path, for fields that edit a pair (`modelEffort`). */
   valueOf?: (path: string) => unknown;
   onChangePath?: (path: string, value: unknown) => void;
+  /** Target daemon host (defaults to local). */
+  hostId?: string;
 }) {
   const daemon = useDaemon();
   const f = () => props.field;
   const id = () => `cfg-${f().path.replace(/\./g, "-")}`;
   const invalid = () => Boolean(props.error);
-  const disabledAgents = createMemo(() => disabledAgentsFromStatus(daemon.state.status?.available_agents));
+  const disabledAgents = createMemo(() => disabledAgentsFromStatus(daemon.stateFor(props.hostId).status?.available_agents));
   let textareaChanged = false;
   let textareaAtFocus = "";
 
@@ -476,6 +478,7 @@ export function ConfigFieldInput(props: {
           <div class="mb-1 text-[11px] font-medium text-muted-foreground pointer-coarse:text-xs">{f().label}</div>
           <ModelEffortPicker
             id={id()}
+            hostId={props.hostId}
             agent={String(f().agentPath ? (props.valueOf?.(f().agentPath!) ?? "claude") : (f().agent ?? "claude"))}
             defaultValue="default"
             model={String(props.value ?? "")}

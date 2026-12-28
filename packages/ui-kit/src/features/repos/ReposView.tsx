@@ -1,11 +1,13 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
+import { HostSection } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon } from "../../daemon/context";
 import type { RepoEntry, WorktreeEntry } from "../../daemon/generated/protocol";
+import { hostKey, normalizeHostId } from "../../daemon/hosts";
 import { upsertTerminal } from "../../daemon/state";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, folderName } from "../../lib/format";
@@ -67,8 +69,11 @@ export function RepoList(props: { selection: RouteSelection }) {
   const daemon = useDaemon();
   const [query, setQuery] = createSignal("");
   const [rescanning, setRescanning] = createSignal(false);
-  const repos = () => daemon.state.repoView?.repos ?? [];
-  const visible = createMemo(() => filterRepos(repos(), query()));
+  const totalRepos = createMemo(() => {
+    let total = 0;
+    for (const host of daemon.hosts()) total += daemon.stateFor(host.id).repoView?.repos.length ?? 0;
+    return total;
+  });
 
   async function rescan() {
     setRescanning(true);
@@ -83,7 +88,7 @@ export function RepoList(props: { selection: RouteSelection }) {
     <div data-repo-list="" class="flex min-h-0 min-w-0 flex-1 flex-col">
       <ListHeader
         title="Repos"
-        count={repos().length}
+        count={totalRepos()}
         actions={
           <UiButton variant="secondary" size="sm" disabled={rescanning()} onClick={rescan}>
             {rescanning() ? (
@@ -111,50 +116,92 @@ export function RepoList(props: { selection: RouteSelection }) {
           class={`${INPUT_CLS} mt-2`}
         />
       </ListHeader>
-      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 py-3">
-        <Show when={(daemon.state.repoView?.roots.length ?? 0) > 0}>
-          <div class="flex min-w-0 flex-wrap items-center gap-1 px-1 text-[10px] text-muted-foreground">
-            <span>roots:</span>
-            <For each={daemon.state.repoView?.roots ?? []}>
-              {(root) => <span class="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono">{root}</span>}
-            </For>
-          </div>
-        </Show>
-        <For
-          each={visible()}
-          keyed={(r) => r.path}
-          fallback={
-            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading repos" />}>
-              <EmptyState>
-                <Show
-                  when={repos().length > 0}
+      <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-3">
+        <For each={daemon.hosts()} keyed={(h) => h.id}>
+          {(host) => {
+            const hostState = () => daemon.stateFor(host().id);
+            const hostRepos = () => hostState().repoView?.repos ?? [];
+            const visible = createMemo(() => filterRepos(hostRepos(), query()));
+            return (
+              <HostSection
+                view="repos"
+                host={host()}
+                count={visible().length}
+                bare={!daemon.hasRemotes()}
+                bodyClass="space-y-2"
+              >
+                <Show when={(hostState().repoView?.roots.length ?? 0) > 0}>
+                  <div class="flex min-w-0 flex-wrap items-center gap-1 px-1 text-[10px] text-muted-foreground">
+                    <span>roots:</span>
+                    <For each={hostState().repoView?.roots ?? []}>
+                      {(root) => <span class="max-w-full truncate rounded bg-muted px-1.5 py-0.5 font-mono">{root}</span>}
+                    </For>
+                  </div>
+                </Show>
+                <For
+                  each={visible()}
+                  keyed={(r) => r.path}
                   fallback={
-                    <>
-                      No git repositories found under the repo roots. Set <span class="font-mono">newWatch.repoRoots</span>{" "}
-                      in Settings, then rescan.
-                    </>
+                    <Show
+                      when={hostState().loaded}
+                      fallback={
+                        <ListSkeleton
+                          label={daemon.hasRemotes() ? `Loading repos on ${host().name}` : "Loading repos"}
+                          rows={daemon.hasRemotes() ? 2 : 5}
+                        />
+                      }
+                    >
+                      <Show
+                        when={!daemon.hasRemotes()}
+                        fallback={
+                          <div class="px-2 py-2 text-xs text-muted-foreground">
+                            {hostRepos().length > 0 ? "No repos match the filter." : "No git repositories found."}
+                          </div>
+                        }
+                      >
+                        <EmptyState>
+                          <Show
+                            when={hostRepos().length > 0}
+                            fallback={
+                              <>
+                                No git repositories found under the repo roots. Set <span class="font-mono">newWatch.repoRoots</span>{" "}
+                                in Settings, then rescan.
+                              </>
+                            }
+                          >
+                            No repos match the filter.
+                          </Show>
+                        </EmptyState>
+                      </Show>
+                    </Show>
                   }
                 >
-                  No repos match the filter.
-                </Show>
-              </EmptyState>
-            </Show>
-          }
-        >
-          {(r) => (
-            <RepoListRow
-              repo={r()}
-              selected={props.selection.selected() === r().path}
-              onSelect={() => props.selection.select(r().path, { replace: props.selection.selected() !== null })}
-            />
-          )}
+                  {(r) => (
+                    <RepoListRow
+                      repo={r()}
+                      selected={
+                        props.selection.selected() === r().path &&
+                        props.selection.selectedHost() === host().id
+                      }
+                      onSelect={() =>
+                        props.selection.select(r().path, {
+                          hostId: host().id,
+                          replace: props.selection.selected() !== null,
+                        })
+                      }
+                    />
+                  )}
+                </For>
+              </HostSection>
+            );
+          }}
         </For>
       </div>
     </div>
   );
 }
 
-function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
+function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry; hostId: string }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const newSession = useNewSession();
@@ -166,12 +213,12 @@ function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
   async function openShell() {
     setSpawning(true);
     try {
-      const terminal = await daemon.api.createTerminal({
+      const terminal = await daemon.apiFor(props.hostId).createTerminal({
         cwd: wt().path,
         title: `shell · ${wt().branch ?? folderName(wt().path)}`,
       });
-      daemon.update((d) => upsertTerminal(d, terminal, "start"));
-      slots.onTerminalCreated?.(terminal);
+      daemon.update((d) => upsertTerminal(d, terminal, "start"), props.hostId);
+      slots.onTerminalCreated?.(terminal, props.hostId);
     } catch (err) {
       toasts.error(errorMessage(err));
     } finally {
@@ -198,12 +245,12 @@ function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
       <div class="font-mono text-[11px] break-all text-muted-foreground">{wt().path}</div>
       <Show when={wt().prs.length > 0 || wt().items.length > 0}>
         <div class="flex flex-wrap items-center gap-1.5">
-          <For each={wt().prs}>{(id) => <PrChip prId={id} />}</For>
+          <For each={wt().prs}>{(id) => <PrChip prId={id} hostId={props.hostId} />}</For>
           <For each={wt().items}>
             {(key) => {
-              const routine = daemon.state.routines.find((r) => r.items.some((i) => i.item_key === key));
+              const routine = daemon.stateFor(props.hostId).routines.find((r) => r.items.some((i) => i.item_key === key));
               return routine ? (
-                <RoutineItemChip routineId={routine.id} itemKey={key} />
+                <RoutineItemChip routineId={routine.id} itemKey={key} hostId={props.hostId} />
               ) : (
                 <Badge variant="secondary"><span class="font-mono">{key}</span></Badge>
               );
@@ -212,7 +259,7 @@ function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
         </div>
       </Show>
       <div class="flex flex-wrap gap-1.5 pt-0.5">
-        <UiButton size="sm" onClick={() => newSession.open({ cwd: wt().path })}>
+        <UiButton size="sm" onClick={() => newSession.open({ hostId: props.hostId, cwd: wt().path })}>
           <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> Session
         </UiButton>
         <UiButton size="sm" variant="secondary" disabled={spawning()} onClick={openShell}>
@@ -225,7 +272,13 @@ function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
       <Overlay open={diffOpen()} onOpenChange={setDiffOpen} title={`${folderName(props.repo.path)} · ${worktreeLabel(wt())}`} size="xl" tall>
         <Show when={diffOpen()}>
           <div class="flex h-[70vh] min-h-0 flex-col">
-            <DiffView cwd={wt().path} prId={wt().prs[0] ?? null} onError={(msg) => toasts.error(msg)} onClose={() => setDiffOpen(false)} />
+            <DiffView
+              cwd={wt().path}
+              hostId={props.hostId}
+              prId={wt().prs[0] ?? null}
+              onError={(msg) => toasts.error(msg)}
+              onClose={() => setDiffOpen(false)}
+            />
           </div>
         </Show>
       </Overlay>
@@ -233,9 +286,11 @@ function WorktreeCard(props: { repo: RepoEntry; worktree: WorktreeEntry }) {
   );
 }
 
-export function RepoDetail(props: { path: string; onBack?: () => void }) {
+export function RepoDetail(props: { path: string; hostId?: string; onBack?: () => void }) {
   const daemon = useDaemon();
-  const repo = createMemo(() => daemon.state.repoView?.repos.find((r) => r.path === props.path) ?? null);
+  const hostId = () => normalizeHostId(props.hostId);
+  const hostState = () => daemon.stateFor(hostId());
+  const repo = createMemo(() => hostState().repoView?.repos.find((r) => r.path === props.path) ?? null);
   return (
     <div data-repo-detail={props.path} class="flex min-h-0 flex-1 flex-col">
       <Show
@@ -244,7 +299,7 @@ export function RepoDetail(props: { path: string; onBack?: () => void }) {
           <>
             <DetailHeader onBack={props.onBack} title={folderName(props.path)} eyebrow={props.path} />
             <div class="p-4">
-              <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading the repo" rows={2} />}>
+              <Show when={hostState().loaded} fallback={<ListSkeleton label="Loading the repo" rows={2} />}>
                 <EmptyState>This repo is not under the repo roots any more.</EmptyState>
               </Show>
             </div>
@@ -263,7 +318,7 @@ export function RepoDetail(props: { path: string; onBack?: () => void }) {
                 )}
               </Show>
               <For each={r().worktrees} keyed={(w) => w.path} fallback={<EmptyState>No worktrees.</EmptyState>}>
-                {(w) => <WorktreeCard repo={r()} worktree={w()} />}
+                {(w) => <WorktreeCard repo={r()} worktree={w()} hostId={hostId()} />}
               </For>
             </div>
           </>
@@ -273,10 +328,14 @@ export function RepoDetail(props: { path: string; onBack?: () => void }) {
   );
 }
 
-/** `#/repos` and `#/repos/{path}`: local repos and their worktrees, with the PRs and tickets on each. */
+/** `#/repos` and `#/repos/{path}`: repos across all connected hosts and their worktrees. */
 export function ReposView(props: { selection: RouteSelection }) {
   const bp = useBreakpoint();
   const sel = props.selection;
+  const selectedComposite = () => {
+    const path = sel.selected();
+    return path ? hostKey(sel.selectedHost(), path) : null;
+  };
   onSettled(() => sel.syncHash());
   return (
     <div data-view-root="repos" class="flex h-full min-h-0 flex-col">
@@ -295,8 +354,13 @@ export function ReposView(props: { selection: RouteSelection }) {
           </div>
         }
         detail={
-          <Show when={sel.selected()} keyed>
-            {(path: string) => <RepoDetail path={path} onBack={bp.isWide() ? undefined : () => sel.back()} />}
+          <Show when={selectedComposite()} keyed>
+            {(composite: string) => {
+              const at = composite.indexOf("\0");
+              const hid = at < 0 ? "local" : composite.slice(0, at);
+              const path = at < 0 ? composite : composite.slice(at + 1);
+              return <RepoDetail path={path} hostId={hid} onBack={bp.isWide() ? undefined : () => sel.back()} />;
+            }}
           </Show>
         }
       />

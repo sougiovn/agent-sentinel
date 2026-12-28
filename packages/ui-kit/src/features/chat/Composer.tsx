@@ -26,6 +26,7 @@ function message(err: unknown): string {
 /** Attachments and the floating prompt capsule. */
 export function Composer(props: {
   session: SessionSummary;
+  hostId?: string;
   todos?: SessionTodos | null;
   controls: SessionControls;
   model: ReturnType<typeof sessionModel>;
@@ -42,7 +43,10 @@ export function Composer(props: {
   const toasts = useToasts();
   const bp = useBreakpoint();
   const sessionId = () => props.session.id;
-  const draftKey = createMemo(() => composerDraftKey(daemon.activeHost(), "session", sessionId()));
+  const hostId = () => props.hostId ?? "local";
+  const draftKey = createMemo(() =>
+    composerDraftKey({ id: hostId() }, "session", sessionId()),
+  );
   const attachments = useComposerAttachments(draftKey);
   const [text, setTextSignal] = createSignal(untrack(() => readDraftText(draftKey())));
   const [sending, setSending] = createSignal(false);
@@ -117,9 +121,10 @@ export function Composer(props: {
     commandsRequestedFor = sessionId();
     setCommandsLoading(true);
     setCommandsFailed(false);
-    void daemon.api
+    void daemon
+      .apiFor(hostId())
       .refreshSessionCommands(sessionId())
-      .then((updated) => daemon.update((d) => upsertSession(d, updated)))
+      .then((updated) => daemon.update((d) => upsertSession(d, updated), hostId()))
       .catch(() => setCommandsFailed(true))
       .finally(() => setCommandsLoading(false));
   });
@@ -221,7 +226,7 @@ export function Composer(props: {
     }
     props.onSend?.();
     try {
-      await daemon.api.sendPrompt(sessionId(), {
+      await daemon.apiFor(hostId()).sendPrompt(sessionId(), {
         text: body,
         images: imgs.map(({ data_b64, mime_type, name }) => ({ data_b64, mime_type, name })),
         files: fs.map(({ data_b64, mime_type, name, size }) => ({ data_b64, mime_type, name, size })),
@@ -251,7 +256,7 @@ export function Composer(props: {
   async function cancelTurn() {
     setCancelling(true);
     try {
-      await daemon.api.cancelTurn(sessionId());
+      await daemon.apiFor(hostId()).cancelTurn(sessionId());
     } catch (err) {
       toasts.error(message(err));
     } finally {

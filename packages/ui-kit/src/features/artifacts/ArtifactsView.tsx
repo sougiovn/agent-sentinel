@@ -9,12 +9,14 @@ import {
 } from "solid-js";
 import type { RouteSelection } from "../../app/route-selection";
 import { AgentIcon } from "../../components/AgentIcon";
+import { HostSection } from "../../components/HostSection";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { isNotFound } from "../../daemon/client";
 import { useDaemon } from "../../daemon/context";
 import type { ArtifactListResponse, ArtifactSummary } from "../../daemon/generated/protocol";
+import { hostKey, normalizeHostId, type HostDescriptor } from "../../daemon/hosts";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime } from "../../lib/format";
 import {
@@ -95,53 +97,42 @@ interface FilteredArtifacts {
 /** Debounce for search input; kind/context changes fetch immediately. */
 const SEARCH_DEBOUNCE_MS = 180;
 
-function ArtifactsList(props: { selection: RouteSelection }) {
+function HostArtifactsSection(props: {
+  host: HostDescriptor;
+  selection: RouteSelection;
+  query: string;
+  kind: ArtifactKindFilter;
+  context: string;
+  filtering: boolean;
+  filterKey: string;
+  onShownCountChange?: (hostId: string, count: number) => void;
+}) {
   const daemon = useDaemon();
-  const [queryInput, setQueryInput] = createSignal("");
-  const [query, setQuery] = createSignal("");
-  const [kind, setKind] = createSignal<ArtifactKindFilter>("all");
-  const [context, setContext] = createSignal("");
-  const [refreshing, setRefreshing] = createSignal(false);
+  const hostState = () => daemon.stateFor(props.host.id);
+  const artifacts = () => hostState().artifacts;
   const [filtered, setFiltered] = createSignal<FilteredArtifacts | null>(null);
   const [filterLoading, setFilterLoading] = createSignal(false);
   const [filterError, setFilterError] = createSignal<string | null>(null);
-  let queryTimer: ReturnType<typeof setTimeout> | undefined;
   let filterSeq = 0;
 
-  onCleanup(() => {
-    if (queryTimer !== undefined) clearTimeout(queryTimer);
-  });
-
-  const artifacts = () => daemon.state.artifacts;
-  const lookups = createMemo(() =>
-    buildArtifactContextLookups({
-      sessions: daemon.state.sessions,
-      rooms: daemon.state.rooms,
-    }),
-  );
-
-  const filterKey = createMemo(() => JSON.stringify([query(), kind(), context()]));
-  const filtering = createMemo(() => isArtifactFilterActive({ query: query(), kind: kind(), context: context() }));
   const response = createMemo<ArtifactListResponse | null>(() => {
-    if (!filtering()) return null;
+    if (!props.filtering) return null;
     const result = filtered();
-    return result && result.key === filterKey() ? result.response : null;
+    return result && result.key === props.filterKey ? result.response : null;
   });
 
-  // Filters run on the daemon so search and context cover every artifact, not only the first page.
   createEffect(
     () => ({
-      key: filterKey(),
-      query: query(),
-      kind: kind(),
-      context: context(),
-      loaded: daemon.state.loaded,
-      host: daemon.activeHost().id,
+      key: props.filterKey,
+      query: props.query,
+      kind: props.kind,
+      context: props.context,
+      loaded: hostState().loaded,
+      ready: daemon.hostStore(props.host.id) !== null,
       epoch: daemon.epoch(),
-      // Refetch filtered results when the unfiltered store list is replaced (refresh/event).
-      artifacts: daemon.state.artifacts,
+      artifacts: hostState().artifacts,
     }),
-    ({ key, query, kind, context, loaded }) => {
+    ({ key, query, kind, context, loaded, ready }) => {
       const seq = ++filterSeq;
       if (!isArtifactFilterActive({ query, kind, context })) {
         setFiltered(null);
@@ -149,14 +140,15 @@ function ArtifactsList(props: { selection: RouteSelection }) {
         setFilterError(null);
         return;
       }
-      if (!loaded) {
-        setFilterLoading(true);
+      if (!ready || !loaded) {
+        setFilterLoading(ready);
         setFilterError(null);
         return;
       }
       setFilterLoading(true);
       setFilterError(null);
-      void daemon.api
+      void daemon
+        .apiFor(props.host.id)
         .listArtifacts(artifactListQuery({ query, kind, context }))
         .then((next) => {
           if (seq !== filterSeq) return;
@@ -173,34 +165,145 @@ function ArtifactsList(props: { selection: RouteSelection }) {
     },
   );
 
+  const visible = createMemo(() => {
+    if (!props.filtering) return artifacts();
+    if (filterLoading() || filterError()) return [];
+    return response()?.artifacts ?? [];
+  });
+
+  createEffect(
+    () => visible().length,
+    (len) => {
+      props.onShownCountChange?.(props.host.id, len);
+    },
+  );
+
+  return (
+    <HostSection
+      view="artifacts"
+      host={props.host}
+      count={visible().length}
+      bare={!daemon.hasRemotes()}
+      bodyClass="space-y-2"
+    >
+      <For
+        each={visible()}
+        keyed={(a) => a.id}
+        fallback={
+          <Show
+            when={hostState().loaded}
+            fallback={
+              <ListSkeleton
+                label={daemon.hasRemotes() ? `Loading artifacts on ${props.host.name}` : "Loading artifacts"}
+                rows={daemon.hasRemotes() ? 2 : 5}
+              />
+            }
+          >
+            <Show when={props.filtering && filterLoading()}>
+              <ListSkeleton label="Filtering artifacts" rows={daemon.hasRemotes() ? 2 : 5} />
+            </Show>
+            <Show when={filterError()}>
+              {(message) => (
+                <EmptyState>
+                  <span data-artifact-filter-error="">Could not load artifacts: {message()}</span>
+                </EmptyState>
+              )}
+            </Show>
+            <Show when={!(props.filtering && filterLoading()) && !filterError()}>
+              <Show
+                when={!daemon.hasRemotes()}
+                fallback={
+                  <div class="px-2 py-2 text-xs text-muted-foreground">
+                    {artifacts().length > 0 ? "No artifacts match these filters." : "No artifacts yet."}
+                  </div>
+                }
+              >
+                <EmptyState>
+                  <Show
+                    when={artifacts().length > 0}
+                    fallback={
+                      <>
+                        No artifacts yet. Publish one with <span class="font-mono">leash artifact publish</span>.
+                      </>
+                    }
+                  >
+                    No artifacts match these filters.
+                  </Show>
+                </EmptyState>
+              </Show>
+            </Show>
+          </Show>
+        }
+      >
+        {(a) => (
+          <ArtifactListRow
+            artifact={a()}
+            selected={props.selection.selected() === a().id && props.selection.selectedHost() === props.host.id}
+            onSelect={() =>
+              props.selection.select(a().id, {
+                hostId: props.host.id,
+                replace: props.selection.selected() !== null,
+              })
+            }
+          />
+        )}
+      </For>
+    </HostSection>
+  );
+}
+
+function ArtifactsList(props: { selection: RouteSelection }) {
+  const daemon = useDaemon();
+  const [queryInput, setQueryInput] = createSignal("");
+  const [query, setQuery] = createSignal("");
+  const [kind, setKind] = createSignal<ArtifactKindFilter>("all");
+  const [context, setContext] = createSignal("");
+  const [refreshing, setRefreshing] = createSignal(false);
+  const [shownByHost, setShownByHost] = createSignal<Record<string, number>>({});
+  let queryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onCleanup(() => {
+    if (queryTimer !== undefined) clearTimeout(queryTimer);
+  });
+
+  const allArtifacts = daemon.allArtifacts;
+  const totalBytes = daemon.allArtifactsTotalBytes;
+  const filterKey = createMemo(() => JSON.stringify([query(), kind(), context()]));
+  const filtering = createMemo(() => isArtifactFilterActive({ query: query(), kind: kind(), context: context() }));
+  const totalShown = createMemo(() =>
+    daemon.hosts().reduce((sum, h) => sum + (shownByHost()[h.id] ?? 0), 0),
+  );
+
   const contextGroups = createMemo<ContextGroupOption[]>(() => {
     const projects = new Map<string, string>();
     const rooms = new Map<string, string>();
     const sessions = new Map<string, string>();
-    const projectTitle = (id: string) => daemon.state.projects.find((p) => p.id === id)?.title || id;
-    const roomTitle = (id: string, fallback?: string | null) =>
-      fallback || daemon.state.rooms.find((r) => r.id === id)?.title || id;
-    const sessionTitle = (id: string, fallback?: string | null) =>
-      fallback || daemon.state.sessions.find((s) => s.id === id)?.title || id;
-    // The project list includes archived/completed projects, whose artifacts can still match by id.
-    for (const p of daemon.state.projects) projects.set(p.id, p.title || p.id);
-    const collect = (a: ArtifactSummary) => {
-      if (a.project_id) projects.set(a.project_id, projectTitle(a.project_id));
-      if (a.room_id) {
-        rooms.set(a.room_id, roomTitle(a.room_id, a.room_title));
-        const p = lookups().roomProject?.get(a.room_id);
-        if (p) projects.set(p, projectTitle(p));
+    for (const host of daemon.hosts()) {
+      const st = daemon.stateFor(host.id);
+      const lookups = buildArtifactContextLookups({ sessions: st.sessions, rooms: st.rooms });
+      const suffix = daemon.hasRemotes() && !host.isLocal ? ` (${host.name})` : "";
+      const projectTitle = (id: string) => `${st.projects.find((p) => p.id === id)?.title || id}${suffix}`;
+      const roomTitle = (id: string, fallback?: string | null) =>
+        `${fallback || st.rooms.find((r) => r.id === id)?.title || id}${suffix}`;
+      const sessionTitle = (id: string, fallback?: string | null) =>
+        `${fallback || st.sessions.find((s) => s.id === id)?.title || id}${suffix}`;
+      for (const p of st.projects) projects.set(p.id, `${p.title || p.id}${suffix}`);
+      for (const a of st.artifacts) {
+        if (a.project_id) projects.set(a.project_id, projectTitle(a.project_id));
+        if (a.room_id) {
+          rooms.set(a.room_id, roomTitle(a.room_id, a.room_title));
+          const p = lookups.roomProject?.get(a.room_id);
+          if (p) projects.set(p, projectTitle(p));
+        }
+        if (a.session_id) {
+          sessions.set(a.session_id, sessionTitle(a.session_id, a.session_title));
+          const p =
+            lookups.sessionProject?.get(a.session_id) ??
+            lookups.memberSessionProject?.get(a.session_id);
+          if (p) projects.set(p, projectTitle(p));
+        }
       }
-      if (a.session_id) {
-        sessions.set(a.session_id, sessionTitle(a.session_id, a.session_title));
-        const p =
-          lookups().sessionProject?.get(a.session_id) ??
-          lookups().memberSessionProject?.get(a.session_id);
-        if (p) projects.set(p, projectTitle(p));
-      }
-    };
-    for (const a of artifacts()) collect(a);
-    for (const a of response()?.artifacts ?? []) collect(a);
+    }
     const list = (map: Map<string, string>, type: string) =>
       [...map.entries()]
         .sort((a, b) => a[1].localeCompare(b[1]))
@@ -213,12 +316,6 @@ function ArtifactsList(props: { selection: RouteSelection }) {
     const sessionItems = list(sessions, "session");
     if (sessionItems.length > 0) groups.push({ label: "Sessions", items: sessionItems });
     return groups;
-  });
-
-  const visible = createMemo(() => {
-    if (!filtering()) return artifacts();
-    if (filterLoading() || filterError()) return [];
-    return response()?.artifacts ?? [];
   });
 
   function onSearchInput(value: string) {
@@ -248,17 +345,17 @@ function ArtifactsList(props: { selection: RouteSelection }) {
     <div data-artifact-list="" class="flex min-h-0 min-w-0 flex-1 flex-col">
       <ListHeader
         title="Artifacts"
-        count={artifacts().length}
+        count={allArtifacts().length}
         badges={
           <>
-            <span data-artifact-total-bytes={String(daemon.state.artifactsTotalBytes)}>
+            <span data-artifact-total-bytes={String(totalBytes())}>
               <Badge variant="secondary" title="Total artifact disk usage">
                 <PhosphorIcon name="hard-drives" class="h-3 w-3" />
-                {formatArtifactSize(daemon.state.artifactsTotalBytes)}
+                {formatArtifactSize(totalBytes())}
               </Badge>
             </span>
             <Show when={filtering() && daemon.state.loaded}>
-              <Badge variant="info">{visible().length} shown</Badge>
+              <Badge variant="info">{totalShown()} shown</Badge>
             </Show>
           </>
         }
@@ -335,45 +432,19 @@ function ArtifactsList(props: { selection: RouteSelection }) {
           </select>
         </div>
       </ListHeader>
-      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 py-3">
-        <For
-          each={visible()}
-          keyed={(a) => a.id}
-          fallback={
-            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading artifacts" />}>
-              <Show when={filtering() && filterLoading()}>
-                <ListSkeleton label="Filtering artifacts" />
-              </Show>
-              <Show when={filterError()}>
-                {(message) => (
-                  <EmptyState>
-                    <span data-artifact-filter-error="">Could not load artifacts: {message()}</span>
-                  </EmptyState>
-                )}
-              </Show>
-              <Show when={!(filtering() && filterLoading()) && !filterError()}>
-                <EmptyState>
-                  <Show
-                    when={artifacts().length > 0}
-                    fallback={
-                      <>
-                        No artifacts yet. Publish one with <span class="font-mono">leash artifact publish</span>.
-                      </>
-                    }
-                  >
-                    No artifacts match these filters.
-                  </Show>
-                </EmptyState>
-              </Show>
-            </Show>
-          }
-        >
-          {(a) => (
-            <ArtifactListRow
-              artifact={a()}
-              selected={props.selection.selected() === a().id}
-              onSelect={() =>
-                props.selection.select(a().id, { replace: props.selection.selected() !== null })
+      <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-3">
+        <For each={daemon.hosts()} keyed={(h) => h.id}>
+          {(host) => (
+            <HostArtifactsSection
+              host={host()}
+              selection={props.selection}
+              query={query()}
+              kind={kind()}
+              context={context()}
+              filtering={filtering()}
+              filterKey={filterKey()}
+              onShownCountChange={(hid, count) =>
+                setShownByHost((prev) => (prev[hid] === count ? prev : { ...prev, [hid]: count }))
               }
             />
           )}
@@ -385,12 +456,15 @@ function ArtifactsList(props: { selection: RouteSelection }) {
 
 function ArtifactDetail(props: {
   artifactId: string;
+  hostId?: string;
   onBack?: () => void;
   onDeleted: (id: string) => void;
 }) {
   const daemon = useDaemon();
+  const hostId = () => normalizeHostId(props.hostId);
+  const hostState = () => daemon.stateFor(hostId());
   const listed = createMemo(
-    () => daemon.state.artifacts.find((a) => a.id === props.artifactId) ?? null,
+    () => hostState().artifacts.find((a) => a.id === props.artifactId) ?? null,
   );
   const [fetched, setFetched] = createSignal<ArtifactSummary | null>(null);
   const [status, setStatus] = createSignal<"loading" | "ready" | "missing" | "error">("loading");
@@ -408,12 +482,13 @@ function ArtifactDetail(props: {
   createEffect(
     () => ({
       id: props.artifactId,
-      host: daemon.activeHost().id,
+      host: hostId(),
       epoch: daemon.epoch(),
-      loaded: daemon.state.loaded,
+      ready: daemon.hostStore(hostId()) !== null,
+      loaded: hostState().loaded,
       listedId: listed()?.id ?? null,
     }),
-    ({ id, loaded, listedId }) => {
+    ({ id, host, ready, loaded, listedId }) => {
       const mine = ++seq;
       if (listedId === id) {
         setStatus("ready");
@@ -422,12 +497,13 @@ function ArtifactDetail(props: {
       }
       setFetched(null);
       setError(null);
-      if (!loaded) {
+      if (!ready || !loaded) {
         setStatus("loading");
         return;
       }
       setStatus("loading");
-      void daemon.api
+      void daemon
+        .apiFor(host)
         .getArtifact(id)
         .then((res) => {
           if (disposed || mine !== seq) return;
@@ -461,7 +537,7 @@ function ArtifactDetail(props: {
           <DetailHeader onBack={props.onBack} eyebrow={props.artifactId} title="Artifact" />
           <div class="p-4">
             <Show
-              when={status() === "loading" || !daemon.state.loaded}
+              when={status() === "loading" || !hostState().loaded}
               fallback={
                 <Show
                   when={status() === "error"}
@@ -480,6 +556,7 @@ function ArtifactDetail(props: {
       {(a) => (
         <ArtifactViewer
           artifact={a()}
+          hostId={hostId()}
           onBack={props.onBack}
           onDeleted={props.onDeleted}
         />
@@ -488,12 +565,16 @@ function ArtifactDetail(props: {
   );
 }
 
-/** `#/artifacts` and `#/artifacts/{id}`: agent-published artifacts with search, filters and a viewer. */
+/** `#/artifacts` and `#/artifacts/{id}`: agent-published artifacts across all hosts. */
 export function ArtifactsView(props: { selection: RouteSelection }) {
   const bp = useBreakpoint();
   const sel = props.selection;
   onSettled(() => sel.syncHash());
   const selected = () => sel.selected();
+  const selectedComposite = () => {
+    const id = selected();
+    return id ? hostKey(sel.selectedHost(), id) : null;
+  };
   const handleDeleted = () => {
     if (bp.isWide()) sel.select(null, { replace: true });
     else sel.back();
@@ -516,14 +597,20 @@ export function ArtifactsView(props: { selection: RouteSelection }) {
           </div>
         }
         detail={
-          <Show when={selected()} keyed>
-            {(id: string) => (
-              <ArtifactDetail
-                artifactId={id}
-                onBack={bp.isWide() ? undefined : () => sel.back()}
-                onDeleted={handleDeleted}
-              />
-            )}
+          <Show when={selectedComposite()} keyed>
+            {(composite: string) => {
+              const at = composite.indexOf("\0");
+              const hid = at < 0 ? "local" : composite.slice(0, at);
+              const id = at < 0 ? composite : composite.slice(at + 1);
+              return (
+                <ArtifactDetail
+                  artifactId={id}
+                  hostId={hid}
+                  onBack={bp.isWide() ? undefined : () => sel.back()}
+                  onDeleted={handleDeleted}
+                />
+              );
+            }}
           </Show>
         }
       />

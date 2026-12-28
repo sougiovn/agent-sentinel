@@ -182,9 +182,10 @@ export function ProjectBreadcrumb(props: {
   const project = createMemo<ProjectSummary | null>(() => {
     const id = props.selection.selected();
     if (!id) return null;
+    const hostId = props.selection.selectedHost();
     const detail = props.controller.detail();
-    if (detail?.project.id === id) return detail.project;
-    return daemon.state.projects.find((p) => p.id === id) ?? null;
+    if (detail?.project.id === id && props.controller.detailHost() === hostId) return detail.project;
+    return daemon.stateFor(hostId).projects.find((p) => p.id === id) ?? null;
   });
 
   createEffect(

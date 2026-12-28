@@ -1,15 +1,17 @@
 import { AgentIcon } from "../../components/AgentIcon";
+import { HostPicker } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { ModelEffortPicker } from "../../components/ModelEffortPicker";
 import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { useNavigation } from "../../app/navigation";
+import { selectionHostId, useNavigation } from "../../app/navigation";
 import { useToasts } from "../../app/toasts";
 import { Overlay } from "../../components/Overlay";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, INPUT_CLS, TEXTAREA_CLS, UiButton } from "../../components/primitives";
 import { useDaemon } from "../../daemon/context";
 import type { AgentKind, BotProfile } from "../../daemon/generated/protocol";
+import { LOCAL_HOST_ID, normalizeHostId } from "../../daemon/hosts";
 import { AGENT_ORDER, agentShortName } from "../../lib/format";
 import { botColorStyle } from "../../lib/mentions";
 import { BotsManagerContext, createBotsManagerController, type BotsManagerController } from "./controller";
@@ -153,25 +155,41 @@ function BotCard(props: { bot: BotProfile; busy: boolean; onEdit: () => void; on
  * Bot personas: list, create, edit, delete, and import `~/.config/leash/bots/*.md` (plus the
  * open session's or room's folder). A dialog on wide screens, a sheet on narrow ones.
  */
-export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: boolean) => void; cwd?: string }) {
+export function BotsManagerOverlay(props: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  cwd?: string;
+  hostId?: string;
+  onHostChange?: (hostId: string) => void;
+}) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const nav = useNavigation();
-  const s = daemon.state;
+  const [localHostId, setLocalHostId] = createSignal<string>(LOCAL_HOST_ID);
+  const hostId = () => normalizeHostId(props.hostId ?? localHostId());
+  const setHostId = (next: string) => {
+    const hid = normalizeHostId(next);
+    setLocalHostId(hid);
+    props.onHostChange?.(hid);
+    setEditing(null);
+    setSyncNotice(null);
+  };
+  const s = () => daemon.stateFor(hostId());
   const [editing, setEditing] = createSignal<BotProfile | "new" | null>(null);
   const [draft, setDraft] = createSignal<BotDraft>(draftOf(null));
   const [busy, setBusy] = createSignal(false);
   const [syncNotice, setSyncNotice] = createSignal<string | null>(null);
 
   const agents = () => {
-    const available = (s.status?.available_agents ?? []).map((a) => a.agent);
+    const available = (s().status?.available_agents ?? []).map((a) => a.agent);
     return available.length > 0 ? available : AGENTS;
   };
   const cwdHint = () => {
     if (props.cwd) return props.cwd;
     const sel = nav.selection();
-    if (sel?.kind === "room") return s.rooms.find((r) => r.id === sel.id)?.cwd;
-    if (sel?.kind === "session") return s.sessions.find((x) => x.id === sel.id)?.cwd;
+    if (!sel || selectionHostId(sel) !== hostId()) return undefined;
+    if (sel.kind === "room") return s().rooms.find((r) => r.id === sel.id)?.cwd;
+    if (sel.kind === "session") return s().sessions.find((x) => x.id === sel.id)?.cwd;
     return undefined;
   };
   const patch = (fields: Partial<BotDraft>) => setDraft((d) => ({ ...d, ...fields }));
@@ -202,12 +220,13 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
       can_edit: d.canEdit,
       instructions_md: d.instructions,
     };
+    const hid = hostId();
     setBusy(true);
     try {
       const target = editing();
-      if (target === "new") await daemon.api.createBot(fields);
-      else if (target) await daemon.api.updateBot(target.id, fields);
-      await daemon.refreshBots();
+      if (target === "new") await daemon.apiFor(hid).createBot(fields);
+      else if (target) await daemon.apiFor(hid).updateBot(target.id, fields);
+      await daemon.refreshBots(hid);
       setEditing(null);
     } catch (err) {
       toasts.error(message(err));
@@ -217,10 +236,11 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
   }
 
   async function remove(bot: BotProfile) {
+    const hid = hostId();
     setBusy(true);
     try {
-      await daemon.api.deleteBot(bot.id);
-      await daemon.refreshBots();
+      await daemon.apiFor(hid).deleteBot(bot.id);
+      await daemon.refreshBots(hid);
     } catch (err) {
       toasts.error(message(err));
     } finally {
@@ -229,11 +249,12 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
   }
 
   async function syncFiles() {
+    const hid = hostId();
     setBusy(true);
     setSyncNotice(null);
     try {
-      const res = await daemon.api.syncBotFiles({ cwd: cwdHint() ?? null, overwrite_existing: false });
-      await daemon.refreshBots();
+      const res = await daemon.apiFor(hid).syncBotFiles({ cwd: cwdHint() ?? null, overwrite_existing: false });
+      await daemon.refreshBots(hid);
       setSyncNotice(`Imported ${res.imported}, updated ${res.updated}, skipped ${res.skipped}`);
     } catch (err) {
       toasts.error(message(err));
@@ -280,6 +301,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
           when={editing() !== null}
           fallback={
             <>
+              <HostPicker value={hostId()} onChange={setHostId} />
               <div class="flex items-center gap-2">
                 <UiButton size="md" class="flex-1" disabled={busy()} onClick={() => edit("new")}>
                   <PhosphorIcon name="plus" class="h-3.5 w-3.5" /> New bot
@@ -302,7 +324,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                 )}
               </Show>
               <Show
-                when={s.bots.length > 0}
+                when={s().bots.length > 0}
                 fallback={
                   <div class="space-y-2 rounded-xl border border-border bg-background p-5 text-center">
                     <div class="text-sm font-semibold text-foreground">No bots yet</div>
@@ -315,7 +337,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
                 }
               >
                 <div class="grid gap-2 lg:grid-cols-2">
-                  <For each={s.bots} keyed={(b) => b.id}>
+                  <For each={s().bots} keyed={(b) => b.id}>
                     {(bot) => <BotCard bot={bot()} busy={busy()} onEdit={() => edit(bot())} onDelete={() => remove(bot())} />}
                   </For>
                 </div>
@@ -386,6 +408,7 @@ export function BotsManagerOverlay(props: { open: boolean; onOpenChange: (open: 
             <div class="grid grid-cols-2 gap-2.5">
               <ModelEffortPicker
                 id="bot"
+                hostId={hostId()}
                 bare
                 agent={draft().agent}
                 model={draft().model}
@@ -476,7 +499,12 @@ export function BotsManagerProvider(props: { controller?: BotsManagerController;
   return (
     <BotsManagerContext value={controller}>
       {props.children}
-      <BotsManagerOverlay open={controller.isOpen()} onOpenChange={controller.setOpen} />
+      <BotsManagerOverlay
+        open={controller.isOpen()}
+        onOpenChange={controller.setOpen}
+        hostId={controller.hostId()}
+        onHostChange={controller.setHostId}
+      />
     </BotsManagerContext>
   );
 }

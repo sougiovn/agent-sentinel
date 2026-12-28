@@ -12,7 +12,8 @@ export function settingsShellView(): ShellView {
     id: "settings",
     label: "Settings",
     icon: <PhosphorIcon name="gear-six" class="h-4 w-4" />,
-    badge: () => (daemon.state.status?.config_error ? 1 : 0),
+    badge: () =>
+      daemon.hosts().some((h) => Boolean(daemon.stateFor(h.id).status?.config_error)) ? 1 : 0,
     badgeTone: "destructive",
     render: () => (
       <Deferred>

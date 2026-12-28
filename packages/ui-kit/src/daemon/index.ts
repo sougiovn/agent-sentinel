@@ -4,6 +4,7 @@ export * from "./connection";
 export * from "./context";
 export * from "./endpoints";
 export * from "./events";
+export * from "./hosts";
 export * from "./recovery";
 export * from "./reducer";
 export * from "./state";

@@ -37,6 +37,7 @@ function initialValue(field: FieldSchema): FormValue {
 /** One form elicitation: the agent's questions, one step at a time, then submit or dismiss. */
 export function ElicitationCard(props: {
   elicitation: PendingElicitation;
+  hostId?: string;
   /** The inbox shows which session asks and links to it; the chat already knows. */
   onOpenSession?: (sessionId: string) => void;
 }) {
@@ -56,7 +57,7 @@ export function ElicitationCard(props: {
   const [other, setOther] = createSignal<Record<string, boolean>>({});
   let focusOtherNext = false;
   const session = createMemo(
-    () => daemon.state.sessions.find((s) => s.id === props.elicitation.session_id) ?? null,
+    () => daemon.stateFor(props.hostId).sessions.find((s) => s.id === props.elicitation.session_id) ?? null,
   );
 
   const [now, setNow] = createSignal(Date.now());
@@ -162,7 +163,7 @@ export function ElicitationCard(props: {
     setBusy(true);
     setInvalid(null);
     try {
-      await daemon.api.resolveElicitation(props.elicitation.session_id, props.elicitation.request_id, {
+      await daemon.apiFor(props.hostId).resolveElicitation(props.elicitation.session_id, props.elicitation.request_id, {
         action,
         content: action === "accept" ? (content() as JsonValue) : null,
       });

@@ -6,8 +6,9 @@ import type { ProjectDetail, UpdateProjectRequest } from "../../daemon/generated
 /** Shared state between the wide top-bar project breadcrumb and the project detail pane. */
 export interface ProjectHeaderController {
   detail: Accessor<ProjectDetail | null>;
-  setDetail(next: ProjectDetail | null): void;
-  applyDetail(updated: ProjectDetail): void;
+  detailHost: Accessor<string>;
+  setDetail(next: ProjectDetail | null, hostId?: string): void;
+  applyDetail(updated: ProjectDetail, hostId?: string): void;
   update(patch: UpdateProjectRequest): Promise<ProjectDetail>;
   descriptionEditing: Accessor<boolean>;
   setDescriptionEditing(editing: boolean): void;
@@ -24,25 +25,36 @@ export function createProjectHeaderController(
   selection: RouteSelection,
   daemon: DaemonStore,
 ): ProjectHeaderController {
-  const [detail, setDetail] = createSignal<ProjectDetail | null>(null);
+  const [detail, setDetailSignal] = createSignal<ProjectDetail | null>(null);
+  const [detailHost, setDetailHost] = createSignal<string>("local");
   const [descriptionEditing, setDescriptionEditing] = createSignal(false);
   const [drafts, setDrafts] = createSignal<Record<string, string>>({});
 
-  const applyDetail = (updated: ProjectDetail) => {
-    if (selection.selected() === updated.project.id) setDetail(updated);
-    void daemon.refreshProjects();
+  const setDetail = (next: ProjectDetail | null, hostId?: string) => {
+    setDetailSignal(next);
+    if (hostId !== undefined) setDetailHost(hostId);
+  };
+
+  const applyDetail = (updated: ProjectDetail, hostId?: string) => {
+    const targetHost = hostId ?? selection.selectedHost();
+    if (selection.selected() === updated.project.id && selection.selectedHost() === targetHost) {
+      setDetail(updated, targetHost);
+    }
+    void daemon.refreshProjects(targetHost);
   };
 
   async function update(patch: UpdateProjectRequest): Promise<ProjectDetail> {
     const id = selection.selected() ?? detail()?.project.id;
+    const hostId = selection.selected() ? selection.selectedHost() : detailHost();
     if (!id) throw new Error("No project selected");
-    const updated = await daemon.api.updateProject(id, patch);
-    applyDetail(updated);
+    const updated = await daemon.apiFor(hostId).updateProject(id, patch);
+    applyDetail(updated, hostId);
     return updated;
   }
 
   return {
     detail,
+    detailHost,
     setDetail,
     applyDetail,
     update,

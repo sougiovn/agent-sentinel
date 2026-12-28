@@ -106,7 +106,8 @@ function SidebarSettingsButton() {
   const daemon = useDaemon();
   const settings = useSettings();
   const chrome = useShellChrome();
-  const hasError = () => Boolean(daemon.state.status?.config_error);
+  const hasError = () =>
+    daemon.hosts().some((h) => Boolean(daemon.stateFor(h.id).status?.config_error));
   const collapsed = () => chrome?.sidebarCollapsed() ?? false;
   return (
     <RailTooltip label="Settings" enabled={collapsed()}>
@@ -234,7 +235,9 @@ function useSettingsWiring() {
         group: "Views",
         title: "Settings",
         subtitle: "Open settings",
-        badge: daemon.state.status?.config_error ? "error" : undefined,
+        badge: daemon.hosts().some((h) => Boolean(daemon.stateFor(h.id).status?.config_error))
+          ? "error"
+          : undefined,
         badgeVariant: "destructive" as const,
         keywords: "settings config preferences presets remotes agents json shortcuts",
         run: () => settings.open(),

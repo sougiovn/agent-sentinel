@@ -1,3 +1,4 @@
+import { itemHash } from "../../app/route-selection";
 import type { PhosphorIconName } from "../../components/PhosphorIcon";
 import type { ArtifactKind, ArtifactSummary } from "../../daemon/generated/protocol";
 import type { BadgeVariant } from "../../lib/format";
@@ -68,7 +69,7 @@ export function formatArtifactSize(bytes: number | null | undefined): string {
   return `${value.toFixed(digits)} ${units[unit]}`;
 }
 
-export const artifactHash = (id: string) => `#/artifacts/${encodeURIComponent(id)}`;
+export const artifactHash = (id: string, hostId?: string | null) => itemHash("artifacts", id, hostId);
 
 /** Resolves a relative URL against the current page origin when running in a browser. */
 function resolvePageUrl(url: string): string {

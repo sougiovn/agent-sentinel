@@ -9,6 +9,7 @@ import { Badge, UiButton, type ButtonVariant } from "../../components/primitives
 import { SideDrawer } from "../../components/SideDrawer";
 import { useHeaderActions } from "../../components/chrome";
 import { useDaemon, useRoomDetail } from "../../daemon/context";
+import { normalizeHostId } from "../../daemon/hosts";
 import type {
   ArtifactSummary,
   PendingApproval,
@@ -82,6 +83,7 @@ function BackButton(props: { onClick: () => void; label: string }) {
 
 function RoomActionsContent(props: {
   room: RoomSummary;
+  hostId: string;
   segment: ChatSegment;
   artifacts: ArtifactSummary[];
   activeTerminalId: string | null;
@@ -134,7 +136,7 @@ function RoomActionsContent(props: {
           >
             {(pid) => (
               <div class="space-y-2">
-                <ProjectPill projectId={pid()} />
+                <ProjectPill projectId={pid()} hostId={props.hostId} />
                 <Show when={props.onOpenInSessions && !archived()}>
                   <UiButton
                     size="md"
@@ -309,14 +311,14 @@ function RoomActionsContent(props: {
         artifacts={props.artifacts}
         onOpen={(artifact) => {
           props.onClose();
-          nav.open(artifactDeepLink(artifact));
+          nav.open(artifactDeepLink(artifact, props.hostId));
         }}
       />
     </div>
   );
 }
 
-function RoomApprovalCard(props: { roomId: string; approval: PendingApproval; member: RoomMemberSummary | null }) {
+function RoomApprovalCard(props: { roomId: string; hostId: string; approval: PendingApproval; member: RoomMemberSummary | null }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   const [busy, setBusy] = createSignal(false);
@@ -325,9 +327,11 @@ function RoomApprovalCard(props: { roomId: string; approval: PendingApproval; me
   async function decide(optionId: string | null) {
     setBusy(true);
     try {
-      await daemon.api.resolveApproval(props.approval.session_id, props.approval.request_id, { option_id: optionId });
+      await daemon
+        .apiFor(props.hostId)
+        .resolveApproval(props.approval.session_id, props.approval.request_id, { option_id: optionId });
       // Room approvals live in the room detail, which no event updates.
-      await daemon.loadRoom(props.roomId);
+      await daemon.loadRoom(props.roomId, props.hostId);
     } catch (err) {
       toasts.error(message(err));
     } finally {
@@ -375,6 +379,7 @@ function RoomApprovalCard(props: { roomId: string; approval: PendingApproval; me
  */
 export function RoomChat(props: {
   roomId: string;
+  hostId?: string;
   /** Back to the list; shown on narrow screens, where the chat is pushed over it. */
   onBack?: () => void;
   /** The diff and terminal own horizontal swipes, so a parent swipe-back should stand down. */
@@ -384,7 +389,8 @@ export function RoomChat(props: {
   onDetachFromProject?: () => void;
   onOpenInSessions?: () => void;
 }) {
-  const room = useRoomDetail(() => props.roomId);
+  const hostId = () => normalizeHostId(props.hostId);
+  const room = useRoomDetail(() => props.roomId, hostId);
   const bp = useBreakpoint();
   return (
     <Show
@@ -425,6 +431,7 @@ export function RoomChat(props: {
       {(rm) => (
         <LoadedRoomChat
           room={rm()}
+          hostId={hostId()}
           detail={room}
           onBack={props.onBack}
           onSegmentChange={props.onSegmentChange}
@@ -440,6 +447,7 @@ export function RoomChat(props: {
 
 function LoadedRoomChat(props: {
   room: RoomSummary;
+  hostId: string;
   detail: ReturnType<typeof useRoomDetail>;
   onBack?: () => void;
   onSegmentChange?: (segment: ChatSegment) => void;
@@ -454,7 +462,9 @@ function LoadedRoomChat(props: {
   const bp = useBreakpoint();
   const { slots } = useFeatures();
   const openBotsManager = useOpenBotsManager();
-  const actions = useRoomActions(() => props.room);
+  const hostId = () => props.hostId;
+  const hostState = () => daemon.stateFor(hostId());
+  const actions = useRoomActions(() => props.room, hostId);
 
   const [segment, setSegment] = createSignal<ChatSegment>("chat");
   const [diffMounted, setDiffMounted] = createSignal(false);
@@ -479,26 +489,31 @@ function LoadedRoomChat(props: {
   // Header actions outlive this component briefly when a room is removed/archived, so they
   // read the stable store by id instead of the disposed <Show> accessor.
   const headerRoomId = room().id;
-  const headerRoom = () =>
-    daemon.state.rooms.find((r) => r.id === headerRoomId) ??
-    daemon.state.roomDetails[headerRoomId]?.room ??
-    null;
+  const headerHostId = hostId();
+  const headerRoom = () => {
+    const st = daemon.stateFor(headerHostId);
+    return (
+      st.rooms.find((r) => r.id === headerRoomId) ??
+      st.roomDetails[headerRoomId]?.room ??
+      null
+    );
+  };
   const headerRoomUsage = () => {
     const current = headerRoom();
     return current ? aggregateRoomUsage(current) : null;
   };
   const archived = () => room().archived_at != null;
   const roomArtifacts = createMemo(() => {
-    const state = daemon.state as { artifacts?: ArtifactSummary[] };
+    const state = hostState() as { artifacts?: ArtifactSummary[] };
     return mergeArtifacts(
       props.detail.detail()?.artifacts ?? [],
       (state.artifacts ?? []).filter((artifact) => artifact.room_id === room().id),
     );
   });
   onCleanup(
-    daemon.onEvent((ev) => {
+    daemon.onEvent((ev, evHostId) => {
       // Room details aren't refreshed by the reducer; refetch the room's artifacts on changes.
-      if (ev.type === "artifacts_changed") void props.detail.reload();
+      if (ev.type === "artifacts_changed" && evHostId === hostId()) void props.detail.reload();
     }),
   );
   const roomUsage = createMemo(() => aggregateRoomUsage(room()));
@@ -520,7 +535,7 @@ function LoadedRoomChat(props: {
   const messages = createMemo(() => props.detail.detail()?.messages ?? []);
   const approvals = createMemo(() => {
     const memberSessions = new Set(room().members.map((m) => m.session_id));
-    return Object.values(daemon.state.approvals)
+    return Object.values(hostState().approvals)
       .flat()
       .filter((a) => memberSessions.has(a.session_id))
       .sort((a, b) => a.created_at_ms - b.created_at_ms);
@@ -529,7 +544,7 @@ function LoadedRoomChat(props: {
     const byId = new Map<string, PendingElicitation>();
     for (const e of props.detail.detail()?.elicitations ?? []) byId.set(e.request_id, e);
     const memberSessions = new Set(room().members.map((m) => m.session_id));
-    for (const list of Object.values(daemon.state.elicitations)) {
+    for (const list of Object.values(hostState().elicitations)) {
       for (const e of list ?? []) if (memberSessions.has(e.session_id)) byId.set(e.request_id, e);
     }
     return [...byId.values()].sort((a, b) => a.created_at_ms - b.created_at_ms);
@@ -543,13 +558,13 @@ function LoadedRoomChat(props: {
   const busy = () => Boolean(room().active_handle) || room().queued_handles.length > 0;
   const cwd = () => room().worktree_path || room().cwd;
   const activeTerminalId = createMemo(
-    () => localTerminalId() ?? daemon.state.terminals.find((t) => t.cwd === cwd() || t.cwd === room().cwd)?.id ?? null,
+    () => localTerminalId() ?? hostState().terminals.find((t) => t.cwd === cwd() || t.cwd === room().cwd)?.id ?? null,
   );
   // The diff slot takes a session; a room's diff is its folder, seen through its first member.
   const diffSession = createMemo(
     () =>
       ({
-        ...(daemon.state.sessions.find((s) => s.id === room().members[0]?.session_id) ?? {}),
+        ...(hostState().sessions.find((s) => s.id === room().members[0]?.session_id) ?? {}),
         id: room().members[0]?.session_id ?? room().id,
         title: roomTitle(room()),
         cwd: cwd(),
@@ -619,8 +634,8 @@ function LoadedRoomChat(props: {
   async function openShell() {
     setCreatingTerm(true);
     try {
-      const term = await daemon.api.createTerminal({ cwd: cwd(), title: `${roomTitle(room())} shell` });
-      daemon.update((d) => upsertTerminal(d, term));
+      const term = await daemon.apiFor(hostId()).createTerminal({ cwd: cwd(), title: `${roomTitle(room())} shell` });
+      daemon.update((d) => upsertTerminal(d, term), hostId());
       setLocalTerminalId(term.id);
     } catch (err) {
       toasts.error(message(err));
@@ -888,7 +903,7 @@ function LoadedRoomChat(props: {
                 <div class="scroll-touch max-h-60 shrink-0 overflow-y-auto border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                   <div class="mx-auto w-full max-w-4xl space-y-2">
                     <For each={approvals()} keyed={(a) => a.request_id}>
-                      {(a) => <RoomApprovalCard roomId={room().id} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
+                      {(a) => <RoomApprovalCard roomId={room().id} hostId={hostId()} approval={a()} member={memberBySession().get(a().session_id) ?? null} />}
                     </For>
                   </div>
                 </div>
@@ -900,6 +915,7 @@ function LoadedRoomChat(props: {
                 fallback={
                   <RoomComposer
                     room={room()}
+                    hostId={hostId()}
                     replyTo={replyTo()}
                     onCancelReply={() => setReplyTo(null)}
                     onOpenImage={setLightboxUrl}
@@ -910,7 +926,7 @@ function LoadedRoomChat(props: {
                 {(elicitation) => (
                   <div class="shrink-0 border-t border-accent-gold/40 bg-background/95 px-3 py-2">
                     <div class="mx-auto w-full max-w-4xl">
-                      <ElicitationCard elicitation={elicitation} />
+                      <ElicitationCard elicitation={elicitation} hostId={hostId()} />
                       <Show when={elicitations().length > 1}>
                         <div class="mt-1 text-center text-[11px] text-muted-foreground">
                           {elicitations().length - 1} more question{elicitations().length - 1 === 1 ? "" : "s"} waiting
@@ -934,6 +950,9 @@ function LoadedRoomChat(props: {
             {slots.renderDiff({
               get session() {
                 return diffSession();
+              },
+              get hostId() {
+                return hostId();
               },
               prId: null,
               get refreshTick() {
@@ -979,6 +998,9 @@ function LoadedRoomChat(props: {
                   get terminalId() {
                     return tid();
                   },
+                  get hostId() {
+                    return hostId();
+                  },
                 })
               }
             </Show>
@@ -1013,6 +1035,7 @@ function LoadedRoomChat(props: {
         >
           <RoomActionsContent
             room={room()}
+            hostId={hostId()}
             segment={segment()}
             artifacts={roomArtifacts()}
             activeTerminalId={activeTerminalId()}
@@ -1022,7 +1045,7 @@ function LoadedRoomChat(props: {
             onClose={() => setDrawerOpen(false)}
             onProjectDialog={setProjectDialog}
             onOpenInfo={openInfo}
-            onOpenBotsManager={openBotsManager}
+            onOpenBotsManager={() => openBotsManager(hostId())}
             onDelete={() => setDeleteOpen(true)}
             onDetachFromProject={props.onDetachFromProject}
             onOpenInSessions={props.onOpenInSessions}
@@ -1032,7 +1055,7 @@ function LoadedRoomChat(props: {
 
       <ImageLightbox url={lightboxUrl()} onClose={() => setLightboxUrl(null)} />
 
-      <RoomInfoOverlay room={room()} open={infoOpen()} onOpenChange={setInfoOpen} addOpen={infoAdd()} />
+      <RoomInfoOverlay room={room()} hostId={hostId()} open={infoOpen()} onOpenChange={setInfoOpen} addOpen={infoAdd()} />
 
       <SideDrawer
         open={drawerOpen() && !inlineActions()}
@@ -1042,6 +1065,7 @@ function LoadedRoomChat(props: {
       >
         <RoomActionsContent
           room={room()}
+          hostId={hostId()}
           segment={segment()}
           artifacts={roomArtifacts()}
           activeTerminalId={activeTerminalId()}
@@ -1051,38 +1075,40 @@ function LoadedRoomChat(props: {
           onClose={() => setDrawerOpen(false)}
           onProjectDialog={setProjectDialog}
           onOpenInfo={openInfo}
-          onOpenBotsManager={openBotsManager}
+          onOpenBotsManager={() => openBotsManager(hostId())}
           onDelete={() => setDeleteOpen(true)}
           onDetachFromProject={props.onDetachFromProject}
           onOpenInSessions={props.onOpenInSessions}
         />
       </SideDrawer>
 
-      <DeleteRoomOverlay room={deleteOpen() ? room() : null} onClose={() => setDeleteOpen(false)} />
+      <DeleteRoomOverlay room={deleteOpen() ? room() : null} hostId={hostId()} onClose={() => setDeleteOpen(false)} />
       <CreateProjectOverlay
         open={projectDialog() === "create"}
+        hostId={hostId()}
         onOpenChange={(open) => {
           if (!open) setProjectDialog(null);
         }}
         fromRoomId={room().id}
-        onCreated={(detail) => {
+        onCreated={(detail, createdHostId) => {
           setProjectDialog(null);
-          void daemon.refreshRooms();
-          void daemon.refreshProjects();
+          void daemon.refreshRooms(createdHostId);
+          void daemon.refreshProjects(createdHostId);
           setDrawerOpen(false);
-          nav.open(projectHash(detail.project.id));
+          nav.open(projectHash(detail.project.id, createdHostId));
         }}
       />
       <AttachToProjectOverlay
         open={projectDialog() === "attach"}
+        hostId={hostId()}
         onOpenChange={(open) => {
           if (!open) setProjectDialog(null);
         }}
         roomId={room().id}
         onAttached={() => {
           setProjectDialog(null);
-          void daemon.refreshRooms();
-          void daemon.refreshProjects();
+          void daemon.refreshRooms(hostId());
+          void daemon.refreshProjects(hostId());
         }}
       />
     </div>

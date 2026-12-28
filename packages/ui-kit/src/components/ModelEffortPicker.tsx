@@ -15,6 +15,8 @@ const LABEL_CLS = "mb-1.5 block text-xs font-medium text-muted-foreground";
  */
 export function ModelEffortPicker(props: {
   agent: AgentKind | string;
+  /** Daemon host whose agent catalog to read (defaults to local). */
+  hostId?: string;
   model: string;
   effort: string;
   onModel: (value: string) => void;
@@ -31,7 +33,7 @@ export function ModelEffortPicker(props: {
 }) {
   const daemon = useDaemon();
   const dflt = () => props.defaultValue ?? "";
-  const catalog = createMemo(() => catalogFor(daemon.state.agentCatalogs, props.agent));
+  const catalog = createMemo(() => catalogFor(daemon.stateFor(props.hostId).agentCatalogs, props.agent));
   // Config stores the agent's default as "default"; forms leave the field blank.
   const isDefault = (v: string) => v.trim() === "" || v === dflt() || v.trim().toLowerCase() === "default";
   const models = createMemo(() => choicesWithCurrent(catalog().models, props.model, isDefault(props.model)));

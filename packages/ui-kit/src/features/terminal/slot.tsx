@@ -8,6 +8,6 @@ const TerminalView = lazy(() => import("./TerminalView"), { export: "TerminalVie
 /** Drop-in for `FeatureSlots.renderTerminal`. */
 export const renderTerminalSlot: FeatureSlots["renderTerminal"] = (p) => (
   <Deferred>
-    <TerminalView terminalId={p.terminalId} />
+    <TerminalView terminalId={p.terminalId} hostId={p.hostId} />
   </Deferred>
 );

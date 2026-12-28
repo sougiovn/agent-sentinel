@@ -19,9 +19,9 @@ function useDefaultSlots(bots: BotsManagerController): FeatureSlots {
     renderDiff: renderDiffSlot,
     renderTerminal: renderTerminalSlot,
     rooms: roomsSlot({ openBotsManager: bots.open }),
-    onTerminalCreated(terminal) {
-      daemon.update((d) => upsertTerminal(d, terminal, "start"));
-      terminals.open(terminal.id);
+    onTerminalCreated(terminal, hostId) {
+      daemon.update((d) => upsertTerminal(d, terminal, "start"), hostId);
+      terminals.open(terminal.id, hostId);
     },
   };
 }

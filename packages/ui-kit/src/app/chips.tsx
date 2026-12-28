@@ -10,15 +10,15 @@ const CHIP_CLS =
   "inline-flex max-w-full min-h-6 cursor-pointer touch-manipulation items-center gap-1.5 truncate rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors pointer-coarse:min-h-8";
 
 /** Opens a session's chat (`#/session/{id}`), with its title and status when the session is known. */
-export function SessionChip(props: { sessionId: string; label?: string }) {
+export function SessionChip(props: { sessionId: string; hostId?: string; label?: string }) {
   const daemon = useDaemon();
   const nav = useNavigation();
-  const session = () => daemon.state.sessions.find((s) => s.id === props.sessionId) ?? null;
+  const session = () => daemon.stateFor(props.hostId).sessions.find((s) => s.id === props.sessionId) ?? null;
   return (
     <button
       type="button"
       data-session-link={props.sessionId}
-      onClick={() => nav.select({ kind: "session", id: props.sessionId })}
+      onClick={() => nav.select({ kind: "session", id: props.sessionId, hostId: props.hostId })}
       class={`${CHIP_CLS} border-border bg-secondary text-foreground hover:bg-accent active:bg-accent`}
       title={`Open session ${props.sessionId}`}
     >
@@ -34,13 +34,13 @@ export function SessionChip(props: { sessionId: string; label?: string }) {
   );
 }
 
-export function PrChip(props: { prId: string }) {
+export function PrChip(props: { prId: string; hostId?: string }) {
   const nav = useNavigation();
   return (
     <button
       type="button"
       data-pr-link={props.prId}
-      onClick={() => nav.open(prHash(props.prId))}
+      onClick={() => nav.open(prHash(props.prId, props.hostId))}
       class={`${CHIP_CLS} border-accent-gold/40 bg-accent-gold-soft/70 font-mono text-action hover:bg-accent-gold-soft`}
       title={props.prId}
     >
@@ -49,13 +49,13 @@ export function PrChip(props: { prId: string }) {
   );
 }
 
-export function RoutineItemChip(props: { routineId: string; itemKey: string }) {
+export function RoutineItemChip(props: { routineId: string; itemKey: string; hostId?: string }) {
   const nav = useNavigation();
   return (
     <button
       type="button"
       data-routine-item-link={props.itemKey}
-      onClick={() => nav.open(routineHash(props.routineId))}
+      onClick={() => nav.open(routineHash(props.routineId, props.hostId))}
       class={`${CHIP_CLS} border-border bg-secondary font-mono text-foreground hover:bg-accent`}
     >
       {props.itemKey}

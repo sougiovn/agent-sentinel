@@ -1,5 +1,6 @@
 export * from "./BottomSheet";
 export * from "./DirectoryPicker";
+export * from "./HostSection";
 export * from "./icons";
 export * from "./Kbd";
 export * from "./links";

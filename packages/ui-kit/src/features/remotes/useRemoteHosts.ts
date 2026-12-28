@@ -1,6 +1,4 @@
 import { createSignal } from "solid-js";
-import { useNavigation } from "../../app/navigation";
-import { LOCAL_HOST, type HostTarget } from "../../daemon/connection";
 import { useDaemon } from "../../daemon/context";
 import type { RemoteHostBody } from "../../daemon/endpoints";
 import type { RemoteHostConfig, RemoteHostStatus } from "../../daemon/generated/protocol";
@@ -10,31 +8,21 @@ function message(err: unknown): string {
 }
 
 /**
- * Remote-host management. The local daemon owns the remote hosts (config, SSH tunnels, tokens),
- * so every call goes to `localApi`, whichever host is active.
+ * Remote-host management. The local daemon owns the remote host definitions, SSH tunnels and
+ * tokens, so every management call goes to `localApi`, while live data streams stay connected
+ * concurrently across all attached hosts.
  */
 export function useRemoteHosts() {
   const daemon = useDaemon();
-  const nav = useNavigation();
   const api = daemon.localApi;
   const [busyId, setBusyId] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(false);
 
-  const activeId = () => daemon.activeHost().id;
-
-  function switchTo(host: HostTarget) {
-    if (daemon.activeHost().id === host.id && daemon.activeHost().baseUrl === host.baseUrl) return;
-    daemon.setActiveHost(host);
-    nav.select(null, { replace: true });
-  }
-
   async function refresh(): Promise<RemoteHostStatus[] | null> {
     setLoading(true);
     try {
-      const list = await api.listRemotes();
-      daemon.setRemotes(list);
-      return list;
+      return await daemon.syncRemotes();
     } catch (err) {
       setError(message(err));
       return null;
@@ -60,13 +48,13 @@ export function useRemoteHosts() {
 
   return {
     remotes: daemon.remotes,
-    activeId,
+    hosts: daemon.hosts,
     busyId,
     error,
     clearError: () => void setError(null),
     loading,
     refresh,
-    /** The saved config (with url, token, tokenEnv), which the status list leaves out. */
+    /** The saved config (with url, token, tokenEnv, autoConnect), which the status list leaves out. */
     async configFor(id: string): Promise<RemoteHostConfig | null> {
       const cfg = await api.getConfig();
       return cfg.remotes.find((r) => r.id === id) ?? null;
@@ -74,36 +62,26 @@ export function useRemoteHosts() {
     save: (host: RemoteHostBody) =>
       act(host.id, async () => {
         await api.upsertRemote(host);
-        await refresh();
+        await daemon.syncRemotes();
       }),
     remove: (id: string) =>
       act(id, async () => {
         await api.deleteRemote(id);
-        if (activeId() === id) switchTo(LOCAL_HOST);
-        await refresh();
+        await daemon.syncRemotes();
       }),
     connect: (id: string) =>
       act(id, async () => {
-        await api.connectRemote(id);
-        await refresh();
+        const ok = await daemon.connectRemoteHost(id, { force: true });
+        await daemon.refreshRemotes();
+        if (!ok) {
+          const host = daemon.hosts().find((h) => h.id === id);
+          if (host?.error) throw new Error(host.error);
+        }
       }),
     disconnect: (id: string) =>
       act(id, async () => {
-        await api.disconnectRemote(id);
-        if (activeId() === id) switchTo(LOCAL_HOST);
-        await refresh();
+        await daemon.disconnectRemoteHost(id);
       }),
-    /** Connects when needed and makes the host the active one. */
-    use: (remote: RemoteHostStatus) =>
-      act(remote.id, async () => {
-        let current = remote;
-        if (!current.connected || !current.effective_url) current = await api.connectRemote(remote.id);
-        if (!current.effective_url) throw new Error(current.error ?? `Remote host "${remote.name}" has no endpoint URL`);
-        const { token } = await api.remoteToken(remote.id).catch(() => ({ token: null }));
-        await refresh();
-        switchTo({ id: current.id, name: current.name, baseUrl: current.effective_url, token });
-      }),
-    useLocal: () => switchTo(LOCAL_HOST),
   };
 }
 
@@ -122,10 +100,22 @@ export interface RemoteHostDraft {
   tokenEnv: string;
   /** Blank while editing keeps the saved token. */
   token: string;
+  autoConnect: boolean;
 }
 
 export function emptyRemoteDraft(): RemoteHostDraft {
-  return { id: "", name: "", transport: "ssh_tunnel", url: "", sshTarget: "", remotePort: "47821", auth: "none", tokenEnv: "", token: "" };
+  return {
+    id: "",
+    name: "",
+    transport: "ssh_tunnel",
+    url: "",
+    sshTarget: "",
+    remotePort: "47821",
+    auth: "none",
+    tokenEnv: "",
+    token: "",
+    autoConnect: true,
+  };
 }
 
 export function draftFromConfig(cfg: RemoteHostConfig): RemoteHostDraft {
@@ -139,6 +129,7 @@ export function draftFromConfig(cfg: RemoteHostConfig): RemoteHostDraft {
     auth: cfg.tokenEnv ? "env" : cfg.token ? "token" : "none",
     tokenEnv: cfg.tokenEnv ?? "",
     token: "",
+    autoConnect: cfg.autoConnect ?? true,
   };
 }
 
@@ -172,6 +163,7 @@ export function remoteBodyFromDraft(
       remotePort: Number.isFinite(port) ? port : 47821,
       tokenEnv: d.auth === "env" ? d.tokenEnv.trim() : null,
       token: d.auth === "token" ? d.token.trim() || existing?.token || null : null,
+      autoConnect: d.autoConnect,
     },
   };
 }

@@ -1,12 +1,14 @@
 import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import { useToasts } from "../../app/toasts";
 import { ExternalLink } from "../../components/links";
+import { HostSection } from "../../components/HostSection";
 import { LeashLoader } from "../../components/LeashLoader";
 import { PhosphorIcon } from "../../components/PhosphorIcon";
 import { Badge, UiButton } from "../../components/primitives";
 import { SplitView } from "../../components/SplitView";
 import { useDaemon, useRoutines } from "../../daemon/context";
 import type { RoutineItemRow, RoutineListEntry, RoutineRunRow } from "../../daemon/generated/protocol";
+import { hostKey, normalizeHostId } from "../../daemon/hosts";
 import { useBreakpoint } from "../../hooks/useBreakpoint";
 import { errorMessage, formatRelativeTime, formatTimestamp, sessionStatusVariant } from "../../lib/format";
 import { PrChip, SessionChip } from "../../app/chips";
@@ -134,27 +136,65 @@ export function RoutineList(props: { selection: RouteSelection }) {
           )}
         </Show>
       </ListHeader>
-      <div class="scroll-touch min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-3 py-3">
-        <For
-          each={sorted()}
-          keyed={(r) => r.id}
-          fallback={
-            <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading routines" />}>
-              <EmptyState>
-                No routines in <span class="font-mono">{info()?.dir ?? "routines/"}</span>. Add a folder with{" "}
-                <span class="font-mono">ROUTINE.md</span> or <span class="font-mono">routine.toml</span> +{" "}
-                <span class="font-mono">routine.js</span>.
-              </EmptyState>
-            </Show>
-          }
-        >
-          {(r) => (
-            <RoutineListRow
-              routine={r()}
-              selected={props.selection.selected() === r().id}
-              onSelect={() => props.selection.select(r().id, { replace: props.selection.selected() !== null })}
-            />
-          )}
+      <div class="scroll-touch min-h-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-3">
+        <For each={daemon.hosts()} keyed={(h) => h.id}>
+          {(host) => {
+            const hostState = () => daemon.stateFor(host().id);
+            const hostSorted = createMemo(() => sortRoutines(hostState().routines));
+            const hostInfo = () => hostState().status?.routines ?? null;
+            return (
+              <HostSection
+                view="routines"
+                host={host()}
+                count={hostSorted().length}
+                bare={!daemon.hasRemotes()}
+                bodyClass="space-y-2"
+              >
+                <For
+                  each={hostSorted()}
+                  keyed={(r) => r.id}
+                  fallback={
+                    <Show
+                      when={hostState().loaded}
+                      fallback={
+                        <ListSkeleton
+                          label={daemon.hasRemotes() ? `Loading routines on ${host().name}` : "Loading routines"}
+                          rows={daemon.hasRemotes() ? 2 : 5}
+                        />
+                      }
+                    >
+                      <Show
+                        when={!daemon.hasRemotes()}
+                        fallback={<div class="px-2 py-2 text-xs text-muted-foreground">No routines configured.</div>}
+                      >
+                        <EmptyState>
+                          No routines in <span class="font-mono">{hostInfo()?.dir ?? "routines/"}</span>. Add a folder with{" "}
+                          <span class="font-mono">ROUTINE.md</span> or <span class="font-mono">routine.toml</span> +{" "}
+                          <span class="font-mono">routine.js</span>.
+                        </EmptyState>
+                      </Show>
+                    </Show>
+                  }
+                >
+                  {(r) => (
+                    <RoutineListRow
+                      routine={r()}
+                      selected={
+                        props.selection.selected() === r().id &&
+                        props.selection.selectedHost() === host().id
+                      }
+                      onSelect={() =>
+                        props.selection.select(r().id, {
+                          hostId: host().id,
+                          replace: props.selection.selected() !== null,
+                        })
+                      }
+                    />
+                  )}
+                </For>
+              </HostSection>
+            );
+          }}
         </For>
       </div>
     </div>
@@ -163,6 +203,7 @@ export function RoutineList(props: { selection: RouteSelection }) {
 
 function RoutineItemCard(props: {
   routineId: string;
+  hostId?: string;
   item: RoutineItemRow;
   onDismiss: (key: string) => Promise<void>;
 }) {
@@ -207,15 +248,15 @@ function RoutineItemCard(props: {
       <div class="font-medium text-foreground break-words">{props.item.title}</div>
       <Show when={props.item.reason}>{(reason) => <div class="text-muted-foreground">{reason()}</div>}</Show>
       <div class="flex flex-wrap items-center gap-1.5">
-        <Show when={props.item.session_id}>{(sid) => <SessionChip sessionId={sid()} />}</Show>
-        <Show when={props.item.pr_id}>{(pid) => <PrChip prId={pid()} />}</Show>
+        <Show when={props.item.session_id}>{(sid) => <SessionChip sessionId={sid()} hostId={props.hostId} />}</Show>
+        <Show when={props.item.pr_id}>{(pid) => <PrChip prId={pid()} hostId={props.hostId} />}</Show>
         <span class="ml-auto text-[10px] text-muted-foreground">updated {formatRelativeTime(props.item.updated_at)}</span>
       </div>
     </div>
   );
 }
 
-function RunRow(props: { run: RoutineRunRow }) {
+function RunRow(props: { run: RoutineRunRow; hostId?: string }) {
   const sessionIds = () =>
     props.run.session_ids.length > 0
       ? props.run.session_ids
@@ -233,7 +274,7 @@ function RunRow(props: { run: RoutineRunRow }) {
       <Show when={props.run.reason}>{(r) => <div class="text-muted-foreground">{r()}</div>}</Show>
       <Show when={sessionIds().length > 0}>
         <div class="flex flex-wrap gap-1.5">
-          <For each={sessionIds()}>{(sid) => <SessionChip sessionId={sid} />}</For>
+          <For each={sessionIds()}>{(sid) => <SessionChip sessionId={sid} hostId={props.hostId} />}</For>
         </div>
       </Show>
       <Show when={props.run.logs.length > 0}>
@@ -248,10 +289,13 @@ function RunRow(props: { run: RoutineRunRow }) {
   );
 }
 
-export function RoutineDetail(props: { routineId: string; onBack?: () => void }) {
+export function RoutineDetail(props: { routineId: string; hostId?: string; onBack?: () => void }) {
   const daemon = useDaemon();
   const toasts = useToasts();
-  const routine = createMemo(() => daemon.state.routines.find((r) => r.id === props.routineId) ?? null);
+  const hostId = () => normalizeHostId(props.hostId);
+  const hostState = () => daemon.stateFor(hostId());
+  const hostApi = () => daemon.apiFor(hostId());
+  const routine = createMemo(() => hostState().routines.find((r) => r.id === props.routineId) ?? null);
   const [running, setRunning] = createSignal(false);
   const [itemFilter, setItemFilter] = createSignal<RoutineItemFilter>("all");
   const [notice, setNotice] = createSignal<{ ok: boolean; text: string; sessionId?: string | null } | null>(null);
@@ -265,13 +309,13 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
     setRunning(true);
     setNotice(null);
     try {
-      const res = await daemon.api.runRoutine(props.routineId);
+      const res = await hostApi().runRoutine(props.routineId);
       setNotice(
         res.ok
           ? { ok: true, text: "Routine completed.", sessionId: res.session_id }
           : { ok: false, text: res.error ?? "The routine failed." },
       );
-      void daemon.refreshRoutines();
+      void daemon.refreshRoutines(hostId());
     } catch (err) {
       toasts.error(errorMessage(err));
     } finally {
@@ -281,8 +325,8 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
 
   async function dismissItem(key: string) {
     try {
-      await daemon.api.dismissRoutineItem(props.routineId, key);
-      void daemon.refreshRoutines();
+      await hostApi().dismissRoutineItem(props.routineId, key);
+      void daemon.refreshRoutines(hostId());
     } catch (err) {
       toasts.error(errorMessage(err));
     }
@@ -296,7 +340,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
           <>
             <DetailHeader onBack={props.onBack} title={props.routineId} />
             <div class="p-4">
-              <Show when={daemon.state.loaded} fallback={<ListSkeleton label="Loading the routine" rows={2} />}>
+              <Show when={hostState().loaded} fallback={<ListSkeleton label="Loading the routine" rows={2} />}>
                 <EmptyState>This routine no longer exists.</EmptyState>
               </Show>
             </div>
@@ -323,7 +367,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                       </>
                     )}
                   </UiButton>
-                  <Show when={r().session_id}>{(sid) => <SessionChip sessionId={sid()} />}</Show>
+                  <Show when={r().session_id}>{(sid) => <SessionChip sessionId={sid()} hostId={hostId()} />}</Show>
                 </>
               }
             >
@@ -338,7 +382,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
               {(n) => (
                 <Notice tone={n().ok ? "success" : "error"} onDismiss={() => setNotice(null)}>
                   <span>{n().text}</span>
-                  <Show when={n().sessionId}>{(sid) => <SessionChip sessionId={sid()} label="Open session" />}</Show>
+                  <Show when={n().sessionId}>{(sid) => <SessionChip sessionId={sid()} hostId={hostId()} label="Open session" />}</Show>
                 </Notice>
               )}
             </Show>
@@ -423,7 +467,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                     fallback={<EmptyState>No matching items.</EmptyState>}
                   >
                     {(item) => (
-                      <RoutineItemCard routineId={r().id} item={item()} onDismiss={dismissItem} />
+                      <RoutineItemCard routineId={r().id} hostId={hostId()} item={item()} onDismiss={dismissItem} />
                     )}
                   </For>
                 </section>
@@ -434,7 +478,7 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
                   Recent runs ({r().recent_runs.length})
                 </h3>
                 <For each={r().recent_runs} keyed={(run) => run.id} fallback={<EmptyState>No runs yet.</EmptyState>}>
-                  {(run) => <RunRow run={run()} />}
+                  {(run) => <RunRow run={run()} hostId={hostId()} />}
                 </For>
               </section>
             </div>
@@ -449,6 +493,10 @@ export function RoutineDetail(props: { routineId: string; onBack?: () => void })
 export function RoutinesView(props: { selection: RouteSelection }) {
   const bp = useBreakpoint();
   const sel = props.selection;
+  const selectedComposite = () => {
+    const id = sel.selected();
+    return id ? hostKey(sel.selectedHost(), id) : null;
+  };
   onSettled(() => sel.syncHash());
   return (
     <div data-view-root="routines" class="flex h-full min-h-0 flex-col">
@@ -467,8 +515,13 @@ export function RoutinesView(props: { selection: RouteSelection }) {
           </div>
         }
         detail={
-          <Show when={sel.selected()} keyed>
-            {(id: string) => <RoutineDetail routineId={id} onBack={bp.isWide() ? undefined : () => sel.back()} />}
+          <Show when={selectedComposite()} keyed>
+            {(composite: string) => {
+              const at = composite.indexOf("\0");
+              const hid = at < 0 ? "local" : composite.slice(0, at);
+              const id = at < 0 ? composite : composite.slice(at + 1);
+              return <RoutineDetail routineId={id} hostId={hid} onBack={bp.isWide() ? undefined : () => sel.back()} />;
+            }}
           </Show>
         }
       />

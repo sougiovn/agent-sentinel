@@ -269,14 +269,14 @@ function InfoRow(props: { label: string; value: string | number | null | undefin
 }
 
 /** The daemon and app facts that help when something doesn't connect. */
-export function DaemonInfo() {
+export function DaemonInfo(props: { hostId?: string }) {
   const platform = usePlatform();
   const daemon = useDaemon();
-  const status = () => daemon.state.status;
+  const status = () => daemon.stateFor(props.hostId).status;
   return (
     <SettingsCard id="daemon-info" title="Daemon & app">
       <div class="space-y-1.5">
-        <InfoRow label="Host" value={daemon.activeHost().name} />
+        <InfoRow label="Host" value={daemon.hostName(props.hostId)} />
         <InfoRow label="Version" value={status()?.version} />
         <InfoRow label="PID" value={status()?.pid} />
         <InfoRow label="Protocol" value={`daemon ${status()?.protocol_version ?? "?"} · app ${PROTOCOL_VERSION}`} />

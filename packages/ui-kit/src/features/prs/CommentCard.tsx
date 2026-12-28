@@ -12,7 +12,7 @@ import { isCommentResolved } from "./grouping";
  * A human review comment with its draft. Agents leave drafts via `leash draft`; the user edits
  * them here, copies the reply to post it on GitHub, and marks the comment resolved.
  */
-export function CommentCard(props: { prId: string; comment: HumanCommentRow; onUpdated: () => void }) {
+export function CommentCard(props: { prId: string; hostId?: string; comment: HumanCommentRow; onUpdated: () => void }) {
   const daemon = useDaemon();
   const toasts = useToasts();
   // Derived signals: a reload with a newer draft resets the fields.
@@ -31,7 +31,7 @@ export function CommentCard(props: { prId: string; comment: HumanCommentRow; onU
   async function saveDraft() {
     setSaving(true);
     try {
-      await daemon.api.savePrDraft({
+      await daemon.apiFor(props.hostId).savePrDraft({
         pr: props.prId,
         item: props.comment.item_id,
         summary: summary().trim() || null,
@@ -53,7 +53,7 @@ export function CommentCard(props: { prId: string; comment: HumanCommentRow; onU
   async function toggleResolved() {
     setResolving(true);
     try {
-      await daemon.api.resolvePrComment(props.prId, { item: props.comment.item_id, resolved: !resolved() });
+      await daemon.apiFor(props.hostId).resolvePrComment(props.prId, { item: props.comment.item_id, resolved: !resolved() });
       props.onUpdated();
     } catch (err) {
       toasts.error(errorMessage(err));
