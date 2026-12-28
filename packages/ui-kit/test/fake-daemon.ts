@@ -9,12 +9,16 @@ import type {
   DaemonStatus,
   PendingApproval,
   PendingElicitation,
+  PluginInfo,
   PrListEntry,
   ProjectDetail,
   ProjectSummary,
   RoomSummary,
   SessionSummary,
   SessionTodos,
+  TailscaleConnectRequest,
+  TailscaleDisconnectRequest,
+  TailscaleStatus,
   TimelineItem,
 } from "../src/daemon/generated/protocol";
 import type { Platform } from "../src/platform";
@@ -93,6 +97,8 @@ export interface FakeDaemonOptions {
   timeline?: TimelineItem[];
   /** `/api/agents/catalog`; empty by default. */
   catalogs?: AgentModelCatalog[];
+  /** Initial Tailscale plugin state served by `/api/plugins` and `/api/tailscale`. */
+  tailscale?: Partial<TailscaleStatus>;
   /** Every request, with its parsed JSON body. */
   requests?: FakeRequest[];
   /** Answers a request before the defaults; `undefined` falls through to them. */
@@ -139,6 +145,24 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
   const projectDetails = options.projectDetails ?? {};
   const artifacts = options.artifacts ?? [];
   const findArtifact = (id: string) => artifacts.find((a) => a.id === id);
+  const tailscaleState: TailscaleStatus = {
+    installed: false,
+    install_source: "not_installed",
+    binary_path: null,
+    version: null,
+    enabled: false,
+    state: "stopped",
+    hostname: "",
+    allowed_users: [],
+    fqdn: null,
+    url: null,
+    tailnet_name: null,
+    owner_login: null,
+    auth_url: null,
+    error: null,
+    pwa_ready: true,
+    ...options.tailscale,
+  };
 
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://daemon.test");
@@ -523,6 +547,88 @@ export function fakeDaemonFetch(options: FakeDaemonOptions = {}): typeof fetch {
       found.watch_paused = false;
       found.pr_lifecycle = "open";
       return json(200, { ok: true, pr_id: found.id, session_id: found.session_id, pr: found });
+    }
+    if (url.pathname === "/api/plugins" && req.method === "GET") {
+      const list: PluginInfo[] = [
+        {
+          id: "tailscale",
+          name: "Tailscale",
+          description: "Expose Leash as a dedicated device on your tailnet.",
+          binary_name: "leash-plugin-tailscale",
+          installed: tailscaleState.installed,
+          install_source: tailscaleState.install_source,
+          binary_path: tailscaleState.binary_path ?? null,
+          version: tailscaleState.version ?? null,
+          enabled: tailscaleState.enabled,
+          running: tailscaleState.state === "running" || tailscaleState.state === "needs_login",
+        },
+      ];
+      return json(200, list);
+    }
+    if (url.pathname === "/api/plugins/tailscale/install" && req.method === "POST") {
+      tailscaleState.installed = true;
+      tailscaleState.install_source = "managed";
+      tailscaleState.binary_path = "/home/dev/.config/leash/plugins/tailscale/leash-plugin-tailscale";
+      tailscaleState.version = "0.2.0-test";
+      return json(200, {
+        plugin: {
+          id: "tailscale",
+          name: "Tailscale",
+          description: "Expose Leash as a dedicated device on your tailnet.",
+          binary_name: "leash-plugin-tailscale",
+          installed: true,
+          install_source: "managed",
+          binary_path: tailscaleState.binary_path,
+          version: tailscaleState.version,
+          enabled: tailscaleState.enabled,
+          running: false,
+        },
+        downloaded_from: "https://github.com/sougiovn/leash/releases/download/v0.2.0/leash-plugin-tailscale.tar.gz",
+        sha256: "a".repeat(64),
+      });
+    }
+    if (url.pathname === "/api/plugins/tailscale" && req.method === "DELETE") {
+      tailscaleState.installed = false;
+      tailscaleState.install_source = "not_installed";
+      tailscaleState.binary_path = null;
+      tailscaleState.version = null;
+      tailscaleState.enabled = false;
+      tailscaleState.state = "stopped";
+      tailscaleState.url = null;
+      tailscaleState.fqdn = null;
+      tailscaleState.auth_url = null;
+      return json(200, { ok: true, removed: true });
+    }
+    if (url.pathname === "/api/tailscale" && req.method === "GET") {
+      return json(200, tailscaleState);
+    }
+    if (url.pathname === "/api/tailscale/connect" && req.method === "POST") {
+      const body = (req.body ?? {}) as TailscaleConnectRequest;
+      const host = (body.hostname ?? tailscaleState.hostname ?? "").trim().toLowerCase();
+      if (!host) return json(400, { error: "Provide your desired Tailscale device hostname before connecting." });
+      tailscaleState.hostname = host;
+      if (body.allowed_users) tailscaleState.allowed_users = body.allowed_users;
+      tailscaleState.enabled = true;
+      if (body.auth_key) {
+        tailscaleState.state = "running";
+        tailscaleState.fqdn = `${host}.tailtest.ts.net`;
+        tailscaleState.url = `https://${host}.tailtest.ts.net`;
+        tailscaleState.owner_login = "owner@github";
+        tailscaleState.auth_url = null;
+      } else {
+        tailscaleState.state = "needs_login";
+        tailscaleState.auth_url = "https://login.tailscale.com/a/fake123";
+      }
+      return json(200, tailscaleState);
+    }
+    if (url.pathname === "/api/tailscale/disconnect" && req.method === "POST") {
+      const _body = (req.body ?? {}) as TailscaleDisconnectRequest;
+      tailscaleState.enabled = false;
+      tailscaleState.state = "stopped";
+      tailscaleState.url = null;
+      tailscaleState.fqdn = null;
+      tailscaleState.auth_url = null;
+      return json(200, tailscaleState);
     }
     switch (url.pathname) {
       case "/api/status":

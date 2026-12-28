@@ -46,6 +46,13 @@ function config(): LeashConfig {
       maxVideoBytes: 209715200,
       maxFileBytes: 52428800,
     },
+    plugins: {
+      tailscale: {
+        enabled: false,
+        hostname: "",
+        allowedUsers: [],
+      },
+    },
   };
 }
 
@@ -570,8 +577,8 @@ describe("config fields", () => {
     const walk = (obj: Record<string, unknown>, prefix: string) => {
       for (const [k, v] of Object.entries(obj)) {
         const path = prefix ? `${prefix}.${k}` : k;
-        // Dedicated editors inside Settings cover remotes, sessionPresets and notifications.events.
-        if (path === "remotes" || path === "sessionPresets" || path === "notifications.events") continue;
+        // Dedicated editors inside Settings cover remotes, plugins, sessionPresets and notifications.events.
+        if (path === "remotes" || path === "plugins" || path === "sessionPresets" || path === "notifications.events") continue;
         if (v && typeof v === "object" && !Array.isArray(v)) walk(v as Record<string, unknown>, path);
         else leaves.push(path);
       }
@@ -583,6 +590,7 @@ describe("config fields", () => {
     expect(paths.has("notifications.events")).toBe(true);
     expect(groupOfField("sessionPresets")).toBe("sessions");
     expect(groupOfField("remotes")).toBe("remotes");
+    expect(groupOfField("plugins.tailscale.hostname")).toBe("device");
   });
 
   test("read and write by dotted path", () => {
