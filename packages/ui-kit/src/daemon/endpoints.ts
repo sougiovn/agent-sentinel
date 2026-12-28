@@ -86,7 +86,7 @@ export type CreateSessionBody = WithDefaults<
 export type PromptBody = WithDefaults<PromptRequest, "text">;
 export type CreateTerminalBody = WithDefaults<CreateTerminalRequest, "cols" | "rows">;
 export type WatchPrBody = WithDefaults<WatchPrRequest, "include_existing" | "start_now" | "mode">;
-export type RemoteHostBody = WithDefaults<RemoteHostConfig, "transport" | "remotePort">;
+export type RemoteHostBody = WithDefaults<RemoteHostConfig, "transport" | "remotePort" | "autoConnect">;
 export type CreateBotBody = WithDefaults<
   CreateBotRequest,
   "avatar" | "color" | "mode" | "role" | "can_edit" | "instructions_md"

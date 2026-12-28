@@ -1442,10 +1442,17 @@ pub struct RemoteHostConfig {
     /// Optional environment variable name holding the Bearer token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
+    /// Connect automatically when the UI loads (default `true`).
+    #[serde(default = "default_auto_connect")]
+    pub auto_connect: bool,
 }
 
 fn default_remote_port() -> u16 {
     47821
+}
+
+fn default_auto_connect() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1460,6 +1467,8 @@ pub struct RemoteHostStatus {
     pub ssh_target: Option<String>,
     pub remote_port: u16,
     pub has_token: bool,
+    #[serde(default = "default_auto_connect")]
+    pub auto_connect: bool,
     pub daemon_version: Option<String>,
     pub sessions: usize,
     pub terminals: usize,

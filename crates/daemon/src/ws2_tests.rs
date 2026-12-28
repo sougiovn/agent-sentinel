@@ -1543,3 +1543,36 @@ async fn compresses_json_responses_with_gzip_and_brotli() {
         assert_eq!(decoded_json, plain_json);
     }
 }
+
+#[tokio::test]
+async fn upsert_remote_respects_auto_connect_flag() {
+    let ctx = TestCtx::new();
+    let body = json!({
+        "id": "manual-ssh",
+        "name": "Manual SSH Box",
+        "transport": "ssh_tunnel",
+        "sshTarget": "dev@unreachable.invalid",
+        "remotePort": 47821,
+        "autoConnect": false
+    });
+    let (status, resp) = ctx.call("POST", "/api/remotes", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "resp={resp}");
+    assert_eq!(resp["id"], "manual-ssh");
+    assert_eq!(resp["auto_connect"], false);
+    assert_eq!(resp["connected"], false);
+    assert!(resp["local_tunnel_port"].is_null());
+
+    // Stored config persists autoConnect: false.
+    let (cfg_status, cfg) = ctx.call("GET", "/api/config", None).await;
+    assert_eq!(cfg_status, StatusCode::OK);
+    let remotes = cfg["remotes"].as_array().unwrap();
+    assert_eq!(remotes.len(), 1);
+    assert_eq!(remotes[0]["id"], "manual-ssh");
+    assert_eq!(remotes[0]["autoConnect"], false);
+
+    // Listing remotes also reports auto_connect: false without spawning a tunnel.
+    let (list_status, list) = ctx.call("GET", "/api/remotes", None).await;
+    assert_eq!(list_status, StatusCode::OK);
+    assert_eq!(list[0]["auto_connect"], false);
+    assert_eq!(list[0]["connected"], false);
+}

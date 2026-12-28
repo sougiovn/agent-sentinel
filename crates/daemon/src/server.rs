@@ -1269,7 +1269,12 @@ async fn upsert_remote(
         )
             .into_response();
     }
-    match state.remotes.connect(&host.id).await {
+    let result = if host.auto_connect {
+        state.remotes.connect(&host.id).await
+    } else {
+        state.remotes.status_of(&host.id).await
+    };
+    match result {
         Ok(st) => (StatusCode::CREATED, Json(st)).into_response(),
         Err(err) => (
             StatusCode::INTERNAL_SERVER_ERROR,

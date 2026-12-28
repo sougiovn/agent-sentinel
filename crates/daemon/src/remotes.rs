@@ -89,6 +89,7 @@ impl RemoteHostManager {
                 ssh_target: host.ssh_target.clone(),
                 remote_port: host.remote_port,
                 has_token,
+                auto_connect: host.auto_connect,
                 daemon_version: None,
                 sessions: 0,
                 terminals: 0,
@@ -118,6 +119,7 @@ impl RemoteHostManager {
                         ssh_target: host.ssh_target.clone(),
                         remote_port: host.remote_port,
                         has_token,
+                        auto_connect: host.auto_connect,
                         daemon_version: Some(st.version),
                         sessions: st.sessions,
                         terminals: st.terminals,
@@ -134,6 +136,7 @@ impl RemoteHostManager {
                         ssh_target: host.ssh_target.clone(),
                         remote_port: host.remote_port,
                         has_token,
+                        auto_connect: host.auto_connect,
                         daemon_version: None,
                         sessions: 0,
                         terminals: 0,
@@ -154,6 +157,7 @@ impl RemoteHostManager {
                     ssh_target: host.ssh_target.clone(),
                     remote_port: host.remote_port,
                     has_token,
+                    auto_connect: host.auto_connect,
                     daemon_version: None,
                     sessions: 0,
                     terminals: 0,
@@ -175,6 +179,7 @@ impl RemoteHostManager {
                 ssh_target: host.ssh_target.clone(),
                 remote_port: host.remote_port,
                 has_token,
+                auto_connect: host.auto_connect,
                 daemon_version: None,
                 sessions: 0,
                 terminals: 0,
@@ -191,6 +196,19 @@ impl RemoteHostManager {
             out.push(self.probe_remote(&host).await);
         }
         out
+    }
+
+    pub async fn status_of(&self, id: &str) -> Result<RemoteHostStatus> {
+        let host = self
+            .config
+            .read()
+            .await
+            .remotes
+            .iter()
+            .find(|r| r.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("remote host `{id}` not found"))?;
+        Ok(self.probe_remote(&host).await)
     }
 
     pub async fn connect(&self, id: &str) -> Result<RemoteHostStatus> {
@@ -329,5 +347,54 @@ impl RemoteHostManager {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_host_config_auto_connect_defaults_to_true() {
+        let cfg: RemoteHostConfig = serde_json::from_value(serde_json::json!({
+            "id": "vps",
+            "name": "Dev VPS",
+            "transport": "http",
+            "url": "https://vps.example.ts.net"
+        }))
+        .expect("deserialize config without autoConnect");
+        assert!(cfg.auto_connect);
+        assert_eq!(cfg.remote_port, 47821);
+
+        let manual: RemoteHostConfig = serde_json::from_value(serde_json::json!({
+            "id": "vps2",
+            "name": "Manual VPS",
+            "transport": "ssh_tunnel",
+            "sshTarget": "dev@vps",
+            "autoConnect": false
+        }))
+        .expect("deserialize config with autoConnect: false");
+        assert!(!manual.auto_connect);
+    }
+
+    #[tokio::test]
+    async fn status_of_reports_auto_connect_without_spawning_tunnel() {
+        let mut cfg = LeashConfig::default();
+        cfg.remotes.push(RemoteHostConfig {
+            id: "ssh-manual".to_string(),
+            name: "Manual SSH".to_string(),
+            transport: RemoteTransport::SshTunnel,
+            url: None,
+            ssh_target: Some("dev@example.invalid".to_string()),
+            remote_port: 47821,
+            token: None,
+            token_env: None,
+            auto_connect: false,
+        });
+        let mgr = RemoteHostManager::new(Arc::new(RwLock::new(cfg)));
+        let st = mgr.status_of("ssh-manual").await.expect("status_of");
+        assert!(!st.connected);
+        assert!(!st.auto_connect);
+        assert_eq!(st.effective_url, None);
     }
 }

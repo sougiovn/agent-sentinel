@@ -23,4 +23,8 @@ token?: string | null,
 /**
  * Optional environment variable name holding the Bearer token.
  */
-tokenEnv?: string | null, };
+tokenEnv?: string | null, 
+/**
+ * Connect automatically when the UI loads (default `true`).
+ */
+autoConnect: boolean, };
