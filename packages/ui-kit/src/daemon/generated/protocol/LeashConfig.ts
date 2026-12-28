@@ -7,6 +7,7 @@ import type { ArtifactsConfig } from "./ArtifactsConfig";
 import type { EvaluatorConfig } from "./EvaluatorConfig";
 import type { NewWatchConfig } from "./NewWatchConfig";
 import type { NotificationsConfig } from "./NotificationsConfig";
+import type { PluginsConfig } from "./PluginsConfig";
 import type { RemoteHostConfig } from "./RemoteHostConfig";
 import type { RoutinesConfig } from "./RoutinesConfig";
 import type { SessionPreset } from "./SessionPreset";
@@ -41,4 +42,8 @@ publicUrl: string,
 /**
  * Upload limits and behavior for agent-published artifacts.
  */
-artifacts: ArtifactsConfig, };
+artifacts: ArtifactsConfig, 
+/**
+ * Opt-in sidecar plugins (e.g. Tailscale tailnet node).
+ */
+plugins: PluginsConfig, };

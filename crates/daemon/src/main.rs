@@ -6,6 +6,7 @@ mod diagnostics;
 mod engine;
 mod mux;
 mod notify;
+mod plugins;
 mod projects;
 mod pty;
 mod push;
@@ -39,6 +40,7 @@ use crate::acp::AcpRuntimeManager;
 use crate::engine::LeashEngine;
 use crate::mux::MultiplexerRegistry;
 use crate::notify::{FocusTracker, SystemNotifier};
+use crate::plugins::PluginManager;
 use crate::pty::EmbeddedGhosttyBackend;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
@@ -88,6 +90,41 @@ fn default_leash_home() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
     home.join(".config").join("leash")
+}
+
+fn has_pwa_index(dir: &Path) -> bool {
+    dir.is_dir() && dir.join("index.html").is_file()
+}
+
+/// Resolves the PWA static bundle directory: explicit `--static-dir` / `LEASH_STATIC_DIR` wins;
+/// otherwise probes bundled locations next to `leash-daemon` (standalone archive, macOS/Linux Tauri
+/// `Resources/pwa-ui`, or Cargo workspace `apps/pwa-ui/dist`) and `$LEASH_HOME/pwa`.
+fn resolve_static_dir(
+    explicit: Option<PathBuf>,
+    leash_home: &Path,
+    exe_candidates: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(dir) = explicit {
+        return Some(dir);
+    }
+    let mut candidates = Vec::new();
+    for exe in exe_candidates {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("pwa-ui"));
+            candidates.push(dir.join("../Resources/pwa-ui"));
+            candidates.push(dir.join("../lib/Leash/pwa-ui"));
+            candidates.push(dir.join("../lib/leash/pwa-ui"));
+            candidates.push(dir.join("../share/leash/pwa-ui"));
+            candidates.push(dir.join("../../apps/pwa-ui/dist"));
+        }
+    }
+    candidates.push(leash_home.join("pwa"));
+    for cand in candidates {
+        if has_pwa_index(&cand) {
+            return Some(cand.canonicalize().unwrap_or(cand));
+        }
+    }
+    None
 }
 
 /// The CLI and the desktop app start the daemon with stdout on /dev/null, so without a
@@ -283,9 +320,23 @@ async fn run(args: Args) -> Result<()> {
         engine.spawn_background_loops();
     }
 
-    if let Some(ref dir) = args.static_dir {
+    let static_dir = resolve_static_dir(
+        args.static_dir,
+        &leash_home,
+        &plugins::current_exe_candidates(),
+    );
+    if let Some(ref dir) = static_dir {
         info!(static_dir = %dir.display(), "serving static SPA bundle alongside API/WS");
     }
+
+    let plugins = Arc::new(PluginManager::new(
+        leash_home.clone(),
+        cfg_path.clone(),
+        socket_path.clone(),
+        static_dir.is_some(),
+        Arc::clone(&config),
+        events_tx.clone(),
+    ));
 
     // Bind loopback TCP before building the router so artifact URLs can use the real port.
     let tcp_binding = if let Some(addr) = args.listen {
@@ -310,7 +361,7 @@ async fn run(args: Args) -> Result<()> {
         started_at_ms,
         leash_home: leash_home.display().to_string(),
         auth_token: auth_token.clone(),
-        static_dir: args.static_dir,
+        static_dir,
         listen_url,
         agents,
         catalogs,
@@ -318,6 +369,7 @@ async fn run(args: Args) -> Result<()> {
         terminals,
         multiplexers,
         remotes: Arc::clone(&remotes),
+        plugins: Arc::clone(&plugins),
         push,
         engine,
         events: events_tx,
@@ -344,6 +396,9 @@ async fn run(args: Args) -> Result<()> {
             tracing::error!(%err, "Unix socket server exited");
         }
     });
+
+    // Autostart enabled sidecar plugins now that `leash.sock` is bound and ready.
+    plugins.autostart_if_enabled();
 
     let conn_path = leash_home.join("daemon-connection.json");
     let _ = std::fs::remove_file(&conn_path);
@@ -373,6 +428,7 @@ async fn run(args: Args) -> Result<()> {
     }
     info!("shutting down leash-daemon");
 
+    plugins.shutdown().await;
     remotes.shutdown_all().await;
     uds_handle.abort();
     if let Some(h) = tcp_handle {
@@ -402,5 +458,49 @@ async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {},
         () = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod static_dir_tests {
+    use super::*;
+
+    #[test]
+    fn auto_discovers_bundled_or_workspace_pwa_dist() {
+        let root = std::env::temp_dir().join(format!("leash-static-{}", uuid::Uuid::new_v4()));
+        let home = root.join("home");
+        let macos_bin = root.join("Leash.app/Contents/MacOS/leash-daemon");
+        let macos_res = root.join("Leash.app/Contents/Resources/pwa-ui");
+        std::fs::create_dir_all(macos_bin.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&macos_res).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+
+        // Without index.html, returns None.
+        assert!(resolve_static_dir(None, &home, std::slice::from_ref(&macos_bin)).is_none());
+
+        // Home fallback (`$LEASH_HOME/pwa/index.html`) is picked when bundle has none.
+        std::fs::create_dir_all(home.join("pwa")).unwrap();
+        std::fs::write(home.join("pwa/index.html"), "<!doctype html>").unwrap();
+        assert_eq!(
+            resolve_static_dir(None, &home, std::slice::from_ref(&macos_bin)).unwrap(),
+            home.join("pwa").canonicalize().unwrap()
+        );
+
+        // Bundled `Resources/pwa-ui` next to `MacOS/leash-daemon` outranks `$LEASH_HOME/pwa`.
+        std::fs::write(macos_res.join("index.html"), "<!doctype html>").unwrap();
+        assert_eq!(
+            resolve_static_dir(None, &home, std::slice::from_ref(&macos_bin)).unwrap(),
+            macos_res.canonicalize().unwrap()
+        );
+
+        // Explicit `--static-dir` always wins.
+        let explicit = root.join("custom-dist");
+        assert_eq!(
+            resolve_static_dir(Some(explicit.clone()), &home, std::slice::from_ref(&macos_bin))
+                .unwrap(),
+            explicit
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

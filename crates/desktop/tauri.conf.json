@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build -p leash-daemon && cd apps/desktop-ui && bun run dev",
     "devUrl": "http://127.0.0.1:5173",
-    "beforeBuildCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build --release -p leash-daemon && cd apps/desktop-ui && bun run build",
+    "beforeBuildCommand": "cd \"$(git rev-parse --show-toplevel)\" && cargo build --release -p leash-daemon && (cd apps/pwa-ui && bun run build) && cd apps/desktop-ui && bun run build",
     "frontendDist": "../../apps/desktop-ui/dist"
   },
   "app": {
@@ -37,6 +37,9 @@
     "active": true,
     "targets": "all",
     "icon": ["icons/icon.icns", "icons/icon.png"],
+    "resources": {
+      "../../apps/pwa-ui/dist/": "pwa-ui/"
+    },
     "macOS": {
       "files": {
         "MacOS/leash-daemon": "../../target/release/leash-daemon"

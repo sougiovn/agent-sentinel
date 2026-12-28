@@ -11,11 +11,13 @@ use leash_core::routines::{RoutineScan, install_routine_dependencies, scan_routi
 use leash_protocol::{
     AgentDiagnostic, AgentKind, ArtifactKind, ArtifactListResponse, ArtifactSummary,
     CreateProjectRequest, DaemonStatus, DraftRequest, HumanCommentRow, MultiplexerInfo,
-    PrLifecycle, PrListEntry, PrScope, ProjectAttachRequest, ProjectAttentionKind,
-    ProjectDetachPreview, ProjectDetachRequest, ProjectDetail, ProjectStatus, ProjectSummary,
-    PublishArtifactResponse, RemoteHostStatus, RepoView, ResumePrRequest, RoomSummary,
-    RoutineListEntry, RunRoutineResult, SessionDiffSummary, SessionStatus, SessionSummary,
-    UpdateProjectRequest, WatchPrRequest, WatchPrResult,
+    PluginInfo, PluginInstallResult, PluginInstallSource, PrLifecycle, PrListEntry, PrScope,
+    ProjectAttachRequest, ProjectAttentionKind, ProjectDetachPreview, ProjectDetachRequest,
+    ProjectDetail, ProjectStatus, ProjectSummary, PublishArtifactResponse, RemoteHostStatus,
+    RepoView, ResumePrRequest, RoomSummary, RoutineListEntry, RunRoutineResult,
+    SessionDiffSummary, SessionStatus, SessionSummary, TailscaleConnectRequest,
+    TailscaleDisconnectRequest, TailscaleState, TailscaleStatus, UpdateProjectRequest,
+    WatchPrRequest, WatchPrResult,
 };
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -142,6 +144,18 @@ enum Commands {
     },
     /// List configured remote Leash hosts and their connection status
     Remotes {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Manage opt-in sidecar plugins (e.g. `tailscale`)
+    Plugin {
+        #[command(subcommand)]
+        action: PluginAction,
+    },
+    /// Manage Leash's dedicated Tailscale tailnet device plugin
+    Tailscale {
+        #[command(subcommand)]
+        action: Option<TailscaleAction>,
         #[arg(long)]
         json: bool,
     },
@@ -300,6 +314,54 @@ enum RoutineAction {
 enum SkillAction {
     Show,
     Install,
+}
+
+#[derive(Debug, Subcommand)]
+enum PluginAction {
+    /// List available sidecar plugins and their installation/runtime status
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Download, verify (SHA-256) and install an opt-in sidecar plugin
+    Install {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop and remove an installed sidecar plugin and its local state
+    Uninstall { id: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum TailscaleAction {
+    /// Show the Tailscale device plugin's status and URL
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start the Tailscale device sidecar (requires a user-chosen `--hostname` on first connect)
+    Up {
+        /// Desired device hostname on the tailnet (DNS label, e.g. `my-leash`)
+        #[arg(long)]
+        hostname: Option<String>,
+        /// Optional one-off Tailscale auth key (`tskey-auth-...`); never saved to config.json
+        #[arg(long, env = "TS_AUTHKEY")]
+        auth_key: Option<String>,
+        /// Additional tailnet user logins allowed beyond the node owner (repeatable)
+        #[arg(long = "allow-user")]
+        allow_users: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Disconnect and disable the Tailscale device sidecar
+    Down {
+        /// Also wipe `$LEASH_HOME/plugins/tailscale/state` so the next `up` re-authenticates
+        #[arg(long)]
+        clear_state: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn resolve_home(override_home: Option<PathBuf>) -> PathBuf {
@@ -2267,6 +2329,126 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Commands::Plugin { action } => {
+            if !client.is_remote() {
+                let _ = ensure_daemon_started(&home).await?;
+            }
+            match action {
+                PluginAction::List { json } => {
+                    let plugins: Vec<PluginInfo> = client
+                        .request("GET", "/api/plugins", None)
+                        .await
+                        .map_err(clean_daemon_error)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&plugins)?);
+                    } else {
+                        for p in plugins {
+                            let source = match p.install_source {
+                                PluginInstallSource::NotInstalled => "not installed",
+                                PluginInstallSource::Managed => "installed",
+                                PluginInstallSource::Path => "installed (path)",
+                            };
+                            let run_state = if p.running {
+                                "running"
+                            } else if p.enabled {
+                                "enabled"
+                            } else {
+                                "stopped"
+                            };
+                            println!(
+                                "{:<12} {:<18} {:<10} ver={}  {}",
+                                p.id,
+                                source,
+                                run_state,
+                                p.version.as_deref().unwrap_or("-"),
+                                p.description
+                            );
+                        }
+                    }
+                }
+                PluginAction::Install { id, json } => {
+                    let path = format!("/api/plugins/{}/install", url_encode_query(&id));
+                    let res: PluginInstallResult = client
+                        .request("POST", &path, None)
+                        .await
+                        .map_err(clean_daemon_error)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "Installed plugin `{}` ({}) -> {}",
+                            res.plugin.id,
+                            res.plugin.version.as_deref().unwrap_or("unknown"),
+                            res.plugin.binary_path.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+                PluginAction::Uninstall { id } => {
+                    let path = format!("/api/plugins/{}", url_encode_query(&id));
+                    let res: serde_json::Value = client
+                        .request("DELETE", &path, None)
+                        .await
+                        .map_err(clean_daemon_error)?;
+                    let removed = res.get("removed").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if removed {
+                        println!("Uninstalled plugin `{id}` and removed its local state.");
+                    } else {
+                        println!("Plugin `{id}` had no managed directory under LEASH_HOME.");
+                    }
+                }
+            }
+        }
+        Commands::Tailscale { action, json } => {
+            if !client.is_remote() {
+                let _ = ensure_daemon_started(&home).await?;
+            }
+            match action {
+                None => {
+                    let st: TailscaleStatus = client
+                        .request("GET", "/api/tailscale", None)
+                        .await
+                        .map_err(clean_daemon_error)?;
+                    print_tailscale_status(&st, json)?;
+                }
+                Some(TailscaleAction::Status { json: sub_json }) => {
+                    let st: TailscaleStatus = client
+                        .request("GET", "/api/tailscale", None)
+                        .await
+                        .map_err(clean_daemon_error)?;
+                    print_tailscale_status(&st, json || sub_json)?;
+                }
+                Some(TailscaleAction::Up {
+                    hostname,
+                    auth_key,
+                    allow_users,
+                    json: sub_json,
+                }) => {
+                    let req = TailscaleConnectRequest {
+                        hostname,
+                        auth_key,
+                        allowed_users: (!allow_users.is_empty()).then_some(allow_users),
+                    };
+                    let body = serde_json::to_string(&req)?;
+                    let st: TailscaleStatus = client
+                        .request("POST", "/api/tailscale/connect", Some(&body))
+                        .await
+                        .map_err(clean_daemon_error)?;
+                    print_tailscale_status(&st, json || sub_json)?;
+                }
+                Some(TailscaleAction::Down {
+                    clear_state,
+                    json: sub_json,
+                }) => {
+                    let req = TailscaleDisconnectRequest { clear_state };
+                    let body = serde_json::to_string(&req)?;
+                    let st: TailscaleStatus = client
+                        .request("POST", "/api/tailscale/disconnect", Some(&body))
+                        .await
+                        .map_err(clean_daemon_error)?;
+                    print_tailscale_status(&st, json || sub_json)?;
+                }
+            }
+        }
         Commands::Diff { cwd, scope, json } => {
             let dir = cwd.unwrap_or_else(|| {
                 std::env::current_dir()
@@ -2344,6 +2526,62 @@ fn bun_command_for_home(home: &Path) -> String {
         .map(|cfg| cfg.routines.bun_command)
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "bun".into())
+}
+
+fn print_tailscale_status(st: &TailscaleStatus, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(st)?);
+        return Ok(());
+    }
+    let install = match st.install_source {
+        PluginInstallSource::NotInstalled => "not installed (run `leash plugin install tailscale`)",
+        PluginInstallSource::Managed => "installed",
+        PluginInstallSource::Path => "installed (path)",
+    };
+    let state = match st.state {
+        TailscaleState::Stopped => "stopped",
+        TailscaleState::Starting => "starting",
+        TailscaleState::NeedsLogin => "needs_login",
+        TailscaleState::Running => "running",
+        TailscaleState::Error => "error",
+    };
+    println!("Plugin:     {install}");
+    if let Some(ref v) = st.version {
+        println!("Version:    {v}");
+    }
+    println!("State:      {state}");
+    println!(
+        "Hostname:   {}",
+        if st.hostname.is_empty() {
+            "(unset — pass --hostname <name>)"
+        } else {
+            &st.hostname
+        }
+    );
+    if let Some(ref url) = st.url {
+        println!("URL:        {url}");
+    }
+    if let Some(ref owner) = st.owner_login {
+        println!("Owner:      {owner}");
+    }
+    if !st.allowed_users.is_empty() {
+        println!("Allowed:    {}", st.allowed_users.join(", "));
+    }
+    println!(
+        "PWA ready:  {}",
+        if st.pwa_ready {
+            "yes"
+        } else {
+            "no (build apps/pwa-ui or pass --static-dir)"
+        }
+    );
+    if let Some(ref auth) = st.auth_url {
+        println!("Sign in:    {auth}");
+    }
+    if let Some(ref err) = st.error {
+        println!("Error:      {err}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2722,5 +2960,54 @@ mod tests {
         assert_eq!(format_bytes(1024), "1.0 KiB");
         assert_eq!(format_bytes(1536), "1.5 KiB");
         assert_eq!(format_bytes(10 * 1024 * 1024), "10.0 MiB");
+    }
+
+    #[test]
+    fn parses_plugin_and_tailscale_commands() {
+        let install = parse_cli(&["plugin", "install", "tailscale", "--json"]);
+        match install.command {
+            Commands::Plugin {
+                action: PluginAction::Install { id, json },
+            } => {
+                assert_eq!(id, "tailscale");
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let up = parse_cli(&[
+            "tailscale",
+            "up",
+            "--hostname",
+            "my-vps",
+            "--allow-user",
+            "alice@github",
+            "--allow-user",
+            "bob@github",
+        ]);
+        match up.command {
+            Commands::Tailscale {
+                action:
+                    Some(TailscaleAction::Up {
+                        hostname,
+                        allow_users,
+                        ..
+                    }),
+                ..
+            } => {
+                assert_eq!(hostname.as_deref(), Some("my-vps"));
+                assert_eq!(allow_users, vec!["alice@github", "bob@github"]);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let down = parse_cli(&["tailscale", "down", "--clear-state"]);
+        match down.command {
+            Commands::Tailscale {
+                action: Some(TailscaleAction::Down { clear_state, .. }),
+                ..
+            } => assert!(clear_state),
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

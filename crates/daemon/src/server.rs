@@ -26,9 +26,9 @@ use leash_protocol::{
     PromptSource, PushSubscribeRequest, PushUnsubscribeRequest, RemoteHostConfig,
     RenameSessionRequest, ResolveApprovalRequest, ResolveCommentRequest, ResolveElicitationRequest,
     ResumePrRequest, RuntimeKind, SendRoomMessageRequest, SetSessionConfigOptionRequest,
-    StageFileRequest, SyncBotFilesRequest, TerminalClientMsg, TerminalServerMsg,
-    UpdateAgentConfigRequest, UpdateBotRequest, UpdateProjectRequest, UpdateRoomRequest,
-    WatchPrRequest,
+    StageFileRequest, SyncBotFilesRequest, TailscaleConnectRequest, TailscaleDisconnectRequest,
+    TerminalClientMsg, TerminalServerMsg, UpdateAgentConfigRequest, UpdateBotRequest,
+    UpdateProjectRequest, UpdateRoomRequest, WatchPrRequest,
 };
 use serde::Deserialize;
 use tokio::sync::{broadcast, mpsc};
@@ -47,6 +47,7 @@ use crate::diagnostics::{install_acp_adapter, run_agent_diagnostics};
 use crate::engine::LeashEngine;
 use crate::mux::MultiplexerRegistry;
 use crate::notify::FocusTracker;
+use crate::plugins::PluginManager;
 use crate::push::WebPushService;
 use crate::remotes::RemoteHostManager;
 use crate::rooms::RoomManager;
@@ -68,6 +69,7 @@ pub struct AppState {
     pub terminals: Arc<dyn TerminalBackend>,
     pub multiplexers: Arc<MultiplexerRegistry>,
     pub remotes: Arc<RemoteHostManager>,
+    pub plugins: Arc<PluginManager>,
     pub push: WebPushService,
     pub engine: Arc<LeashEngine>,
     pub events: broadcast::Sender<DaemonEvent>,
@@ -446,6 +448,13 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/remotes/{id}/connect", post(connect_remote))
         .route("/api/remotes/{id}/disconnect", post(disconnect_remote))
         .route("/api/remotes/{id}/token", get(remote_token))
+        // Opt-in Sidecar Plugins & Tailscale Device Integration
+        .route("/api/plugins", get(list_plugins))
+        .route("/api/plugins/{id}", axum::routing::delete(uninstall_plugin))
+        .route("/api/plugins/{id}/install", post(install_plugin))
+        .route("/api/tailscale", get(tailscale_status))
+        .route("/api/tailscale/connect", post(tailscale_connect))
+        .route("/api/tailscale/disconnect", post(tailscale_disconnect))
         // Phase 2: Rich Git Diff Viewer (per session or arbitrary repo/worktree cwd)
         .route("/api/sessions/{id}/diff", get(session_diff))
         .route("/api/sessions/{id}/diff/file", get(session_file_diff))
@@ -702,6 +711,7 @@ async fn status(
         prs,
         routines,
         available_agents: detect_available_agents(&cfg),
+        pwa_ready: state.static_dir.is_some(),
     })
     .into_response()
 }
@@ -3524,6 +3534,104 @@ async fn promote_session_to_room(
     match state.rooms.promote_session_to_room(&id, req).await {
         Ok(room) => (StatusCode::CREATED, Json(room)).into_response(),
         Err(err) => mutation_error_response(err),
+    }
+}
+
+async fn list_plugins(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.plugins.list_plugins().await).into_response()
+}
+
+async fn install_plugin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.plugins.install_plugin(&id).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("{err:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn uninstall_plugin(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.plugins.uninstall_plugin(&id).await {
+        Ok(removed) => Json(serde_json::json!({ "ok": true, "removed": removed })).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("{err:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn tailscale_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    Json(state.plugins.tailscale_status().await).into_response()
+}
+
+async fn tailscale_connect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<TailscaleConnectRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.plugins.tailscale_connect(req).await {
+        Ok(status) => Json(status).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("{err:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn tailscale_disconnect(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<TokenQuery>,
+    Json(req): Json<TailscaleDisconnectRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref()) {
+        return resp;
+    }
+    match state.plugins.tailscale_disconnect(req).await {
+        Ok(status) => Json(status).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("{err:#}") })),
+        )
+            .into_response(),
     }
 }
 
