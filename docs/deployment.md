@@ -109,7 +109,7 @@ The daemon creates its Web Push keys in `~/.config/leash/vapid.json` (`0600`) on
 
 ## 5. Point your laptop at it
 
-Add the server as a remote host, in the desktop app (host switcher → **Remote hosts**) or in `config.json`:
+Add the server as a remote host, in the desktop app (sidebar **Hosts** button or **Settings → Remote Hosts**) or in `config.json` (hosts auto-connect on startup by default unless `"autoConnect": false` is set, so local and remote sessions appear side by side with no host switching):
 
 ```jsonc
 "remotes": [
@@ -138,7 +138,7 @@ leash --host https://<host>.<tailnet>.ts.net --token "$LEASH_SERVER_TOKEN" list
 Each daemon hosts its own artifacts in `$LEASH_HOME/artifacts/` (`~/.config/leash/artifacts/` by default). When an agent publishes an artifact, the daemon that received the publish returns the URL and stores the file locally; the desktop app and CLI only use the local daemon or the remote hosts configured in Leash.
 
 - **On a server**, set `publicUrl` to the HTTPS address where this daemon's artifact routes are reachable — normally the `tailscale serve` origin, including a non-default port if you use one, for example `https://<host>.<tailnet>.ts.net:8449` (or `https://<host>.<tailnet>.ts.net` on port 443). It also accepts a subpath such as `https://example.com/apps/leash` (matching the PWA base path and proxy prefix; a trailing `/` is trimmed). The value must be `http://` or `https://` with a host and no query string or fragment. Published URLs then look like `<publicUrl>/artifacts/<id>`.
-- **On a local machine**, leave `publicUrl` empty. The daemon returns `http://127.0.0.1:<port>/artifacts/<id>` using its loopback HTTP listener (the desktop app and CLI start it with `--listen 127.0.0.1:0`), or relative `/artifacts/<id>` when the daemon runs with only the Unix socket. Previews in the apps always go through the active connection (local or remote host), not `publicUrl`.
+- **On a local machine**, leave `publicUrl` empty. The daemon returns `http://127.0.0.1:<port>/artifacts/<id>` using its loopback HTTP listener (the desktop app and CLI start it with `--listen 127.0.0.1:0`), or relative `/artifacts/<id>` when the daemon runs with only the Unix socket. Previews in the apps always go through each artifact's own host connection (local or remote), not `publicUrl`.
 
 ```jsonc
 // ~/.config/leash/config.json on the server (then `leash reload`)
