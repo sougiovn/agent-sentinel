@@ -37,6 +37,25 @@ describe("parseDeepLink", () => {
     expect(selectionHash({ kind: "session", id: "a b" })).toBe("#/session/a%20b");
     expect(parseDeepLink(selectionHash({ kind: "session", id: "a b" }))).toEqual({ kind: "session", sessionId: "a b" });
     expect(parseDeepLink(selectionHash({ kind: "room", id: "r1" }))).toEqual({ kind: "room", roomId: "r1" });
+    // Host-qualified routes for remote hosts; local stays bare.
+    expect(selectionHash({ kind: "session", id: "s1", hostId: "local" })).toBe("#/session/s1");
+    expect(selectionHash({ kind: "session", id: "s1", hostId: "dev-vps" })).toBe("#/host/dev-vps/session/s1");
+    expect(parseDeepLink("#/host/dev-vps/session/s1")).toEqual({
+      kind: "session",
+      sessionId: "s1",
+      hostId: "dev-vps",
+    });
+    expect(parseDeepLink("#/host/dev-vps/room/r%201")).toEqual({
+      kind: "room",
+      roomId: "r 1",
+      hostId: "dev-vps",
+    });
+    expect(parseDeepLink("#/host/dev-vps/projects/p-1")).toEqual({
+      kind: "view",
+      view: "projects",
+      rest: ["p-1"],
+      hostId: "dev-vps",
+    });
   });
 });
 
@@ -78,5 +97,15 @@ describe("notificationTarget", () => {
       url: "https://github.com/o/r/pull/1",
     });
     expect(notificationTarget({ link: null, sessionId: null, url: null })).toBeNull();
+    expect(notificationTarget({ link: "session/s1", sessionId: "s1", url: null, hostId: "dev-vps" })).toEqual({
+      kind: "session",
+      sessionId: "s1",
+      hostId: "dev-vps",
+    });
+    expect(notificationTarget({ link: null, sessionId: "s1", url: null, hostId: "dev-vps" })).toEqual({
+      kind: "session",
+      sessionId: "s1",
+      hostId: "dev-vps",
+    });
   });
 });

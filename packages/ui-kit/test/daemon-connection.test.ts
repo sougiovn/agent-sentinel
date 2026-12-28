@@ -78,4 +78,36 @@ describe("daemon connection", () => {
     await conn.setToken("abc");
     expect(conn.localTarget().token).toBe("abc");
   });
+
+  test("multi-host pool routes per-host APIs concurrently and always uses basePath '' for remotes", async () => {
+    const { urls, fetch } = recorder();
+    const conn = createDaemonConnection({
+      basePath: "/apps/leash",
+      localDaemon: async () => ({ baseUrl: "", token: "lt" }),
+      fetch,
+    });
+    await conn.resolveLocal();
+    conn.registerHost({ id: "vps", name: "Dev VPS", baseUrl: "https://vps.ts.net/", token: "vt" });
+    conn.registerHost({ id: "mac", name: "Mac Studio", baseUrl: "http://127.0.0.1:50001", token: null });
+
+    expect(conn.hasHost("local")).toBe(true);
+    expect(conn.hasHost("vps")).toBe(true);
+    expect(conn.registeredHosts().map((h) => h.id)).toEqual(["vps", "mac"]);
+
+    await conn.hostApi("local").listSessions();
+    await conn.hostApi("vps").listSessions();
+    await conn.hostApi("mac").listProjects();
+    // Remote-management endpoints always target the local daemon even via a remote hostApi.
+    await conn.hostApi("vps").listRemotes();
+
+    expect(urls).toEqual([
+      "/apps/leash/api/sessions?token=lt",
+      "https://vps.ts.net/api/sessions?token=vt",
+      "http://127.0.0.1:50001/api/projects",
+      "/apps/leash/api/remotes?token=lt",
+    ]);
+
+    conn.unregisterHost("vps");
+    expect(conn.hasHost("vps")).toBe(false);
+  });
 });

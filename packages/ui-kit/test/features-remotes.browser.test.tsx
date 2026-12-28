@@ -16,6 +16,7 @@ function status(extra: Partial<RemoteHostStatus> = {}): RemoteHostStatus {
     name: "Box",
     transport: "ssh_tunnel",
     connected: false,
+    auto_connect: false,
     ssh_target: "me@box",
     remote_port: 47821,
     has_token: true,
@@ -34,6 +35,7 @@ const BOX_CONFIG: RemoteHostConfig = {
   remotePort: 47821,
   token: "secret",
   tokenEnv: null,
+  autoConnect: false,
 };
 
 function mountRemotes() {
@@ -43,7 +45,15 @@ function mountRemotes() {
       "GET /api/remotes": () => remotes,
       "POST /api/remotes": (req) => {
         const body = req.body as RemoteHostConfig;
-        remotes = [...remotes.filter((r) => r.id !== body.id), status({ id: body.id, name: body.name, transport: body.transport })];
+        remotes = [
+          ...remotes.filter((r) => r.id !== body.id),
+          status({
+            id: body.id,
+            name: body.name,
+            transport: body.transport,
+            auto_connect: body.autoConnect ?? true,
+          }),
+        ];
         return remotes.at(-1)!;
       },
       "POST /api/remotes/box/connect": () => {
@@ -117,41 +127,37 @@ describe("remote hosts", () => {
       remotePort: 47821,
       tokenEnv: "STUDIO_TOKEN",
       token: null,
+      autoConnect: true,
     });
     expect(calls).toContain(`POST ${LOCAL}/api/remotes`);
     await waitFor(() => expect($('[data-remote="studio"]')).not.toBeNull());
   });
 
-  test("using a host connects it and switches to it; managing it still goes to the local daemon", async () => {
+  test("connecting a host streams it concurrently alongside local; disconnecting detaches it", async () => {
     const { calls } = mountRemotes();
     await waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0));
     FakeWebSocket.instances[0]!.open();
-    await waitFor(() =>
-      expect($('[data-host="local"] [data-connection-badge="inline"]')?.textContent).toContain("pid "),
-    );
+    // With a configured remote host, the status button shows connected/total hosts.
+    await waitFor(() => expect($('[data-host="multi"]')?.textContent).toContain("1/2 hosts"));
+
     const panel = await openManager();
     expect($('[data-remote="local"] [data-connection-badge="full"]', panel)?.textContent).toContain("pid ");
-    tap(button("Use host", await remoteCard()));
-    await waitFor(() => expect($("[data-host]")?.dataset.host).toBe("box"));
-    expect($('[data-host="box"] [data-connection-badge]')).toBeNull();
-    expect(calls).toContain(`POST ${LOCAL}/api/remotes/box/connect`);
-    expect(calls).toContain(`GET ${LOCAL}/api/remotes/box/token`);
-    // The store now talks to the remote.
+    tap(button("Connect", await remoteCard()));
+    await waitFor(() => expect(calls).toContain(`POST ${LOCAL}/api/remotes/box/connect`));
+    await waitFor(() => expect(calls).toContain(`GET ${LOCAL}/api/remotes/box/token`));
+    // A second WebSocket opens directly to the remote daemon while local stays connected.
+    await waitFor(() => expect(FakeWebSocket.instances.some((ws) => ws.url.startsWith("ws://remote.test/"))).toBe(true));
+    FakeWebSocket.instances.find((ws) => ws.url.startsWith("ws://remote.test/"))!.open();
     await waitFor(() => expect(calls.some((c) => c.startsWith(`GET ${REMOTE}/api/`))).toBe(true));
-    // Switching closes the manager.
-    await waitFor(() => expect(panel.isConnected).toBe(false));
+    await waitFor(() => expect($('[data-host="multi"]')?.textContent).toContain("2/2 hosts"));
 
-    await openManager();
     const card = await remoteCard();
-    expect(card.dataset.active).toBe("true");
+    expect(card.dataset.connected).toBe("true");
+    await waitFor(() => expect(button("Disconnect", card).disabled).toBe(false));
     tap(button("Disconnect", card));
     await waitFor(() => expect(calls).toContain(`POST ${LOCAL}/api/remotes/box/disconnect`));
     expect(calls.some((c) => c.includes(`${REMOTE}/api/remotes`))).toBe(false);
-    // Disconnecting the active host falls back to the local daemon.
-    await waitFor(() => expect($("[data-host]")?.dataset.host).toBe("local"));
-    await waitFor(() =>
-      expect($('[data-host="local"] [data-connection-badge="inline"]')).not.toBeNull(),
-    );
+    await waitFor(() => expect($('[data-host="multi"]')?.textContent).toContain("1/2 hosts"));
   });
 
   test("edits a host from its saved config and keeps its token", async () => {
@@ -192,7 +198,17 @@ describe("remote host drafts", () => {
     expect(remoteBodyFromDraft({ ...d, id: "x", remotePort: "70000" }, null)).toMatchObject({ error: expect.stringContaining("port") });
     expect(remoteBodyFromDraft({ ...d, id: "x", auth: "token" }, null)).toMatchObject({ error: expect.stringContaining("token") });
     expect(remoteBodyFromDraft({ ...d, id: "x" }, null)).toEqual({
-      body: { id: "x", name: "x", transport: "ssh_tunnel", url: null, sshTarget: "me@x", remotePort: 47821, tokenEnv: null, token: null },
+      body: {
+        id: "x",
+        name: "x",
+        transport: "ssh_tunnel",
+        url: null,
+        sshTarget: "me@x",
+        remotePort: 47821,
+        tokenEnv: null,
+        token: null,
+        autoConnect: true,
+      },
     });
   });
 });
