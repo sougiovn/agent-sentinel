@@ -58,6 +58,7 @@ Files in `$LEASH_HOME`:
 | `leash.db` | SQLite database (section 5.1). |
 | `vapid.json` | VAPID key pair for Web Push, mode 0600, generated on first start. |
 | `artifacts/` | Agent-published artifacts stored as `<id>.<ext>` (directory mode 0750, files mode 0640; section 3.8). |
+| `plugins/<id>/` | Opt-in sidecar plugin binaries (`0755`), `manifest.json` and per-plugin state (`0700`), installed on demand outside the core daemon binary. |
 
 ## 2. Crates, packages and apps
 
@@ -108,6 +109,7 @@ The process that runs everything. `main.rs` parses flags, opens the store and co
 | `push.rs` | `WebPushService`: VAPID keys, subscriptions, forwarding every `Notification` event and `ApprovalRequested` as Web Push. |
 | `notify.rs` | `emit_notification` broadcasts `DaemonEvent::Notification` with its in-app `link` (`session_route`, `room_route`). `spawn_os_forwarder` turns those events into OS notifications through an `OsNotifier` (`SystemNotifier`: `mac-notification-sys` as the app's bundle id with `osascript` as fallback, `notify-send` on Linux), reading `notifications` per event and skipping while `FocusTracker` has a focused UI. A clicked macOS notification runs `open leash://{link}`. Because Notification Center reports clicks on the main run loop, `main.rs` runs tokio on another thread on macOS and pumps that loop (`pump_main_run_loop`) on the main thread. |
 | `remotes.rs` | `RemoteHostManager`: probes configured remote daemons and opens SSH tunnels to them. |
+| `plugins.rs` | `PluginManager`: opt-in sidecar plugin catalog, SHA-256 verified GitHub Release installer (`PluginDownloader` seam), and the `leash-plugin-tailscale` child process supervisor (NDJSON status over `stdout`, lifetime tied to `stdin`, forwarding verified `WhoIs` tailnet HTTPS/WS traffic over `leash.sock`). |
 | `diagnostics.rs` | Detects agent CLIs and ACP adapters, and can install an adapter. |
 | `catalog.rs` | `AgentCatalogs`: each agent's models, thinking levels and permission modes for the forms. Probes every installed ACP agent once a day through `CatalogProber` (a throwaway session), caches the result in `agent_catalogs`, and falls back to the latest session's options. |
 | `traits.rs` | The seams listed below. |

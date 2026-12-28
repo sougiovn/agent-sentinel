@@ -6,13 +6,46 @@ Leash's daemon can run on a machine other than the one you sit at, such as a hom
 - the **desktop app** or the **CLI** on your laptop, pointed at the server as a remote host;
 - an **SSH tunnel**, when you'd rather not expose any HTTP endpoint.
 
-The layout this page describes:
+The two layouts this page describes:
 
 ```
+Option A — Opt-in Tailscale sidecar plugin (own tailnet device, port 443, zero-token WhoIs auth):
+
+phone / laptop ──HTTPS──▶ leash-plugin-tailscale (<name>.<tailnet>.ts.net:443, userspace tsnet)
+                               │  $LEASH_HOME/leash.sock (0600) + WhoIs check
+                               ▼
+                       leash-daemon (auto-discovers built apps/pwa-ui/dist)
+
+Option B — External reverse proxy (tailscale serve, Caddy, nginx):
+
 phone / laptop ──HTTPS──▶ reverse proxy (tailscale serve, Caddy, nginx)
                                │  http://127.0.0.1:47821
                                ▼
                        leash-daemon --listen 127.0.0.1:47821 --static-dir apps/pwa-ui/dist
+```
+
+## Quick start: Opt-in Tailscale device plugin
+
+The core `leash-daemon` binary carries no Tailscale or WireGuard dependencies. If you want Leash to join your tailnet as its own device (with a dedicated `https://<hostname>.<tailnet>.ts.net` origin on port 443 for the standalone PWA, independent of any other web service on the host):
+
+1. **Install the sidecar plugin** (from **Settings › Daemon & Device** or the CLI, which verifies the release archive's SHA-256 checksum and writes `$LEASH_HOME/plugins/tailscale/leash-plugin-tailscale`):
+   ```sh
+   leash plugin install tailscale
+   ```
+   *(When developing from a checkout, build it locally with `(cd plugins/tailscale && go build -o leash-plugin-tailscale .)` and the daemon discovers it automatically.)*
+2. **Choose a device hostname and connect** (interactive browser OAuth, or a one-off `TS_AUTHKEY` on a headless VPS — the auth key is passed in memory only and never written to `config.json`):
+   ```sh
+   leash tailscale up --hostname my-leash
+   # Headless VPS with 1Password / env var:
+   TS_AUTHKEY=tskey-auth-... leash tailscale up --hostname leash-vps
+   ```
+3. **Open or scan the URL on your phone:** once authenticated, `leash tailscale status` (and **Settings › Daemon & Device**, with a QR code) prints `https://<hostname>.<tailnet>.ts.net`. Because the sidecar verifies Tailscale `WhoIs` peer identity on every HTTP and WebSocket request, **only the tailnet user who owns the device** (plus any logins listed in `plugins.tailscale.allowedUsers` / `--allow-user`) can reach the daemon — no `?token=` URL parameter is required, and Tailscale Funnel is blocked in code.
+
+To disconnect or completely remove the plugin and its node state:
+
+```sh
+leash tailscale down                 # stop the sidecar and disable autostart
+leash plugin uninstall tailscale     # stop and delete $LEASH_HOME/plugins/tailscale/
 ```
 
 ## Security model
